@@ -3822,6 +3822,11 @@ layer_c0_test_discipline() {
     # here, never their runs.
     _runci_leg completeness_gate.selftest -- python3 scripts/lib/completeness_gate.py --selftest
     _runci_leg completeness_gate --after completeness_gate.selftest -- bash scripts/wz-verify.sh completeness_gate --check
+    # The pico C ABI's differential table (docs/capi-pico-differential.md, section 5): every function
+    # of zenoh-pico's API the ABI baselines carry has a row for each input class of each parameter,
+    # or is listed as not compared; the list may only shrink, and an export that arrives is red.
+    _runci_leg capi_pico_differential.selftest -- python3 scripts/lib/capi_pico_differential.py --selftest
+    _runci_leg capi_pico_differential --after capi_pico_differential.selftest -- python3 scripts/lib/capi_pico_differential.py --check
     # R311y621 (§7.14) — the SOLO-PLANE-PAGE gate. R311y618 severed one leg of
     # `CaptureReport::is_complete` and all 229 tests stayed green: the pages
     # that should have caught it attached TWO planes, and the other plane

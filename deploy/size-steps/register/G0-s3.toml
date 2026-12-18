@@ -4,7 +4,9 @@ section = "2.8"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # leave_group_rows 425, leave_group_row 77, let_group_go 229 B whole at 7fa31a59d7.
 estimate = [300, 731]
 deletes = ["Session::leave_group_row", "let_group_go"]

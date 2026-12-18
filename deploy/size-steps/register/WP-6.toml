@@ -4,7 +4,9 @@ section = "5.7"
 status = "not-started"
 families = ["text"]
 cases = ["pico-peer-coop"]
-owner = "link-words"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [400, 900]
 after = ["WS-2c"]
 deletes = ["address_text::read_socket_addr", "Session::dialled_text"]

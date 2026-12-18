@@ -4,6 +4,8 @@ section = "2"
 status = "not-started"
 families = ["open-close", "peers"]
 cases = ["*"]
-owner = "sessionsback"
+# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [250, 450]
 after = ["rem-U1"]

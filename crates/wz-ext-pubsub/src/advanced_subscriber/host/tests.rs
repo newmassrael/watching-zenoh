@@ -702,20 +702,20 @@ impl wz_capi_port::SessionApi for Script {
         0
     }
 
-    fn get(
+    fn issue_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         _token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script asks queries alone, as the subscriber does.
-        let wz_capi_port::GetOf::Query(query) = ask.of else {
+        let wz_capi_port::GetOf::Query(query) = order.of else {
             return Err(Refusal::NotBuilt);
         };
         if self.gets_refused.load(Ordering::SeqCst) {
             return Err(Refusal::TableFull);
         }
-        let keyexpr = ask.keyexpr;
+        let keyexpr = order.keyexpr;
         let owner = callback.owner();
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
@@ -1479,12 +1479,12 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
         let opts = PublishOptions::put();
         let put = session.publish_on_wire_all("demo/data", &WireKey::literal(), &[1], &opts);
         assert!(put.is_ok(), "the put is made from inside the callback");
-        let get = session.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/other",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&QueryAsk::PLAIN),
-            },
+        let get = session.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/other",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&QueryAsk::PLAIN),
+            ),
             None,
             ReplyCallback::shared(|_| {}),
         );

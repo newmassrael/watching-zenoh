@@ -4,7 +4,9 @@ section = "0.7"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # 3,472 B of the job multicast at f007cdd60b lie in bodies section 0.2 did not name (zenoh-pico's
 # 300); the line read of the job at main names them, and each moves to the row whose body
 # inlines it or stays here.

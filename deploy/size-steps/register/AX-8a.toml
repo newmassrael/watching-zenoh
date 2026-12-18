@@ -1,0 +1,12 @@
+title = "a transport message read by its one generated dispatch: no hand dispatch of its id"
+design = "docs/size/steps/codec-one-form.md"
+section = "6"
+change = "Ib0ac96a91bc414f9fead72a2ad3eab018c2c6df1"
+families = ["codec", "transport"]
+cases = ["pico-api-coop-nostd"]
+owner = "adv2-file-1218"
+# The target is read_control with the KeepAlive's read at or under its 2,426 B (2,289 + 137): the
+# same reads made by one dispatch, read_keep_alive's read the KeepAlive arm's.
+estimate = [0, 137]
+deletes = ["read_keep_alive", "read_control's dispatch on the id"]
+after = ["codec-C8", "codec-C6"]

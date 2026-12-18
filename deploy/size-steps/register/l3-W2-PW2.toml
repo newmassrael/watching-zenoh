@@ -4,7 +4,9 @@ section = "3"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "l3-readturn"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 after = ["l3-W2-PW1"]
 # The writers of the seat and of the due word are stated to RD-1, which replaces the session's
 # turn that writes them today, before either changes it.

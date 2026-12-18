@@ -6,7 +6,9 @@ families = ["transport", "peers", "lease", "platform", "multicast"]
 # The client placed on use links the client's lease and link bodies (its reading of 2026-12-15
 # holds the client's lease rows byte for byte), so the chart reaches it as it does the client.
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
-owner = "link-slots"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # Read by body against 45543c07c9 (note 7.5): deleted 4,325 to 5,025 api, new 1,750 to 2,650;
 # client deleted 3,186 to 3,786, new 1,350 to 2,150. The new path's row is an estimate until the
 # spike of note 7.4 reads the generated chart by symbol. The peer (note 7.6): deleted 3,762 to

@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["connectivity", "rest", "links"]
 cases = ["pico-api-coop-nostd"]
-owner = "rx-deliver-1218"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [577, 772]
 deletes = ["tell_faces", "link_of_row"]
 after = ["OL-2a"]

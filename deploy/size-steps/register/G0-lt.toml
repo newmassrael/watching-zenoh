@@ -4,7 +4,9 @@ section = "2.1"
 status = "not-started"
 families = ["multicast"]
 cases = ["*"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # The five copies of LendTx::new::call, 729 B over one body in api at 3123ff3d5f; the three reads
 # of the session through the place one read.
 estimate = [300, 700]

@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["declare"]
 cases = ["*"]
-owner = "decl-table-1218"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [500, 1500]
 after = ["OL-2a"]
 # Moved 2026-12-18 to the declaration's replacement (docs/size/steps/one-declaration-table.md),

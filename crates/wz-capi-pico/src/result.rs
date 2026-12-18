@@ -70,6 +70,9 @@ code_table! {
     KeyDollarAfterDollarOrStar => -6;
     KeySharpOrQmark => -7;
     KeyUnboundDollar => -8;
+    KeyLoneDollarStar => -1;
+    KeySingleStarAfterDoubleStar => -2;
+    KeyDoubleStarAfterDoubleStar => -3;
     PolicyOff => -9;
     Unsupported => -10;
     NotFound => -11;
@@ -346,8 +349,8 @@ pub const Z_ETIMEDOUT: ZResult = code(ResultKind::TimedOut);
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_TASK_FAILED = -79,`).
 pub const Z_ERR_SYSTEM_TASK_FAILED: ZResult = code(ResultKind::TaskFailed);
 
-// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
-// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+// zenoh-pico's key expression canon statuses that `z_keyexpr_is_canon` and a refused key are
+// answered with, by its public names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
 // `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
 // for them (`zext/errors.h`).
 
@@ -362,6 +365,14 @@ pub const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult =
 pub const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = code(ResultKind::KeySharpOrQmark);
 /// A dollar that opens no wildcard (pico `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR`).
 pub const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = code(ResultKind::KeyUnboundDollar);
+/// A lone `$*` chunk, which the canon form writes `*` (pico `Z_KEYEXPR_CANON_LONE_DOLLAR_STAR`).
+pub const Z_KEYEXPR_CANON_LONE_DOLLAR_STAR: ZResult = code(ResultKind::KeyLoneDollarStar);
+/// A `*` chunk after a `**` one (pico `Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR`).
+pub const Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR: ZResult =
+    code(ResultKind::KeySingleStarAfterDoubleStar);
+/// A `**` chunk after a `**` one (pico `Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR`).
+pub const Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR: ZResult =
+    code(ResultKind::KeyDoubleStarAfterDoubleStar);
 
 // The library's own codes. They lie in -64 to -9: zenoh-pico's result codes run from -128 to -65
 // (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_NOT_READY = -65,`), and -8 to

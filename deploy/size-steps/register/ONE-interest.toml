@@ -1,0 +1,12 @@
+title = "one owner of an interest: the relation's told column, one replay"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["interest-replay"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [8485, 8485]
+deletes = ["Telling::read_row", "tell_rows", "send_change", "Replays::transfer", "retracted", "write_end"]

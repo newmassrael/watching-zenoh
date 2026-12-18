@@ -4,7 +4,9 @@ section = "7"
 status = "not-started"
 families = ["doors", "declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
-owner = "doors-struct-1218"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [150, 300]
 after = ["KH-1"]
 deletes = ["KeyAsk::Share", "HeldKey::share", "HeldKey::uncounted", "KeyHold::share", "KeyHolds::counted_at_row"]

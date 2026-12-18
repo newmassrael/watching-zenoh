@@ -4,7 +4,9 @@ section = "8.1"
 status = "not-started"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "session-open-s1c-1216"
+# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [400, 900]
 deletes = ["ArenaPlan::len", "ArenaPlan::refused"]
 after = ["OI-1", "OI-Z"]

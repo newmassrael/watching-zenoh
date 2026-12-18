@@ -1033,7 +1033,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 
 // --- z_get ------------------------------------------------------------------
 
-/// Issue one get through the engine's one get ([`SessionApi::get`]), a
+/// Issue one get through the engine's one issue of a get ([`SessionApi::issue_get`]), a
 /// registry's or a node's: the registry fans it across every face and, where its destination
 /// admits it, the session's own queryables; a node asks it by its own face, which routes it. Each
 /// leg holds a count of the get's one callback.
@@ -1075,13 +1075,10 @@ pub(crate) fn issue_get(
         match never {}
     }
     let query = opts.ask();
-    let ask = wz_capi_port::GetAsk {
-        keyexpr: &keyexpr,
-        wire: &wz_capi_port::WireKey::literal(),
-        of: wz_capi_port::GetOf::Query(&query),
-    };
-    // Named by the trait: the cooperative engine has a get of its own beside the port's.
-    let issued = SessionApi::get(engine, ask, token.map(TokenRef::shared), callback);
+    let wire = wz_capi_port::WireKey::literal();
+    let order = wz_capi_port::GetOrder::plain(&keyexpr, &wire, wz_capi_port::GetOf::Query(&query));
+    // Named by the trait: the cooperative engine has an issue of its own beside the port's.
+    let issued = SessionApi::issue_get(engine, &order, token.map(TokenRef::shared), callback);
     get_answer(issued)
 }
 

@@ -7520,6 +7520,86 @@ mod tests {
         );
     }
 
+    /// A router node asks a get through the port by its own face on every link: an order that
+    /// states a set of links is refused by that statement, and one whose key has no canon form
+    /// within the bound as a key the node does not hold, each letting go of its callback in the
+    /// call. The CONTROL is a query whose key's form fits, which the node asks. Turned red by a
+    /// node that asks a get on a set it does not read, or that reads no form of its order (the
+    /// long key then asked as given).
+    #[cfg(all(feature = "router-node", feature = "query"))]
+    #[test]
+    fn a_router_node_asks_a_get_in_its_orders_form_on_every_link() {
+        use std::sync::atomic::AtomicUsize;
+        use wz_capi_port::{GetOf, GetOrder, Refusal, StatementNotHonoured};
+        use wz_session_core::keyexpr_canon::KeyexprDialect;
+        use wz_session_core::link_restriction::LinkRestriction;
+
+        /// Counts the callback's drop.
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let listen = vec![format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        )];
+        let node = open_router_blocking(
+            NodeRole::Router,
+            Vec::new(),
+            listen,
+            CapiTlsConfig::default(),
+            DialPhase::ONCE,
+            peer_stance(),
+        )
+        .unwrap_or_else(|_| panic!("the node opens"));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let ask = |order: &GetOrder<'_>| {
+            let gone = Dropped(Arc::clone(&dropped));
+            wz_capi_port::SessionApi::issue_get(
+                &node,
+                order,
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    move |_view: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                        let _ = &gone;
+                    },
+                ),
+            )
+        };
+        let opts = wz_session_core::query_options::QueryOptions::get();
+        let query = opts.ask();
+        let wire = wz_capi_port::WireKey::literal();
+        let in_form = |keyexpr| GetOrder {
+            canon: Some(KeyexprDialect::Pico),
+            ..GetOrder::plain(keyexpr, &wire, GetOf::Query(&query))
+        };
+        assert!(
+            ask(&in_form("demo/node/**/*")).is_ok(),
+            "CONTROL: a form within the bound is asked"
+        );
+        let refused = dropped.load(Ordering::SeqCst);
+        let on_set = GetOrder {
+            links: LinkRestriction::only([1]).expect("one slot"),
+            ..GetOrder::plain("demo/node/a", &wire, GetOf::Query(&query))
+        };
+        assert_eq!(
+            ask(&on_set),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links))
+        );
+        let long = format!(
+            "demo/node/{}",
+            "x".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
+        );
+        assert_eq!(ask(&in_form(&long)), Err(Refusal::KeyTooLong));
+        assert!(
+            dropped.load(Ordering::SeqCst) >= refused + 2,
+            "each refused get let go of its callback in the call"
+        );
+        node.close();
+    }
+
     /// The `seq_num_res` code of the first InitSyn a session dialling `stance` puts on the wire,
     /// read off a bare TCP listener that closes after the frame, so what is compared is the byte
     /// a peer receives and not a value the session reports of itself.
@@ -7690,13 +7770,13 @@ mod tests {
         });
         let mut opts = wz_session_core::query_options::QueryOptions::get();
         opts.allowed_destination = wz_session_core::locality::Locality::Any;
-        let asked = wz_capi_port::SessionApi::get(
+        let asked = wz_capi_port::SessionApi::issue_get(
             &*state.shared,
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/close/kept",
-                wire: &wz_capi_port::WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts.ask()),
-            },
+            &wz_capi_port::GetOrder::plain(
+                "demo/close/kept",
+                &wz_capi_port::WireKey::literal(),
+                wz_capi_port::GetOf::Query(&opts.ask()),
+            ),
             None,
             callback,
         );
@@ -7771,13 +7851,13 @@ mod tests {
             });
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Any;
-            wz_capi_port::SessionApi::get(
+            wz_capi_port::SessionApi::issue_get(
                 &*state.shared,
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/bound/kept",
-                    wire: &wz_capi_port::WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
+                &wz_capi_port::GetOrder::plain(
+                    "demo/bound/kept",
+                    &wz_capi_port::WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&opts.ask()),
+                ),
                 None,
                 callback,
             )
@@ -7875,13 +7955,13 @@ mod tests {
         let ask = |state: &SessionState| {
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Remote;
-            wz_capi_port::SessionApi::get(
+            wz_capi_port::SessionApi::issue_get(
                 &*state.shared,
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/unbound",
-                    wire: &wz_capi_port::WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
+                &wz_capi_port::GetOrder::plain(
+                    "demo/unbound",
+                    &wz_capi_port::WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&opts.ask()),
+                ),
                 None,
                 wz_capi_port::ReplyCallback::shared(|_| {}),
             )
@@ -7981,13 +8061,13 @@ mod tests {
         let (state, opts) = (&state, &opts);
         std::thread::scope(|scope| {
             let asking = scope.spawn(move || {
-                wz_capi_port::SessionApi::get(
+                wz_capi_port::SessionApi::issue_get(
                     &*state.shared,
-                    wz_capi_port::GetAsk {
-                        keyexpr: "demo/close/g",
-                        wire: &wz_capi_port::WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&opts.ask()),
-                    },
+                    &wz_capi_port::GetOrder::plain(
+                        "demo/close/g",
+                        &wz_capi_port::WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&opts.ask()),
+                    ),
                     None,
                     callback,
                 )

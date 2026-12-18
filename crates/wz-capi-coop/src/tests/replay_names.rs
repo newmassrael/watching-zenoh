@@ -65,12 +65,12 @@ fn writes_named(client: &IpEngine, id: ExprId, key: &str) {
 #[cfg(feature = "query")]
 fn gets_named(client: &IpEngine, id: ExprId, key: &str) {
     assert_eq!(
-        client.get(
-            wz_capi_port::GetAsk {
-                keyexpr: key,
-                wire: &WireKey::aliased(id, None),
-                of: wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
-            },
+        client.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                key,
+                &WireKey::aliased(id, None),
+                wz_capi_port::GetOf::Query(&super::get::remote_get().ask())
+            ),
             None,
             wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
         ),

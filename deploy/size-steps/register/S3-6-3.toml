@@ -4,7 +4,9 @@ section = "2.5"
 status = "not-started"
 families = ["transport"]
 cases = ["*"]
-owner = "perf-tx"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 500]
 deletes = ["StreamFlow::hand_over"]
 after = ["S3-6-4"]

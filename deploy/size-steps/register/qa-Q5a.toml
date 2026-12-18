@@ -4,6 +4,8 @@ section = "7.3"
 status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "sz-get"
+# A step of ONE-query (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [600, 900]
 deletes = ["QueryPlane::end_arrivals", "QueryPlane::end_arrivals_unsent", "FinalHolds::end_next_arrival", "FinalHolds::end_owed", "FinalHolds::end_arrival", "FinalHolds::end_owing", "Arrival::owe_final", "Arrival::hand_on", "Arrival::untaken", "DirectFace::end_arrivals"]

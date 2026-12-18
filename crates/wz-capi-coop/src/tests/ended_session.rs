@@ -781,12 +781,12 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
                 owner_end,
             )
         };
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/ended/o/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&local_get().ask()),
-            },
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/ended/o/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&local_get().ask()),
+            ),
             None,
             callback,
         );

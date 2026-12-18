@@ -6,6 +6,8 @@ branch = "links-open-e1-1218"
 change = "I0445286c04748a1bdb491ae6bcf626a490318ea9"
 families = ["links"]
 cases = ["*"]
-owner = "driver-links"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [250, 450]
 deletes = ["LinkShape::buffers", "LinkShape::datagram_buffers", "IpLinks::dial_buffers (outside dial-in-flight)"]

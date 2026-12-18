@@ -276,16 +276,16 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
             let ended = Arc::new(AtomicUsize::new(0));
             let count = handed.clone();
             let gone = Dropped(ended.clone());
-            let issued = engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/lq/a",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/lq/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
                         &get_for(Locality::SessionLocal)
                             .with_consolidation(mode)
                             .ask(),
                     ),
-                },
+                ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _ = &gone;
@@ -734,12 +734,12 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         }
         let dropped = Arc::new(AtomicUsize::new(0));
         let gone = Dropped(dropped.clone());
-        let refused = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/lq/b",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&get_unconsolidated().ask()),
-            },
+        let refused = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/lq/b",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&get_unconsolidated().ask()),
+            ),
             None,
             ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
                 let _ = &gone;
@@ -1038,12 +1038,12 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
         let mut bytes: wz_session_core::query_options::QueryOptionsOf<'_> = opts.clone();
         bytes.set_payload_lent(issued.bytes());
         engine
-            .get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/shm/a",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&bytes.ask()),
-                },
+            .issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/shm/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&bytes.ask()),
+                ),
                 None,
                 quiet(),
             )
@@ -1093,12 +1093,12 @@ fn ask_seen(
 ) -> (Result<usize, Refusal>, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let owned = Owned(seen.clone());
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
             keyexpr,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts.ask()),
-        },
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(&opts.ask()),
+        ),
         None,
         ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
             owned

@@ -4,7 +4,9 @@ section = "3"
 status = "not-started"
 families = ["open-close", "peers", "links"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd"]
-owner = "unit-receive"
+# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [2050, 3850]
 deletes = ["StreamPort::accept_in", "LinkPort::accept_in", "LinkSupervisor::accept_at", "PosixTcpListener::accept", "TransportState::listen_row", "LinkPlan::open_ports", "LinkPlan::port_refused", "Ports::settle", "Session::open_besides", "AddedFaces::hold_ports_while_handshaking", "locator_text::socket_addr"]
 after = ["PF-2"]

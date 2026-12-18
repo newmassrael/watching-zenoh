@@ -6,6 +6,8 @@ branch = "links-open-e2-1218"
 change = "I33ac245a45ed5092bb400a8ae44afbe20a11674c"
 families = ["links"]
 cases = ["*"]
-owner = "driver-links"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [150, 300]
 deletes = ["PosixTcpSocket::connect_started_with (inlined in connect_within)", "PosixTcpSocket::connected (inlined in connect_within)"]

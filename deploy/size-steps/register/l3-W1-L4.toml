@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "unit-receive"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # seen and SeatCalls::of went with other changes; what is left is session_turn's wiring
 # (section 8.6), after the read's wait is taken out of it.
 deletes = ["LinkSupervisor::seen", "SeatCalls::of", "SessionServed", "Session::look_at_answered_dials"]

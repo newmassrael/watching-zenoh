@@ -1,0 +1,6 @@
+# One row a cell of a function of the inventory: "<function> <parameter> <class>" = "<verdict> ...",
+# the parameter counted from 1 (0 for the one cell "call" of a function of no parameter), the
+# classes those of the parameter's family in families.toml. The verdicts and their forms are
+# those of scripts/lib/capi_pico_differential.py (docs/capi-pico-differential.md, section 5): a
+# function has a row for every cell or none, and with none it is listed in not-compared.toml.
+

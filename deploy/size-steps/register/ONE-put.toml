@@ -1,0 +1,12 @@
+title = "one owner of a put: the filter's row writes it, the door's and engine's parts gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [4099, 11669]
+deletes = ["batch_door", "Session::call_pinned", "write_family", "Session::pin_walk", "SendParts::of", "PlaceState::send_batch", "Session::put_on_dial"]

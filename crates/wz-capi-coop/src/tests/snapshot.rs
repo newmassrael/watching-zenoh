@@ -66,12 +66,12 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             view.payload.to_vec(),
         ));
     });
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
             keyexpr,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Tokens { timeout_ms, told },
-        },
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Tokens { timeout_ms, told },
+        ),
         token,
         callback,
     );
