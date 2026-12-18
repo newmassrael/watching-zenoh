@@ -230,12 +230,15 @@ five jobs' bodies (27,755 B) and left out the job's other 3,472. The table finds
    (`leave_group_rows`, `leave_group_row`, `let_group_go`), and `GroupTable::over` 230. That
    rest is G0-f's by its own target ("the faces' walks hold no group arm"), so G0-f is restated
    to the whole job, about 6,800 B.
-2. **Three landed steps left the bodies they delete standing.** At `12a568595d`
-   `Groups::make_group_face` (G0-d), `Session::group_after` and `Session::group_last` (G0-e) and
-   `GroupPlace::stop` (G0-f1) still stand beside the paths that replaced them. The
-   replacement is not complete while they stand (the verdict of a structural replacement: no old
-   path beside the new). Each goes in the step that takes its last caller: G0-f for the step's
-   paths.
+2. **The look's group arms are G0-f's, though G0-e's row names them.** G0-e's row lists
+   `Session::group_after` and `Session::group_last` among what it deletes. They stand at
+   `12a568595d`, but they are no old path beside a new one: they are the look's two group arms
+   (`direct.rs`, the look's one caller of each), the choreography the step as landed
+   (`4bb84b141b`, the send part placed under the session's lock) did not take. They go with
+   the rest of the choreography in G0-f. The other two bodies the landed rows name are done.
+   `Groups::make_group_face` (G0-d) is now the call of the one face maker (`take_row`,
+   `link_tables`), and `GroupPlace::stop` (G0-f1) is gone: what stands is `GroupFace::stop`,
+   the cell the step's begin reads.
 3. **G0-L kept its first estimate when three rows were folded into it.** G0-a, G0-b and G0-c
    (3,600 to 4,900 together) went into G0-L, whose estimate stayed at 500 to 1,000. The told job
    loses 4,144 under its target. Its bodies are `tell_group`, `Replays::tell_groups_declared`,
@@ -253,7 +256,7 @@ probes, and the rest named), the job lands at about 11,200 B. Getting from there
 target above zenoh-pico's own body.
 
 OL-8c then deletes no body of its own. Its row is folded into G0-f, G0-g, G0-L, G0-lt and G0-o,
-and into the row the rest's read names. It is the measure they are judged by: the job `multicast`
+and into G0-r, the row of the rest until its read moves each line to the row that inlines it. It is the measure they are judged by: the job `multicast`
 at 10,701 B or less in `api`, every body of the "goes" column of 0.4 gone with none standing
 beside what replaced it, and no image's RAM grown.
 

@@ -1,0 +1,12 @@
+title = "the group's job lines in no named body, each taken by the row whose body inlines it"
+design = "docs/size/steps/group-one-face.md"
+section = "0.7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# 3,472 B of the job multicast at f007cdd60b lie in bodies section 0.2 did not name (zenoh-pico's
+# 300); the line read of the job at main names them, and each moves to the row whose body
+# inlines it or stays here.
+estimate = [3000, 3172]
+after = ["G0-f"]
