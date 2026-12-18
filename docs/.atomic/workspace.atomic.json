@@ -9261,6 +9261,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6279": {
+      "decision_summary": "Defect fix: register docs/size/steps/peer-as-pico.md (landed with item 2796) as a [[document]]; size_register_gate --check failed on main.",
+      "changes_bullets": [
+        "deploy/size_register.toml gains the document row; docs/size/README.md written again by --write-view."
+      ],
+      "verification_bullets": [
+        "size_register_gate.py --check: FAIL on origin/main, ok on this commit. Docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
