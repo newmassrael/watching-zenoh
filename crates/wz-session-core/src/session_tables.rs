@@ -1576,10 +1576,18 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, as plain
 /// words, read where they lie while the row stands, so the ABI keeps no record of the entity of
 /// its own: the entity's id, written as the row is put by the entity's one declaration
-/// ([`SessionTables::declare`]), zero for a filter declared apart from an entity. The core never
-/// reads them; they hold nothing to let go of.
-#[repr(transparent)]
-pub struct FilterFacts(core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>);
+/// ([`SessionTables::declare`]), zero for a filter declared apart from an entity; and beside them
+/// the ABI's one word of what every write of the entity is sent with ([`Self::word`]). The core
+/// never reads them; they hold nothing to let go of.
+// `C`, the words first: the address of the words is the address of the facts, so a holder of
+// the words reaches the word beside them ([`Self::word_beside`]).
+#[repr(C)]
+pub struct FilterFacts {
+    words: core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>,
+    /// Stored whole and read with no lock of the session: a write reads it before it takes any,
+    /// as the row is where the entity's facts have their one home.
+    word: AtomicU32,
+}
 
 impl FilterFacts {
     /// No fact written yet: every word zero.
@@ -1589,13 +1597,34 @@ impl FilterFacts {
 
     /// The facts of the entity numbered `entity`.
     const fn of(entity: EntityId) -> Self {
-        Self(core::cell::UnsafeCell::new([entity as usize]))
+        Self {
+            words: core::cell::UnsafeCell::new([entity as usize]),
+            word: AtomicU32::new(0),
+        }
     }
 
     /// The words, where they lie.
     pub fn words(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
         // SAFETY: an `UnsafeCell`'s pointer is never null.
-        unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
+        unsafe { core::ptr::NonNull::new_unchecked(self.words.get()) }
+    }
+
+    /// The ABI's word of what every write of the entity is sent with, zero until the ABI stores
+    /// it.
+    pub fn word(&self) -> &AtomicU32 {
+        &self.word
+    }
+
+    /// The word ([`Self::word`]) of the facts whose words lie at `words`.
+    ///
+    /// # Safety
+    /// `words` is the address [`Self::words`] answered of facts that stand for `'a`: the
+    /// row's, while the row does.
+    pub unsafe fn word_beside<'a>(
+        words: core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]>,
+    ) -> &'a AtomicU32 {
+        // SAFETY: the caller's: the words are the first field of standing facts, laid out as `C`.
+        unsafe { &(*words.cast::<Self>().as_ptr()).word }
     }
 }
 
