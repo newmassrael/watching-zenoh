@@ -277,6 +277,8 @@ fn envelope_extensions(
     ]
 }
 
+/// The owned builder encodes through the generated codec, so these tests hold the hand-laid body to
+/// the codec's bytes. They outlive the body: when the codec's writer replaces it they hold that.
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
