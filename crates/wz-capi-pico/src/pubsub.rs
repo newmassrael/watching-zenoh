@@ -3350,36 +3350,31 @@ impl LevelFacts {
     }
 }
 
-/// What a write or reply door's options moved in and state, taken once ([`Self::of`]) and held for
-/// as long as the door sends from it: the moved attachment and encoding, each read where it lies
-/// and let go when this is dropped, and the stamps and levels read out of the struct.
+/// What a write or reply door's options moved in, taken once ([`Self::of`]) and held for as long
+/// as the door sends from it: the moved attachment and encoding, each read where it lies and let go
+/// when this is dropped. What the options state beside them, the stamps and the levels, is read
+/// where the struct holds it, once, by the door that sends it.
 pub(crate) struct SendParts {
     /// The moved attachment, joined in one piece as it is sent ([`MovedBytes::joined_for_send`]),
     /// or the refusal of its join.
     attachment: core::mem::ManuallyDrop<Result<Option<SentBytes>, NoRoom>>,
     encoding: core::mem::ManuallyDrop<Option<OwnedEncoding>>,
-    pub(crate) timestamp: Option<wz_session_core::sample::TimestampHint>,
-    pub(crate) source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The express flag: `false` where the struct has none, or for NULL options.
-    pub(crate) is_express: bool,
-    /// The levels stated, where the row reads them.
-    pub(crate) levels: Option<QosLevels>,
-    /// The congestion control among them as the struct holds it, which the session's
-    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
-    #[cfg(feature = "congestion-control-check")]
-    congestion: Option<crate::qos::z_congestion_control_t>,
+    /// The options struct the door was handed, null for none, which outlives these parts.
+    options: *const c_void,
+    /// Where that struct holds each field.
+    facts: &'static SendFacts,
 }
 
 impl SendParts {
-    /// What the options at `options` move in and state, read where `facts` says each lies: the
-    /// moved attachment, joined in one piece, and encoding taken first, so every refusal after has spent them, as pico's
-    /// doors drop them whatever the call answers. Nothing for NULL options. One body for every
-    /// write and reply door, out of line so that no door holds a copy of it.
+    /// What the options at `options` move in, read where `facts` says each lies: the moved
+    /// attachment, joined in one piece, and encoding taken first, so every refusal after has spent
+    /// them, as pico's doors drop them whatever the call answers. Nothing for NULL options. One
+    /// body for every write and reply door, out of line so that no door holds a copy of it.
     ///
     /// # Safety
-    /// `options` is null or points at a live struct of the type `facts` was written for, its moved
-    /// fields null or moved values this crate produced, its timestamp and source info null or
-    /// valid.
+    /// `options` is null or points at a live struct of the type `facts` was written for, which
+    /// outlives these parts and is not written while they stand, its moved fields null or moved
+    /// values this crate produced, its timestamp and source info null or valid.
     #[inline(never)]
     pub(crate) unsafe fn of(options: *const c_void, facts: &'static SendFacts) -> Self {
         #[cfg(test)]
@@ -3387,62 +3382,93 @@ impl SendParts {
         let mut parts = Self {
             attachment: core::mem::ManuallyDrop::new(Ok(None)),
             encoding: core::mem::ManuallyDrop::new(None),
-            timestamp: None,
-            source_info: None,
-            is_express: false,
-            levels: None,
-            #[cfg(feature = "congestion-control-check")]
-            congestion: None,
+            options,
+            facts,
         };
-        if options.is_null() {
-            return parts;
-        }
-        let pointer = |offset: Option<usize>| -> *mut c_void {
-            offset.map_or(core::ptr::null_mut(), |offset| {
-                // SAFETY: the caller's: each offset is a pointer field of the struct at `options`.
-                unsafe { field(options, offset) }
-            })
-        };
-        // SAFETY: the caller's: each pointer is null or a value of its kind, and each offset a
-        // field of the type `field_at!` held it to.
+        // SAFETY: the caller's: each pointer is null or a moved value of its kind.
         unsafe {
-            *parts.attachment = read_moved_bytes(pointer(facts.attachment).cast())
+            *parts.attachment = read_moved_bytes(parts.pointer(facts.attachment).cast())
                 .map(MovedBytes::joined_for_send)
                 .transpose();
-            *parts.encoding = crate::encoding::take_moved_encoding(pointer(facts.encoding));
-            parts.timestamp = timestamp_hint_of(pointer(facts.timestamp).cast_const().cast());
-            parts.source_info = source_info_hint_of(pointer(facts.source_info).cast_const().cast());
-            parts.is_express = facts
-                .is_express
-                .is_some_and(|offset| field::<bool>(options, offset));
-            #[cfg(feature = "congestion-control-check")]
-            {
-                parts.congestion = facts
-                    .levels
-                    .as_ref()
-                    .map(|levels| field(options, levels.congestion_control));
-            }
-            parts.levels = facts.levels.as_ref().map(|levels| {
-                #[cfg(feature = "unstable-api")]
-                let reliability = field(options, levels.reliability);
-                #[cfg(not(feature = "unstable-api"))]
-                let reliability = Z_RELIABILITY_RELIABLE;
-                #[cfg(feature = "locality-options-sub")]
-                let destination =
-                    crate::locality::locality_from_pico(field(options, levels.destination));
-                // Without the field a write takes the locality of every entity of the build.
-                #[cfg(not(feature = "locality-options-sub"))]
-                let destination = crate::locality::default_locality!("local-subscriber");
-                QosLevels::stated(
-                    field(options, levels.priority),
-                    field(options, levels.congestion_control),
-                    parts.is_express,
-                    reliability,
-                    destination,
-                )
-            });
+            *parts.encoding = crate::encoding::take_moved_encoding(parts.pointer(facts.encoding));
         }
         parts
+    }
+
+    /// The pointer field of the options at `offset`; null where the row names none, or for NULL
+    /// options.
+    fn pointer(&self, offset: Option<usize>) -> *mut c_void {
+        match offset {
+            Some(offset) if !self.options.is_null() => {
+                // SAFETY: `Self::of`'s caller's: each offset is a pointer field of the live struct.
+                unsafe { field(self.options, offset) }
+            }
+            _ => core::ptr::null_mut(),
+        }
+    }
+
+    /// The timestamp the options state, read where it lies and not taken.
+    pub(crate) fn timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp.
+        unsafe { timestamp_hint_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
+    }
+
+    /// The source info the options state, read where it lies; none without the field.
+    pub(crate) fn source_info(&self) -> Option<wz_session_core::sample::SourceInfo> {
+        // SAFETY: `Self::of`'s caller's: the field is null or a valid source info.
+        unsafe { source_info_hint_of(self.pointer(self.facts.source_info).cast_const().cast()) }
+    }
+
+    /// The express flag: `false` where the struct has none, or for NULL options.
+    pub(crate) fn is_express(&self) -> bool {
+        match self.facts.is_express {
+            // SAFETY: `Self::of`'s caller's: the offset is the struct's `bool`.
+            Some(offset) if !self.options.is_null() => unsafe { field(self.options, offset) },
+            _ => false,
+        }
+    }
+
+    /// The levels the options state, where the row reads them; none for NULL options.
+    pub(crate) fn levels(&self) -> Option<QosLevels> {
+        let levels = self
+            .facts
+            .levels
+            .as_ref()
+            .filter(|_| !self.options.is_null())?;
+        let options = self.options;
+        // SAFETY: `Self::of`'s caller's: each offset is a field of the type `field_at!` held it to.
+        unsafe {
+            #[cfg(feature = "unstable-api")]
+            let reliability = field(options, levels.reliability);
+            #[cfg(not(feature = "unstable-api"))]
+            let reliability = Z_RELIABILITY_RELIABLE;
+            #[cfg(feature = "locality-options-sub")]
+            let destination =
+                crate::locality::locality_from_pico(field(options, levels.destination));
+            // Without the field a write takes the locality of every entity of the build.
+            #[cfg(not(feature = "locality-options-sub"))]
+            let destination = crate::locality::default_locality!("local-subscriber");
+            Some(QosLevels::stated(
+                field(options, levels.priority),
+                field(options, levels.congestion_control),
+                self.is_express(),
+                reliability,
+                destination,
+            ))
+        }
+    }
+
+    /// The congestion control the options state as the struct holds it, which the session's
+    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
+    #[cfg(feature = "congestion-control-check")]
+    fn congestion(&self) -> Option<crate::qos::z_congestion_control_t> {
+        let levels = self
+            .facts
+            .levels
+            .as_ref()
+            .filter(|_| !self.options.is_null())?;
+        // SAFETY: `Self::of`'s caller's: the offset is the struct's congestion control.
+        Some(unsafe { field(self.options, levels.congestion_control) })
     }
 
     /// The moved encoding, read where it lies for as long as these parts are; none where the options
@@ -3460,34 +3486,37 @@ impl SendParts {
         }
     }
 
-    /// Lay what the options carried over `opts`, where it lies, and answer whether they carried
-    /// anything beside their levels: the moved attachment and encoding, sent from where they lie
-    /// for as long as these parts are, the stamps, and the levels where the row reads them. One
-    /// body for the four write doors, out of line so that no door holds a copy of the setters.
+    /// Lay what the options carried over `opts`, each read once where it lies, and answer whether
+    /// they carried anything beside their levels: the moved attachment and encoding, sent from
+    /// where they lie for as long as these parts are, the stamps, and the levels where the row
+    /// reads them. One body for the four write doors, out of line so that no door holds a copy of
+    /// the setters.
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.sent_attachment().ok().flatten();
         let encoding = self.encoding();
+        let timestamp = self.timestamp();
+        let source_info = self.source_info();
         let carried = attachment.is_some()
             || encoding.is_some()
-            || self.timestamp.is_some()
-            || self.source_info.is_some();
+            || timestamp.is_some()
+            || source_info.is_some();
         if let Some(attachment) = attachment {
             opts.set_attachment(attachment);
         }
         if let Some(encoding) = encoding {
             opts.set_encoding_ref(encoding);
         }
-        if let Some(ts) = &self.timestamp {
-            opts.set_timestamp(ts.clone());
+        if let Some(ts) = timestamp {
+            opts.set_timestamp(ts);
         }
         // A source info is read only where the option field exists, and the setter it reaches is
         // linked only there: without the unstable API the row names no such field.
         #[cfg(feature = "unstable-api")]
-        if let Some(si) = &self.source_info {
-            opts.set_source_info(si.clone());
+        if let Some(si) = source_info {
+            opts.set_source_info(si);
         }
-        if let Some(levels) = self.levels {
+        if let Some(levels) = self.levels() {
             levels.apply(opts);
         }
         carried
@@ -3633,14 +3662,14 @@ mod put_options_tests {
         assert_eq!(attachment_of(&parts).as_deref(), Some(&b"att"[..]));
         assert!(attachment._this.handle.is_null(), "the attachment is spent");
         assert!(
-            parts.timestamp.is_none() && parts.source_info.is_none(),
+            parts.timestamp().is_none() && parts.source_info().is_none(),
             "the stamps are the publisher's to write"
         );
         drop(parts);
         // SAFETY: as above; the delete's row reads no field.
         let parts = unsafe { parts_of(&options, &ADVANCED_DELETE_SEND) };
         assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-        assert!(parts.timestamp.is_none() && parts.source_info.is_none());
+        assert!(parts.timestamp().is_none() && parts.source_info().is_none());
         drop(parts);
 
         let (mut payload, mut attachment) = (moved(b"v"), moved(b"a"));
@@ -3709,11 +3738,19 @@ mod put_options_tests {
         #[cfg(not(feature = "locality-options-sub"))]
         let destination = crate::locality::default_locality!("local-subscriber");
         #[cfg(feature = "unstable-api")]
-        let eid = |parts: &SendParts| parts.source_info.as_ref().map(|info| info.eid);
+        let eid = |parts: &SendParts| parts.source_info().as_ref().map(|info| info.eid);
         // SAFETY: each options struct is a live local; the values moved into it live in this frame.
         unsafe {
             let none = SendParts::of(core::ptr::null(), &PUT_SEND);
-            assert!(attachment_of(&none).is_none() && none.levels.is_none() && !none.is_express);
+            assert!(
+                attachment_of(&none).is_none() && none.levels().is_none() && !none.is_express()
+            );
+            assert!(
+                none.timestamp().is_none() && none.source_info().is_none(),
+                "NULL options state no stamp"
+            );
+            #[cfg(feature = "congestion-control-check")]
+            assert_eq!(none.congestion(), None, "nor a congestion control");
 
             let (mut attachment, mut coding, mut ts) = (moved(b"put"), encoding(), stamp(11));
             let mut put = core::mem::zeroed::<z_put_options_t>();
@@ -3738,10 +3775,10 @@ mod put_options_tests {
             let parts = parts_of(&put, &PUT_SEND);
             assert_eq!(attachment_of(&parts), Some(b"put".to_vec()));
             assert!(parts.encoding.is_some(), "the put's encoding");
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(11));
-            assert!(parts.is_express);
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(11));
+            assert!(parts.is_express());
             assert_eq!(
-                parts.levels,
+                parts.levels(),
                 Some(QosLevels::stated(
                     3,
                     Z_CONGESTION_CONTROL_BLOCK,
@@ -3778,9 +3815,9 @@ mod put_options_tests {
             }
             let parts = parts_of(&del, &DELETE_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(22));
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(22));
             assert_eq!(
-                parts.levels,
+                parts.levels(),
                 Some(QosLevels::stated(
                     4,
                     Z_CONGESTION_CONTROL_DROP,
@@ -3807,9 +3844,9 @@ mod put_options_tests {
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert_eq!(attachment_of(&parts), Some(b"publisher".to_vec()));
             assert!(parts.encoding.is_some(), "the publisher put's encoding");
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(33));
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(33));
             assert!(
-                parts.levels.is_none() && !parts.is_express,
+                parts.levels().is_none() && !parts.is_express(),
                 "a publisher's own levels"
             );
             #[cfg(feature = "unstable-api")]
@@ -3827,8 +3864,8 @@ mod put_options_tests {
             }
             let parts = parts_of(&options, &PUBLISHER_DELETE_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(44));
-            assert!(parts.levels.is_none());
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(44));
+            assert!(parts.levels().is_none());
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x44));
         }
@@ -3971,20 +4008,24 @@ mod put_options_tests {
             let parts = parts_of(&put, &PUT_SEND);
             assert_eq!(super::send_rows::last(), core::ptr::from_ref(&PUT_SEND));
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none() && !parts.is_express);
-            assert_eq!(parts.levels, levels, "a put's default levels");
+            assert!(
+                parts.timestamp().is_none() && parts.source_info().is_none() && !parts.is_express()
+            );
+            assert_eq!(parts.levels(), levels, "a put's default levels");
 
             let mut del = core::mem::zeroed::<z_delete_options_t>();
             z_delete_options_default(&mut del);
             let parts = parts_of(&del, &DELETE_SEND);
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none() && !parts.is_express);
-            assert_eq!(parts.levels, levels, "a delete's default levels");
+            assert!(
+                parts.timestamp().is_none() && parts.source_info().is_none() && !parts.is_express()
+            );
+            assert_eq!(parts.levels(), levels, "a delete's default levels");
 
             let mut options = core::mem::zeroed::<z_publisher_put_options_t>();
             z_publisher_put_options_default(&mut options);
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none());
+            assert!(parts.timestamp().is_none() && parts.source_info().is_none());
         }
     }
 
@@ -5304,7 +5345,7 @@ pub(crate) unsafe fn write_family(
                 retry,
                 stated,
                 #[cfg(feature = "congestion-control-check")]
-                parts.congestion,
+                parts.congestion(),
             ),
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
