@@ -1,0 +1,14 @@
+title = "every put of a link sent by one body: the step at rest and the window's join are its own"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "7"
+status = "branch"
+branch = "put-one-1218"
+change = "Ib7edd44f482e516e9cda021b60d09933dffc758a"
+families = ["publish-tx", "transport"]
+cases = ["*"]
+owner = "perf-tx"
+# the second ways of sending a put go with their switches (rest-puts held, window-joins retired):
+# a put at rest and a put of a window are laid by send_put's one body into the frame it opens
+estimate = [0, 1500]
+deletes = ["SendPlace::rest_frame", "SendPlace::rest_frame_left", "SendPlace::join_put", "PlaceState::append_put", "RestFrame", "TxRoute::one_step", "TxRoute::send_at_rest", "RestPut", "SessionLinkActions::rest_ask", "SessionLinkActions::one_step_head", "SessionLinkActions::pushed_in_one_step", "SessionLinkActions::count_one_step_push", "Session::on_one_face", "LinkLeg::in_one_step", "Session::joined_window", "LinkLeg::joins_window"]
+after = ["S3-5"]
