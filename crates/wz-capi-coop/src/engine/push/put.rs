@@ -58,15 +58,13 @@ pub(in crate::engine) enum PutBy<'a> {
     /// The options its caller gave, which say before the session is taken whether the put may be
     /// dropped and on which priority it waits for room.
     Options(&'a PublishOptions<'a>),
-    /// A plain Put, which brings nothing of its own: sent from the facts its caller gave
-    /// (`given`), or, for `None`, from the way its write filter's row keeps, which is read under
-    /// the session's lock. It rides as `levels` say, the given facts' or those the row's facts
-    /// word keeps, read before anything is taken: whether it may be dropped decides how its leg
-    /// takes what it sends through, as a put by options is judged by its options.
-    Plain {
-        given: Option<PlainPutParams>,
-        levels: wz_session_core::publish_options::QosLevels,
-    },
+    /// A plain Put, which brings nothing of its own, sent from the facts its caller gave.
+    Plain(PlainPutParams),
+    /// A put of a publisher that brings nothing of its own, sent from the way its write filter's
+    /// row keeps, which is read under the session's lock, and riding as the row's facts word
+    /// keeps, read before anything is taken. Where the session does not send it plain, it goes the
+    /// general way with the options those facts keep (`Session::put_as_kept`).
+    Bare(&'a wz_session_core::session_tables::FilterFacts),
 }
 
 impl PutBy<'_> {
@@ -80,10 +78,17 @@ impl PutBy<'_> {
                 opts.reliable_bool(),
                 opts.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
-            Self::Plain { levels, .. } => (
-                levels.reliability == wz_session_core::sample::Reliability::Reliable,
-                levels.congestion_control,
+            Self::Plain(params) => (
+                params.reliable,
+                params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
+            Self::Bare(facts) => {
+                let levels = facts.levels();
+                (
+                    levels.reliability == wz_session_core::sample::Reliability::Reliable,
+                    levels.congestion_control,
+                )
+            }
         }
     }
 
@@ -206,7 +211,7 @@ impl<'a> PutOn<'a> {
     fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
         match self.by {
             PutBy::Options(opts) => opts.link_report.map(link_report::ReportedLegs::new),
-            PutBy::Plain { .. } => None,
+            PutBy::Plain(_) | PutBy::Bare(_) => None,
         }
     }
 
@@ -224,7 +229,7 @@ impl<'a> PutOn<'a> {
     pub(in crate::engine) fn links(&self) -> RowLinks {
         match self.by {
             PutBy::Options(opts) => link_sets::of_set(statements::of_publish(opts)),
-            PutBy::Plain { .. } => RowLinks::ANY,
+            PutBy::Plain(_) | PutBy::Bare(_) => RowLinks::ANY,
         }
     }
 
@@ -243,7 +248,7 @@ impl<'a> PutOn<'a> {
         let reach = Reach::new(links, matching).of_row(node);
         match self.by {
             PutBy::Options(opts) => reach.of_publish(opts),
-            PutBy::Plain { .. } => reach,
+            PutBy::Plain(_) | PutBy::Bare(_) => reach,
         }
     }
 
@@ -1230,11 +1235,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let brings = match put.by {
             PutBy::Options(opts) => PutBrings::Options(opts.allowed_destination),
-            PutBy::Plain {
-                given: Some(params),
-                ..
-            } => PutBrings::Facts(params.destination),
-            PutBy::Plain { given: None, .. } => PutBrings::Nothing,
+            PutBy::Plain(params) => PutBrings::Facts(params.destination),
+            PutBy::Bare(_) => PutBrings::Nothing,
         };
         self.verdicts.way(row_of(put.filter()?)?, brings)
     }
@@ -1248,11 +1250,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn dropped_way(&self, put: &PutOn<'_>) -> Option<PlainPutParams> {
         match put.by {
             PutBy::Options(_) => None,
-            PutBy::Plain {
-                given: Some(params),
-                ..
-            } => Some(params),
-            PutBy::Plain { given: None, .. } => self.ways.plain_way(row_of(put.filter()?)?),
+            PutBy::Plain(params) => Some(params),
+            PutBy::Bare(_) => self.ways.plain_way(row_of(put.filter()?)?),
         }
     }
 
@@ -1276,7 +1275,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::route_own_put`), so a plain put is sent the general way, as the router node of
         // the tokio engine answers one.
         #[cfg(feature = "router")]
-        if matches!(put.by, PutBy::Plain { .. }) && self.router().is_some() {
+        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_)) && self.router().is_some() {
             return FilteredPut::NotPlain;
         }
         // This engine reserves no frame, offers one without waiting only where the build and the
@@ -1350,9 +1349,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 opts.allowed_destination.allows_remote()
                     && opts.target().takes_links(self.zid.as_slice())
             }
-            PutBy::Plain { given, .. } => {
-                given.is_none_or(|params| params.destination.allows_remote())
-            }
+            PutBy::Plain(params) => params.destination.allows_remote(),
+            PutBy::Bare(_) => true,
         };
         // Where each face's leg is sent apart, or every face shares the session's send lock, the
         // one take that decides the put answers it and reads the faces and groups it goes to
@@ -1476,7 +1474,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Err(error) => return FilteredPut::Sent(Err(error)),
                 }
             }
-            PutBy::Options(_) | PutBy::Plain { .. } => sent,
+            PutBy::Options(_) | PutBy::Plain(_) | PutBy::Bare(_) => sent,
         };
         #[cfg(feature = "local-subscriber")]
         if let Some(unsent) = unsent.filter(|_| sent == 0) {
@@ -1769,7 +1767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, feature = "std"))]
             if planned.is_some() {
                 self.takes.plans.fetch_add(1, Ordering::Relaxed);
-            } else if matches!(put.by, PutBy::Plain { .. }) && core.0.up_wires_at().next().is_some()
+            } else if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_))
+                && core.0.up_wires_at().next().is_some()
             {
                 self.takes.namings.fetch_add(1, Ordering::Relaxed);
             }
@@ -1871,7 +1870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let plain;
             let opts = match put.by {
                 PutBy::Options(opts) => opts,
-                PutBy::Plain { .. } => match self.dropped_way(put) {
+                PutBy::Plain(_) | PutBy::Bare(_) => match self.dropped_way(put) {
                     Some(params) => {
                         plain = params.options();
                         &plain
@@ -2022,7 +2021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Named in the session's tables by a face's leg alone (`publish_through`), a plain put that
         // reaches a face up is counted for the tests, as the face places' leg counts one.
         #[cfg(all(test, feature = "std"))]
-        let plain_named = matches!(put.by, PutBy::Plain { .. })
+        let plain_named = matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_))
             && decided.planned.is_none()
             && core.0.up_wires_at().next().is_some();
         // Read where the decision wrote it: the record is a put's largest value.
@@ -2175,7 +2174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
     unsafe fn prepared_of<'p>(&self, put: &PutOn<'p>) -> Option<PreparedPut<'p>> {
-        let PutBy::Plain { given: None, .. } = put.by else {
+        let PutBy::Bare(_) = put.by else {
             return None;
         };
         // Where each face's place is apart the door asked already (`Self::put_prepared`).
@@ -2300,7 +2299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: &PutOn<'_>,
     ) -> Option<Result<usize, FanoutError>> {
-        let PutBy::Plain { given: None, .. } = put.by else {
+        let PutBy::Bare(_) = put.by else {
             return None;
         };
         #[cfg(feature = "group")]
@@ -2455,7 +2454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !<GroupPutsKept as Presence>::KEPT {
             return None;
         }
-        let PutBy::Plain { given: None, .. } = put.by else {
+        let PutBy::Bare(_) = put.by else {
             return None;
         };
         #[cfg(wz_face_places)]
@@ -2528,8 +2527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_prepared_group_puts)]
     #[inline(always)]
     fn keep_group_put(&self, put: &PutOn<'_>, record: &Publication<'_>) {
-        if !<GroupPutsKept as Presence>::KEPT || !matches!(put.by, PutBy::Plain { given: None, .. })
-        {
+        if !<GroupPutsKept as Presence>::KEPT || !matches!(put.by, PutBy::Bare(_)) {
             return;
         }
         let Some(filter) = put.filter().and_then(row_of) else {
@@ -2641,7 +2639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         if decided.planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
-        } else if matches!(put.by, PutBy::Plain { .. }) && faces_awake {
+        } else if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_)) && faces_awake {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
         // The put's reach is kept beside its record, not in it: the take that decides the put reads
@@ -2681,7 +2679,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if !faces_awake {
             if keyexpr.is_empty() {
-                return if matches!(put.by, PutBy::Plain { .. }) {
+                return if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_)) {
                     (Some(Answer::NotPlain), Ok(0))
                 } else {
                     (
@@ -2936,7 +2934,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         if decided.planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
-        } else if matches!(put.by, PutBy::Plain { .. }) && core.0.up_wires_at().next().is_some() {
+        } else if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(_))
+            && core.0.up_wires_at().next().is_some()
+        {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
         // Read where the decision wrote it: the record is a put's largest value.
@@ -3172,7 +3172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && opts.target().takes_own(self.zid.as_slice())
                     && tables(&core.app).own_sample_reaches_any(keyexpr)
             }
-            PutBy::Plain { .. } => false,
+            PutBy::Plain(_) | PutBy::Bare(_) => false,
         });
         #[cfg(not(feature = "local-subscriber"))]
         let to_own = {
@@ -5208,10 +5208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.put_on_links(&PutOn {
             named: PutNamed::Row(filter),
             payload,
-            by: PutBy::Plain {
-                given: Some(*params),
-                levels: wz_session_core::publish_options::QosLevels::of_plain(params),
-            },
+            by: PutBy::Plain(*params),
             shm: InShm::default(),
             #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
             own: None,
@@ -5229,49 +5226,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A write with options goes the general way, written from its publisher's plain way where
         // the options leave it a plain put; one that brings nothing of its own goes the plain way
         // its filter's row keeps, riding as the row's facts say, and where it is not plain on this
-        // session the general way with the options those facts keep (`Self::publish_as_kept`).
-        // Either asks its filter under the take its first leg makes.
-        let (by, facts) = match write {
-            FilteredWrite::Options(opts) => (PutBy::Options(opts), None),
-            FilteredWrite::Bare(facts) => (
-                PutBy::Plain {
-                    given: None,
-                    levels: facts.levels(),
-                },
-                Some(facts),
-            ),
+        // session the general way with the options those facts keep (`Self::put_as_kept`).
+        // Either asks its filter under the take its first leg makes. Named by the filter's row,
+        // which keeps the entity's key and its wire form.
+        let put = PutOn {
+            named: PutNamed::Row(filter),
+            payload,
+            by: match write {
+                FilteredWrite::Options(opts) => PutBy::Options(opts),
+                FilteredWrite::Bare(facts) => PutBy::Bare(facts),
+            },
+            shm: InShm::default(),
+            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+            own: None,
         };
-        // Named by the filter's row, which keeps the entity's key and its wire form.
-        match (
-            self.put_on_links(&PutOn {
-                named: PutNamed::Row(filter),
-                payload,
-                by,
-                shm: InShm::default(),
-                #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
-                own: None,
-            }),
-            facts,
-        ) {
-            (FilteredPut::NotPlain, Some(facts)) => self.publish_as_kept(filter, payload, facts),
-            (put, _) => put,
+        match self.put_on_links(&put) {
+            FilteredPut::NotPlain => self.put_as_kept(&put),
+            sent => sent,
         }
     }
 
-    /// A put of write filter `filter`'s entity that brings nothing of its own and is not plain on
-    /// the session, sent the general way with the options `facts`, its row's, keep
-    /// (`FilterFacts::options`): its QoS and destination, and the encoding it was declared with
-    /// and that encoding's schema, which the row keeps while the filter stands. A put is not plain
+    /// `put`, answered not plain on the session (`Self::put_on_links`), sent the general way where
+    /// it is a bare put of a write filter: with the options its row's facts keep
+    /// (`FilterFacts::options`), its QoS and destination, and the encoding it was declared with and
+    /// that encoding's schema, which the row keeps while the filter stands. A put is not plain
     /// where a subscriber of the session wants it, where a group or the router sends it, and where
-    /// the row keeps no plain way, as every row of a build with no heap.
-    // Out of line: a put the plain way takes none of it.
+    /// the row keeps no plain way, as every row of a build with no heap. Any other put is answered
+    /// `NotPlain` for its caller.
+    // Out of line: a put the plain way takes none of it. Called after the plain attempt returned,
+    // so the general way's frames stand where the plain way's stood, not on top of them.
     #[inline(never)]
-    fn publish_as_kept(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        facts: &wz_session_core::session_tables::FilterFacts,
-    ) -> FilteredPut {
+    fn put_as_kept(&self, put: &PutOn<'_>) -> FilteredPut {
+        let (PutBy::Bare(facts), Some(filter)) = (put.by, put.filter()) else {
+            return FilteredPut::NotPlain;
+        };
         #[cfg(test)]
         self.takes.kept.fetch_add(1, Ordering::Relaxed);
         let opts = facts.options(SampleKind::Put, || {
@@ -5281,12 +5269,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|view| unsafe { view.bytes() })
         });
         self.put_on_links(&PutOn {
-            named: PutNamed::Row(filter),
-            payload,
             by: PutBy::Options(&opts),
-            shm: InShm::default(),
-            #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
-            own: None,
+            ..*put
         })
     }
 
@@ -5770,13 +5754,7 @@ mod put_record_tests {
             priority: wz_session_core::qos::Priority::DataLow,
         };
         let wire = WireKey::literal();
-        let put = put_on(
-            &wire,
-            PutBy::Plain {
-                given: Some(params),
-                levels: wz_session_core::publish_options::QosLevels::of_plain(&params),
-            },
-        );
+        let put = put_on(&wire, PutBy::Plain(params));
         let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);

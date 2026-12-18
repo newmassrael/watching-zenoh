@@ -5034,7 +5034,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 /// while its filter says nothing matches, and once a subscriber opens the filter sends one with
 /// options the general way and one with none the plain way its row keeps, or the general way by
 /// its facts when the row keeps none. Turned red by a bare write answered `NotPlain` for its
-/// caller to send again (`Session::publish_as_kept` not taken).
+/// caller to send again (`Session::put_as_kept` not taken).
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
