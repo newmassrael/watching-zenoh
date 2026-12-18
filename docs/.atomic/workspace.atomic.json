@@ -11786,6 +11786,21 @@
       "carry_forward_bullets": [
         "The reds came in with ff4d54a8e7 and 3f9a22d68f, landed by other sessions."
       ]
+    },
+    "Round 6446": {
+      "decision_summary": "Defect in the entity-holders gate: a projection was answered by its associated type's name alone, so every impl that gave an associated type of that name answered it, whatever its trait. PeerRows.fixed, a G::Fixed<T, N> of the bound TableGrowth, was read as the Fixed of EngineCallbacks and reported as carrying the program's session part by value. A projection now carries the traits it can be answered by (the parameter's bounds, or the trait a qualified path names, with their supertraits), and an impl's associated type answers it only when its trait is among them; a path whose trait cannot be known is matched by name as before.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus: shapes reads a parameter's bounds, a trait's supertraits and a qualified segment's trait; type_graph records the trait of an impl's associated type and answers projections by it. tools/wz-verify/wz-verify/src/gates/ssot_second_form_gate.rs builds the segment with its new field."
+      ],
+      "verification_bullets": [
+        "On the tip 7ebc845e36: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Merged on the session lane's tip c6fc5e1871, fact_owner_gate --entities reports no PeerRows carried finding (it reported one before). Lane: wz-corpus tests 9 passed, wz-verify fact_owner_gate_ --include-ignored 16 passed, clippy of wz-corpus and wz-verify rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next defect of the same reader: a contains chain through a policy's associated type (<X as Presence>::Table<T>) is not followed, so the query entity's rows in the lent block read as a second place."
+      ]
     }
   },
   "inventory_entries": {
