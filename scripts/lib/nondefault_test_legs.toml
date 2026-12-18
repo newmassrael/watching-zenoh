@@ -1154,6 +1154,15 @@
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
 
+# A group's join life with `group-join-retry` (`engine::group::join_life_tests::`): the open's
+# timeout, the attempt bound and the listen retry read where the switch is on, the bound and the
+# waits its endpoint states beside them; the default form's legs above read the life without it.
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c" = "wz-capi-coop|hook|engine::group::join_life_tests::|"
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c group" = ""
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c group-join-retry" = ""
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c link-settings" = ""
+"wz-capi-coop:engine::group::join_life_tests:::cf27e17c link-times" = ""
+
 # The stop of a session's read task with a close that waits for its threads (`held-close`): a stop
 # ends the run that close ended ahead of it too.
 "wz-capi-coop:engine::held:::7f5c1497" = "wz-capi-coop|hook|engine::held::|"
@@ -2133,6 +2142,14 @@
 "wz-capi-coop:tests::group:::b68839c6 multicast-declarations" = ""
 "wz-capi-coop:tests::group:::b68839c6 query" = ""
 "wz-capi-coop:tests::group:::b68839c6 queryable" = ""
+
+# And with `group-join-retry` (`tests::group::`): every test of the module where a group's join
+# is held to the open's timeout and tried again at its listen retry, as it is beside zenoh's
+# preset; the legs above run the module in zenoh-pico's form, where it is not.
+"wz-capi-coop:tests::group:::f5af590a" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::f5af590a app-transport" = ""
+"wz-capi-coop:tests::group:::f5af590a group" = ""
+"wz-capi-coop:tests::group:::f5af590a group-join-retry" = ""
 
 # And with `liveliness` (`tests::group::alive::`): a liveliness subscriber asks the group for
 # its members' tokens, which a member answers from the tokens its session holds. Each of the
@@ -3671,6 +3688,7 @@
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
 "wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
