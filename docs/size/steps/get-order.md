@@ -109,6 +109,17 @@ green; it lands when ready and is measured on the four images against its merge-
 replacement is judged when `GO-3` lands: the doors and the issue glue at or under section 5, no old
 body beside its new one, RAM not grown.
 
+`GO-1` as written (`go1-1218`): each arm of `order_get` reads its options struct typed
+(`moved_at`, five pointers it hands on in registers, and for a get of the session
+`query_stated!`), and the moved values are taken once, as locals of the door's frame, where the
+query lends them. What the options state of the query is read into `QueryStated` (target,
+named consolidation, timeout, any-key flag, packed QoS, destination) by one out-of-line reader,
+`QueryStated::of`, shared by a get of the session and a querier's declaration; the querier's
+block keeps that, where it kept `GetShape` (12 bytes on a 64-bit host where `GetShape` was 32). The query and the
+order are written once on `order_get`'s frame (`write_query`, `lend_value`, both inline), and
+the querier's handle is read in place (`querier_of`, `QuerierHandle::asked`, `wire`): no record
+is returned through a `Result`.
+
 | step | structure | estimate, api | held by |
 |---|---|---:|---|
 | `GO-1` | the door writes one order in place, each options struct read typed in its arm | 1,800 to 2,300 | `get.rs` (`a_get_from_a_querier_and_from_a_session_adopt_alike`, `a_get_adopts_its_closure_before_a_refusal_for_room`), `querier.rs`, `liveliness.rs`, the NULL options tests, the pico it tests of the get doors |
