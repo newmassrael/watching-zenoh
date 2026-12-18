@@ -5192,7 +5192,8 @@ layer_c0_test_discipline() {
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
     # Every C header wz writes is ASCII (scripts/lib/c_header_ascii_gate.py): cl reads a header that
     # does not open with the UTF-8 byte order mark in its host's code page, warning C4819 where that
-    # page cannot map a byte and an error under /WX. No compiler.
+    # page cannot map a byte and an error under /WX. And no two tracked paths differ by case alone,
+    # which a Windows or macOS checkout writes as one file. No compiler.
     _runci_leg c_header_ascii_gate.selftest -- python3 scripts/lib/c_header_ascii_gate.py --selftest >/dev/null
     _runci_leg c_header_ascii_gate --after c_header_ascii_gate.selftest -- python3 scripts/lib/c_header_ascii_gate.py --check
     # The size register (deploy/size_register.toml, a file a step under deploy/size-steps/register,

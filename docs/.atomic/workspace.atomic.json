@@ -9801,6 +9801,36 @@
       "carry_forward_bullets": [
         "generic instance excess as a cross-cutting structural lane; OL-8j."
       ]
+    },
+    "Round 6315": {
+      "decision_summary": "Diet RXU-1 and RXU-2 (unit receive): measured together against the merge-base api -172, pdef -28, nostd -272, RAM 0.",
+      "changes_bullets": [
+        "unit-receive code steps RXU-1 13c52ef99b, RXU-2 50f5274440; unit-receive.md sections 5 and 6; pending records RXU-1, RXU-2."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict at 50f5274440: api -172, pdef -28, nostd -272, RAM 0. Lane: 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "close-P1."
+      ]
+    },
+    "Round 6316": {
+      "decision_summary": "Defect fix (test): the port-0 listen test of the config-policy form compares with the open's answer Ok(None); 92298a7c3b changed judged_endpoints to Result<Option<ZResult>, ZResult> and missed this test, so the wz-capi-pico lib tests did not compile in that form.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs test a_session_whose_policy_takes_port_0_listens_on_it."
+      ],
+      "verification_bullets": [
+        "Lane: clippy -p wz-capi-pico --features config-policy --all-targets rc 0; the test 1 passed; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "why the config-policy legs did not report this red."
+      ]
     }
   },
   "inventory_entries": {

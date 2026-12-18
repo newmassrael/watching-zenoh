@@ -719,3 +719,7 @@ about = "The sessions area as one layer, measured: each op's engine half, its ba
 [[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"
+
+[[document]]
+path = "docs/size/steps/unit-receive.md"
+about = "The receive of a unit after its decode: the cell's bodies by owner, its work and its form (RXU)"
