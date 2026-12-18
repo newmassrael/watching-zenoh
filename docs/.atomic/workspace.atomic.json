@@ -10900,6 +10900,21 @@
       "carry_forward_bullets": [
         "Probes 1 to 3 as landable steps, each measured."
       ]
+    },
+    "Round 6388": {
+      "decision_summary": "Defect fix: the lease family pattern matched release names, so 55 to 123 B of release bodies were counted as lease.",
+      "changes_bullets": [
+        "deploy/size_register.toml lease pattern (?<![A-Za-z])lease on both sides; selftest case for generic type arguments and release names."
+      ],
+      "verification_bullets": [
+        "size_register_gate --selftest red on the old pattern, green now; --check rc 0; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Readings rows move by those bytes at the next refresh."
+      ]
     }
   },
   "inventory_entries": {
