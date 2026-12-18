@@ -1,26 +1,44 @@
 #!/usr/bin/env bash
 # install.sh PREFIX [SCRATCH]: the host C and C++ compiler that pin.json (beside this script) pins, put whole at PREFIX.
 #
-# binutils (as, ld and the rest) is built first and GCC after it, both configured for PREFIX and installed under the
-# work directory (DESTDIR), so the compiler finds its own assembler and linker in PREFIX/x86_64-pc-linux-gnu/bin
-# wherever the prefix lies and no path of the build is left in either. GCC builds gmp, mpfr, mpc and isl in its tree.
-# The m4 gmp's configure runs is built before both from its pinned release into the work directory, put on PATH for
-# GCC's build only, and is no part of PREFIX: a tool a build step runs is pinned as the sources are, not the machine's.
+# Every machine installs the same bytes (docs/design/pinned-host-cc.md, "The same bytes on every machine"): what PREFIX
+# holds is a function of pin.json's sources and of the machine's C library and kernel headers, and of nothing else the
+# machine has: not its compiler, its other libraries, its perl or texinfo, the account, the time, or where it builds.
+#
+# m4 (which gmp's configure runs) and a first binutils are built by the machine's compiler into the work directory, for
+# the build alone; that binutils writes deterministic archives, so no archive GCC's build makes or indexes holds an
+# owner, a mode or a date. GCC is bootstrapped with them: the machine's compiler builds stage 1 alone, stage 1 builds
+# stage 2, stage 2 builds stage 3, the build holds stage 3 to stage 2 byte for byte, and stage 3 builds the target
+# libraries. The binutils that is installed is built again by that GCC. Both are configured for a prefix no machine has
+# (under /nonexistent, which Debian policy keeps absent) and installed under the work directory (DESTDIR); both find
+# what they need relative to where they lie, which the checks below hold. Every compilation that is installed maps the
+# work directory to one fixed name (-ffile-prefix-map), and configure is run by a relative path, so neither the debug
+# information, nor a file name an assertion prints, nor `gcc -v` names where this machine built it.
+#
 # The compiler pins a release and nothing of how a build uses it: both are configured with the releases' defaults
-# (no default PIE, stack protector, hash style, build id or deterministic archive), and what a build needs of those
-# its own definition says (2026-12-11). What is configured is where it finds the machine's libraries (multiarch,
-# the machine's layout), the languages (C, C++) and what it does not build (bootstrap, multilib, NLS, gdb, gold).
+# (no default PIE, stack protector, hash style, build id or deterministic archive: the installed ar keeps its release's
+# default), and what a build needs of those its own definition says (2026-12-11). What is configured is where it finds
+# the machine's libraries (multiarch, the machine's layout), the languages (C, C++), the triplet (no guess from the
+# machine), and what it does not build or read: bootstrap is built, multilib, NLS, gdb, gold and gprofng are not, nor
+# libcc1 (gdb's compile plugin) and c++tools (the C++ module mapper server), the two parts of GCC a bootstrap still
+# builds with the machine's compiler; zstd, debuginfod and msgpack, optional libraries a machine may or may not hold,
+# are not linked. Neither are installed: the manuals (GCC regenerates its man pages with the machine's perl, and the
+# info directory is written by the machine's install-info), nor libbfd, libopcodes, libctf and libsframe with their
+# headers, binutils' libraries for programs that link it, whose libtool files name the build directory.
+#
 # Nothing fetched is used before its sha256 is the one pin.json names. The result is asked its version (held to
-# "says"), made to compile, link and run a C and a C++ program, and made to say that its as and ld are its own; only
-# then is it copied to PREFIX, so PREFIX holds a whole compiler or nothing new. PREFIX/bin holds cc (a link to gcc)
-# and c++ (GCC's own), which a run puts first on PATH.
+# "says"), made to compile, link and run a C and a C++ program, made to say that its as and ld are its own, and held
+# to name no path of this build or this account, to hold no archive member or index with an owner or a date, and to
+# hold no code another compiler built; only then is it copied to PREFIX, so PREFIX holds a whole compiler or nothing
+# new. PREFIX/bin holds cc (a link to gcc) and c++ (GCC's own), which a run puts first on PATH. Two installs are
+# compared by scripts/lib/cc_manifest.py.
 #
 # Each repository that pins the compiler runs it as its bx declaration's [tools.cc]
 # (install = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}") with the same inputs, so bx's tool store
 # builds it once a machine. The C library and the kernel headers it compiles against are the machine's.
 #
-# What it needs and does not install: curl, sha256sum, tar, xz, bzip2, gzip, make, python3 (to read pin.json),
-# and a C and C++ compiler to build with (the machine's). Exit 0, or 1 naming what failed.
+# What it needs and does not install: curl, sha256sum, tar, xz, bzip2, gzip, make, od, python3 (to read pin.json), and
+# a C and C++ compiler to build stage 1 with (the machine's). Exit 0, or 1 naming what failed.
 set -euo pipefail
 prefix=${1:?usage: install.sh PREFIX [SCRATCH]}
 scratch_root=${2:-}
@@ -28,15 +46,35 @@ here=$(cd "$(dirname "$0")" && pwd)
 pin="$here/pin.json"
 refuse() { echo "install.sh (cc): $*" >&2; exit 1; }
 [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || refuse "the pin is for Linux x86-64; this is $(uname -s)-$(uname -m)"
-for t in curl sha256sum tar xz bzip2 gzip make python3 cc c++; do
+case "$prefix" in
+  /*) ;;
+  *) refuse "PREFIX '$prefix' is not an absolute path" ;;
+esac
+for t in curl sha256sum tar xz bzip2 gzip make od python3 cc c++; do
   command -v "$t" > /dev/null || refuse "no $t"
 done
 read_pin() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$pin" "$1"; }
 version=$(read_pin version)
 says=$(read_pin says)
 says=${says//\{version\}/$version}
+
+# What the build reads of its environment is set here, not inherited from the run. The mode of a file it writes, the
+# order a sorted list takes and the time a tool stamps (the release date of GCC 13.3.0, for any tool that stamps one)
+# are the same on every machine; no variable of the run adds a flag, a header or a library to a compilation, or a
+# variable to a make.
+umask 022
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1716249600 MAKEINFO=true
+unset CC CXX CPP CXXCPP CFLAGS CXXFLAGS CPPFLAGS LDFLAGS LIBS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH \
+  GCC_EXEC_PREFIX COMPILER_PATH PKG_CONFIG_PATH PKG_CONFIG_LIBDIR MAKEFLAGS MFLAGS GNUMAKEFLAGS
+triplet=x86_64-pc-linux-gnu
+# The prefix both are configured for, the same on every machine. A build reads what lies under it (GCC's build searches
+# its tool directory there before PATH), so a machine that holds anything there is refused.
+configured=/nonexistent/wz-cc/$version
+[ ! -e "${configured%/*}" ] || refuse "${configured%/*} exists on this machine; the build would read what it holds"
 work=$(mktemp -d ${scratch_root:+-p "$scratch_root"})
 trap 'rm -rf -- "$work"' EXIT
+# The one name every installed compilation gives the work directory, in place of its path on this machine.
+flags="-g -O2 -ffile-prefix-map=$work=/nonexistent/wz-cc/build"
 
 # Each source, fetched, held to its digest, and unpacked at its place under the work directory, in pin.json's order.
 python3 -I -c '
@@ -68,40 +106,58 @@ done
 jobs=$(( mem_mb / 2048 ))
 [ "$jobs" -ge 1 ] || jobs=1
 [ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
-echo "install.sh (cc): building m4, binutils and GCC $version with $jobs job(s), $mem_mb MB to use" >&2
+
+echo "install.sh (cc): building m4 and binutils for the build, then GCC $version (bootstrap) and binutils with it," \
+  "with $jobs job(s), $mem_mb MB to use" >&2
 
 dest="$work/dest"
-tree="$dest$prefix"
+tree="$dest$configured"
+tools="$work/tools"
+# What both binutils builds are configured with; the first adds only that its archives are deterministic, so GCC's
+# configure finds in it the assembler and linker features the installed one has.
+binutils_options=(--build="$triplet" --host="$triplet" --disable-nls --disable-werror --disable-gdb --disable-gdbserver
+  --disable-sim --disable-gprofng --disable-gold --disable-install-libbfd --without-zstd --without-debuginfod
+  --without-msgpack MAKEINFO=true)
+# The m4, assembler, linker and archiver the build runs are the first binutils and the m4 built here.
+export PATH="$tools/bin:$PATH"
 # Its output goes on as it builds (a run that says nothing for long is ended as idle), and to build.log. The steps
 # are joined by && because errexit does not hold inside a pipeline whose failure is tested: a failed step ends the
 # build there, not hours later at a check that would name the wrong cause.
 set -o pipefail
 {
-  # m4 (which gmp's configure runs) is the pinned release, installed into a prefix of the work directory and put on
-  # PATH for GCC's build alone: what that build runs does not depend on whether, or which, m4 the machine has.
-  tools="$work/tools"
   mkdir -p "$work/build-m4" &&
     cd "$work/build-m4" &&
-    "$work/m4/configure" --prefix="$tools" --disable-nls MAKEINFO=true &&
+    ../m4/configure --prefix="$tools" --disable-nls MAKEINFO=true &&
     make -j "$jobs" MAKEINFO=true &&
     make install MAKEINFO=true &&
-    mkdir -p "$work/build-binutils" &&
-    cd "$work/build-binutils" &&
-    "$work/binutils/configure" --prefix="$prefix" --disable-nls --disable-werror --disable-gdb --disable-gdbserver \
-      --disable-sim --disable-gprofng --disable-gold MAKEINFO=true &&
+    mkdir -p "$work/build-binutils-first" &&
+    cd "$work/build-binutils-first" &&
+    ../binutils/configure --prefix="$tools" "${binutils_options[@]}" --enable-deterministic-archives &&
     make -j "$jobs" MAKEINFO=true &&
-    make install DESTDIR="$dest" MAKEINFO=true &&
-    # GCC is configured and built with the assembler and linker it will run with, and the m4 built above.
-    export PATH="$tools/bin:$tree/bin:$PATH" &&
-    { [ "$(command -v m4)" = "$tools/bin/m4" ] ||
-      refuse "the m4 GCC's build would run is '$(command -v m4)', not $tools/bin/m4"; } &&
+    make install MAKEINFO=true &&
+    for t in m4 as ld ar ranlib readelf; do
+      [ "$(command -v "$t")" = "$tools/bin/$t" ] ||
+        refuse "the $t GCC's build would run is '$(command -v "$t")', not $tools/bin/$t"
+    done &&
+    # The flags reach every installed compilation through the environment, not configure's arguments, which `gcc -v`
+    # prints: CFLAGS and CXXFLAGS for what is built after the bootstrap, *_FOR_TARGET for the target libraries,
+    # BOOT_CFLAGS for stages 2 and 3 (C and C++ alike, as GCC bootstraps libstdc++).
     mkdir -p "$work/build-gcc" &&
     cd "$work/build-gcc" &&
-    "$work/gcc/configure" --prefix="$prefix" --enable-languages=c,c++ --disable-bootstrap --disable-multilib \
-      --enable-multiarch --disable-nls --disable-werror &&
-    make -j "$jobs" &&
-    make install DESTDIR="$dest"
+    CFLAGS="$flags" CXXFLAGS="$flags" CFLAGS_FOR_TARGET="$flags" CXXFLAGS_FOR_TARGET="$flags" \
+      ../gcc/configure --prefix="$configured" --build="$triplet" --host="$triplet" --enable-languages=c,c++ \
+      --enable-bootstrap --disable-multilib --enable-multiarch --disable-nls --disable-werror --disable-libcc1 \
+      --disable-c++tools --without-zstd &&
+    make -j "$jobs" BOOT_CFLAGS="$flags" &&
+    make install DESTDIR="$dest" BOOT_CFLAGS="$flags" &&
+    mkdir -p "$work/build-binutils" &&
+    cd "$work/build-binutils" &&
+    CC="$tree/bin/gcc" CXX="$tree/bin/g++" CFLAGS="$flags" CXXFLAGS="$flags" \
+      ../binutils/configure --prefix="$configured" "${binutils_options[@]}" &&
+    make -j "$jobs" MAKEINFO=true &&
+    make install DESTDIR="$dest" MAKEINFO=true
 } 2>&1 | tee "$work/build.log" >&2 || refuse "its build failed (its output is above)"
+rm -rf -- "$tree/share/man" "$tree/share/info"
 # GCC installs c++ beside g++ and no cc: cc is the one name a build calls that it does not install.
 [ -x "$tree/bin/c++" ] || refuse "GCC installed no bin/c++"
 ln -s gcc "$tree/bin/cc"
@@ -123,6 +179,54 @@ printf '#include <iostream>\nint main() { std::cout << "c++" << std::endl; retur
 "$tree/bin/cc" -O2 -o "$work/t-c" "$work/t.c" || refuse "it cannot compile and link a C program"
 "$tree/bin/c++" -O2 -o "$work/t-cc" "$work/t.cc" || refuse "it cannot compile and link a C++ program"
 [ "$("$work/t-c")" = c ] && [ "$("$work/t-cc")" = c++ ] || refuse "the programs it built do not run here"
+
+# What would make another machine's install differ, looked for in every file: a path of this build or this account
+# (in the bytes, and in the debug strings, which the assembler compresses), an archive member or index with an owner,
+# a mode or a date, a link that names an absolute path, and code another compiler built (a .comment line other than
+# the one this GCC writes and those of the C library's start files, which are linked into every program). All are
+# named at once.
+marks=(-e "$work" -e "$prefix")
+case "${HOME:-/}" in
+  /) ;;
+  *) marks+=(-e "$HOME/") ;;
+esac
+comments() { readelf -p .comment -- "$1" 2> /dev/null | sed -n 's/^ *\[ *[0-9a-f]*\] *//p'; }
+printf 'int ident;\n' > "$work/ident.c"
+"$tree/bin/cc" -c -o "$work/ident.o" "$work/ident.c" || refuse "it cannot compile a C file"
+{
+  comments "$work/ident.o"
+  for start in crt1.o crti.o crtn.o Scrt1.o libc_nonshared.a; do
+    at=$("$tree/bin/cc" -print-file-name="$start")
+    [ ! -f "$at" ] || comments "$at"
+  done
+} | sort -u > "$work/compilers"
+find "$tree" -type l -lname '/*' -printf 'links to an absolute path: %P\n' > "$work/differs"
+find "$tree" -type f -print0 > "$work/files"
+while IFS= read -r -d '' f; do
+  at=${f#"$tree"/}
+  ! grep -qaF "${marks[@]}" -- "$f" || echo "names a path of this build: $at" >> "$work/differs"
+  magic=$(od -An -N8 -c -- "$f" | tr -d ' ')
+  case "$magic" in
+    177ELF*|'!<arch>\n') ;;
+    *) continue ;;
+  esac
+  readelf -z -p .debug_str -p .debug_line_str -- "$f" > "$work/strings" 2> /dev/null || true
+  ! grep -qaF "${marks[@]}" "$work/strings" ||
+    echo "its debug information names a path of this build: $at" >> "$work/differs"
+  comments "$f" | grep -vxF -f "$work/compilers" | sed "s|^|built by another compiler ($at): |" \
+    >> "$work/differs" || true
+  [ "$magic" = '!<arch>\n' ] || continue
+  index=$(head -c 68 -- "$f" | tail -c 60)
+  case "${index:0:16}" in
+    "/ "*|"/SYM64/ "*) [ "${index:16:12}" = "0           " ] || echo "its index is dated: $at" >> "$work/differs" ;;
+  esac
+  ar tv "$f" > "$work/members" || refuse "ar cannot list $at"
+  awk -v at="$at" '!($1 == "rw-r--r--" && $2 == "0/0" && $4 == "Jan" && $5 == "1" && $6 == "00:00" && $7 == "1970") {
+    print "its member has an owner, a mode or a date: " at ": " $0 }' "$work/members" >> "$work/differs"
+done < "$work/files"
+[ ! -s "$work/differs" ] || refuse "another machine would install other bytes ($(wc -l < "$work/differs") finding(s)):
+$(head -n 40 "$work/differs")"
+
 mkdir -p "$prefix"
 cp -a "$tree/." "$prefix/"
 echo "install.sh (cc): GCC $version with binutils in $prefix"
