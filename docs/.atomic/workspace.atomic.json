@@ -9801,6 +9801,21 @@
       "carry_forward_bullets": [
         "generic instance excess as a cross-cutting structural lane; OL-8j."
       ]
+    },
+    "Round 6315": {
+      "decision_summary": "Diet RXU-1 and RXU-2 (unit receive): measured together against the merge-base api -172, pdef -28, nostd -272, RAM 0.",
+      "changes_bullets": [
+        "unit-receive code steps RXU-1 13c52ef99b, RXU-2 50f5274440; unit-receive.md sections 5 and 6; pending records RXU-1, RXU-2."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict at 50f5274440: api -172, pdef -28, nostd -272, RAM 0. Lane: 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "close-P1."
+      ]
     }
   },
   "inventory_entries": {
