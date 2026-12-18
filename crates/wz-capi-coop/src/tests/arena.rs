@@ -959,6 +959,38 @@ fn an_open_lays_out_the_cell_of_its_entropy_source() {
     );
 }
 
+/// A session over the host's links, whose source has no bytes and drops nothing, as zenoh-pico's:
+/// where one reader draws at a time its source lies in no cell and the open lays out no row for
+/// it; where reads lead and follow each other it keeps the cell of a lock of its own, since
+/// nothing says two threads may draw it at once. Turned red by a cell laid out for a source of no
+/// bytes where one reader draws (`SessionEntropy::cell_bytes_by`, `ArenaPlan::lay_entropy`), or
+/// by one drawn by threads at once held with no lock.
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_source_of_no_bytes_lies_in_no_cell_where_one_reader_draws() {
+    type Links = crate::tests::HostLinks;
+    assert_eq!(
+        core::mem::size_of::<wz_runtime_posix::host::Entropy>(),
+        0,
+        "CONTROL: the host's source has no bytes"
+    );
+    let plan = plan_over::<Links, wz_runtime_posix::host::Clock>(&client_config())
+        .expect("the build's limits lay an arena out");
+    let cells: Vec<Option<usize>> = plan
+        .rows()
+        .filter(|row| row.part() == "entropy cell")
+        .map(|row| row.bytes())
+        .collect();
+    let bytes = crate::engine::entropy_cell_bytes::<Links>();
+    #[cfg(not(wz_leaders))]
+    assert_eq!((bytes, cells), (0, Vec::new()), "no cell, no row");
+    #[cfg(wz_leaders)]
+    assert!(
+        bytes > 0 && cells == [Some(bytes)],
+        "the lock's cell where reads lead: {bytes} B, rows {cells:?}"
+    );
+}
+
 /// A build whose links take their buffers of their pipeline lays out no row of the links'
 /// buffers: each link takes its own of the heap as it opens, shaped as its session's config states
 /// once the session is established, and the plan still sizes them by the batch. Turned red by a

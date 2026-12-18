@@ -3685,11 +3685,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
     /// session draws from by a handle that counts it: the image holds it, so the open takes
-    /// nothing of the heap for it. Laid out once, at the open, the plan not settled: a refusal is
-    /// kept for `Self::settled`.
+    /// nothing of the heap for it. A source of no cell (`bytes` 0: one of no bytes whose drop does
+    /// nothing, as zenoh-pico's) has no row. Laid out once, at the open, the plan not settled: a
+    /// refusal is kept for `Self::settled`.
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_entropy(&mut self, bytes: usize) {
-        self.places.entropy = (self.put(ArenaPart::EntropyCell, 1, bytes), bytes);
+        if bytes > 0 {
+            self.places.entropy = (self.put(ArenaPart::EntropyCell, 1, bytes), bytes);
+        }
     }
 
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for

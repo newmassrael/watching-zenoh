@@ -492,17 +492,98 @@ impl<S: EntropySource + Send> DrawsEntropy for wz_host_sync::in_place::Mutex<S> 
 pub trait EntropyCount: CountKind {
     /// The source as a handle of this count reaches it.
     type Held: ?Sized + DrawsEntropy + 'static;
+
+    /// Where a handle of this count reaches a source of `S` held in no cell: the address a value
+    /// of no bytes lies at, as this count's handles reach a source.
+    fn bare<S: EntropySource + Send + 'static>() -> core::ptr::NonNull<Self::Held>;
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl EntropyCount for OneTask {
     type Held = dyn DrawsEntropy;
+
+    fn bare<S: EntropySource + Send + 'static>() -> core::ptr::NonNull<Self::Held> {
+        core::ptr::NonNull::<Bare<S>>::dangling()
+    }
 }
 
 #[cfg(all(not(feature = "session-slot"), target_has_atomic = "8"))]
 impl EntropyCount for crate::link_cells::Atomic {
     type Held = dyn DrawsEntropy + Send + Sync;
+
+    fn bare<S: EntropySource + Send + 'static>() -> core::ptr::NonNull<Self::Held> {
+        core::ptr::NonNull::<Bare<S>>::dangling()
+    }
 }
+
+/// A source of no bytes whose drop does nothing, held in no cell ([`Bare::HOLDS`]): each handle
+/// on it names the one value, which lies at any aligned address, and none counts it, since nothing
+/// is let go of when the last goes. As zenoh-pico keeps no cell for its source, a session whose
+/// platform's source is of this kind lays none out.
+#[cfg(not(feature = "session-slot"))]
+struct Bare<S>(core::cell::UnsafeCell<S>);
+
+#[cfg(not(feature = "session-slot"))]
+impl<S> Bare<S> {
+    /// Whether a source of `S` is held bare: it has no bytes, and its drop does nothing, so it is
+    /// kept for good and never let go of.
+    const HOLDS: bool = core::mem::size_of::<S>() == 0 && !core::mem::needs_drop::<S>();
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<S: EntropySource> DrawsEntropy for Bare<S> {
+    fn try_draw(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        // SAFETY: the value has no bytes, so the reference reaches no memory; the handles of a
+        // session's lock kind draw one at a time (the task that holds the session, or a thread
+        // under its owner's lock), so no two draws of the value run at once.
+        unsafe { (*self.0.get()).try_fill_bytes(buf) }
+    }
+}
+
+// SAFETY: a bare source has no bytes (`Bare::HOLDS`), and is made only by a lock kind's handles
+// (`SessionEntropy::try_held_by`, `SessionEntropy::placed_by`), whose draws are one at a time:
+// a shared handle shares no memory, and a `Send` source is drawn by one thread at a time.
+#[cfg(not(feature = "session-slot"))]
+unsafe impl<S: Send> Sync for Bare<S> {}
+
+/// A handle on a bare source ([`Bare`]): where its value lies, and how a draw reaches it.
+#[cfg(not(feature = "session-slot"))]
+struct BareHandle<T: ?Sized>(core::ptr::NonNull<T>);
+
+// Not derived: a derive would ask `T: Clone` of a trait object.
+#[cfg(not(feature = "session-slot"))]
+impl<T: ?Sized> Clone for BareHandle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<T: ?Sized> Copy for BareHandle<T> {}
+
+// SAFETY: the handle names a value of no bytes that is never dropped, reached by shared
+// references alone: sent or shared across threads, it reaches the value as a `&T` would, which
+// `T: Sync` allows.
+#[cfg(not(feature = "session-slot"))]
+unsafe impl<T: ?Sized + Sync> Send for BareHandle<T> {}
+
+// SAFETY: as `Send`'s.
+#[cfg(not(feature = "session-slot"))]
+unsafe impl<T: ?Sized + Sync> Sync for BareHandle<T> {}
+
+/// How a session's handle reaches its source: in a cell it counts, or bare.
+#[cfg(not(feature = "session-slot"))]
+enum EntropyHandle<N: EntropyCount> {
+    Cell(CellRc<N::Held, N>),
+    Bare(BareHandle<N::Held>),
+}
+
+// A bare handle makes no handle larger than a counted one: each link keeps one.
+#[cfg(not(feature = "session-slot"))]
+const _: () = assert!(
+    core::mem::size_of::<SessionEntropy<OneTask>>()
+        == core::mem::size_of::<CellRc<dyn DrawsEntropy, OneTask>>()
+);
 
 /// `held`, a source as the session's lock kind holds it, behind the first handle of a count that
 /// crosses threads, or the bytes of the cell the heap refused, `held` let go of.
@@ -600,13 +681,16 @@ pub enum NoEntropy {}
 /// ([`Self::try_new`]); a session's lock kind holds a source that is `Send` as it holds the
 /// values it lends ([`Self::try_held_by`]).
 #[cfg(not(feature = "session-slot"))]
-pub struct SessionEntropy<N: EntropyCount = OneTask>(CellRc<N::Held, N>);
+pub struct SessionEntropy<N: EntropyCount = OneTask>(EntropyHandle<N>);
 
 // Not derived: a derive would ask `N: Clone` of a kind of count.
 #[cfg(not(feature = "session-slot"))]
 impl<N: EntropyCount> Clone for SessionEntropy<N> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(match &self.0 {
+            EntropyHandle::Cell(cell) => EntropyHandle::Cell(cell.clone()),
+            EntropyHandle::Bare(bare) => EntropyHandle::Bare(*bare),
+        })
     }
 }
 
@@ -615,7 +699,7 @@ impl SessionEntropy {
     /// The handle on `source`, the session's one source, for a session of one task, or the bytes
     /// of the cell the heap refused, `source` let go of.
     pub fn try_new<E: EntropySource + 'static>(source: E) -> Result<Self, usize> {
-        try_held_by_one_task(source).map(Self)
+        try_held_by_one_task(source).map(|cell| Self(EntropyHandle::Cell(cell)))
     }
 }
 
@@ -628,13 +712,28 @@ impl<N: EntropyCount> SessionEntropy<N> {
     pub fn try_held_by<K: LockKind<SharedCount = N>>(
         source: impl EntropySource + Send + 'static,
     ) -> Result<Self, usize> {
-        K::hold_entropy(source).map(Self)
+        match Self::bare(source) {
+            Ok(bare) => Ok(bare),
+            Err(source) => K::hold_entropy(source).map(|cell| Self(EntropyHandle::Cell(cell))),
+        }
+    }
+
+    /// The handle on `source` held in no cell where it is of the kind held bare ([`Bare::HOLDS`]),
+    /// kept for good: its drop does nothing. `source` back where it is not.
+    fn bare<S: EntropySource + Send + 'static>(source: S) -> Result<Self, S> {
+        if Bare::<S>::HOLDS {
+            core::mem::forget(source);
+            Ok(Self(EntropyHandle::Bare(BareHandle(N::bare::<S>()))))
+        } else {
+            Err(source)
+        }
     }
 
     /// The handle on `source`, the session's one source, held as the lock kind `K` holds what it
     /// lends a session and counted as `K` counts what the session's faces share, its cell made at
     /// `at`, a place of [`Self::cell_bytes_by`] bytes the session holds: nothing of the heap is
-    /// asked, and nothing refuses.
+    /// asked, and nothing refuses. A source of no bytes whose drop does nothing has no cell
+    /// (`cell_bytes_by` is 0), and `at` is not read.
     ///
     /// # Safety
     /// `at` is aligned to an arena's alignment, and the [`Self::cell_bytes_by`] bytes from it are
@@ -644,15 +743,22 @@ impl<N: EntropyCount> SessionEntropy<N> {
         source: S,
         at: core::ptr::NonNull<u8>,
     ) -> Self {
-        // SAFETY: the caller's.
-        Self(unsafe { K::place_entropy(source, at) })
+        match Self::bare(source) {
+            Ok(bare) => bare,
+            // SAFETY: the caller's.
+            Err(source) => Self(EntropyHandle::Cell(unsafe { K::place_entropy(source, at) })),
+        }
     }
 
     /// The bytes of the cell [`Self::placed_by`] makes of a source of `S` under the lock kind
-    /// `K`: what the plan of a session lays out for it.
+    /// `K`: what the plan of a session lays out for it, none for a source held bare.
     pub const fn cell_bytes_by<K: LockKind<SharedCount = N>, S: EntropySource + Send + 'static>(
     ) -> usize {
-        CellRc::<K::EntropyHeld<S>, N>::cell_bytes_of()
+        if Bare::<S>::HOLDS {
+            0
+        } else {
+            CellRc::<K::EntropyHeld<S>, N>::cell_bytes_of()
+        }
     }
 }
 
@@ -669,7 +775,8 @@ impl SessionEntropy<crate::link_cells::Atomic> {
     /// engine whose reads step faces side by side holds, since its links draw beside each other
     /// and no lock of the session's is held by every draw.
     pub fn try_locked(source: impl EntropySource + Send + 'static) -> Result<Self, usize> {
-        try_held_across_threads(wz_host_sync::in_place::Mutex::new(source)).map(Self)
+        try_held_across_threads(wz_host_sync::in_place::Mutex::new(source))
+            .map(|cell| Self(EntropyHandle::Cell(cell)))
     }
 
     /// [`Self::try_locked`], its cell made at `at`, a place of [`Self::locked_cell_bytes`]
@@ -682,7 +789,8 @@ impl SessionEntropy<crate::link_cells::Atomic> {
         at: core::ptr::NonNull<u8>,
     ) -> Self {
         // SAFETY: the caller's.
-        Self(unsafe { placed_across_threads(wz_host_sync::in_place::Mutex::new(source), at) })
+        let cell = unsafe { placed_across_threads(wz_host_sync::in_place::Mutex::new(source), at) };
+        Self(EntropyHandle::Cell(cell))
     }
 
     /// The bytes of the cell [`Self::placed_locked`] makes of a source of `S`.
@@ -694,7 +802,12 @@ impl SessionEntropy<crate::link_cells::Atomic> {
 #[cfg(not(feature = "session-slot"))]
 impl<N: EntropyCount> EntropySource for SessionEntropy<N> {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-        self.0.try_draw(buf)
+        match &self.0 {
+            EntropyHandle::Cell(cell) => cell.try_draw(buf),
+            // SAFETY: the handle names a value of no bytes, which lies at any aligned address and
+            // is never dropped (`Bare`).
+            EntropyHandle::Bare(bare) => unsafe { bare.0.as_ref() }.try_draw(buf),
+        }
     }
 }
 
@@ -1091,6 +1204,97 @@ mod cookie_nonce_draw_tests {
             DROPS.load(Ordering::Relaxed),
             1,
             "the last handle lets it go, once"
+        );
+    }
+
+    /// A source of no bytes whose drop does nothing lies in no cell: its handles ask no heap even
+    /// when the heap refuses, a place laid out for it is neither asked for nor written, and each
+    /// handle draws from it. One whose drop does something keeps its cell, which its last handle
+    /// lets it go from. Turned red by a cell made for a source of no bytes (`cell_bytes_by` above
+    /// 0, a refused heap refusing it, the place written), or by a source whose drop does something
+    /// held bare (its drop would never run).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_source_of_no_bytes_lies_in_no_cell() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// The draws of the sources below.
+        static DRAWS: AtomicUsize = AtomicUsize::new(0);
+        /// How many times a source below was let go of.
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+        /// A source of no bytes whose drop does nothing, as a host's or a board's.
+        struct Steady;
+
+        impl EntropySource for Steady {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                DRAWS.fetch_add(1, Ordering::Relaxed);
+                buf.fill(0x5a);
+                Ok(())
+            }
+        }
+
+        /// A source of no bytes whose drop does something.
+        struct Noted;
+
+        impl EntropySource for Noted {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(0xa5);
+                Ok(())
+            }
+        }
+
+        impl Drop for Noted {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        type Shared = crate::sync::Shared;
+        assert_eq!(
+            SessionEntropy::<OneTask>::cell_bytes_by::<Shared, Steady>(),
+            0
+        );
+        assert!(
+            SessionEntropy::<OneTask>::cell_bytes_by::<Shared, Noted>() > 0,
+            "CONTROL: a source whose drop does something has a cell"
+        );
+
+        let held = crate::table_tests::refused(|| {
+            SessionEntropy::<OneTask>::try_held_by::<Shared>(Steady)
+        });
+        let Ok(mut held) = held else {
+            panic!("a refused heap is not asked for a source of no bytes");
+        };
+        #[repr(C, align(16))]
+        struct Place([u8; 64]);
+        let mut place = Place([0xee; 64]);
+        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
+        // SAFETY: the place is aligned to sixteen, used by nothing else and outlives the handles
+        // below; the source of no bytes reads none of it.
+        let mut placed = unsafe { SessionEntropy::<OneTask>::placed_by::<Shared, _>(Steady, at) };
+        let mut copy = placed.clone();
+        let mut drawn = [0u8; 4];
+        assert!(held.try_fill_bytes(&mut drawn).is_ok());
+        assert!(placed.try_fill_bytes(&mut drawn).is_ok());
+        assert!(copy.try_fill_bytes(&mut drawn).is_ok());
+        assert_eq!((drawn, DRAWS.load(Ordering::Relaxed)), ([0x5a; 4], 3));
+        drop((held, placed, copy));
+        assert_eq!(place.0, [0xee; 64], "the place is not written");
+
+        let noted = SessionEntropy::<OneTask>::try_held_by::<Shared>(Noted).expect("room");
+        let other = noted.clone();
+        drop(noted);
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            0,
+            "CONTROL: a handle left keeps it"
+        );
+        drop(other);
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            1,
+            "CONTROL: the last handle lets it go"
         );
     }
 

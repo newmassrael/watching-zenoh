@@ -10947,7 +10947,9 @@ impl OpenFrom<'_> {
 /// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
 /// on held as the session holds it: behind a lock of its own where reads lead and follow each
 /// other and links draw beside each other (`SessionEntropy::placed_locked`), as the session's
-/// lock kind holds its values elsewhere (`SessionEntropy::placed_by`).
+/// lock kind holds its values elsewhere (`SessionEntropy::placed_by`), where a source of no bytes
+/// whose drop does nothing has no cell, as zenoh-pico's. Where reads lead a source of no bytes
+/// keeps its lock's cell: nothing says two threads may draw it at once.
 #[cfg(all(not(wz_on_use), not(wz_leaders)))]
 pub(crate) const fn entropy_cell_bytes<L: CoopLinks>() -> usize {
     SessionEntropy::<SharedCount>::cell_bytes_by::<SessionLock, L::Source>()
@@ -15385,9 +15387,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-admission")]
         let admission = unsafe { admission_at.fill(|at| at.write(admission)) };
         // SAFETY: the plan laid the place out for this cell alone, of the bytes
-        // `entropy_cell_bytes` gives for this source held this way, on an arena's alignment. It is
-        // the arena's, which the session's state gives back last (`StateHolds`), after the
-        // session's links, faces and tasks, which hold every handle on the source.
+        // `entropy_cell_bytes` gives for this source held this way, on an arena's alignment, or
+        // none for a source held in no cell, whose place is not read. It is the arena's, which the
+        // session's state gives back last (`StateHolds`), after the session's links, faces and
+        // tasks, which hold every handle on the source.
         #[cfg(all(not(wz_on_use), not(wz_leaders)))]
         let entropy = unsafe {
             SessionEntropy::<SharedCount>::placed_by::<SessionLock, _>(entropy, entropy_at)
