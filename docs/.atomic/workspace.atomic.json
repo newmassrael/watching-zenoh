@@ -9024,6 +9024,57 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6264": {
+      "decision_summary": "Structural replacement edge-PX1 complete: a dialled datagram link connects its socket and admits without judging a source; K1 is closed by reading.",
+      "changes_bullets": [
+        "DatagramSocket gains CONNECTS and connect; posix connects on Linux and Android and reads a refusal as a lost datagram.",
+        "driver-links.md 7.3 to 7.6; edge-PX1 on its branch; drv-K1 withdrawn; one upstream-parity row."
+      ],
+      "verification_bullets": [
+        "coop connect tests 6 passed; posix loopback test 1 passed; clippy rc0; static gates rc0.",
+        "Kind: structural replacement (edge-PX1 complete); nostd -352, pdef -304, api -384, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None in this replacement."
+      ]
+    },
+    "Round 6265": {
+      "decision_summary": "Structural replacement WW-ROW R4 closed: the link calls lose their gate, so a row's facts are by structure the link its pump runs.",
+      "changes_bullets": [
+        "LinkCalls loses Gate, Link, gate and gated_link.",
+        "Note 6.2 and WW-ROW-R4 row: R4 closed on its third word, measured +80 B api."
+      ],
+      "verification_bullets": [
+        "clippy rc0 in seven forms; check rc0 after the merge; static gates rc0.",
+        "Kind: structural replacement step (WW-ROW R4 close); api 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AC-3 as its own row; WW-ROW section 7."
+      ]
+    },
+    "Round 6266": {
+      "decision_summary": "Reading: remote declarations already live in one relation with the kind a value; what is left is width, and three behaviours outside pico's contract.",
+      "changes_bullets": [
+        "New note remote-one-relation.md; RXD-R1 row; WP-3 and OL-2b withdrawn.",
+        "conn-one-reader.md 5 corrected to the measured -288; sessions map pointer."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs and register only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three behaviour switches off in pico presets; RXD-R1 spike."
+      ]
     }
   },
   "inventory_entries": {
