@@ -407,7 +407,8 @@ impl WriteFilter {
 
     /// The words the ABI keeps the loan of the entity's key in, where the filter's record on
     /// `engine` keeps them; `None` once the filter is gone or its session closed.
-    #[cfg(test)]
+    // Read by the tests of a peer's lent keys alone, which reach a router over TCP.
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn key_loan(
         &self,
         engine: &EngineHold,
@@ -418,7 +419,11 @@ impl WriteFilter {
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
     /// keeps them; `None` once the filter is gone or its session closed.
-    #[cfg(any(test, feature = "advanced", feature = "unstable-api"))]
+    #[cfg(any(
+        feature = "advanced",
+        feature = "unstable-api",
+        all(test, feature = "peer", feature = "link-tcp")
+    ))]
     pub(crate) fn facts(
         &self,
         engine: &EngineHold,
