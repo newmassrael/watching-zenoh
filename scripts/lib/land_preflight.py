@@ -59,7 +59,9 @@ before submission: nothing of them has to wait for the integrator.
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the feature models are
      those its crates' manifests give (`sce_feature_model`, gate `model`); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
-     `abi`), whose words the landing files into rows that never change; the size steps whose change
+     `abi`), whose words the landing files into rows that never change; the lines it adds to the
+     list of pico functions not compared with zenoh-pico that no pin move of zenoh-pico brought
+     (`capi_pico_differential.py --added`, gate `pico-diff`); the size steps whose change
      the item carries and files nowhere (`size_register_gate.py --unfiled`, gate `size`); and what the
      item puts into the tree that the gates the commit hook asks refuse (`wz-verify change`, gate
      `change`), where a binary of them is kept;
@@ -308,6 +310,14 @@ TIP_GATES = (
     TipGate("abi", "scripts/lib/abi_register.py",
             ("python3", "-I", "-B", "scripts/lib/abi_register.py", "--added", "{range}"),
             judge="its filing and the lanes judge it"),
+    # No gate of the hook: a line the item adds to the list of the pico functions not compared with
+    # zenoh-pico that no pin move of zenoh-pico brought (capi_pico_differential.py --added). Layer
+    # C0's --check reads one tree and cannot tell why a line is there, so nothing after the landing
+    # judges it, and an item that does not move the list cannot add one.
+    TipGate("pico-diff", "scripts/lib/capi_pico_differential.py",
+            ("python3", "-I", "-B", "scripts/lib/capi_pico_differential.py", "--added", "{range}"),
+            reads=("deploy/capi-pico-differential/not-compared.toml",),
+            judge="no lane reads the base, so the line stands unjudged"),
     # No gate of the hook: a size step whose change the item carries and no record of it files
     # (size_register_gate.py, "Landing"). Landed so, the register says of a body main holds that it
     # waits on a branch, and whoever reads it plans the step again.

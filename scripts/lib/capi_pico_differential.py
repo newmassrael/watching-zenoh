@@ -49,9 +49,21 @@ the tree's anchor form, its text found in that file at the pin.
 names. A function of the inventory is compared whole (a row for every cell) or listed; one that is
 neither is red, so an export that arrives is red until its cells have rows or a line of the list
 names it. That line is allowed for an export a pin move of zenoh-pico brought and for no other
-cause (owner 2026-12-18); this check reads one tree, so it does not tell the cause, and the arm that
-reads the base is step 2 of the design's section 9.3. A listed function that has rows, or that the
-inventory no longer has, is red too, so the number the list states is the number measured.
+cause (owner 2026-12-18). A listed function that has rows, or that the inventory no longer has, is
+red too, so the number the list states is the number measured.
+
+## The cause of a line the list gains (--added)
+
+`--check` reads one tree and cannot tell why a line is there. `--added BASE..HEAD` reads the two
+commits: a line HEAD's list has and BASE's lacks is refused unless the gitlink of
+`vendor/zenoh-pico` differs between them and BASE's inventory lacks the function, that is, unless
+the pin move brought the export. A function BASE exported and compared, listed again, is a
+comparison taken away, whatever else the range moves. The landing's preflight asks it of the item
+(`land_preflight.py`, gate `pico-diff`), as it asks `abi_register.py --added`. A BASE that has no
+list judges nothing: the list is born in the range.
+
+    capi_pico_differential.py --added BASE..HEAD   the lines HEAD adds to the list that no pin
+                                                   move brought
 """
 
 from __future__ import annotations
@@ -60,6 +72,7 @@ import argparse
 import json
 import pathlib
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -73,6 +86,8 @@ FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
 NOT_COMPARED = "deploy/capi-pico-differential/not-compared.toml"
 PICO_ROOT = "vendor/zenoh-pico/"
+#: The gitlink whose move is the one cause a line of the list may be added for.
+PICO_PIN = PICO_ROOT.rstrip("/")
 
 #: A name of zenoh-pico's API, as the census counts one.
 PICO_NAME = re.compile(r"(?:z|zp|ze)_[A-Za-z0-9_]+")
@@ -281,6 +296,92 @@ def tree_reader(root: pathlib.Path) -> Reader:
     return read
 
 
+def added_findings(before: dict[str, str] | None, after: dict[str, str], exported_before: dict[str, str],
+                   pin_before: str | None, pin_after: str | None) -> list[str]:
+    """The lines of the list `after` (HEAD's) that `before` (BASE's, None where BASE has no list)
+    lacks and no pin move brought: the pin of zenoh-pico is the same at both, or BASE's inventory
+    `exported_before` already has the function."""
+    if before is None:
+        return []
+    found = []
+    for fn in sorted(set(after) - set(before)):
+        if pin_before == pin_after:
+            found.append(f"{NOT_COMPARED}: {fn}: a line the range adds while the gitlink of {PICO_PIN} stays at "
+                         f"{(pin_before or 'none')[:12]}; only an export a pin move brings is listed, so give its "
+                         f"cells rows in {CELLS}")
+        elif fn in exported_before:
+            found.append(f"{NOT_COMPARED}: {fn}: a line the range adds for a function the base already exported, "
+                         f"so the pin move did not bring it; give its cells rows in {CELLS}")
+    return found
+
+
+def _git(root: pathlib.Path, *args: str, stdin: bytes | None = None) -> bytes:
+    done = subprocess.run(["git", *args], cwd=root, input=stdin, capture_output=True, check=False)
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
+        raise LookupError(f"git {' '.join(args)} ended {done.returncode}: {said[0] if said else 'no word'}")
+    return done.stdout
+
+
+def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
+    """The content of each of `paths` at the commit `rev`, read by one `git cat-file --batch`."""
+    out: dict[str, bytes] = {}
+    if not paths:
+        return out
+    data = _git(root, "cat-file", "--batch", stdin="".join(f"{rev}:{p}\n" for p in paths).encode("utf-8"))
+    at = 0
+    for path in paths:
+        end = data.index(b"\n", at)
+        header = data[at:end].split(b" ")
+        if len(header) != 3 or header[1] != b"blob":
+            raise LookupError(f"{rev}:{path} is no blob ({data[at:end].decode('utf-8', 'replace')})")
+        size = int(header[2])
+        out[path] = data[end + 1:end + 1 + size]
+        at = end + 1 + size + 1
+    return out
+
+
+def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, dict[str, str], str | None]:
+    """At the commit `rev`: the rows of the list (None where it has none), the inventory, and the
+    commit the gitlink of zenoh-pico names (None where it has none)."""
+    listed = _git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED).decode("utf-8").strip()
+    names = [p for p in _git(root, "ls-tree", "-r", "--name-only", rev, "--", f"{BASELINES}/").decode("utf-8").splitlines()
+             if re.fullmatch(rf"{re.escape(BASELINES)}/[^/]*--[^/]*\.json", p)]
+    blobs = _blobs(root, rev, names + ([NOT_COMPARED] if listed else []))
+    rows = table_rows(blobs[NOT_COMPARED].decode("utf-8"), f"{rev[:12]}:{NOT_COMPARED}") if listed else None
+    inventory, _ = inventory_of({pathlib.PurePosixPath(p).name: json.loads(blobs[p]) for p in names})
+    entry = _git(root, "ls-tree", rev, "--", PICO_PIN).decode("utf-8").split()
+    pin = entry[2] if len(entry) >= 3 and entry[1] == "commit" else None
+    return rows, inventory, pin
+
+
+def run_added(root: pathlib.Path, range_: str) -> int:
+    base, dots, head = range_.partition("..")
+    if not base or not dots or not head or head.startswith("."):
+        print("capi-pico-differential: --added takes '<base>..<commit>'", file=sys.stderr)
+        return 2
+    try:
+        before, exported, pin_before = at_commit(root, base)
+        after, _, pin_after = at_commit(root, head)
+    except (LookupError, ValueError) as err:
+        print(f"capi-pico-differential: could not read the range: {err}", file=sys.stderr)
+        return 2
+    if after is None:
+        print(f"capi-pico-differential: PASS {head[:12]} holds no {NOT_COMPARED}; --check judges that")
+        return 0
+    if before is None:
+        print(f"capi-pico-differential: PASS {base[:12]} holds no {NOT_COMPARED}: the list is born in the range")
+        return 0
+    findings = added_findings(before, after, exported, pin_before, pin_after)
+    for line in findings:
+        print(f"capi-pico-differential: FAIL {line}")
+    if findings:
+        return 1
+    print(f"capi-pico-differential: PASS {head[:12]} adds {len(set(after) - set(before))} line(s) to "
+          f"{NOT_COMPARED} against {base[:12]}, each brought by a pin move")
+    return 0
+
+
 def run_check(root: pathlib.Path) -> int:
     try:
         inputs, findings = load(root)
@@ -409,6 +510,24 @@ def selftest() -> int:
     if parameters("z_d", "void z_d(void (*)(void *, void *), void *)") != ["void (*)(void *, void *)", "void *"]:
         failures.append("a function pointer parameter is cut at its own comma")
 
+    # The cause of a line the list gains (--added).
+    listed = {"z_old": NOT_COMPARED_VALUE}
+    grown = {**listed, "z_new": NOT_COMPARED_VALUE}
+    exported = {"z_old": "void z_old(void)", "z_compared": "void z_compared(void)"}
+    for what, args, needle in (
+        ("a list that gains nothing", (listed, listed, exported, "a", "a"), None),
+        ("a line taken out", (grown, listed, exported, "a", "a"), None),
+        ("a base with no list", (None, grown, exported, "a", "a"), None),
+        ("a line a pin move brought", (listed, grown, exported, "a", "b"), None),
+        ("a line with the pin unmoved", (listed, grown, exported, "a", "a"), "z_new: a line the range adds while"),
+        ("a line with no pin at either side", (listed, grown, exported, None, None), "stays at none"),
+        ("a compared function listed again at a pin move",
+         (listed, {**listed, "z_compared": NOT_COMPARED_VALUE}, exported, "a", "b"), "z_compared: a line the range adds for"),
+    ):
+        got = added_findings(*args)
+        if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
+            failures.append(f"--added, {what}: expected {needle or 'no finding'}, got {got}")
+
     # The two mutations of the real tables the check must turn red: one line taken out of the list,
     # and one export added to the inventory.
     try:
@@ -428,6 +547,17 @@ def selftest() -> int:
         added, _ = check(_with(real, inventory={**real.inventory, "z_selftest_export": "void z_selftest_export(void)"}), read)
         if "NEW: z_selftest_export" not in "\n".join(added):
             failures.append("an export added to the inventory did not turn the check red")
+        # The real list as HEAD's, a base that lacked one of its lines: red unless the pin moved
+        # and the base's inventory lacked the function too.
+        if real.not_compared:
+            gone = sorted(real.not_compared)[0]
+            base_list = _drop(real.not_compared, gone)
+            if not added_findings(base_list, real.not_compared, real.inventory, "a", "a"):
+                failures.append(f"a line ({gone}) added with the pin unmoved did not turn --added red")
+            if not added_findings(base_list, real.not_compared, real.inventory, "a", "b"):
+                failures.append(f"a line ({gone}) the base exported, added at a pin move, did not turn --added red")
+            if added_findings(base_list, real.not_compared, _drop(real.inventory, gone), "a", "b"):
+                failures.append(f"a line ({gone}) a pin move brought turned --added red")
 
     for line in failures:
         print(f"capi-pico-differential selftest: FAIL: {line}")
@@ -442,7 +572,10 @@ def main(argv: list[str]) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--added", metavar="BASE..HEAD")
     args = parser.parse_args(argv)
+    if args.added is not None:
+        return run_added(ROOT, args.added)
     return selftest() if args.selftest else run_check(ROOT)
 
 

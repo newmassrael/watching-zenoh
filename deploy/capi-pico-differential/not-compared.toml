@@ -2,7 +2,8 @@
 # not yet compared with zenoh-pico cell by cell (docs/capi-pico-differential.md, section 5). A
 # function its cells' rows cover leaves it in the same commit; a line is added only for an export a
 # pin move of zenoh-pico brought (owner 2026-12-18). scripts/lib/capi_pico_differential.py --check
-# holds it equal to the functions with no cell row.
+# holds it equal to the functions with no cell row, and its --added BASE..HEAD, asked by the
+# landing's preflight, refuses a line no pin move brought.
 
 "z_bytes_clone" = "not compared"
 "z_bytes_copy_from_buf" = "not compared"

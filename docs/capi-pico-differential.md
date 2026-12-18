@@ -253,10 +253,12 @@ equal: a function in neither table is red whatever else changed in the same comm
 function cannot pay for a new one, and when a function's cells get rows its line goes in the same
 commit. The list grows only by a line a commit adds, which is allowed for an export a pin move of
 zenoh-pico brought (owner 2026-12-18): such a commit shows the rise in the printed number and the
-line in its diff. That a growing line came with a pin move is held mechanically by step 2 of 9.3,
-which reads the base: a line the base's list lacks is refused unless the commit moves the
-`vendor/zenoh-pico` gitlink and the base's inventory lacks the function. Until it lands, the diff
-of the list is what shows it.
+line in its diff. That a growing line came with a pin move is held mechanically by the gate's
+`--added BASE..HEAD` (step 2 of 9.3), which reads the two commits: a line the base's list lacks is
+refused unless the range moves the `vendor/zenoh-pico` gitlink and the base's inventory lacks the
+function. The landing's preflight asks it of every item that changes the list (gate `pico-diff` of
+`scripts/lib/land_preflight.py`), as it asks `abi_register.py --added`; no lane after the landing
+can, since a lane reads one tree.
 
 It starts at every function of the inventory: 748 of 748, 4,661 cells, none compared through this table. The twice-and-diff
 legs of section 0 compare some cells already; they enter the table when a row names the test that
@@ -423,7 +425,7 @@ red.
 2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
    refused unless the commit moves the `vendor/zenoh-pico` gitlink and the base's inventory lacks
    the function, read from the two commits as `abi_register.py --added BASE..HEAD` reads them, and
-   asked by the landing's preflight.
+   asked by the landing's preflight (gate `pico-diff`). Built.
 3. The oracle's half of the inventory (2.2); the census reads its names from the same reading.
 4. Cell generator and runner, constructors and readers first, then the owned families; the
    owned-type walk of `pico_owned_gravestone_twice_and_diff.rs` is then a subset of the cells and is
@@ -437,7 +439,7 @@ red.
    cells that replace it.
 7. Sequence generator, minimiser, corpus replay at landing.
 8. Mutation scope with the differential oracle.
-8. Windows.
+9. Windows.
 
 ## 10. What each part would have caught, and what it still would not
 
