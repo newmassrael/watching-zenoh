@@ -5292,8 +5292,8 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
 /// address while the row stands, each row its own; none once the row is undeclared, and a row put
 /// in the slot it freed is lent its own key with no owner. The CONTROL is the entity read through
 /// the same words. Turned red by a row put with the words its slot's last row left (`owner`), by
-/// a loan of another text (`text`), by a write of the owner that touches another word
-/// (`KeyLoan::write_owner`), or by words answered for a row undeclared.
+/// a loan of another text (`text`, `KeyLoan::lent_text`), by a write of the owner that touches
+/// another word (`KeyLoan::write_owner`), or by words answered for a row undeclared.
 #[test]
 fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
     let rows = small_rows();
@@ -5314,13 +5314,7 @@ fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
     // The text the words lend, read where they say it lies.
     let lent = |words: NonNull<[usize; KEY_LOAN_WORDS]>| {
         // SAFETY: the words are a standing row's loan, whose text stands with the row.
-        unsafe {
-            let words = *words.as_ptr();
-            std::string::String::from(
-                std::str::from_utf8(core::slice::from_raw_parts(words[0] as *const u8, words[1]))
-                    .unwrap(),
-            )
-        }
+        std::string::String::from(unsafe { KeyLoan::lent_text(words) })
     };
     assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
     let at = tables

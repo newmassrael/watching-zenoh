@@ -1624,6 +1624,20 @@ impl KeyLoan {
         }
     }
 
+    /// The key the loan at `words` lends: its text where the row keeps it.
+    ///
+    /// # Safety
+    /// `words` are a loan's ([`Self::words`]) written by [`Self::lend`], whose row stands for
+    /// `'a`.
+    pub unsafe fn lent_text<'a>(words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>) -> &'a str {
+        // SAFETY: the caller's: the words are a written loan, whose text is the `str` it was
+        // written of, standing with its row.
+        unsafe {
+            let at = words.cast::<LentKey>().as_ptr();
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts((*at).text, (*at).len))
+        }
+    }
+
     /// Write `owner`, the ABI's own word of the loan at `words`, and nothing else of it.
     ///
     /// # Safety
