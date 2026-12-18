@@ -640,7 +640,7 @@ pub use get::{get_row_fits, GetRowReading};
 /// A get's callback in its row of the tables and the calls begun on that row ([`get::GetSink`]). A
 /// build that asks no query keeps no pending get, so it names none.
 #[cfg(feature = "query")]
-pub(crate) use get::{EndedBy, EndedGet, GetCall, ReplySink};
+pub(crate) use get::{GetCall, ReplySink, TakenGet};
 #[cfg(feature = "query")]
 use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
@@ -19676,7 +19676,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(held) = lent.take() {
                 tables.give_held_back(held);
             }
-            let Some(taken) = tables.take_get(picked, &mut cursor, at_deadline, &mut ending) else {
+            let Some(mut taken) = tables.take_get(picked, &mut cursor, at_deadline, &mut ending)
+            else {
                 break;
             };
             let joined = ending.joined.take();
@@ -19702,28 +19703,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // to come with no lock held: owed until they are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
             let _owed = ended_walk.then(|| self.deliveries.owe());
-            // The row's key is the key arena's, let go of under the session's lock: only its
-            // callback leaves it.
-            let (by, after_calls) = match taken.removal {
-                Removal::Taken(row) => (EndedBy::row(row), false),
-                Removal::AfterCalls => (
-                    taken
-                        .call
-                        .map_or(EndedBy::Nothing, |call| EndedBy::Call(GetCall::new(call))),
-                    true,
-                ),
-            };
+            let after_calls = matches!(taken.removal, Removal::AfterCalls);
             drop(core);
             // What it held, then its timeout, by the end's walk of the one hand-out, from its row
             // in hand or through the call begun where one of it ran.
-            {
-                let mut ended = EndedGet {
-                    held: &taken.held,
-                    timeout: taken.timeout.as_ref(),
-                    by,
-                };
-                self.call_pinned(None, true, pinned::Walk::Ended(&mut ended), false);
-            }
+            self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
                 self.let_go_when_joined(joined, |tables| {

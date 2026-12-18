@@ -60,8 +60,8 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub end: GetFate,
     /// How its caller is told of its deadline.
     pub told: DeadlineTold,
-    /// How its row left: handed back by value where no call of it ran, else let go of by the call
-    /// that ends last ([`SessionTables::release_get`]).
+    /// How its row left: handed back by value where no call of it ran, its key let go of, else let
+    /// go of by the call that ends last ([`SessionTables::release_get`]).
     pub removal: Removal<PendingGet<F, P>>,
     /// The reply its deadline owes it, after what it held: only of a get of a claim that its
     /// deadline ended and that is told by reply.
@@ -136,7 +136,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             None
         };
-        let removal = self.retire_marked(handle, &mut |callback| ender.mark(callback, end))?;
+        let removal = match self.retire_marked(handle, &mut |callback| ender.mark(callback, end))? {
+            // The row's key is the key arena's, let go of here under the hold: the row leaves with
+            // what its end is handed by and nothing the tables keep.
+            Removal::Taken(mut row) => {
+                row.gate = None;
+                Removal::Taken(row)
+            }
+            Removal::AfterCalls => Removal::AfterCalls,
+        };
         let mut next = *cursor;
         let more = self.next_to_end(picked, &mut next, ender).is_some();
         Some(TakenGet {
