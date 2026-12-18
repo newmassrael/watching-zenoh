@@ -1,0 +1,211 @@
+# One entry of every declaration (ONE-decl, the old door layer)
+
+Status: design, 2026-12-19, lane `decl-ult-1218`. Kind: **structural replacement ONE-decl**
+(`deploy/size-steps/register/ONE-decl.toml`, design `docs/size/steps/one-owner.md` section 6),
+the steps that follow the one judgment and the one write already on `one-decl-fold-1218`.
+Nothing here was built or measured by this lane past the receipts named in section 1 and the
+probe of section 2; every "after" byte is an estimate and is marked as one.
+
+## 1. The reading
+
+The size receipts of the pinned toolchain, tip `2d66e92e66` against its merge-base `1614b4bb20`
+(nostd / pdef / api / ship): +6,688 / +6,368 / +7,176 / +5,952 B, RAM 0. Of nostd's text
++6,734, the put lane's share is 1,741 and the declaration's +4,993. The declaration's moves
+(nostd, B, before -> after):
+
+| body | before | after | delta |
+|---|---:|---:|---:|
+| `SessionTables::declare` | 4,831 | 9,110 | +4,279 |
+| `SessionTables::judge_own` | 0 | 1,233 | +1,233 |
+| `Session::declare_row` | 3,492 | 4,512 | +1,020 |
+| `place_keyexpr` | 0 | 423 | +423 |
+| `SessionTables::find_declarations` | 0 | 402 | +402 |
+| `EntityParts::admit_listener` | 0 | 679 | +679 |
+| `SessionTables::admit_listener` | 884 | 400 | -484 |
+| `SessionTables::declare_keyexpr_on` | 1,154 | 0 | -1,154 |
+| `Session::order_of` | 585 | 0 | -585 |
+| `door::declare_entity`, `PlainPublisher::declare`, `Session::declare_entity`, `declare_filtered`, `declare_matching` | 3,952 | 3,128 | -824 |
+
+The bodies that `SessionTables::declare` calls are inlined into it (`judge_key`, `key_form_at`,
+`own_at`, `row_keys`, `filter_room`, `admit_filter`, `name_made`, `put_entity`,
+`KeyexprPlace::put`, `FilterPlace::put`, `hold_again`, `tell_own`, `owe_evicted`,
+`interest_name`): the receipts carry no inlining, so section 2 reads them by a probe.
+
+zenoh-pico declares a subscriber in one body
+(`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_register_subscriber(`): its entity
+id, its key's declaration, its record put in the session's list
+(`_z_register_subscription`), then the wire name read off the caller's key
+(`_z_declared_keyexpr_alias_to_wire(keyexpr`) and the declaration sent. The client case's
+zenoh-pico declaration is 3,666 B (`one-owner.md` section 3.4); wz's door, engine and core
+carry the same work in three layers.
+
+## 2. The probe
+
+Branch `probe-decl-inline-1218` at `56325cd30f` (one commit on `ebd3c73629`, abandoned after
+it was read, never landed): `#[inline(never)]` on every callee of `SessionTables::declare` and on
+`DeclareOrder::new`. Its receipts (tree `d551b356fa`) against the tip's (tree `d6b7b6f064`),
+nostd / pdef / api, B:
+
+| body | tip -> probe, nostd | pdef | api |
+|---|---:|---:|---:|
+| `SessionTables::declare`, its own body | 9,347 -> 4,252 | 9,681 -> 4,225 | 9,659 -> 4,327 |
+| `Session::declare_row` | 4,512 -> 3,012 | 6,261 -> 4,706 | 5,999 -> 4,269 |
+| `DeclareOrder::new` | inlined twice -> 588 | 588 | 588 |
+| `EntityParts::admit_filter` | inlined -> 1,717 | 1,965 | 1,717 |
+| `EntityPlace::write`, a filter's row | inlined -> 622 | 650 | 622 |
+| `EntityPlace::write`, a listener's row | inlined twice -> 705 | 615 | 717 |
+| `SubscriberPlace::write_listener` | 756 -> 215 | 712 -> 241 | 784 -> 259 |
+| `judge_key` | inlined -> 369 | 343 | 372 |
+| `FilterPlace::put` | inlined -> 339 | 342 | 339 |
+| `filter_room` | inlined -> 320 | 443 | 320 |
+| `RowPlace::refused` | inlined -> 229 | 482 | 246 |
+| `declare_own` | 805 -> 501 | 807 -> 482 | 811 -> 504 |
+| `hold_again`, `KeyexprPlace::put`, `tell_own` | inlined twice -> 403 | 419 | 406 |
+| the declaration's bodies, all | 22,247 -> 21,107 | 29,747 -> 28,837 | 29,159 -> 27,920 |
+
+So the probe alone is -1,140 / -910 / -1,239 B: three bodies were inlined at two callers each.
+`DeclareOrder::new` at the two arms of `Session::declare_row` (the row's body -1,500 with one
+588 B copy beside it), a listener's `EntityPlace::write` in `SubscriberPlace::write_listener` and
+in the declaration, and the key's write in `declare_own` and in the declaration. The write
+filter's arm of the declaration is 3,134 B nostd (`admit_filter`, its `EntityPlace::write`,
+`FilterPlace::put`, `filter_room`, `interest_name`); the listener's is 776 B
+(`EntityParts::admit_listener` 679 is a body of its own already, `put_entity` 92).
+
+## 3. The old entries beside the one path
+
+Every kind's declaration reaches `SessionTables::declare` through four layers today:
+
+| layer | subscriber, queryable, token | publisher, querier | matching listener | nostd B |
+|---|---|---|---|---:|
+| door | `door::declare_entity` (one caller, `declare_with`) | `PlainPublisher::declare` (four callers) | `write_filter::declare_matching_listener` | 685 / 748 / - |
+| port | `DeclareRequest` | `FilteredRequest` | `MatchingOn` | - |
+| engine | `Session::declare_entity` | `Session::declare_filtered` | `Session::declare_matching` | 301 / 653 / 741 |
+| engine, one take | `Session::declare_row` | `Session::declare_row` | `Session::planned` | 4,512 |
+| core | `SessionTables::declare` | `SessionTables::declare` | `declare_matching`, `attach_listener`, `SessionTables::admit_listener` | 9,110 / 400 |
+
+Each layer translates the request into the next one's form and reads the key again: the door's
+`declaration_prologue` (362) and `wire_key_on` (148) find the caller's declaration and its wire
+name, the port's request carries them as `held` and `announced_on`, the engine rebuilds them into
+`KeyStated` and `RowOrder`, and the core's `find_declarations` (402) finds the same declaration
+again. The matching listener has a declaration of its own in the core beside the one path.
+
+The callers of each, read on `ebd3c73629` (tests left out):
+
+- `door::declare_entity` (685): `door::declare_with` alone.
+- `door::declare_by` (inlined): `door::declare_entity`, `advanced.rs` (`entity`),
+  `liveliness.rs` (`declare_token`, `declare_liveliness_subscriber_in`), `query.rs` (`declare_as`).
+- `PlainPublisher::declare` (748): `declare_publisher_into` (`pubsub.rs`, the publisher's door)
+  and the advanced publisher's two (`advanced_block.rs`: `begin`, its own publisher, and
+  `declare_rest`).
+- `write_filter::declare_filtered` (inlined): `PlainPublisher::declare` and `querier.rs`'s
+  `declare_querier_into`.
+- `Session::declare_entity` (301): the port's `SessionApi::declare_entity`, which
+  `door::declare_by` calls.
+- `Session::declare_filtered` (653): `SessionApi::declare_filtered`, which
+  `write_filter::declare_filtered` and `wz-capi-c`'s publisher call.
+- `Session::declare_matching` (741): `declare_matching_listener` and
+  `declare_matching_listener_in` (a listener on a key) and `declare_filter_matching_listener`.
+- `DeclaredKeyexpr::keeping` (421) and `made_of` (327): `keyexpr.rs` alone (the key's door).
+
+`DeclaredKeyexpr::keeping` (421) and `made_of` (327) are the C key handle's making
+(`z_declare_keyexpr`, `z_keyexpr_from_str` and their kin): no entity's declaration calls them,
+and they are the key lane's (`docs/size/steps/one-owner.md`, the key's row the one holder).
+
+## 4. The steps
+
+Each step deletes a body that does work the one path does already, with its callers wired to
+the one path; none moves a body. The "after" bytes are estimates from the probe's sizes (section
+2) and the bodies' own bytes (section 1); each is measured on the four images when it is built.
+
+### 4.1 D1: the order made once, the key written by one body
+
+- `Session::declare_row` makes its `DeclareOrder` in a closure that each arm of `RowOrder` calls,
+  so `DeclareOrder::new` is inlined twice. The wire key is read off the arm first and the order
+  made once after the match. Deletes one copy: about -900 B nostd (the probe: the row's body -1,500, one 588 B copy beside it).
+- The key's declaration is written by two bodies, `SessionTables::declare_own` (the program's
+  `z_declare_keyexpr`) and `SessionTables::declare` (an entity's own key), each with its own
+  inlined `KeyexprPlace::put`, `hold_again`, `owe_evicted` and `tell_own`; `judge_own` and
+  `place_keyexpr` are one body for both already. One out-of-line `write_key` takes the judged key
+  (`KeyJudged`) and answers the declaration written or the refusal with what it evicted; both
+  callers and `declare_keyexpr_on` (kept in the images with the heap form) call it. Deletes one
+  copy: about -300 B nostd (the probe: `declare_own` -304, the three bodies 403 once).
+- A listener's `EntityPlace::write` is written by `write_listener` and by the declaration's
+  `put_entity`: one out-of-line body for both, about -500 B nostd (the probe: `write_listener`
+  -541, the body 705 once).
+- D1 is the probe's own measure less the call costs of the bodies it put out of line that have one
+  caller: -1,140 / -910 / -1,239 B or better.
+
+### 4.2 D2: the matching listener a kind of the one declaration
+
+`Session::declare_matching` (741) takes the session in a body of its own, and the core declares
+the listener through `declare_matching`, `declare_key_listener`, `attach_listener` and the old
+`SessionTables::admit_listener` (400), beside `SessionTables::declare`. The listener becomes a
+kind of the one declaration (its row admitted under the matching bound, a listener on a key with
+its filter's row, on a filter attached to it), so `Session::declare_row` takes it with the
+others. Deletes `Session::declare_matching`, `SessionTables::declare_matching`,
+`declare_key_listener`, `attach_listener` and `SessionTables::admit_listener`; adds its arm.
+Estimate: -500 to -800 B nostd.
+
+### 4.3 D3: one engine entry, the door's order the core's
+
+The engine's `Session::declare_entity` (301) and `Session::declare_filtered` (653), and in the
+forms that keep them `declare_entity_on_links` and `declare_write_filter_on_links`, take a port
+request apart and build `KeyStated` and `RowOrder` of it. The port's one declaring method takes
+the order as the core reads it (`KeyStated`, the row's ask, the links, the dialect), the door
+builds it where it reads its options, and the engine's entry is `Session::declare_row` itself.
+`door::declare_entity` (685) and `write_filter::declare_filtered` fold into their one caller
+each (`declare_with`, `PlainPublisher::declare`), which keep only the ABI's work: the
+closure's adoption or drop, the background's hold of the session, the handle written, the
+publisher's word. Deletes `Session::declare_entity`, `Session::declare_filtered`,
+`door::declare_entity` and `declare_by`; `DeclareRequest` and `FilteredRequest` become the one
+request the port's default body (`wz-capi-port`'s `declare_request`, the other engine's) reads too.
+Estimate: -400 to -700 B nostd.
+
+### 4.4 D4: the caller's key read once
+
+The door finds the caller's declaration twice before the take (`DeclaredKeyexpr::held_on`, its
+hold on the engine; `wire_key_on` (148), its wire name for an entity announced on it), and the
+core finds the same declaration again under the take (`find_declarations`, 402). As
+zenoh-pico reads the wire name off the caller's key in the one register body, the door hands the
+core the key's hold alone (`KeyHold`: its row and count) and the core reads the row's id and
+links where it judges the key. Deletes `wire_key_on`'s call from the doors and the `announced_on`
+leg of the request. Estimate: -150 to -300 B nostd.
+
+### 4.5 D5: the kind a type
+
+`RowAsk`, `RowPending` and `RowPlace` carry the kind as a run-time variant, so every instance of
+`SessionTables::declare` compiles every kind's arm. The kind becomes a type: a trait `RowKind`
+(listener, write filter, matching listener after D2) whose associated types are the ask, the
+pending row and the place, and whose methods are the kind's admission and write
+(`admit_listener` and `put_entity`, `admit_filter` and `FilterPlace::put`). The key's
+judgment, the declarations found, the key's write and what is told are the kind's-free part,
+one out-of-line body every kind calls (`declare_key`), so an image that declares no write filter
+compiles no filter arm and one that declares both pays the kind-free part once. `RowPending` and
+`RowPlace` merge into the kind's place. Estimate: -200 to -500 B where every kind is declared
+(the variant's matches and moves), the filter arm's whole size (3,134 B nostd by the probe) where none
+is; this step grows an image if the kind-free part is not out of line, which the probe's sizes
+decide before it is built.
+
+## 5. Where it ends
+
+| step | deletes (nostd B now) | estimate nostd |
+|---|---|---:|
+| D1 | one copy each of `DeclareOrder::new`, a listener's `EntityPlace::write`, the key's write | -1,140 (measured as the probe) |
+| D2 | `Session::declare_matching` 741, `SessionTables::admit_listener` 400, the core's matching declaration | -500 to -800 |
+| D3 | `Session::declare_entity` 301, `Session::declare_filtered` 653, `door::declare_entity` 685 (its ABI part stays) | -400 to -700 |
+| D4 | the door's second read of the key (`wire_key_on` 148 and its leg) | -150 to -300 |
+| D5 | the kind's variant and its matches | -200 to -500 |
+
+The five steps' estimates sum to -2,390 to -3,440 B nostd (D1 as measured, D2 to D5 as
+estimated), against the declaration's +4,993. So these steps alone leave the nostd image about
++1,550 to +2,600 B over the merge-base, and the other images by the same order: **the four
+images do not reach the merge-base's bytes by D1 to D5 alone.** What is left is the own body of
+`SessionTables::declare` (4,252 B nostd once its callees are out) with `judge_own` (1,233) against
+the base's `SessionTables::declare` (4,831 with its callees inlined) and `declare_keyexpr_on`
+(1,154), and the write filter's arm (3,134), which the base declared through bodies of other names
+(`order_of` -585, `give_back` -325, `name_key` -234, `number_and_hold` -130 among the drops). Which
+of these grew is read by the same probe on the merge-base (the base's callees of the declaration
+out of line), the next measure this note asks for; the step that pays the rest is named from it.
+
+RAM: no step adds a field to a row or a holder; D5 moves the kind from a value to a type, so a
+row of the pending declaration loses the variant's tag.
