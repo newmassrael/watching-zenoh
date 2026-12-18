@@ -15,18 +15,105 @@
 // the faces module and its children.
 use super::*;
 
-/// Put `wait` in `waits` within the room reserved for it, or say there was none: the buffer is
-/// never grown, so a read after the open allocates nothing.
-fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
-    let len = waits.len();
-    let Some(row) = waits.spare_capacity_mut().first_mut() else {
-        return false;
-    };
-    row.write(wait);
-    // SAFETY: the row past the last one was written just above, and lies within the capacity.
-    // A spare row exists, so `len` is below the capacity and one more does not overflow.
-    unsafe { waits.set_len(len.saturating_add(1)) };
-    true
+/// The rows a read's waits are gathered in: `room` places for an entry at `at`, the first `len`
+/// written. They own nothing: their place is the room's maker's ([`WaitRoom::over`]), which
+/// outlives every wait gathered in it, so a wait dropped with its rows gives nothing back.
+pub struct WaitRows {
+    at: core::ptr::NonNull<LinkWait>,
+    len: usize,
+    room: usize,
+}
+
+// SAFETY: the rows are the one reader's, handed to a wait and back with it, and their entries are
+// plain values (`LinkWait` is `Copy`); a shared borrow reads them only.
+unsafe impl Send for WaitRows {}
+// SAFETY: as above.
+unsafe impl Sync for WaitRows {}
+
+impl WaitRows {
+    /// The rows of `room` entries at `at`, none written.
+    ///
+    /// # Safety
+    /// `at` is aligned for a `LinkWait` and valid for reads and writes of `room` of them for as
+    /// long as these rows, or a wait gathered in them, are read, and nothing else reaches them.
+    pub const unsafe fn over(at: core::ptr::NonNull<LinkWait>, room: usize) -> Self {
+        Self { at, len: 0, room }
+    }
+
+    /// How many entries the rows hold at most.
+    pub fn room(&self) -> usize {
+        self.room
+    }
+
+    /// Write `wait` after the last entry, or say the rows are full.
+    fn put(&mut self, wait: LinkWait) -> bool {
+        if self.len >= self.room {
+            return false;
+        }
+        // SAFETY: `len` is below `room`, so the place is one of the rows (`Self::over`).
+        unsafe { self.at.as_ptr().add(self.len).write(wait) };
+        // Below `room`, checked above.
+        self.len = self.len.saturating_add(1);
+        true
+    }
+
+    /// No entry written, the rows kept.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// The first `len` entries kept, the rest let go.
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+}
+
+impl core::ops::Deref for WaitRows {
+    type Target = [LinkWait];
+
+    fn deref(&self) -> &[LinkWait] {
+        // SAFETY: the first `len` rows are written, within the place `Self::over` was handed.
+        unsafe { core::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl core::ops::DerefMut for WaitRows {
+    fn deref_mut(&mut self) -> &mut [LinkWait] {
+        // SAFETY: as `Deref`, and the rows are reached through this borrow alone.
+        unsafe { core::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl core::fmt::Debug for WaitRows {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        <[LinkWait] as core::fmt::Debug>::fmt(self, f)
+    }
+}
+
+impl<const N: usize> PartialEq<[LinkWait; N]> for WaitRows {
+    fn eq(&self, other: &[LinkWait; N]) -> bool {
+        **self == *other
+    }
+}
+
+impl PartialEq<Vec<LinkWait>> for WaitRows {
+    fn eq(&self, other: &Vec<LinkWait>) -> bool {
+        **self == **other
+    }
+}
+
+/// The rows of a wait made apart from a session's room: the list's block is kept for the
+/// program's life, as nothing gives it back.
+impl From<Vec<LinkWait>> for WaitRows {
+    fn from(list: Vec<LinkWait>) -> Self {
+        let mut list = core::mem::ManuallyDrop::new(list);
+        let (len, room) = (list.len(), list.capacity());
+        Self {
+            at: core::ptr::NonNull::from(list.as_mut_slice()).cast(),
+            len,
+            room,
+        }
+    }
 }
 
 // Each port's row fits the tag its wait's entry names it by (`LinkWait::port`).
@@ -224,7 +311,7 @@ impl FaceEntry {
 pub struct FacesWaited<'r> {
     room: &'r mut WaitRoom,
     /// The buffer out of the room; `None` where a wait gathered in it was not put back.
-    waits: Option<Vec<LinkWait>>,
+    waits: Option<WaitRows>,
     holds: bool,
     unnamed: bool,
     own_loop: bool,
@@ -284,7 +371,7 @@ pub fn face_waits(
                         stack_left_us =
                             Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
                     }
-                    look_again |= !put_wait(waits, on);
+                    look_again |= !waits.put(on);
                 }
             }
         }
@@ -312,7 +399,7 @@ pub enum IdleWait {
     Input {
         /// The links, ports and wakes waited on, kept whole across the wait, which moves those it
         /// found ready to the front.
-        on: Vec<LinkWait>,
+        on: WaitRows,
         /// The longest the wait takes, in microseconds of the session's clock, converted only by
         /// the stack that waits ([`LinkWaits::wait`]); `0` is a look that waits for nothing.
         us: u64,
@@ -332,7 +419,8 @@ pub enum IdleWait {
 impl IdleWait {
     /// A wait on `on` for at most `us` microseconds, not made yet: every entry counts as found
     /// until it is.
-    pub fn on(on: Vec<LinkWait>, us: u64) -> Self {
+    pub fn on(on: impl Into<WaitRows>, us: u64) -> Self {
+        let on = on.into();
         let found = on.len();
         IdleWait::Input {
             on,
@@ -387,29 +475,38 @@ impl IdleWait {
 /// The one buffer a read's waits are gathered in, reserved apart from the supervisor and held by
 /// the session's one reader, which hands it to each wait it gathers ([`LinkSupervisor::idle_wait`])
 /// and takes it back once it has told what the wait found ([`Self::put_back`]). A session's open
-/// reserves it before its first link opens, so a heap that refuses it refuses the open.
+/// makes it before its first link opens, over rows its maker holds for the session's life
+/// ([`Self::over`]): the session's image, or a block of the heap the open took for them.
 pub struct WaitRoom {
     /// The buffer, empty; `None` while a wait gathered in it is out. The faces module's tests
     /// read it to say a read's wait gave it back.
-    pub(super) waits: Option<Vec<LinkWait>>,
+    pub(super) waits: Option<WaitRows>,
 }
 
 impl WaitRoom {
-    /// A room for `waits` waits a read makes at once, reserved now; `None` when the heap refuses
-    /// it.
-    pub fn reserved(waits: usize) -> Option<Self> {
-        let layout = core::alloc::Layout::array::<LinkWait>(waits).ok()?;
-        // A block of the heap's one entry (`wz_heap`): reserving in a list links that list's own
-        // growth, which a buffer of a known count never runs.
-        let room = if layout.size() == 0 {
-            Vec::new()
-        } else {
-            let at = wz_heap::take_block(layout, false)?;
-            // SAFETY: the block is the global allocator's, of the layout of `waits` rows, and the
-            // list, which gives it back by that layout, holds none of them yet.
-            unsafe { Vec::from_raw_parts(at.cast().as_ptr(), 0, waits) }
-        };
-        Some(Self { waits: Some(room) })
+    /// A room over `waits` rows at `at`, a place its maker holds for the session's life (the
+    /// session's image, or a block of the heap beside the room): the room takes nothing and gives
+    /// nothing back.
+    ///
+    /// # Safety
+    /// As [`WaitRows::over`], for as long as the room and every wait gathered in it are read.
+    pub const unsafe fn over(at: core::ptr::NonNull<LinkWait>, waits: usize) -> Self {
+        Self {
+            // SAFETY: the caller's.
+            waits: Some(unsafe { WaitRows::over(at, waits) }),
+        }
+    }
+
+    /// A room for `waits` waits over a block of the heap kept for the test's life; `None` when
+    /// the heap refuses it.
+    #[cfg(test)]
+    pub(crate) fn reserved(waits: usize) -> Option<Self> {
+        let mut list = Vec::new();
+        list.try_reserve_exact(waits).ok()?;
+        let mut list = core::mem::ManuallyDrop::new(list);
+        let at = core::ptr::NonNull::new(list.as_mut_ptr())?;
+        // SAFETY: the list's block holds `waits` rows at least and is never given back.
+        Some(unsafe { Self::over(at, waits) })
     }
 
     /// Take back the buffer `wait` was gathered in, emptied, so the next wait gathers into it what
@@ -513,7 +610,7 @@ impl<
                     .as_ref()
                     .and_then(|dial| dial.pending.answer_wait())
                 {
-                    look_again |= !put_wait(&mut waits, LinkWait::room(on));
+                    look_again |= !waits.put(LinkWait::room(on));
                 }
             }
         }
@@ -587,7 +684,7 @@ impl<
                     Some(on) => {
                         // Named by its row, so the read asks the port a wait found ready with no
                         // walk of the ports (`LinkWait::port_row`).
-                        if !put_wait(&mut waits, LinkWait::port(on, row, room)) {
+                        if !waits.put(LinkWait::port(on, row, room)) {
                             // No wait can find a port ready that the read has no room to wait on:
                             // it is asked at every look until a read has room for it.
                             if listening.on.take().is_some() {
@@ -603,7 +700,7 @@ impl<
             }
         }
         for other in others {
-            look_again |= !put_wait(&mut waits, other);
+            look_again |= !waits.put(other);
         }
         // `faces` is the heap profile's, where a link or a port keeps a timer exactly here.
         #[cfg(wz_link_steps)]
@@ -624,7 +721,7 @@ impl<
         // A sleep a wake beside it ends is a wait on the wake.
         if let (Some(_), Some(wake)) = (us, beside) {
             // Refused, the wait still ends at its bound, which is no longer than the sleep.
-            put_wait(&mut waits, wake);
+            waits.put(wake);
         }
         let steady = !(unnamed || own_loop || look_again) && !waits.iter().any(|entry| entry.room);
         match us {
@@ -707,5 +804,65 @@ impl<
                 .and_then(|dial| dial.pending.answer_wait())?;
             found.iter().any(|ready| ready.on == on).then_some(at)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows over a place hold the waits put in them up to their room and refuse the one past it,
+    /// read as a slice of what was put; a clear keeps the rows, a truncate keeps the first. Turned
+    /// red by rows that write past their room, read past what was put, or let their room go.
+    #[test]
+    fn rows_over_a_place_hold_up_to_their_room() {
+        let mut place = [LinkWait::input(WaitOn::Socket(0)); 2];
+        let at = core::ptr::NonNull::from(&mut place).cast::<LinkWait>();
+        // SAFETY: the place is two waits, aligned for them, reached through the rows alone until
+        // they go.
+        let mut rows = unsafe { WaitRows::over(at, 2) };
+        let first = LinkWait::input(WaitOn::Socket(3));
+        let second = LinkWait::input(WaitOn::Wake(1));
+        assert!(rows.is_empty());
+        assert_eq!(rows.room(), 2);
+        assert!(rows.put(first));
+        assert!(rows.put(second));
+        assert!(
+            !rows.put(LinkWait::room(WaitOn::Socket(5))),
+            "no row past the room"
+        );
+        assert_eq!(rows, [first, second]);
+        rows.truncate(1);
+        assert_eq!(rows, [first]);
+        rows.clear();
+        assert!(rows.is_empty());
+        assert_eq!(rows.room(), 2, "the rows are kept");
+    }
+
+    /// A room over a place gathers its waits there and takes nothing of the heap, and a wait put
+    /// back returns the same rows, emptied, to it. Turned red by a room over a place that takes a
+    /// block, or a put back that leaves the room another buffer or one not emptied.
+    #[test]
+    fn a_room_over_a_place_takes_nothing_of_the_heap() {
+        let mut place = [LinkWait::input(WaitOn::Socket(0)); 3];
+        let at = core::ptr::NonNull::from(&mut place).cast::<LinkWait>();
+        let ((room, put), made) = crate::table_tests::allocations(|| {
+            // SAFETY: the place is three waits, aligned for them, reached through the room alone
+            // until it goes.
+            let mut room = unsafe { WaitRoom::over(at, 3) };
+            let mut rows = room.waits.take().expect("the rows are in the room");
+            let put = rows.put(LinkWait::input(WaitOn::Socket(3)));
+            room.put_back(IdleWait::on(rows, 0));
+            (room, put)
+        });
+        assert!(put, "CONTROL: the wait was put in the rows");
+        assert_eq!(made, 0, "nothing of the heap");
+        let rows = room.waits.as_ref().expect("the rows are back");
+        assert!(rows.is_empty(), "put back emptied");
+        assert_eq!(rows.room(), 3);
+        assert!(
+            core::ptr::eq(rows.as_ptr(), at.as_ptr()),
+            "the place's rows"
+        );
     }
 }

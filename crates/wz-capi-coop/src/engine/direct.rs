@@ -3732,6 +3732,9 @@ struct QuietPass<'r> {
 pub(crate) struct ReaderOwn {
     /// The buffer, where no wait gathered in it is out.
     room: WaitRoom,
+    /// The block of the heap the buffer's rows lie in, where the tables take their memory on use.
+    #[cfg(wz_on_use)]
+    _rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     kept: KeptWaits,
     /// The rows whose faces another read steps now, as the reads that led last left them.
@@ -3740,10 +3743,16 @@ pub(crate) struct ReaderOwn {
 }
 
 impl ReaderOwn {
-    /// What a reader owns before its first read: the buffer `room` the open reserved.
-    pub(crate) fn new(room: WaitRoom) -> Self {
+    /// What a reader owns before its first read: the buffer `room` the open made, and where the
+    /// tables take their memory on use the block of the heap its `rows` lie in.
+    pub(crate) fn new(
+        room: WaitRoom,
+        #[cfg(wz_on_use)] rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
+    ) -> Self {
         Self {
             room,
+            #[cfg(wz_on_use)]
+            _rows: rows,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             kept: KeptWaits::new(),
             #[cfg(wz_leaders)]

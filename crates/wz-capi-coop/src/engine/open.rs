@@ -141,6 +141,15 @@ pub(in crate::engine) struct Lent<
     /// The place of each face's claim: a read that leads a pass holds what it claims there.
     #[cfg(wz_leaders)]
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,
+    /// The room of the waits the session's read makes at once, which its reader holds for the
+    /// session's life (`direct::ReaderOwn`): over rows of the arena where it holds the tables,
+    /// which the image gives back with them, and over `wait_rows` where they take their memory on
+    /// use.
+    pub(in crate::engine) room: WaitRoom,
+    /// The block of the heap the room's rows lie in, taken before the image where the tables take
+    /// their memory on use, held by the reader beside the room and given back when it goes.
+    #[cfg(wz_on_use)]
+    pub(in crate::engine) wait_rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
     /// The faces' plane, no watcher yet: the plane holds its watchers itself and each face's place
     /// its changes, so a program that watches after the open is told its faces with nothing
     /// allocated.
@@ -162,7 +171,7 @@ fn admission_rows<C: ClockSource + Clone + 'static>(
 }
 
 /// The place of each face's claim for `rows` faces, the plan's sets, of the heap before the
-/// image is taken, as the room of the waits is.
+/// image is taken, as the link admission's rows are.
 #[cfg(wz_leaders)]
 fn claim_room<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     rows: usize,

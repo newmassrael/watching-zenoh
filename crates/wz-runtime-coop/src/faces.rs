@@ -77,7 +77,7 @@ use ports::Ports;
 pub use wait::FoundPorts;
 pub use wait::{
     face_waits, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent, RowsLent, WaitRoom,
-    WaitedFaces,
+    WaitRows, WaitedFaces,
 };
 
 /// The number a session knows one of its faces by.
@@ -5742,7 +5742,7 @@ mod tests {
     fn a_room_for_waits_holds_what_it_was_reserved_for() {
         let room = WaitRoom::reserved(3).expect("the test's heap");
         let list = room.waits.as_ref().expect("the buffer is in the room");
-        assert_eq!((list.len(), list.capacity()), (0, 3));
+        assert_eq!((list.len(), list.room()), (0, 3));
         let none = WaitRoom::reserved(0).expect("no block to ask for");
         assert!(none.holds_buffer(), "a room for no wait holds its buffer");
         assert!(WaitRoom::reserved(usize::MAX).is_none());
@@ -13507,7 +13507,7 @@ mod tests {
                 IdleWait::Input { on, us: bound, .. } => {
                     assert_eq!(on, waited, "room {room}");
                     assert_eq!(bound, us, "room {room}");
-                    assert_eq!(on.capacity(), room, "the buffer is not grown");
+                    assert_eq!(on.room(), room, "the buffer is not grown");
                 }
                 _ => panic!("a wait on the link, room {room}"),
             }
@@ -14697,7 +14697,7 @@ mod tests {
             .room
             .waits
             .as_ref()
-            .map(Vec::as_ptr)
+            .map(|rows| rows.as_ptr())
             .expect("the room holds its buffer");
         let first = faces.idle_wait(&(), 10_000, [], None);
         let IdleWait::Input {
@@ -14714,7 +14714,11 @@ mod tests {
         assert!(!faces.room.holds_buffer(), "the wait holds the buffer");
         faces.waited(first);
         assert!(
-            faces.room.waits.as_ref().is_some_and(Vec::is_empty),
+            faces
+                .room
+                .waits
+                .as_ref()
+                .is_some_and(|rows| rows.is_empty()),
             "the buffer comes back emptied"
         );
         let (second, made) =

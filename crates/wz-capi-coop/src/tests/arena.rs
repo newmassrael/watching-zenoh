@@ -4883,7 +4883,6 @@ fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
     };
     let (config, _, _) = super::client_config().counted();
     let plan = plan_of(&config, true).expect("a client's config is admitted");
-    assert_eq!(plan.wait_room, crate::engine::read_wait_room(&config));
     assert_eq!(Some(plan.handles), crate::arena::handles_of(&config));
     #[cfg(feature = "group")]
     assert_eq!(

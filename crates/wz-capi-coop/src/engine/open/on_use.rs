@@ -93,6 +93,22 @@ pub(in crate::engine) fn lend_session<
     let admission = admission_rows(plan.links(), admit)?;
     #[cfg(wz_leaders)]
     let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
+    // The room of the waits the read makes at once, the plan's count of them, as the claims' room
+    // is: none grows after the open.
+    let waits = plan.places().waits();
+    let mut wait_rows = wz_heap::Block::try_from_fn(waits, |_| {
+        wz_runtime_coop::session_drive::LinkWait::input(
+            wz_runtime_coop::session_drive::WaitOn::Socket(0),
+        )
+    })
+    .ok_or_else(|| {
+        lend_exhausted(
+            waits.saturating_mul(core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>()),
+        )
+    })?;
+    // SAFETY: the rows are the block's, `waits` of them, which moves none of them as it moves and
+    // is held beside the room by the reader for as long as the room (`Lent::wait_rows`).
+    let room = unsafe { WaitRoom::over(NonNull::from(&mut *wait_rows).cast(), waits) };
     // The session's image, the one block the open takes, zeroed: the state of the session's own
     // values and its key budget, and the place its engine is written in. The state's owner and the
     // engine's claim each hold a count of the block, so a refusal below gives it back once its
@@ -335,6 +351,8 @@ pub(in crate::engine) fn lend_session<
         dial_place,
         #[cfg(wz_leaders)]
         claim_room,
+        room,
+        wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
     })

@@ -376,7 +376,7 @@ mod tests {
     /// A wait on `on`, which found its first `found` entries ready, gathered `steady` or not.
     fn set(on: &[LinkWait], found: usize, steady: bool) -> IdleWait {
         IdleWait::Input {
-            on: on.to_vec(),
+            on: on.to_vec().into(),
             us: 0,
             found,
             steady,

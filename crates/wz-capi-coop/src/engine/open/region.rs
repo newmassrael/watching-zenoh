@@ -262,6 +262,9 @@ pub(in crate::engine) fn lend_session<
         runtime,
         local,
     };
+    // The room of the read's waits, the rows the plan laid out for them: the open takes nothing
+    // of the heap for it, and it gives nothing back.
+    let room = plan.places().wait_room_from(&laid);
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
@@ -507,6 +510,7 @@ pub(in crate::engine) fn lend_session<
         groups: group_table,
         #[cfg(wz_leaders)]
         claim_room,
+        room,
         #[cfg(feature = "connectivity")]
         watchers,
         beside: LentBeside {
