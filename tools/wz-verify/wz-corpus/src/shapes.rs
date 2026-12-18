@@ -211,6 +211,97 @@ pub struct CopyImpl {
     pub name: String,
 }
 
+/// A value as the text writes it: what a constant, a static or a discriminant holds.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Value {
+    /// An integer literal, a leading minus and a cast read through (`-1`, `0x10 as u8`).
+    Int(i128),
+    Str(String),
+    Bool(bool),
+    Char(char),
+    /// The bytes of a byte string or a byte literal.
+    Bytes(Vec<u8>),
+    /// An array or a tuple, or a reference to one, each element read as a value.
+    List(Vec<Value>),
+    /// Anything else, by its text with each run of whitespace one space: an expression is not
+    /// evaluated, so two of these are one value only when they are written alike.
+    Expr(String),
+}
+
+/// What an item is declared in, past its inline modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Container {
+    /// A module, or a function's body.
+    Module,
+    /// An `impl` block: its self type, and the trait it implements when it implements one.
+    Impl {
+        self_ty: Shape,
+        implements: Option<Shape>,
+    },
+    /// A trait's own body, by the trait's name.
+    Trait(String),
+}
+
+/// One variant of an enum, outside a test build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    /// The enum's name.
+    pub item: String,
+    pub name: String,
+    /// How many fields it has: 0 for a unit variant.
+    pub fields: usize,
+    /// The discriminant it states, where it states one.
+    pub discriminant: Option<Value>,
+    /// Whether the enum is inside the body of a function.
+    pub in_fn: bool,
+    /// The offset of its name, and the offset just past its last token.
+    pub at: usize,
+    pub end: usize,
+}
+
+/// A `const` or a `static`, at any depth, outside a test build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Constant {
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    pub container: Container,
+    pub name: String,
+    pub is_static: bool,
+    pub shape: Shape,
+    /// What it holds; a trait's constant with no default holds `Expr("")`.
+    pub value: Value,
+    /// Whether it is inside the body of a function.
+    pub in_fn: bool,
+    /// The offset of its name, and the offset just past its last token.
+    pub at: usize,
+    pub end: usize,
+}
+
+/// A function or a method, outside a test build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    pub container: Container,
+    pub name: String,
+    /// Whether it takes `self` in some form.
+    pub receiver: bool,
+    /// The shape of each other parameter, in order.
+    pub params: Vec<Shape>,
+    /// What it returns, where it states it.
+    pub output: Option<Shape>,
+    /// The last segment of the path each struct expression of its body names (`Parts { .. }`;
+    /// `Self { .. }` as `Self`), in the order of the text; the items its body declares are
+    /// left out.
+    pub builds: Vec<String>,
+    /// Whether it is inside the body of another function.
+    pub in_fn: bool,
+    /// The offset of its name.
+    pub at: usize,
+}
+
 /// What the types and statics of a file hold. Nothing that exists only in a test build is in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shapes {
@@ -221,13 +312,19 @@ pub struct Shapes {
     pub mods: Vec<InlineMod>,
     pub copy_impls: Vec<CopyImpl>,
     pub assoc_types: Vec<AssocType>,
+    pub variants: Vec<Variant>,
+    pub constants: Vec<Constant>,
+    pub functions: Vec<Function>,
 }
 
 impl Shapes {
     /// `text` read as a file of items, or, failing that, as the statements a file that another
     /// `include!`s holds; the error names the line the grammar stopped at.
     pub fn parse(text: &str) -> Result<Shapes, String> {
-        let mut reader = Reader::default();
+        let mut reader = Reader {
+            text,
+            ..Reader::default()
+        };
         let read = match syn::parse_file(text) {
             Ok(file) => {
                 if !cfg::requires_test(&file.attrs) {
@@ -313,12 +410,16 @@ pub fn shape_of(ty: &Type) -> Shape {
 }
 
 #[derive(Default)]
-struct Reader {
+struct Reader<'t> {
+    /// The text read, which an expression's value is cut from.
+    text: &'t str,
     shapes: Shapes,
     /// The inline modules the visit is inside.
     inline: Vec<String>,
     /// How many function bodies the visit is inside.
     in_fn: usize,
+    /// What each item the visit is inside declares into, innermost last.
+    containers: Vec<Container>,
 }
 
 /// The generic parameters of `generics` that an argument names: its types and its values.
@@ -388,7 +489,138 @@ fn use_paths(
     }
 }
 
-impl Reader {
+/// The value `expr` writes, cut from `text` where it is no literal.
+fn value_of(expr: &syn::Expr, text: &str) -> Value {
+    match expr {
+        syn::Expr::Lit(lit) => match &lit.lit {
+            syn::Lit::Int(int) => int
+                .base10_parse::<i128>()
+                .map_or_else(|_| expr_text(expr, text), Value::Int),
+            syn::Lit::Str(string) => Value::Str(string.value()),
+            syn::Lit::Bool(boolean) => Value::Bool(boolean.value),
+            syn::Lit::Char(ch) => Value::Char(ch.value()),
+            syn::Lit::ByteStr(bytes) => Value::Bytes(bytes.value()),
+            syn::Lit::Byte(byte) => Value::Bytes(vec![byte.value()]),
+            _ => expr_text(expr, text),
+        },
+        syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            match value_of(&unary.expr, text) {
+                Value::Int(n) => Value::Int(-n),
+                _ => expr_text(expr, text),
+            }
+        }
+        syn::Expr::Cast(cast) => match value_of(&cast.expr, text) {
+            Value::Int(n) => Value::Int(n),
+            _ => expr_text(expr, text),
+        },
+        syn::Expr::Paren(paren) => value_of(&paren.expr, text),
+        syn::Expr::Group(group) => value_of(&group.expr, text),
+        syn::Expr::Reference(reference) => match value_of(&reference.expr, text) {
+            list @ Value::List(_) => list,
+            _ => expr_text(expr, text),
+        },
+        syn::Expr::Array(array) => {
+            Value::List(array.elems.iter().map(|e| value_of(e, text)).collect())
+        }
+        syn::Expr::Tuple(tuple) => {
+            Value::List(tuple.elems.iter().map(|e| value_of(e, text)).collect())
+        }
+        _ => expr_text(expr, text),
+    }
+}
+
+/// An expression's text, each run of whitespace one space.
+fn expr_text(expr: &syn::Expr, text: &str) -> Value {
+    let range = syn::spanned::Spanned::span(expr).byte_range();
+    let written = text.get(range).unwrap_or("");
+    Value::Expr(written.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The last segment of each path a struct expression of a body names, past the items it declares.
+#[derive(Default)]
+struct Builds(Vec<String>);
+
+impl<'ast> Visit<'ast> for Builds {
+    fn visit_item(&mut self, _item: &'ast syn::Item) {}
+
+    fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+        if let Some(last) = expr.path.segments.last() {
+            self.0.push(last.ident.unraw().to_string());
+        }
+        visit::visit_expr_struct(self, expr);
+    }
+}
+
+impl Reader<'_> {
+    /// What the visit declares into now.
+    fn container(&self) -> Container {
+        self.containers.last().cloned().unwrap_or(Container::Module)
+    }
+
+    fn constant(
+        &mut self,
+        ident: &syn::Ident,
+        is_static: bool,
+        ty: &Type,
+        value: Value,
+        end: usize,
+    ) {
+        let name = ident.unraw().to_string();
+        if name == "_" {
+            return;
+        }
+        self.shapes.constants.push(Constant {
+            inline: self.inline.clone(),
+            container: self.container(),
+            name,
+            is_static,
+            shape: shape_of(ty),
+            value,
+            in_fn: self.in_fn > 0,
+            at: ident.span().byte_range().start,
+            end,
+        });
+    }
+
+    /// Reads a function's signature and body; `walk` visits it, inside a body of its own.
+    fn function(
+        &mut self,
+        sig: &syn::Signature,
+        block: Option<&syn::Block>,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let mut builds = Builds::default();
+        if let Some(block) = block {
+            builds.visit_block(block);
+        }
+        self.shapes.functions.push(Function {
+            inline: self.inline.clone(),
+            container: self.container(),
+            name: sig.ident.unraw().to_string(),
+            receiver: sig.receiver().is_some(),
+            params: sig
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    syn::FnArg::Typed(typed) => Some(shape_of(&typed.ty)),
+                    syn::FnArg::Receiver(_) => None,
+                })
+                .collect(),
+            output: match &sig.output {
+                ReturnType::Type(_, ty) => Some(shape_of(ty)),
+                ReturnType::Default => None,
+            },
+            builds: builds.0,
+            in_fn: self.in_fn > 0,
+            at: sig.ident.span().byte_range().start,
+        });
+        self.in_fn += 1;
+        self.containers.push(Container::Module);
+        walk(self);
+        self.containers.pop();
+        self.in_fn -= 1;
+    }
+
     fn def(
         &mut self,
         kind: DefKind,
@@ -486,7 +718,7 @@ fn item_attrs(item: &syn::Item) -> &[Attribute] {
     }
 }
 
-impl<'ast> Visit<'ast> for Reader {
+impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
         if cfg::requires_test(item_attrs(item)) {
             return;
@@ -532,21 +764,47 @@ impl<'ast> Visit<'ast> for Reader {
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.in_fn += 1;
-        visit::visit_item_fn(self, item);
-        self.in_fn -= 1;
+        self.function(&item.sig, Some(&item.block), |reader| {
+            visit::visit_item_fn(reader, item)
+        });
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.in_fn += 1;
-        visit::visit_impl_item_fn(self, item);
-        self.in_fn -= 1;
+        self.function(&item.sig, Some(&item.block), |reader| {
+            visit::visit_impl_item_fn(reader, item)
+        });
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        self.in_fn += 1;
-        visit::visit_trait_item_fn(self, item);
-        self.in_fn -= 1;
+        self.function(&item.sig, item.default.as_ref(), |reader| {
+            visit::visit_trait_item_fn(reader, item)
+        });
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        let value = value_of(&item.expr, self.text);
+        let end = syn::spanned::Spanned::span(item).byte_range().end;
+        self.constant(&item.ident, false, &item.ty, value, end);
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        let value = value_of(&item.expr, self.text);
+        let end = syn::spanned::Spanned::span(item).byte_range().end;
+        self.constant(&item.ident, false, &item.ty, value, end);
+        visit::visit_impl_item_const(self, item);
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+        let value = item
+            .default
+            .as_ref()
+            .map_or(Value::Expr(String::new()), |(_, expr)| {
+                value_of(expr, self.text)
+            });
+        let end = syn::spanned::Spanned::span(item).byte_range().end;
+        self.constant(&item.ident, false, &item.ty, value, end);
+        visit::visit_trait_item_const(self, item);
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
@@ -591,7 +849,17 @@ impl<'ast> Visit<'ast> for Reader {
                 }
             }
         }
+        self.containers.push(Container::Impl {
+            self_ty: shape_of(&item.self_ty),
+            implements: item.trait_.as_ref().map(|(_, path, _)| {
+                shape_of(&Type::Path(syn::TypePath {
+                    qself: None,
+                    path: path.clone(),
+                }))
+            }),
+        });
         visit::visit_item_impl(self, item);
+        self.containers.pop();
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
@@ -636,7 +904,10 @@ impl<'ast> Visit<'ast> for Reader {
             &item.attrs,
             None,
         );
+        self.containers
+            .push(Container::Trait(item.ident.unraw().to_string()));
         visit::visit_item_trait(self, item);
+        self.containers.pop();
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
@@ -648,7 +919,9 @@ impl<'ast> Visit<'ast> for Reader {
             name: item.ident.unraw().to_string(),
         });
         self.inline.push(item.ident.unraw().to_string());
+        self.containers.push(Container::Module);
         visit::visit_item_mod(self, item);
+        self.containers.pop();
         self.inline.pop();
     }
 
@@ -697,6 +970,19 @@ impl<'ast> Visit<'ast> for Reader {
             if cfg::requires_test(&variant.attrs) {
                 continue;
             }
+            self.shapes.variants.push(Variant {
+                inline: self.inline.clone(),
+                item: name.clone(),
+                name: variant.ident.unraw().to_string(),
+                fields: variant.fields.len(),
+                discriminant: variant
+                    .discriminant
+                    .as_ref()
+                    .map(|(_, expr)| value_of(expr, self.text)),
+                in_fn: self.in_fn > 0,
+                at: variant.ident.span().byte_range().start,
+                end: syn::spanned::Spanned::span(variant).byte_range().end,
+            });
             let item = format!("{name}::{}", variant.ident.unraw());
             self.fields(SiteKind::Variant, &item, &variant.fields);
         }
@@ -712,6 +998,9 @@ impl<'ast> Visit<'ast> for Reader {
             at,
             &item.ty,
         );
+        let value = value_of(&item.expr, self.text);
+        let end = syn::spanned::Spanned::span(item).byte_range().end;
+        self.constant(&item.ident, true, &item.ty, value, end);
         visit::visit_item_static(self, item);
     }
 
@@ -742,7 +1031,7 @@ impl<'ast> Visit<'ast> for Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{DefKind, ParamKind, Shape, Shapes, SiteKind};
+    use super::{Container, DefKind, ParamKind, Shape, Shapes, SiteKind, Value};
 
     #[test]
     fn every_type_use_and_inline_module_is_read_with_where_it_is() {
@@ -922,6 +1211,81 @@ mod tests {
         assert_eq!(names(&shapes), ["SEEN."]);
         assert_eq!(shapes.aliases.len(), 1);
         assert_eq!(shapes.aliases[0].name, "Rows");
+    }
+
+    #[test]
+    fn a_constant_a_discriminant_and_a_function_are_read_with_their_values() {
+        let text = "pub const LEASE_MS: u32 = 10_000;\nstatic NAMES: &[&str] = &[\"a\", \"b\"];\n\
+                    const NEG: i8 = -(4) as i8;\nconst SUM: usize = A  +\n B;\n\
+                    #[repr(u8)]\nenum Kind { Put = 0x10, Delete, Query(u8) }\n\
+                    struct Parts { k: u8 }\nstruct Sample { k: u8 }\n\
+                    impl From<&Sample> for Parts {\n    const BASE: usize = 3;\n\
+                    fn from(s: &Sample) -> Self { fn inner() -> Sample { Sample { k: 0 } } Self { k: s.k } }\n}\n\
+                    trait Codec { const TAG: u8; fn tag(&self) -> u8 { Self::TAG } }\n\
+                    #[cfg(test)]\nconst ORACLE: u32 = 10_000;\n";
+        let shapes = parse(text);
+        let constants: Vec<(&str, &Value, String)> = shapes
+            .constants
+            .iter()
+            .map(|c| (c.name.as_str(), &c.value, format!("{:?}", c.container)))
+            .collect();
+        assert_eq!(constants.len(), 6, "{constants:?}");
+        assert_eq!(constants[0].1, &Value::Int(10_000));
+        assert_eq!(
+            constants[1].1,
+            &Value::List(vec![Value::Str("a".into()), Value::Str("b".into())])
+        );
+        assert_eq!(constants[2].1, &Value::Int(-4));
+        assert_eq!(constants[3].1, &Value::Expr("A + B".to_string()));
+        assert_eq!(constants[4].0, "BASE");
+        assert!(constants[4].2.starts_with("Impl"), "{}", constants[4].2);
+        assert_eq!(constants[5].0, "TAG");
+        assert_eq!(constants[5].1, &Value::Expr(String::new()));
+        assert_eq!(constants[5].2, "Trait(\"Codec\")");
+        let first = &shapes.constants[0];
+        assert_eq!(&text[first.at..first.end], "LEASE_MS: u32 = 10_000;");
+        let variants: Vec<(&str, usize, Option<&Value>)> = shapes
+            .variants
+            .iter()
+            .map(|v| (v.name.as_str(), v.fields, v.discriminant.as_ref()))
+            .collect();
+        assert_eq!(
+            variants,
+            vec![
+                ("Put", 0, Some(&Value::Int(16))),
+                ("Delete", 0, None),
+                ("Query", 1, None)
+            ]
+        );
+        let functions: Vec<(&str, bool, usize, bool, &[String], bool)> = shapes
+            .functions
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    f.receiver,
+                    f.params.len(),
+                    f.output.is_some(),
+                    f.builds.as_slice(),
+                    f.in_fn,
+                )
+            })
+            .collect();
+        let self_only = ["Self".to_string()];
+        let sample = ["Sample".to_string()];
+        assert_eq!(
+            functions,
+            vec![
+                ("from", false, 1, true, &self_only[..], false),
+                ("inner", false, 0, true, &sample[..], true),
+                ("tag", true, 0, true, &[][..], false),
+            ]
+        );
+        let Container::Impl { implements, .. } = &shapes.functions[0].container else {
+            panic!("a method of an impl is in it");
+        };
+        assert!(implements.is_some());
+        assert_eq!(shapes.functions[1].container, Container::Module);
     }
 
     #[test]
