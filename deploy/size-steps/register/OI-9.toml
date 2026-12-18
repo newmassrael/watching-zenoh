@@ -1,7 +1,9 @@
 title = "the periodic jobs' close one mark of the table"
 design = "docs/size/steps/open-close-one-image.md"
 section = "10.7"
-status = "not-started"
+status = "branch"
+branch = "oi9-1218"
+change = "I6395a7f6175a22bf0507e92bea06bfcf52d489f1"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd"]
 owner = "session-open-s1c-1216"

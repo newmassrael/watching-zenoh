@@ -1,0 +1,11 @@
+title = "walk 1 of the group's open: the join list read as zenoh-pico's, the first value split on |"
+design = "docs/size/steps/group-one-face.md"
+section = "2.4"
+status = "withdrawn"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# Main's reader of the join list (db5b4a3947) does the walk's work as both presets do, an empty
+# piece of the list refused, where the walk passed over it; the walks after it are laid on main's
+# list of addresses.
+reason = "superseded by main's reader of the join list, db5b4a3947"

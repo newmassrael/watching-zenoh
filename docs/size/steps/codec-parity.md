@@ -918,6 +918,27 @@ Frame's QoS entry and the Fragment's head, after which no image holds
 codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.
 
+**The forms a hand writer's step is clipped in.** A hand writer's helpers are used by writers of
+several features, so the forms a step can break are the ones where its helper is compiled and no
+writer of it is. The S7a and S7b steps broke two that no lane clipped: an Open without an Init
+(`EntryBody` imported for the bound's writer alone) and the C ABI port's form (`chained` and
+`len_of` named by declaration writers it does not build). Each step of this replacement and of the
+receive side's (RXH) is clipped, `--all-targets -- -D warnings`, in:
+
+| crate | features | what it holds apart |
+|---|---|---|
+| `wz-session-core` | default | the heap form |
+| `wz-session-core` | `storage-profile` | the layout and the Interest's writer alone |
+| `wz-session-core` | `storage-profile,codec-declare,declare-subscriber,codec-response-final` | a declaration's writer |
+| `wz-session-core` | `session-unicast,codec-open-body` | an Open with no Init |
+| `wz-session-core` | `storage-profile,session-slot,session-multicast,codec-join`, no defaults | a Join with no handshake |
+| `wz-session-core` | `session-multicast,codec-join,storage-profile,transport-qos,transport-fragmentation,codec-linkstate,codec-push` | the Join, the OAM, a Frame's and a Fragment's head |
+| `wz-session-core` | `routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly` | the network writers of a router |
+| `wz-capi-port` | default | the C ABI port's session core |
+
+A helper a writer of one feature alone calls is gated with it, and one every build of its module
+calls (`chained`, `len_of`) carries no gate: neither restates the gates of its callers.
+
 ## 14. The codec cell after codec-tx: where its bytes are
 
 ### 14.1 The reading

@@ -879,6 +879,11 @@ class Case:
     # case ships at: a case built with a level's profile is built at that level, and its zenoh-pico
     # reference at the C compiler's like (`reference_level`).
     image: str = capi_library_build.HOST_IMAGE
+    # Whether the size ledger reads the case area by area (`deploy/size_ledger.json`, its `cases`):
+    # the ledger holds a case for each case that says so and for no other (size_ledger_gate.py
+    # refuses either list without the other), so a case added to be read by area reaches the ledger
+    # in the commit that adds it, and its explain has a case to read.
+    ledger: bool = False
     note: str = field(default="", compare=False)
 
 
@@ -1375,6 +1380,7 @@ CASES: tuple[Case, ...] = (
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
+         ledger=True,
          note="Linked with its relative relocations packed, as pico-client-coop is, and so is "
               "its zenoh-pico reference: 1,590 relative relocations (38,160 bytes of "
               "`.rela.dyn`) in the form read on 2026-11-22, a packed table of 440. Linked "
@@ -1408,6 +1414,7 @@ CASES: tuple[Case, ...] = (
                  CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
+         ledger=True,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
               "a refusal as a value (the engine's claim, the state's block, the tables' first "
               "rows, a key's), so the allocator's abort is forbidden as it is there. Its first "
@@ -1647,6 +1654,7 @@ CASES: tuple[Case, ...] = (
                  HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_FORM,
+         ledger=True,
          note="the pico-client-coop-scout build with the listening role, which `peer` brings "
               "with the scouting window: 1,057,120 measured on pc2 on 2026-10-27, 2.54 times the "
               "same pico (415,527), and 464 exports, as the scout build's. The budget is that "
@@ -1671,6 +1679,7 @@ CASES: tuple[Case, ...] = (
                  HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
          **NOSTD_FORM,
+         ledger=True,
          note="pico-peer-coop with its tables on use: the listening peer whose face table, its "
               "open and its assemble are the on-use bodies and no lent form, the reading the "
               "register's PF-2 is judged against pico-peer-coop by"),
@@ -1704,6 +1713,7 @@ CASES: tuple[Case, ...] = (
                   PICO_ADV_ARMS),
          **release_form(capi_library_build.WINDOWS_IMAGE),
          features_from=pico_windows_package.LIKE_PROFILE,
+         ledger=True,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
               "needs) with the features of the library pico_windows_package.py --size-features "

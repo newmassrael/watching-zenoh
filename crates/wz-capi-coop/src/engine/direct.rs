@@ -12671,6 +12671,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_ms = pump
             .due_ms(now_ms)
             .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
+        // Where a row's due word bounds the waits beside its pump, the instant the link's clock
+        // reaches the due, on the epoch its milliseconds count from, as the word is read
+        // (`DirectFace::word_due_us`): counted from the step's reading it would lie up to a
+        // millisecond past the word's, and each wait the word ends before it would find the pump
+        // not due and turn the row for nothing. The dial role's face alone keeps no word a wait
+        // reads, and its pump's due counts from the step's reading.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due_us = if due_ms == u64::MAX {
+            u64::MAX
+        } else {
+            self.epoch_us.saturating_add(due_ms.saturating_mul(1000))
+        };
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         let due_us = if due_ms == u64::MAX {
             u64::MAX
         } else {
@@ -16336,6 +16349,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|face| face.word_due_us(self.epoch_us))
             .collect();
         (self.timers.0.next_us(), dues)
+    }
+
+    /// The session's clock past its epoch now, in microseconds, and for each row whose link is
+    /// established the due its pump's entry holds beside the due its link's word holds, both on
+    /// the session's clock, read under the session's lock so no hold writes either meanwhile.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn rows_pump_and_link_dues_us(&self) -> (u64, Vec<(u64, u64)>) {
+        let _core = self.lock();
+        let dues = self
+            .direct
+            .walked()
+            .filter(|face| face.site.facts().read().established)
+            .map(|face| (face.read.due.pump_us(), face.word_due_us(self.epoch_us)))
+            .collect();
+        (self.due.clock.now_us().saturating_sub(self.epoch_us), dues)
     }
 
     /// The session's own due as one hold leaves it, from what it is read off (the bookkeeping's

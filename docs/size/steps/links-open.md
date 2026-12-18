@@ -117,16 +117,16 @@ zenoh-pico's client opens its link before it creates the transport that holds it
 
 ## 5. Target structure
 
-1. **One connect** (`lo-1`): on Linux and Android `connect_within` is the blocking connect under
+1. **One connect** (`lopen-1`): on Linux and Android `connect_within` is the blocking connect under
    `SO_SNDTIMEO`, then non-blocking. Deletes: the inlined copy of `connect_started_with`, the
    clock loop and `connected` in it. Target: `connect_within` about 450 B (from 766 / 766 / 771).
-2. **One claim, after the socket** (`lo-2`): `LinkShape::link_over(over, rx, place)` claims the
+2. **One claim, after the socket** (`lopen-2`): `LinkShape::link_over(over, rx, place)` claims the
    buffers an `RxAsk` names and writes the link through `LinkPlace::link`, out of line, the one
    body a dial made in its call, a port's own link and each accept open through. Deletes:
    `LinkShape::buffers`, `LinkShape::datagram_buffers`, the buffers carried by `made_now` and
    let go on its refusals, `IpLinks::dial_buffers` outside `dial-in-flight`. Target:
    `begin_initiator_for` 1,500 / 2,200 / 2,250.
-3. **One datagram open** (`lo-3`, withdrawn by reading): `PosixUdpSocket::open` and
+3. **One datagram open** (`lopen-3`, withdrawn by reading): `PosixUdpSocket::open` and
    `bind_on_interface` as one body, as `_z_udp_unicast_open` is. In the client `bind_on_interface`
    is 659 B, of which its own lines (`net.rs` 960 to 977) and the interface's lookup
    (`first_interface_in`, `interface_named`) are about 450, and `set_multicast_interface` 55: the
@@ -135,7 +135,7 @@ zenoh-pico's client opens its link before it creates the transport that holds it
    (`getsockname`, lines 1016 to 1022, about 85 B), which the link's locator reads. One body
    saves a call's frame, tens of bytes, as `drv-K1` (`driver-links.md` § 7.4) found for the bind.
 
-Target per case after 1 and 2: OPEN over by about 3,700 / 3,300 / 3,500 (api / client / peer), estimates until `lo-1` and `lo-2` are measured.
+Target per case after 1 and 2: OPEN over by about 3,700 / 3,300 / 3,500 (api / client / peer), estimates until `lopen-1` and `lopen-2` are measured.
 ### 5.1 Work the zenoh-pico preset's images carry that zenoh-pico does not do
 
 What is left after 1 and 2, read work by work. The client and the peer images are built without
@@ -146,14 +146,14 @@ domains hold every value.
 
 | work | wz B (client / peer / api) | zenoh-pico | what turns it on | off in the zenoh-pico preset | what changes when off | test |
 |---|---:|---|---|---|---|---|
-| a `udp/` dial's socket bound to the device the endpoint's `iface` names | 129 / 137 / 135: `dial_socket`'s `Device` arm (`udp_link.rs` line 684) 68 / 76 / 74, `bind_to_device` 61 | binds to the interface's address | policy `udp-interface-bind` = `device`, zenoh's and zenoh-c's own value | already off in the client's and the peer's domain; linked because the value rides in a field of the stack (`LinkShape::interface_bind`), which no build folds. `lo-4` reads it by the domain. Stays in api, whose documents may select it | nothing a program sees: a document stating `device` is refused by name in a build whose domain leaves it out, as before | `a_value_carried_outside_a_bound_is_the_builds_where_the_domain_is_one`; `udp_link::` 63 tests under a full domain |
-| a TCP socket left at the kernel's keep-alive | the `OsDefault` arm of `keep_alive`, a few bytes | sets `SO_KEEPALIVE` | policy `tcp-keepalive` = `os-default`, zenoh's | as above: `lo-4` | as above | `a_dial_and_a_listener_keep_alive_as_the_value_they_were_given`, its domain held full by the tests' `policy-selection` |
+| a `udp/` dial's socket bound to the device the endpoint's `iface` names | 129 / 137 / 135: `dial_socket`'s `Device` arm (`udp_link.rs` line 684) 68 / 76 / 74, `bind_to_device` 61 | binds to the interface's address | policy `udp-interface-bind` = `device`, zenoh's and zenoh-c's own value | already off in the client's and the peer's domain; linked because the value rides in a field of the stack (`LinkShape::interface_bind`), which no build folds. `lopen-4` reads it by the domain. Stays in api, whose documents may select it | nothing a program sees: a document stating `device` is refused by name in a build whose domain leaves it out, as before | `a_value_carried_outside_a_bound_is_the_builds_where_the_domain_is_one`; `udp_link::` 63 tests under a full domain |
+| a TCP socket left at the kernel's keep-alive | the `OsDefault` arm of `keep_alive`, a few bytes | sets `SO_KEEPALIVE` | policy `tcp-keepalive` = `os-default`, zenoh's | as above: `lopen-4` | as above | `a_dial_and_a_listener_keep_alive_as_the_value_they_were_given`, its domain held full by the tests' `policy-selection` |
 | a host name resolved, its addresses walked | `dial::begin` 863, `dial::dial_step` 310 | does it: `getaddrinfo` in `_z_tcp_endpoint_init` (71 + 96 B) and `connect` over each `ai_next` in `_z_tcp_posix_open` | none: an endpoint that names a host is zenoh-pico's contract | no | | |
 | a dial's socket bound to the node's address, its port read back | 217 / 219 / 219: `dial_bind` 109 / 117 / 117, `unspecified_like` 25 / 19 / 19, `getsockname` in `open` (`net.rs` lines 1016 to 1022) 83 | binds nothing without `iface`; reads the ends only when a program asks (`_z_socket_get_endpoints`, 442 B, api) | none | no: the link's local end is read by the row's fit (`udp_link::datagram_fits`) and the link's facts | a design of its own: the local end read where it is asked for | |
-| a dial's connect bounded | `dial_within_for` 124 / 161 / 161, one `setsockopt` after `lo-1` | no bound (`SO_RCVTIMEO` does not bound a Linux connect) | the open's timeout, not a policy | no: a host that drops the SYN would hold the open for the kernel's minutes | | |
+| a dial's connect bounded | `dial_within_for` 124 / 161 / 161, one `setsockopt` after `lopen-1` | no bound (`SO_RCVTIMEO` does not bound a Linux connect) | the open's timeout, not a policy | no: a host that drops the SYN would hold the open for the kernel's minutes | | |
 | a stream dial left under way | 0 | | `dial-in-flight` | not built in the three images | | |
 
-`lo-4` (`links-open-e3-1218`) adds `PolicyValue::in_build`, the build's default where the domain is
+`lopen-4` (`links-open-e3-1218`) adds `PolicyValue::in_build`, the build's default where the domain is
 one value (a `const` block, as `Bound::get`'s), and reads `udp-interface-bind` and
 `tcp-keepalive` through it where the stack carries them. Target: 130 to 150 B in the client and
 the peer, 0 in api.
@@ -180,7 +180,7 @@ Moved there, OPEN loses 1,245 B of wz (`dial::begin` 863, `dial_step` 310, `held
 
 | step | branch | change | estimate | measured |
 |---|---|---|---|---|
-| `lo-1` | `links-open-e2-1218` (`749b6d5d58`) | `I33ac245a45ed5092bb400a8ae44afbe20a11674c` | 150 to 300 | pending |
-| `lo-2` | `links-open-e1-1218` (`9ec6618452`) | `I0445286c04748a1bdb491ae6bcf626a490318ea9` | 250 to 450 | pending |
-| `lo-3` | none | none | withdrawn | tens of bytes, by reading |
-| `lo-4` | `links-open-e3-1218` (`b21952f25d`) | `I9c3673e1bbaced2b426c61752091aceaeee085c4` | 130 to 150 (client, peer), 0 (api) | pending |
+| `lopen-1` | `links-open-e2-1218` (`749b6d5d58`) | `I33ac245a45ed5092bb400a8ae44afbe20a11674c` | 150 to 300 | pending |
+| `lopen-2` | `links-open-e1-1218` (`9ec6618452`) | `I0445286c04748a1bdb491ae6bcf626a490318ea9` | 250 to 450 | pending |
+| `lopen-3` | none | none | withdrawn | tens of bytes, by reading |
+| `lopen-4` | `links-open-e3-1218` (`b21952f25d`) | `I9c3673e1bbaced2b426c61752091aceaeee085c4` | 130 to 150 (client, peer), 0 (api) | pending |

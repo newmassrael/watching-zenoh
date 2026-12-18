@@ -160,10 +160,7 @@ pub fn clock_advance(clock: &mut Clock, unit: Unit, duration: c_ulong) {
     if frequency == 0 {
         return;
     }
-    // The counter wraps as pico's `LARGE_INTEGER` addition does on the host.
-    clock.quad_part = clock
-        .quad_part
-        .wrapping_add(arith::ticks_advance(duration, frequency, unit));
+    clock.quad_part = arith::ticks_advanced(clock.quad_part, duration, frequency, unit);
 }
 
 // ---------------------------------------------------------------------------
@@ -755,16 +752,16 @@ mod tests {
         assert!(wall.millitm < 1000);
     }
 
-    /// The WALL clock family does NOT clamp: a future timestamp wraps, as upstream's
-    /// unsigned cast does.
+    /// A wall time in the future reads as no time elapsed, as a future counter reading does.
     #[test]
-    fn a_future_wall_time_wraps_rather_than_clamping() {
+    fn a_future_wall_time_reads_as_none_elapsed() {
         let now = wall_now();
         let future = WallTime {
             time: now.time + 3_600,
             ..now
         };
-        assert!(wall_elapsed(&future, Unit::Second) > c_ulong::MAX / 2);
+        assert_eq!(wall_elapsed(&future, Unit::Second), 0);
+        assert_eq!(wall_elapsed(&future, Unit::Milli), 0);
     }
 
     /// The counter is monotonic and has a frequency, and an interval measured across a

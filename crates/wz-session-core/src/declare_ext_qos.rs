@@ -743,25 +743,31 @@ mod tests {
         assert_eq!(carried_declare_qos(&stamped), QOS_DECLARE);
     }
 
-    /// A session of an ABI that stands in for zenoh-pico opens at the `implied` form where the
-    /// build's domain holds it and the environment states no form, and one that stands in for
-    /// zenoh or zenoh-c at the build default. Turned red by an original value of
-    /// `declare-qos-ext` other than `implied` for zenoh-pico (`deploy/wz-config.toml`).
+    /// A session of an ABI that stands in for an original opens at that original's own form
+    /// where the build's domain holds it and the environment states no form, and at the build
+    /// default otherwise: `implied` for zenoh-pico, `stamped` for zenoh and zenoh-c, whose
+    /// sessions make each Declare at `QoSType::DECLARE` (`zenoh/src/api/session.rs` @
+    /// `ext_qos: declare::ext::QoSType::DECLARE,`), which their codec writes because it is not
+    /// the default. Turned red by an original value of `declare-qos-ext` in
+    /// `deploy/wz-config.toml` that is not the original's own.
     #[test]
-    fn a_pico_session_opens_at_the_implied_form() {
+    fn a_session_of_an_original_opens_at_its_own_declare_form() {
         use crate::policy::{Original, SessionPolicy};
-        let pico = SessionPolicy::of_original(Original::ZenohPico).declare_qos_ext();
-        if !DeclareQosExt::STATED
-            && <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied)
-        {
-            assert_eq!(pico, DeclareQosExt::Implied);
-        } else {
-            assert_eq!(pico, <DeclareQosExt as PolicyValue>::DEFAULT);
-        }
-        for original in [Original::Zenoh, Original::ZenohC] {
+        for (original, own) in [
+            (Original::ZenohPico, DeclareQosExt::Implied),
+            (Original::Zenoh, DeclareQosExt::Stamped),
+            (Original::ZenohC, DeclareQosExt::Stamped),
+        ] {
+            let expected =
+                if !DeclareQosExt::STATED && <DeclareQosExt as PolicyValue>::DOMAIN.contains(own) {
+                    own
+                } else {
+                    <DeclareQosExt as PolicyValue>::DEFAULT
+                };
             assert_eq!(
                 SessionPolicy::of_original(original).declare_qos_ext(),
-                <DeclareQosExt as PolicyValue>::DEFAULT
+                expected,
+                "{original:?}"
             );
         }
     }
