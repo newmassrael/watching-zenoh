@@ -11659,6 +11659,21 @@
       "carry_forward_bullets": [
         "The size-ship action's first run is the first proof that its copy reads deploy/image_forms.toml. Entities stay RED until one holder remains; the session lane adds the CoopConfig carried row when it merges this."
       ]
+    },
+    "Round 6438": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check ended in a stack overflow on the real tree as soon as the register named one carried row, because the walk of an impl's associated type that projects itself or another projection recursed with no mark. The carriers are now answered to a fixpoint on a work list and a field's shape is walked from a list, each alias once, so the depth no longer follows the tree's size and a cycle carries nothing.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: carriers computes what each impl associated type carries on a work list with askers edges; carried_in walks (holder, suffix, field) from an explicit list instead of recursing. New test a_projection_that_comes_back_to_itself_ends_and_carries_nothing (self projection, mutual projection, a chain that carries only its tail). Meaning of who is a carrier is unchanged."
+      ],
+      "verification_bullets": [
+        "On the tip (based on origin/main 3a0dd0cf41): fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests 4 passed; clippy wz-corpus --all-targets -D warnings rc 0; on a throwaway merge with a register carrying two rows, fact_owner_gate_lists_the_entities_of_this_repository --include-ignored passed in 22.9 s and over_this_repository ended in 31 s with no overflow."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A field that projects an impl associated alias whose body names a generic carrier (type Cfg = Head<Value>) is not marked as carrying by the old or the new walk; that hole is the gate lane's next item."
+      ]
     }
   },
   "inventory_entries": {
