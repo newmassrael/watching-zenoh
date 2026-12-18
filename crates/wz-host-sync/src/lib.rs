@@ -1996,7 +1996,7 @@ mod tests {
         );
         assert_eq!(
             lock.take_handed(HANDED + AWAITED + SLEEPER),
-            Ok(()),
+            Ok(0),
             "the counted sleeper takes the handed word"
         );
         assert_eq!(lock.taken.load(Ordering::SeqCst), 1, "the take was counted");
@@ -2019,7 +2019,7 @@ mod tests {
     fn a_take_of_a_handed_word_nobody_awaits_wakes_nobody() {
         let lock = RawLock::new();
         lock.state.store(HANDED + SLEEPER, Ordering::SeqCst);
-        assert_eq!(lock.take_handed(HANDED + SLEEPER), Ok(()));
+        assert_eq!(lock.take_handed(HANDED + SLEEPER), Ok(0));
         assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED);
         assert_eq!(
             lock.taken.load(Ordering::SeqCst),
@@ -2034,6 +2034,60 @@ mod tests {
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
         assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A take of a handed word a note was left to is handed the note, taken out of the word it
+    /// holds; the release then finds the word held alone and frees it. Turned red by a take that
+    /// drops the note or leaves it in the word (`RawLock::take_handed`).
+    #[test]
+    fn a_take_of_a_handed_word_is_handed_its_notes() {
+        let lock = RawLock::new();
+        let noted = HANDED + SLEEPER + (0b101 << NOTE_SHIFT);
+        lock.state.store(noted, Ordering::SeqCst);
+        assert_eq!(lock.noted(), 0b101, "the note kept in the handed word");
+        assert_eq!(lock.take_handed(noted), Ok(0b101), "and handed to the take");
+        assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED, "taken out of it");
+        // SAFETY: this thread took the handed word.
+        assert_eq!(unsafe { lock.unlock_noted() }, 0);
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A note left to a held lock is kept in its word, past a spin and a look for waiters, and a
+    /// release of the hold is handed it with the lock still held; a note left to a free lock takes
+    /// it. Turned red by a leave that takes a held lock or notes a free one (`RawLock::leave`), a
+    /// release that frees a word with a note in it (`RawLock::unlock_noted`), or a note read as a
+    /// thread waiting (`RawLock::is_awaited`).
+    #[test]
+    fn a_note_left_to_a_held_lock_is_handed_to_its_release() {
+        let lock = RawLock::new();
+        assert!(lock.leave(0b001), "a free lock is taken by the leave");
+        assert!(!lock.leave(0b100), "a held one keeps the note");
+        assert_eq!(lock.noted(), 0b100);
+        assert!(!lock.is_awaited(), "a note is no thread waiting");
+        assert_eq!(lock.spin(), LOCKED + (0b100 << NOTE_SHIFT), "spun past");
+        // SAFETY: this thread holds the lock, here and below.
+        assert_eq!(
+            unsafe { lock.unlock_noted() },
+            0b100,
+            "handed to the release"
+        );
+        assert!(!lock.try_lock(), "which keeps the lock held");
+        assert!(!lock.leave(0b010));
+        assert_eq!(
+            unsafe { lock.take_notes() },
+            0b010,
+            "taken out under the hold"
+        );
+        assert_eq!(
+            unsafe { lock.unlock_noted() },
+            0,
+            "a release with none left"
+        );
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            UNLOCKED,
+            "frees the word"
+        );
     }
 
     /// A spin ends at once on a lock that is free or has a sleeper counted, and on one held with
