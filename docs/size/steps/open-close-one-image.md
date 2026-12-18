@@ -1398,3 +1398,13 @@ engine's place against the span before the take (`admit_face_rows`, the refusal 
 form's lend refuses after the take only where a feature takes the heap or judges a limit there
 (the gossip's fill, the udp ports' book, the late rows' commit, the declaration watches' rows, the
 chains that grow with the peers); the making half apart is the step after.
+
+**The making half apart, as a closure: read and not taken.** A spike moved everything of
+`assemble` past its last refusal into one out-of-line body, `open::make_apart`, called with a
+`move` closure over every value the judging half made. Against its merge-base: api +16, pdef +64,
+nostd +16, RAM 0. The closure's body is api 1,572, pdef 1,439 and nostd 840 B: the copy of the
+captures into the closure takes about all the inlined makers gained by lying in one body, so a
+body apart is neutral in that form. The making half is therefore not a closure but a function that
+takes one value: the judging half borrows its inputs, so a refusal drops nothing it holds, and
+answers either its refusal, through one exit, or a single `Judged` value that holds what it made;
+the making half takes that value alone and refuses nothing (step OI-10d).
