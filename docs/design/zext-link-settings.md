@@ -233,9 +233,9 @@ refused (`begin_initiator_as`); the udp ports that take whoever sends first are 
   wake lends it the place of a program link's entry and takes the place back among what the wait
   found. A stack that cannot wake the system's wake makes the wait a look bounded at a
   millisecond, as a wait on a handle a stack cannot name is. A session over the system's sockets
-  alone waits on them as they are, after one look at the program's side it does not hold; one over
-  the program's transport alone parks the same way on system waits that hold no socket. Where the
-  session holds the program's transport, its wake is written once until a wait over it ends: the
+  alone waits on them as they are; one over the program's transport alone waits on the
+  transport's own waits as they are, and makes no waits, handle or wake of the system's. Where the
+  session holds both, its wake is written once until a wait over it ends: the
   wait lowers the wake's mark after it drained the wake and before the link is looked at again,
   so a wake left out in between marked what that look finds.
 

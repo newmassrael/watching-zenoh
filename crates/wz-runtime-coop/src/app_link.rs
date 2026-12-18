@@ -4878,7 +4878,7 @@ mod tests {
                     woken: wz_host_sync::Mutex::new(false),
                     changed: wz_host_sync::Condvar::new(),
                 }));
-                let both = JoinedWaits::joined(system, waits.clone(), false);
+                let both = JoinedWaits::joined(system, waits.clone());
                 let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
                 let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
                 assert_eq!(

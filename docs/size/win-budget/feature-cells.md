@@ -719,6 +719,14 @@ the formal model's traces (`docs/formal/app-transport`).
   waits on them as they are after one look at a side it does not hold; one over the program's
   transport alone parks on system waits that hold no socket and on their wake, not a look a
   millisecond long.
+- **R2b's park of a session over the program's transport alone, undone.** That park was a wait of
+  the system's (a poll of an eventfd, a completion port made for the session) for a session that
+  holds no handle of the system's: an OS resource no link uses, and a block the formal model's
+  scheduler cannot see, so the model-run door test
+  (`app_transport_doors::a_two_member_group_carries_a_put_and_a_get`) stopped. `JoinedWaits`
+  stays one type and one impl, its state the system's alone, the program's alone or both
+  (`link-settings`): one stack alone waits on its own waits as they are, with its own wake, and a
+  build without `link-settings` holds no body of the two stacks' park.
 
 ## 4. Order
 
