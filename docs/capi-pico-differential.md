@@ -217,8 +217,8 @@ equal) and turned on (the expected record its test states).
 ### 5.1 What it reads and what it refuses
 
 `scripts/lib/capi_pico_differential.py --check` reads the inventory (2.1), the families (3.1) and
-two row tables (the form of `scripts/lib/row_table.py`: one fact a line, merged row by row by the
-`wz-row-table` driver, so two lanes that each classify a function meet in no line):
+two row tables in the form of `scripts/lib/row_table.py`, one fact a line. One lane writes them, so
+the landing queue's text merge is enough and no merge driver is declared for them:
 
 - `deploy/capi-pico-differential/cells.toml`: one row a cell, `"<function> <parameter> <class>" =
   "<verdict> ..."`, the parameter counted from 1 (0 for `call`). The verdicts:
