@@ -1077,6 +1077,9 @@ impl QosLevels {
     /// The plain way a write of these levels that brings nothing of its own is sent: read off them
     /// as a put they are laid over ([`Self::apply`]) states it, with no put made to read it from.
     /// `None` in a build with no Push codec, as [`PlainPutParams::of_qos`] answers.
+    // Out of line: the declaration, a row's plain way and an engine's decision of a bare put read
+    // it, and each copy inlined built the facts from the levels again.
+    #[inline(never)]
     pub fn plain_params(self) -> Option<PlainPutParams> {
         PlainPutParams::of_qos(
             self.destination,
