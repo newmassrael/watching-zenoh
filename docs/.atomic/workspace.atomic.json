@@ -9831,6 +9831,51 @@
       "carry_forward_bullets": [
         "why the config-policy legs did not report this red."
       ]
+    },
+    "Round 6317": {
+      "decision_summary": "Defect fix: every Z bit and suffix length is written by one helper each (chained, len_of), so the helpers and their imports carry no caller cfg; wz-capi-port default form compiles again and the open-only form has no unused import.",
+      "changes_bullets": [
+        "wz-session-core lent_layout, lent_control, handshake_encode; codec-parity.md section 13 table of forms a hand writer step is clipped in."
+      ],
+      "verification_bullets": [
+        "Lane: check and clippy -p wz-capi-port --all-targets rc 0; clippy wz-session-core storage-profile and storage-profile,codec-declare,declare-subscriber,codec-response-final rc 0; reason_citation, wz_config, nondefault_feature_legs rc 0. Bytes unchanged (with_z(h) equals chained(h,1))."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6318": {
+      "decision_summary": "Test: each side sends one KeepAlive as its link comes up, before the declaration replay frame (pico order); red under a revert of 7608ff6d3d.",
+      "changes_bullets": [
+        "listen.rs test each_side_sends_one_keep_alive_as_its_link_comes_up."
+      ],
+      "verification_bullets": [
+        "Lane: c1 and c3 ran 1 ok; clippy c1, c3 rc 0; reverted fix gives [1, 2, 5]."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6319": {
+      "decision_summary": "Register codec-rx-C2: the codec's one chain walker as a step (walk_chain_with and read_body second instances, the by-value argument tuples).",
+      "changes_bullets": [
+        "deploy/size-steps/register/codec-rx-C2.toml; codec-rx.md section 3 line."
+      ],
+      "verification_bullets": [
+        "Docs and register only; size_register_gate --check rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SCE request with SR31."
+      ]
     }
   },
   "inventory_entries": {
