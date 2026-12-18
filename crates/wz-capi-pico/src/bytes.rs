@@ -2885,7 +2885,8 @@ pub unsafe extern "C" fn z_bytes_from_str(
 /// upstream's contract and not a limitation of this implementation: the export
 /// exists precisely so a caller can distinguish "I can read this in place" from
 /// "I must gather it", and returning a view over a copy would answer the
-/// question wrongly while looking like it worked.
+/// question wrongly while looking like it worked. An empty payload's view
+/// starts at null, and a refused call leaves `view` as it was.
 ///
 /// # Safety
 /// `bytes` must be null or a live loaned payload; `view` must be valid and
@@ -2900,14 +2901,28 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         if view.is_null() {
             return Z_ERR_NULL;
         }
-        z_view_slice_empty(view);
+        // A refusal leaves the view as the caller had it, as zenoh-pico writes it only on its
+        // answers of one slice and of none.
         let Some(buf) = bytes_read(bytes) else {
             return Z_ERR_NULL;
         };
         let Some(bytes) = buf.flat() else {
             return crate::result::Z_EINVAL;
         };
-        z_view_slice_from_buf(view, bytes.as_ptr(), bytes.len())
+        // A payload of no bytes is one of no slice, whose view zenoh-pico empties to start nowhere
+        // (`vendor/zenoh-pico/src/api/api.c` @ `z_view_slice_empty(view);`), where an empty
+        // slice of this crate's starts at a dangling address.
+        let start = if bytes.is_empty() {
+            core::ptr::null()
+        } else {
+            bytes.as_ptr()
+        };
+        *view = z_view_slice_t {
+            _start: start,
+            _len: bytes.len(),
+            _pad: [0usize; 2],
+        };
+        Z_OK
     })
 }
 
@@ -4232,7 +4247,7 @@ mod block_tests {
         // SAFETY: values this test owns, each dropped once; the view does not outlive its payload.
         unsafe {
             for (buf, answer, len) in [
-                (chain.finish(), crate::result::Z_EINVAL, 0),
+                (chain.finish(), crate::result::Z_EINVAL, 7),
                 (ByteBuf::copy_of(b"one").expect("room"), Z_OK, 3),
                 (ByteBuf::new(), Z_OK, 0),
             ] {
@@ -4242,6 +4257,96 @@ mod block_tests {
                 assert_eq!((rc, view._len), (answer, len));
                 z_bytes_drop(z_bytes_move(&mut owned));
             }
+        }
+    }
+
+    /// An empty payload's contiguous view starts at null, as zenoh-pico empties the view of a
+    /// payload of no slice, for a payload made empty and for a null one; the CONTROL, a payload of
+    /// one piece, is viewed where it lies. Turned red by the view handed the empty slice's dangling
+    /// start (`bytes.as_ptr()` of no bytes).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn an_empty_payloads_contiguous_view_starts_at_null() {
+        let mark = b"x";
+        // SAFETY: values this test owns, each dropped once; the view does not outlive its payload.
+        unsafe {
+            for (buf, len) in [
+                (ByteBuf::copy_of(b"one").expect("room"), 3),
+                (ByteBuf::new(), 0),
+            ] {
+                let mut owned = z_owned_bytes_t::null_value();
+                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+                let mut view = z_view_slice_t {
+                    _start: mark.as_ptr(),
+                    _len: 7,
+                    _pad: [0; 2],
+                };
+                assert_eq!(
+                    z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view),
+                    Z_OK
+                );
+                assert_eq!(view._len, len);
+                assert_eq!(
+                    view._start.is_null(),
+                    len == 0,
+                    "CONTROL: one piece is viewed"
+                );
+                z_bytes_drop(z_bytes_move(&mut owned));
+            }
+            let null = z_owned_bytes_t::null_value();
+            let mut view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(
+                z_bytes_get_contiguous_view(z_bytes_loan(&null), &mut view),
+                Z_OK
+            );
+            assert_eq!(
+                (view._start, view._len),
+                (core::ptr::null(), 0),
+                "a null payload"
+            );
+        }
+    }
+
+    /// A refused contiguous view leaves the view as the caller had it, as zenoh-pico's refusal of a
+    /// payload of more than one slice writes nothing: a chain is refused with `Z_EINVAL` and a
+    /// null payload pointer with `Z_ERR_NULL`, the view's start and length untouched. Turned red
+    /// by the view emptied before the refusals (`z_view_slice_empty` first).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_refused_contiguous_view_leaves_the_view_as_it_was() {
+        let mark = b"x";
+        let mut chain = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
+        chain
+            .append(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        // SAFETY: values this test owns, each dropped once.
+        unsafe {
+            let mut owned = z_owned_bytes_t::null_value();
+            assert_eq!(store_bytes(&mut owned, Ok(chain.finish())), Z_OK);
+            let mut view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(
+                z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view),
+                crate::result::Z_EINVAL
+            );
+            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "a chain");
+            assert_eq!(
+                z_bytes_get_contiguous_view(core::ptr::null(), &mut view),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                (view._start, view._len),
+                (mark.as_ptr(), 7),
+                "a null pointer"
+            );
+            z_bytes_drop(z_bytes_move(&mut owned));
         }
     }
 
