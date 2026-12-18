@@ -385,6 +385,19 @@ The step lands in parts, each green: the place's word first (the take, the let-g
 with the model checker's schedules of a leaver against a holder), then the stream's writes under
 the place and the owed write read under it, then the conduit's lock.
 
+**Part 1 measured** (`cf4058daf5` against `d65c16fbdd`, one run, the default arm,
+`PICO_CMP_OPPROF_INCLUSIVE=150`): a put 2,523.0 to 2,517.0, a put of the window 1,837.7 to
+1,830.0. By function, a put: `FaceSite::look_after_let_go` 5 gone (the fence and the third look),
+`FaceSite::let_go_called` 32 to 29 (the look at the next-change word), `FaceSite::taken_called`
+20 to 21 (the notes the take is handed, tested); the place's lock 10 to 18: the take and the
+release were calls before (`RawLock::lock` 5, `RawLock::unlock` 5 of 15) and are calls now
+(`RawLock::lock_noted` 9, `RawLock::unlock_noted` 9), each a few instructions longer for the
+notes it answers. So of the 15 to 25 expected, the looks went as planned and the lock's two calls,
+which part 1 kept, took back 8. The next commit makes the noted take and release inline in the
+place's hold, the wait and the release with a note left out of line as before (`lock_contended`,
+`release_noted`): the place's take and let-go are then one call each, `taken_called` and
+`let_go_called`, as the step above says.
+
 #### 8.2.1 Where the link's send half is held today
 
 Each hold of `StreamFlow::tx` (`crates/wz-runtime-coop/src/stream_link.rs`), by its holder, read at
