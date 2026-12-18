@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the test accessor Session::a_read_waits_on_the_wake was built under all(test, wz_tx_coalesce), but its one caller, tests::group, builds only with group, app-transport and threads. The access-acl-multicast,router form turns wz_tx_coalesce on without app-transport, so the accessor alone was built and clippy -D warnings failed with dead_code. Its cfg is now the caller's predicate.
+'''
+changes = '''
+crates/wz-capi-coop: the accessor's cfg matches tests::group's.
+'''
+verification = '''
+clippy -p wz-capi-coop --all-targets -D warnings rc 0 in the access-acl-multicast,router form and in the group,app-transport form; the three woken tests by exact name: ran 3 passed 3.
+'''
+carry = '''
+none
+'''
