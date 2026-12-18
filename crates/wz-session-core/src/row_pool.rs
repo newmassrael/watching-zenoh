@@ -1002,26 +1002,35 @@ impl<V, const N: usize> PooledRows<Keyed<V>, N> {
     }
 
     /// Bind `id` to `value` as [`LentRows::bind_within`] of the table lent the space `keys`
-    /// names for `slot` binds it, in one call.
+    /// names for `slot` binds it, in one call, or, where `keep` asks and `id` is held, keep
+    /// what it holds. Answers what the bind left over, the value `id` held or `value` kept out,
+    /// beside the row `id` is then bound to, which the walk reached.
     ///
     /// # Safety
     /// As [`Self::get_lent_id`]'s.
     #[inline]
-    pub(crate) unsafe fn bind_lent_id(
-        &mut self,
+    pub(crate) unsafe fn bind_lent_id<'a>(
+        &'a mut self,
         keys: &crate::key_arena::LentKeys,
         slot: PeerSlot,
         id: u64,
         value: V,
         bound: usize,
-    ) -> Result<Option<V>, CapacityFull<V>> {
+        keep: bool,
+    ) -> Result<(Option<V>, &'a V), CapacityFull<V>> {
         // SAFETY: the caller's contract; the shape is a keyed kind's.
         let found = unsafe {
             self.raw
                 .bind_lent_place(keys, slot, <Keyed<V> as RowKind>::SHAPE, bound.min(N), id)
         };
-        // SAFETY: what the bind's walk handed back over this table, borrowed mutably.
-        unsafe { bound_in(found, id, value) }
+        let (left, row) = match found {
+            Some((row, true)) if keep => (Some(value), row),
+            // SAFETY: what the bind's walk handed back over this table, borrowed mutably.
+            found => unsafe { bound_in(found, id, value) }?,
+        };
+        // SAFETY: a row the table holds, holding an item, borrowed with the table for `'a`, so it
+        // is not written or given back meanwhile.
+        Ok((left, unsafe { <Keyed<V> as RowKind>::get(row) }.1))
     }
 
     /// Take the row of `id` out of the table lent the space `keys` names for `slot` and hand
@@ -1054,7 +1063,8 @@ impl<V, const N: usize> PooledRows<Keyed<V>, N> {
 }
 
 /// What a keyed bind's walk handed back, made the bind's answer: the value `id` held, replaced by
-/// `value` in its row; `value` written into a row just taken; or `value` back.
+/// `value` in its row; `value` written into a row just taken; or `value` back. Beside the first
+/// two, the row `id` is now bound in.
 ///
 /// # Safety
 /// `found` is what [`RawRows::bind_place`] of a table of `Keyed<V>` rows handed back, the
@@ -1064,17 +1074,20 @@ unsafe fn bound_in<V>(
     found: Option<(NonNull<u8>, bool)>,
     id: u64,
     value: V,
-) -> Result<Option<V>, CapacityFull<V>> {
+) -> Result<(Option<V>, NonNull<u8>), CapacityFull<V>> {
     match found {
         // SAFETY: a row the table holds, holding an item, borrowed mutably with the table.
-        Some((row, true)) => Ok(Some(core::mem::replace(
-            unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1,
-            value,
-        ))),
+        Some((row, true)) => Ok((
+            Some(core::mem::replace(
+                unsafe { <Keyed<V> as RowKind>::get_mut(row) }.1,
+                value,
+            )),
+            row,
+        )),
         Some((row, false)) => {
             // SAFETY: a row just taken holds no item; it is written once.
             unsafe { <Keyed<V> as RowKind>::put(row, (id, value)) };
-            Ok(None)
+            Ok((None, row))
         }
         None => Err(CapacityFull(value)),
     }
@@ -1268,7 +1281,7 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
                 .bind_place(self.space, <Keyed<V> as RowKind>::SHAPE, bound, id)
         };
         // SAFETY: what the bind's walk handed back over this table, borrowed mutably.
-        unsafe { bound_in(found, id, value) }
+        unsafe { bound_in(found, id, value) }.map(|(held, _)| held)
     }
 
     /// Take the row of `id` out of the table, its row given back, and hand back its value.

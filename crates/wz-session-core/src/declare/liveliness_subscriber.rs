@@ -1999,33 +1999,17 @@ impl<P: Storage> RemoteTokens<P> {
         );
     }
 
-    /// The token rule a token's bind (`RemoteDeclPeer::bind`) is asked under: the id a token a
-    /// peer declared under `id` on `resolved` is held under, `None` for a repeat, which is
-    /// silent, and for a token declared by its keyexpr past the last id one can be held under,
-    /// refused and counted, which the rows then miss.
+    /// The token rule a token's bind (`RemoteDeclPeer::bind`, which keeps the row of an id held)
+    /// is asked under: the id a token a peer declared under `id` on `resolved` is held under,
+    /// `None` for a repeat of a token declared by its keyexpr, which is silent, and for one past
+    /// the last id one can be held under, refused and counted, which the rows then miss.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Option<u64> {
-        // R311y769 — the FIRST declaration of an id wins, and a repeat
-        // is silent. zenoh wraps this whole arm in
-        // `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`
-        // (`zenoh/src/api/session.rs`
-        // @ `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`),
-        // so an OCCUPIED id neither
-        // re-inserts nor calls the subscriber back.
-        //
-        // Both halves matter and they are one decision, not two. Firing
-        // again would tell an application that counts presence that the
-        // same token appeared twice; re-inserting would rebind the id to
-        // the newer keyexpr, and the eventual `UndeclToken` — which
-        // carries only the id — would then name a keyexpr the token was
-        // never declared on. Skipping the arm entirely is what keeps the
-        // retraction truthful.
-        //
         // A token declared by its keyexpr (id `0`) is not one id repeated but a token for each
         // keyexpr: it is held under an id of its own, found again by the keyexpr. Without
         // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by.
         #[cfg(not(feature = "sourced-tokens"))]
-        let _ = resolved;
+        let _ = (keys, resolved);
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             if self.sourced_id(keys, resolved).is_some() {
@@ -2042,9 +2026,6 @@ impl<P: Storage> RemoteTokens<P> {
         } else {
             id
         };
-        if self.tokens(keys).find(id).is_some() {
-            return None;
-        }
         Some(id)
     }
 
@@ -2282,14 +2263,19 @@ impl<P: Storage> RemoteTokens<P> {
             return false;
         };
         let met = crate::declare::remote::Met::UNREAD;
-        if !self.0.bind(keys, TOKEN, id, resolved, false, met) {
+        let Some(bound) = self.0.bind(keys, TOKEN, id, resolved, false, met) else {
             self.0.miss(TOKEN);
+            return false;
+        };
+        // The first declaration of an id wins and a repeat is silent: firing again would tell an
+        // application that counts presence that the same token appeared twice, and the bind kept
+        // the row the retraction will name.
+        if bound.held {
             return false;
         }
         // The row now holds the key, which a context that keeps the sample may hold too.
-        let held = self
-            .tokens(keys)
-            .find(id)
+        let held = bound
+            .row
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
         told(Holding::Gained, resolved, held, id)
     }
@@ -3972,6 +3958,49 @@ mod tests {
             reg.peer_token_count(),
             0,
             "UndeclToken arrival removes the (id, keyexpr) entry",
+        );
+    }
+
+    /// A repeat of a held token id is silent whatever it carries: one whose keyexpr is past the
+    /// peer's key quota is kept out as a repeat, not refused, so no refusal is counted for it, as
+    /// zenoh asks only whether the id is vacant. The CONTROL is a NEW id past the quota, refused
+    /// and counted. Turned red by a bind that refuses a key past the quota before it asks whether
+    /// a token's id is held (`RemoteDeclPeer::bind`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_repeat_of_a_held_token_past_the_key_quota_is_silent_and_refuses_nothing() {
+        let mut reg = LivelinessSubscriberRegistry::new();
+        let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
+        reg.register(1, "t/a", false, make_subscriber(sink.clone()))
+            .unwrap();
+        let mut limits = crate::limits::SessionLimits::defaults();
+        limits
+            .select_max_keyexpr_bytes(crate::limit_binding::Quota::at_most(8))
+            .expect("the build's domain holds a key of eight bytes");
+        reg.limit_peer_keys_to(limits.max_keyexpr_bytes_held());
+
+        for (id, key) in [
+            (7u64, "t/a"),
+            (7, "t/a/past/the/quota"),
+            (8, "t/b/past/the/quota"),
+        ] {
+            reg.dispatch_declare(
+                &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key))),
+                &HashMap::new(),
+            );
+        }
+        let told: Vec<(LivelinessSampleKind, String)> = sink
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(kind, key, ..)| (*kind, key.clone()))
+            .collect();
+        assert_eq!(told, [(LivelinessSampleKind::Put, "t/a".to_string())]);
+        assert_eq!(reg.peer_token_count(), 1, "the first declaration of id 7");
+        assert_eq!(
+            reg.peer_token_refusals(),
+            1,
+            "the new id past the quota alone is refused"
         );
     }
 

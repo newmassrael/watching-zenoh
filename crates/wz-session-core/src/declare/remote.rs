@@ -910,18 +910,6 @@ pub(super) type DeclaredRows<'a, P> = PairedIds<'a, PeerDeclarations<P>, <P as S
 /// beside a view.
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> RemoteDeclPeer<P> {
-    /// The declaration of `kind` bound to `id`, the table lent its space for this read alone.
-    #[cfg(feature = "codec-declare")]
-    fn declared_find<'a>(
-        declared: &'a ByKind<PeerDeclarations<P>>,
-        keys: &'a P::Keys,
-        kind: DeclKind,
-        id: u64,
-    ) -> Option<&'a PeerDeclaration<P>> {
-        // SAFETY: as `declared_ref`'s.
-        unsafe { PeerIds::find_lent(declared.of(kind), keys, kind.rows(), id) }
-    }
-
     /// The declarations of `kind` beside the keys that name their space, to read: each read lends
     /// them their space for itself alone.
     fn declared_ref<'a>(
@@ -1007,49 +995,71 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`: a declaration of
-    /// an id already held replaces it, as zenoh-pico's does; a token's id is the token rule's
-    /// (`RemoteTokens::bound_as`), read by its caller. Refused past the kind's room or quota and
-    /// for a key the rows' key space has no room for, as zenoh-pico drops one its heap cannot
-    /// hold, and for a keyexpr longer than a row's text, each counted with the rows' refusals:
-    /// what the rows then miss, which the caller marks ([`Self::miss`]). Whether it was held. The
-    /// row keeps `met` beside its key. The one bind of every kind's rows.
+    /// an id already held replaces it, as zenoh-pico's does, but a token's: the first declaration
+    /// of a token's id wins, as zenoh's session keeps it
+    /// (`zenoh/src/api/session.rs` @ `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`),
+    /// so its retraction, which carries the id alone, names the key it was declared on; a token's
+    /// id is the token rule's (`RemoteTokens::bound_as`), read by its caller. Refused past the
+    /// kind's room or quota and for a key the rows' key space has no room for, as zenoh-pico drops
+    /// one its heap cannot hold, and for a keyexpr longer than a row's text, each counted with the
+    /// rows' refusals: what the rows then miss, which the caller marks ([`Self::miss`]). Answers
+    /// the row bound and whether the id was held ([`crate::id_map::Bound`]), the change marked as
+    /// [`Self::changed`] marks it, or `None` when refused. The row keeps `met` beside its key. The
+    /// one bind of every kind's rows.
     #[cfg(feature = "codec-declare")]
     #[inline(never)]
-    pub(super) fn bind(
-        &mut self,
-        keys: &P::Keys,
+    pub(super) fn bind<'a>(
+        &'a mut self,
+        keys: &'a P::Keys,
         kind: DeclKind,
         id: u64,
         resolved: &str,
         complete: bool,
         met: Met,
-    ) -> bool {
+    ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
         let quota = *self.quota.of(kind);
         let text = key_text_within::<P>(keys, resolved, *self.key_quota.of(kind));
-        match text {
-            // SAFETY: as `declared_ref`'s.
-            Ok(text) => unsafe {
-                PeerIds::bind_lent(
-                    self.declared.of_mut(kind),
-                    keys,
-                    kind.rows(),
-                    id,
-                    PeerDeclaration {
-                        keyexpr: text,
-                        complete,
-                        met,
-                    },
-                    |count| quota.admits_in::<P>(count),
-                )
+        let Ok(text) = text else {
+            // A token's id held is kept whatever its repeat carries, as zenoh asks only whether
+            // the id is vacant.
+            if matches!(kind, DeclKind::Token)
+                && Self::declared_ref(&self.declared, keys, kind)
+                    .find(id)
+                    .is_some()
+            {
+                return Some(crate::id_map::Bound {
+                    row: None,
+                    held: true,
+                });
             }
-            .is_ok(),
             // Too long for a row's text, or no room in the rows' key space: refused before the
             // rows are asked, and counted with what they refuse.
-            Err(_) => {
-                self.count_refused(keys, kind);
-                false
-            }
+            self.count_refused(keys, kind);
+            return None;
+        };
+        // SAFETY: as `declared_ref`'s.
+        let bound = unsafe {
+            PeerIds::bind_lent_row(
+                self.declared.of_mut(kind),
+                keys,
+                kind.rows(),
+                id,
+                PeerDeclaration {
+                    keyexpr: text,
+                    complete,
+                    met,
+                },
+                matches!(kind, DeclKind::Token),
+                |count| quota.admits_in::<P>(count),
+            )
         }
+        .ok()?;
+        // `Self::changed`, read off the epochs alone while the row is borrowed: a token, whose
+        // kept repeat changes nothing, has none.
+        if let Some(at) = kind.tabled() {
+            self.epoch.of(at).moved();
+        }
+        Some(bound)
     }
 
     /// Give every lent row of `kind` back through the keys that name its space; rows a table
@@ -1609,35 +1619,34 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // or the quota it is refused and counted by the table, and announced to no observer, so
         // what they are told is what the table holds; the rows then miss it.
         let met = watches.meets(resolved);
-        if !peer.bind(keys, kind, id, resolved, complete, watches.kept(met)) {
+        let Some(bound) = peer.bind(keys, kind, id, resolved, complete, watches.kept(met)) else {
             return self.missed(kind, peer, keys, local_matching);
-        }
-        peer.changed(kind);
+        };
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "declaration-repeats-once")]
-        match told_as {
-            Some(told) => {
-                if told != id {
-                    peer.alias_insert(keys, kind, id, told);
-                }
-                return met;
+        if let Some(told) = told_as {
+            if told != id {
+                peer.alias_insert(keys, kind, id, told);
             }
-            None => {
-                peer.alias_remove(keys, kind, id);
-            }
+            return met;
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
-        // its block rather than copy it: found again for an observer alone.
+        // its block rather than copy it.
         if self.on_decl_len() != 0 {
             let view = BorrowedDecl {
                 id,
                 keyexpr: resolved,
-                held: RemoteDeclPeer::<Q>::declared_find(&peer.declared, keys, kind, id)
+                held: bound
+                    .row
                     .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
             };
             self.dispatch_declared_borrowed(&view);
         }
+        // An id that repeated an entity and now names another is no repeat: forgotten once the
+        // observers are told, who reach none of the peer's tables.
+        #[cfg(feature = "declaration-repeats-once")]
+        peer.alias_remove(keys, kind, id);
         // The rows changed: flip-fire the matching watches.
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
