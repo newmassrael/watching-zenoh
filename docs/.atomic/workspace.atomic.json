@@ -8957,6 +8957,23 @@
       "carry_forward_bullets": [
         "G0-g: the member table as the face's peer."
       ]
+    },
+    "Round 6260": {
+      "decision_summary": "Structural replacement step codec-tx S3: a reply is written from its fields in zenoh-pico's order, as the request now is.",
+      "changes_bullets": [
+        "ResponseWriter::write_layout writes the response envelope, Reply and Err from the description.",
+        "Deleted with_envelope and the Response and Reply envelope and printed writers; the parts path is test-only."
+      ],
+      "verification_bullets": [
+        "clippy --all-targets rc0 in five session-core forms; lent_ 126 passed; api image check rc0; static gates rc0.",
+        "Kind: structural replacement step (codec-tx S3); api -1112, nostd 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S4 push and S5 declare; SR30 replaces the hand writers."
+      ]
     }
   },
   "inventory_entries": {
