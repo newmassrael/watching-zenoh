@@ -1,7 +1,0 @@
-value = "5016af3245b8774339473d70b7fcf61ddcf77462"
-at = 1797555069
-
-[[prefixes]]
-items = [2774]
-verdict = "derive-failed"
-said = "the derive actions abi-file file-round size-file size-view: abi-file failed (exit 1); size-view failed (exit 1)"
