@@ -1,9 +1,8 @@
 title = "the named interface bound from its entry"
 design = "docs/size/steps/driver-links.md"
 section = "7.4"
-status = "not-started"
+status = "withdrawn"
 families = ["links"]
 cases = ["*"]
 owner = "driver-links"
-estimate = [60, 160]
-after = ["edge-PX1"]
+reason = "closed by reading before a spike: the bind and the multicast egress inlined there stay, as does the address, which the locator reads; a bind from the entry deletes one match of a few tens of bytes"

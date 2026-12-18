@@ -209,7 +209,7 @@ It was proposed as three steps. Reading the code again before any spike closed t
 
 | step | crate | estimate (client) | verdict |
 |---|---|---:|---|
-| K1: the named interface bound from its entry | `wz-runtime-posix` | -500 to -800 | folded into K3 (section 7.4) |
+| K1: the named interface bound from its entry | `wz-runtime-posix` | -500 to -800 | closed by reading (section 7.4) |
 | K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | closed by reading, about 100 to 200 B left (section 7.5) |
 | K3: edge-PX1 | `wz-runtime-coop`, `wz-runtime-posix` | -300 to -450 | the replacement of this lane (section 7) |
 
@@ -293,14 +293,19 @@ is not pursued. It changes the address type of `DatagramSocket` and `StreamSocke
 stack and every test double, about seventy implementations, and the conversions it would delete
 are shared with the bind, the connect and `getsockname`, which a locator needs anyway.
 
-### 7.4 K1 folded: the named bind from its entry
+### 7.4 K1 closed by reading: the named bind from its entry
 
 `PosixUdpSocket::bind_on_interface` asks the walk for the entry's `IpAddr` and index, builds a
-`SocketAddr` from them, and `bind` turns it back into a `sockaddr` (260 B in the client). The
-step binds the entry's own address with the port set, and keeps upstream's refusals in their
-order (absent, down, not running). The walk's one body (`interfaces_in`) stays: it was made one
-body on purpose for the scout's, the unpinned link's and the named question. Splitting the
-named question out would shrink the client and grow peer and api, which ask all three.
+`SocketAddr` from them, binds it and sets the multicast egress (260 B in the client, 335 in the
+peer, 349 in api). Most of those bytes are the bind inlined there (the socket opened, its
+receive bound, the address bound) and the egress, which zenoh-pico's POSIX open selects too
+(`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+`static z_result_t _z_udp_posix_configure_interface(`); both stay. The `SocketAddr` stays as
+well: it is the socket's own address, which its locator reads. What a bind from the entry would
+delete is the one `match` that builds the address and the egress from the entry, a few tens of
+bytes, within the noise of one image, so it is not opened. The walk's one body
+(`interfaces_in`) stays: it was made one body on purpose for the scout's, the unpinned link's
+and the named question.
 
 ### 7.5 K2 closed by reading
 
@@ -323,8 +328,7 @@ It deletes, in a build without `udp-listen` over a stack that connects:
 
 - `PeerBinding::accepting` and the accepting arm of `PeerBinding::admit`;
 - the source comparison and the stray and refused counts of `PeerBinding::admit`;
-- `ends_fit` in `StreamFlow::admit`, which only an accepting link reads;
-- in the named bind, the `SocketAddr` built from the entry's `IpAddr`.
+- `ends_fit` in `StreamFlow::admit`, which only an accepting link reads.
 
 Steps, each with its tests:
 
@@ -336,5 +340,6 @@ Steps, each with its tests:
    (the capi-pico ABI register is absent from its measured tree). The peer case is no image of
    the verdict. In that spike a refused send was sent once more, and the loop was inlined into
    every posix sender, the scout's and the group's too (+47, +59, +85); the step loses that
-   datagram instead.
-2. K3c (`drv-K1`): the named bind from its entry, after K3a and K3b.
+   datagram instead. As landed: nostd -352, pdef -304, api -384, RAM 0; ship and the peer case
+   not read, as in the spike. This completes the replacement.
+2. K3c (`drv-K1`), the named bind from its entry, is closed by reading (section 7.4).
