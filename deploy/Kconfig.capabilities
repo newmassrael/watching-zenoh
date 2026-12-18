@@ -1300,6 +1300,15 @@ config WZ_CAP_ACCEPT_PENDING_CLOSE
 	  A connection that arrives while as many handshakes are under way as accept_pending admits is taken and closed at once, as zenoh closes it. Off, it waits on its port until a handshake ends, as zenoh-pico's accept task leaves the next connection queued while it runs a handshake.
 	  Exported by: pico, c.
 
+config WZ_CAP_LISTEN_SET
+	bool "listen-set"
+	default n
+	select WZ_CAP_PEER
+	select WZ_CAP_CONFIG_DOCUMENT
+	help
+	  A pico session listens on several local addresses: each unicast locator of the config document's listen/endpoints is a listener entry, which zext/listen-entries may give further addresses of its scheme (binds) and a handshake budget of its own (accept-pending); an entry that states none shares the session's accept_pending, as zenoh's listeners share its manager's (wz-own past zenoh-pico). Off, a second listen locator is refused, as zenoh-pico refuses it.
+	  Exported by: pico.
+
 config WZ_CAP_LINK_TAKEOVER
 	bool "link-takeover"
 	default n

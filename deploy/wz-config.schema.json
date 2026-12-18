@@ -2163,6 +2163,25 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
+            "MAX_LISTENS": {
+              "description": "The local addresses a session listens on, counted over every listener entry of its config: the unicast locators of listen/endpoints and the binds of zext/listen-entries (the pico ABI's listen-set).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "MAX_STATIC_CONNECT": {
               "description": "The locators a node is told to connect to.",
               "oneOf": [
