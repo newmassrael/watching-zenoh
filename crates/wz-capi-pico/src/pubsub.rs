@@ -1961,6 +1961,30 @@ impl PublisherQos {
         self.levels.destination
     }
 
+    /// The plain way a put of the publisher that brings nothing of its own is sent, which its
+    /// write filter's row keeps from the declaration: read off the declared levels as a put they
+    /// are laid over ([`QosLevels::apply`]) states it, with no put made to read it from. None for
+    /// a publisher `addressed` to one node, as the plain way writes to every face.
+    #[inline(always)]
+    fn plain_way(
+        &self,
+        addressed: bool,
+    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
+        if addressed {
+            return None;
+        }
+        let levels = self.levels;
+        wz_session_core::publish_options::PlainPutParams::of_qos(
+            levels.destination,
+            levels.reliability == Reliability::Reliable,
+            Some(wz_session_core::sample::QosLevel::from_parts(
+                levels.priority,
+                levels.congestion_control,
+                levels.is_express,
+            )),
+        )
+    }
+
     /// These, of a publisher addressed to one node: its writes reach none of the session's own
     /// subscribers, so its destination is `Remote`, which its settings read back and its write
     /// filter counts by. `Z_EINVAL` for a publisher declared for the session's own subscribers
@@ -2009,25 +2033,6 @@ impl PublisherQos {
         self.encoding
             .as_ref()
             .and_then(|encoding| encoding.view().schema)
-    }
-
-    /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
-    /// carried, and its encoding when the call carried none. The call's attachment and encoding
-    /// stay where they are and are not copied; the publisher's encoding is lent for the publish, so
-    /// a put copies none of it.
-    ///
-    /// The QoS are laid by the one body a session's put and delete lay theirs with
-    /// ([`QosLevels::apply`]); the encoding's gap is filled here, at the caller, where it was read
-    /// inside the call before. Out of line: the publisher's put and delete reach it, and each
-    /// copy inlined carried the encoding's read of its own.
-    #[inline(never)]
-    fn apply<'a>(&'a self, opts: &mut PublishOptions<'a>) {
-        self.levels.apply(opts);
-        if opts.encoding.is_none() {
-            if let Some(encoding) = &self.encoding {
-                opts.set_encoding_ref(encoding.view());
-            }
-        }
     }
 }
 
@@ -2251,11 +2256,10 @@ impl PlainPublisher {
     /// Declare a publisher on `keyexpr` (`existing` when the caller's key is that declaration
     /// already) that sends with `declared`, on the links of `links`, addressed to `node` alone
     /// (`None` for every node): its write filter, which counts subscribers, keeps the schema of the
-    /// encoding it is declared with, the loan of its key and its id — pico's order in
-    /// `z_declare_publisher`, the key's declaration then the filter — and is told here the plain way
-    /// a put that brings nothing of its own is sent; the QoS and the encoding's packed id are the
-    /// publisher's own ([`PublisherBits`]). A publisher addressed to a node keeps no plain way, as
-    /// the plain way writes to every face.
+    /// encoding it is declared with, the loan of its key and its id, and the plain way a put that
+    /// brings nothing of its own is sent ([`PublisherQos::plain_way`]), all kept by the one request
+    /// that declares it — pico's order in `z_declare_publisher`, the key's declaration then the
+    /// filter; the QoS and the encoding's packed id are the publisher's own ([`PublisherBits`]).
     // Out of line: the publisher's door, and an advanced publisher for its own publisher and for
     // its heartbeat's, declare through this one body.
     #[inline(never)]
@@ -2266,11 +2270,11 @@ impl PlainPublisher {
         declared: &PublisherQos,
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
+        canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
         let bits = PublisherBits::declared(declared)?;
         let crate::write_filter::Filtered {
             filter,
-            loan,
             declared: entity,
         } = crate::write_filter::declare_filtered(
             session,
@@ -2281,24 +2285,13 @@ impl PlainPublisher {
             declared.schema(),
             links,
             node,
+            declared.plain_way(node.is_some()),
+            canon,
         )?;
-        // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
-        // was declared with, when a declaration names the whole key: the filter's row keeps it.
-        filter.keep_plain(
-            session.engine,
-            (node.is_none() && entity.own.id != 0)
-                .then(|| {
-                    let mut bare = put_options();
-                    declared.apply(&mut bare);
-                    bare.plain_put_params()
-                })
-                .flatten()
-                .map(|params| (params, entity.own)),
-        );
         Ok(Self {
             filter,
             bits: AtomicU32::new(bits.0),
-            loan,
+            loan: entity.loan,
         })
     }
 
@@ -4216,56 +4209,54 @@ mod put_options_tests {
         }
     }
 
-    /// A publisher's QoS is laid over what the call carries; the call's attachment and encoding are
-    /// kept as they came, and the publisher's encoding fills in only where the call names none.
+    /// A publisher states the plain way of its declared QoS, which its write filter's row keeps,
+    /// unless it is addressed to one node, where it states none. CONTROL: a build that sends no put
+    /// plain states none either. Turned red by `PublisherQos::plain_way` answering a way for an
+    /// addressed publisher, or laying the default QoS over the put rather than the declared one.
     #[test]
-    fn a_publishers_qos_is_laid_over_the_options_the_call_moves_in() {
+    fn a_publisher_states_its_plain_way_unless_addressed_to_a_node() {
         use super::{put_options, PublisherQos, QosLevels};
         use wz_session_core::reliability::Reliability;
-        use wz_session_core::sample::EncodingHint;
-        let declared = PublisherQos {
-            encoding: Some(
-                crate::encoding::hold(wz_session_core::sample::EncodingRef {
-                    packed_id: 2,
-                    schema: None,
-                })
-                .expect("a slot for the declared encoding"),
-            ),
+        let reliable = PublisherQos::pico_default();
+        let best_effort = PublisherQos {
+            encoding: None,
             levels: QosLevels {
                 reliability: Reliability::BestEffort,
                 ..PublisherQos::pico_default().levels
             },
         };
-        let mut sent = put_options()
-            .with_attachment(&[7, 8])
-            .with_encoding(EncodingHint {
-                packed_id: 4,
-                schema: None,
-            });
-        declared.apply(&mut sent);
-        assert_eq!(sent.attachment, Some(&[7u8, 8][..]));
-        assert_eq!(
-            sent.encoding
-                .as_ref()
-                .map(|encoding| encoding.view().packed_id),
-            Some(4),
-            "the call's encoding is kept"
-        );
-        assert_eq!(
-            sent.reliability,
-            Reliability::BestEffort,
-            "the publisher's QoS is laid over the call's"
-        );
-        let mut bare = put_options();
-        declared.apply(&mut bare);
-        assert_eq!(
-            bare.encoding
-                .as_ref()
-                .map(|encoding| encoding.view().packed_id),
-            Some(2),
-            "the publisher's encoding fills the gap"
-        );
-        assert_eq!(bare.attachment, None);
+        assert_eq!(reliable.plain_way(true), None, "addressed: no plain way");
+        assert_eq!(best_effort.plain_way(true), None, "addressed: no plain way");
+        if put_options().plain_put_params().is_none() {
+            assert_eq!(reliable.plain_way(false), None, "CONTROL: no put is plain");
+            return;
+        }
+        let way = |qos: &PublisherQos| qos.plain_way(false).map(|way| way.reliable);
+        assert_eq!(way(&reliable), Some(true), "the declared reliability");
+        assert_eq!(way(&best_effort), Some(false), "the declared reliability");
+    }
+
+    /// The plain way a publisher keeps from its declaration is the one a put its levels are laid
+    /// over states, for every level the levels' bits can say, addressed to no node. Turned red by
+    /// `PublisherQos::plain_way` reading a level apart from `QosLevels::apply`, such as its
+    /// congestion control left out of the QoS byte or its reliability inverted.
+    #[test]
+    fn a_publishers_plain_way_is_the_one_a_put_of_its_levels_states() {
+        use super::{put_options, PublisherQos, QosLevels};
+        for bits in 0..1u32 << 9 {
+            let levels = QosLevels::of_bits(bits);
+            let mut stated = put_options();
+            levels.apply(&mut stated);
+            let declared = PublisherQos {
+                encoding: None,
+                levels,
+            };
+            assert_eq!(
+                declared.plain_way(false),
+                stated.plain_put_params(),
+                "{levels:?}"
+            );
+        }
     }
 
     /// A publisher for one node reaches none of the session's own subscribers: its destination is
@@ -5759,22 +5750,20 @@ unsafe fn declare_publisher_into(
         &entity.handle.ext.policy,
     )?;
     let session = entity.session;
-    // A key made of a text not in canon form is declared and published in its canon form, which
-    // names no declaration of the caller's, and refused where it has none
-    // (`crate::keyexpr::with_sent_key`).
+    // A key made of a text not in canon form is declared and published in its canon form, kept
+    // where the session keeps its keys and named by no declaration of the caller's, and refused
+    // where it has none (`crate::keyexpr::declared_form`).
     // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let publisher = unsafe {
-        crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
-            PlainPublisher::declare(
-                session,
-                key,
-                entity.existing.filter(|_| !rewritten),
-                &declared,
-                entity.links,
-                node,
-            )
-        })
-    }??;
+    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, entity.key) }?;
+    let publisher = PlainPublisher::declare(
+        session,
+        entity.key,
+        entity.existing.filter(|_| canon.is_none()),
+        &declared,
+        entity.links,
+        node,
+        canon,
+    )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());

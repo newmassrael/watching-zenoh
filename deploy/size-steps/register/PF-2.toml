@@ -1,0 +1,11 @@
+title = "one table body on use for the peer, the region a pool of fixed blocks given to it"
+design = "docs/size/steps/peer-as-pico.md"
+section = "6"
+status = "not-started"
+families = ["open-close", "peers"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "unit-receive"
+estimate = [1500, 4500]
+deletes = ["SetSource::build", "RawRows::bind_place", "RawRows::detach", "ChainSlots::take", "ChainSlots::lent_at", "ChainSlots::release"]
+# Steps (1) and (2) of the design's section 6, which may land as one item. Step (3), the client's
+# at-open form on the same pool, is read on its own after them and is not this row.

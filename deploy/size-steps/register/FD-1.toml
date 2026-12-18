@@ -1,0 +1,13 @@
+title = "a filtered entity's id and plain way kept by its declaration"
+design = "docs/size/steps/one-filtered-declaration.md"
+section = "5"
+status = "branch"
+branch = "doors-d5-1218"
+change = "I1d9d45a41cbfb47111537bf113fdd2f0d6bb781e"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "doors-struct-1218"
+estimate = [-300, 0]
+measured = ["nostd=+832", "pdef=+928", "api=+976"]
+# The engine's half of D5 (docs/c-abi-migration/doors-l4.md 12.3); DS-5, the door's half on the
+# same branch, deletes what this step makes the door's copy of.

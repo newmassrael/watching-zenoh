@@ -200,9 +200,28 @@ fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<OfText<'_>, Keye
     if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
         return Err(KeyexprCanonError::ExceedsCapacity);
     }
-    let mut read = OfText::new(input.as_bytes(), false);
+    let mut read = OfText::new(input.as_bytes(), None);
     canon_pass(&mut read, dialect, chunk_bound::<Profile>())?;
     Ok(read)
+}
+
+/// The length of `input`'s canonical form in `dialect`, written nowhere: the length
+/// [`canonize_into`] writes, refused with its refusals, for a text of any length and any number of
+/// chunks. What a holder that keeps the form where nothing of it is written yet asks room of.
+pub fn canon_len(input: &str, dialect: KeyexprDialect) -> Result<usize, KeyexprCanonError> {
+    let mut read = OfText::new(input.as_bytes(), None);
+    canon_pass(&mut read, dialect, usize::MAX)?;
+    Ok(read.len)
+}
+
+/// Whether `kept` is `input`'s canonical form in `dialect`: held to the form byte by byte as the
+/// pass writes it, so the form is written nowhere, for a text of any length and any number of
+/// chunks. `false` for a text the pass refuses. What finds a form a holder keeps already, from the
+/// text it was made of.
+pub fn is_form_of(kept: &[u8], input: &str, dialect: KeyexprDialect) -> bool {
+    let mut against = OfText::new(input.as_bytes(), Some(kept));
+    let walked = canon_pass(&mut against, dialect, usize::MAX);
+    walked.is_ok() && against.len == kept.len()
 }
 
 /// Whether `input` is already the canonical form `dialect` writes: what comparing
@@ -250,7 +269,7 @@ fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
     if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
         return false;
     }
-    let mut against = OfText::new(input.as_bytes(), true);
+    let mut against = OfText::new(input.as_bytes(), Some(input.as_bytes()));
     let walked = canon_pass(&mut against, dialect, chunk_bound::<Profile>());
     walked.is_ok() && against.len == input.len()
 }
@@ -508,14 +527,15 @@ fn collapsed_len(input: &str) -> usize {
     }
 }
 
-/// The form of a text that lies in one place, judged against the text itself (the canon check)
-/// or not held to anything (the verdict): nothing is written.
+/// The form of a text that lies in one place, held to bytes it is judged against (the text itself
+/// for the canon check, a kept form for [`is_form_of`]) or to nothing (the verdict, the length):
+/// nothing is written.
 struct OfText<'t> {
     text: &'t [u8],
     at: usize,
-    /// The bytes of the form so far, each the text's own byte at its place.
+    /// The bytes of the form so far, each the held bytes' own at its place where some are held.
     len: usize,
-    against: bool,
+    against: Option<&'t [u8]>,
     /// The bytes of the chunk read so far.
     #[cfg(feature = "storage-profile")]
     chunk_len: usize,
@@ -525,7 +545,7 @@ struct OfText<'t> {
 }
 
 impl<'t> OfText<'t> {
-    fn new(text: &'t [u8], against: bool) -> Self {
+    fn new(text: &'t [u8], against: Option<&'t [u8]>) -> Self {
         Self {
             text,
             at: 0,
@@ -539,11 +559,11 @@ impl<'t> OfText<'t> {
     }
 
     fn put(&mut self, bytes: &[u8]) -> bool {
-        if !self.against {
-            return true;
-        }
         let end = self.len.saturating_add(bytes.len());
-        if self.text.get(self.len..end) != Some(bytes) {
+        if self
+            .against
+            .is_some_and(|held| held.get(self.len..end) != Some(bytes))
+        {
             return false;
         }
         self.len = end;
@@ -681,7 +701,7 @@ impl FormOut for IntoRoom<'_, '_, '_> {
 /// writing nothing.
 #[cfg(test)]
 fn chunk_shape(chunk: &[u8]) -> Result<ChunkShape, KeyexprCanonError> {
-    let mut nothing = OfText::new(&[], false);
+    let mut nothing = OfText::new(&[], None);
     let mut pass = pass::Pass::new(KeyexprDialect::Pico, usize::MAX);
     for &byte in chunk {
         pass.byte(byte, &mut nothing)?;
@@ -1285,6 +1305,66 @@ impl PicoAbortWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The length of a form, written nowhere, is the length the canonizer writes, for texts it
+    /// keeps, rewrites, shortens past the byte bound and refuses, in both dialects. Turned red by
+    /// `canon_len` counting a byte the pass does not write, or bounding the text's length.
+    #[test]
+    fn a_forms_length_is_the_length_the_canonizer_writes() {
+        let long = alloc::format!("a/{}b", "$*".repeat(caps::MAX_KEYEXPR_BYTES));
+        let inputs = [
+            "home/temp",
+            "home/$*/temp",
+            "home/$*$*$*foo",
+            "home/**/*/temp",
+            "a/**/**/b",
+            long.as_str(),
+            "home//temp",
+            "home/foo?bar",
+            "",
+        ];
+        for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
+            for input in inputs {
+                let mut out = alloc::vec![0u8; input.len()];
+                assert_eq!(
+                    canon_len(input, dialect),
+                    canonize_into(input, &mut out, dialect),
+                    "{input:?} in {dialect:?}"
+                );
+            }
+        }
+        assert_eq!(
+            canon_len(&long, KeyexprDialect::Pico),
+            Ok(5),
+            "past the bound"
+        );
+    }
+
+    /// A kept form is found from the text it was made of, and no other bytes are: not the text
+    /// where it is not its own form, not a form of another text of the same length, not a form cut
+    /// short, and nothing for a text with no form. Turned red by `is_form_of` judging the text
+    /// against itself, or taking a form that the text's form only begins with.
+    #[test]
+    fn a_kept_form_is_found_from_the_text_alone() {
+        let dialect = KeyexprDialect::Pico;
+        assert!(is_form_of(b"home/*/temp", "home/$*/temp", dialect));
+        assert!(is_form_of(b"home/*/**/temp", "home/**/*/temp", dialect));
+        assert!(
+            is_form_of(b"home/temp", "home/temp", dialect),
+            "its own form"
+        );
+        assert!(
+            !is_form_of(b"home/$*/temp", "home/$*/temp", dialect),
+            "not its form"
+        );
+        assert!(
+            !is_form_of(b"home/*/tamp", "home/$*/temp", dialect),
+            "another text"
+        );
+        assert!(!is_form_of(b"home/*", "home/$*/temp", dialect), "cut short");
+        assert!(!is_form_of(b"home/temp/x", "home/temp", dialect), "longer");
+        assert!(!is_form_of(b"home//temp", "home//temp", dialect), "no form");
+    }
 
     /// The canon check answers what comparing the canonizer's answer with the text answers, in
     /// both dialects: for canonical texts, texts the canonizer rewrites (a `$*` chunk, a run of

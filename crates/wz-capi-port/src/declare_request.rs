@@ -13,14 +13,18 @@
 //! which takes over the hold the key's declaration took. So no door declares a key, hands a hold
 //! or gives one back, and no hold of the declaration is taken twice.
 
+use core::ptr::NonNull;
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::key_gate::{EntityKind, CLOSED_BUILT};
+use wz_session_core::keyexpr_canon::KeyexprDialect;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::row_callback::{EntityCallback, ListenerKind};
-use wz_session_core::session_tables::{KeyexprRef, ListenerAsk};
+
+use wz_session_core::publish_options::PlainPutParams;
+use wz_session_core::session_tables::{KeyexprRef, ListenerAsk, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
@@ -386,6 +390,16 @@ pub struct FilteredRequest<'a> {
     /// which the door admitted by the session's policy and the filter's record keeps
     /// ([`crate::SessionApi::address_write_filter`]): `None` for every node.
     pub node: Option<SessionZid>,
+    /// How a write of the entity that brings nothing of its own is sent the plain way, which the
+    /// filter's row keeps where a declaration names the whole key
+    /// ([`crate::SessionApi::keep_write_filter_plain`]): `None` for the general way, which an
+    /// entity addressed to one node takes.
+    pub plain: Option<PlainPutParams>,
+    /// The dialect whose canonical form of `keyexpr` the entity is declared on, kept where the
+    /// session keeps its keys and read back by the entity's key: a text its door found has one and
+    /// is not in it. `None` for a text declared as it is, in canon form or as given; `held` names
+    /// no declaration of a text declared in its form, as the caller's declaration covers the text.
+    pub canon: Option<KeyexprDialect>,
 }
 
 /// What [`crate::SessionApi::declare_filtered`] answers: the filter the entity writes through, the
@@ -406,6 +420,10 @@ pub struct DeclaredFiltered {
     /// it lies at; the id `0` when nothing covers the key, which a write then names by its text.
     /// It holds nothing: the filter's record holds the declaration.
     pub own: KeyexprRef,
+    /// The words the door writes the loan of the entity's key in, where the filter's record keeps
+    /// them ([`crate::SessionApi::filter_key_loan`]); the entity's id is written in its facts
+    /// ([`crate::SessionApi::filter_facts`]) and its plain way kept before the answer.
+    pub loan: NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
 /// A declaration's key step as its request states it, before anything is declared: how much of
@@ -613,12 +631,47 @@ pub(crate) fn declare<E: SessionApi + ?Sized>(
     declared.map_err(DeclareRefusal::Entity)
 }
 
+/// [`declare_filtered`] of a request whose key is declared in its canonical form in `dialect`: the
+/// form written into a room of the bound on this frame alone and declared as the text, so the
+/// frame of a declaration of a text as it is holds no room. An engine that keeps its keys itself
+/// keeps the form there instead. A text with no form within the bound is refused at the key.
+#[cold]
+#[inline(never)]
+fn declare_canonized<E: SessionApi + ?Sized>(
+    engine: &E,
+    request: FilteredRequest<'_>,
+    dialect: KeyexprDialect,
+) -> Result<DeclaredFiltered, DeclareRefusal> {
+    let mut room =
+        [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
+    let form = wz_session_core::keyexpr_canon::canonize_parts_as(
+        &[request.keyexpr.as_bytes()],
+        &mut room,
+        dialect,
+        wz_session_core::keyexpr_canon::PartsForm::Canonized,
+    )
+    .map_err(|_| DeclareRefusal::Key(Refusal::KeyTooLong))?;
+    declare_filtered(
+        engine,
+        FilteredRequest {
+            keyexpr: form,
+            held: None,
+            canon: None,
+            ..request
+        },
+    )
+}
+
 /// [`crate::SessionApi::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
-/// the entity's id, then its write filter, whose record takes over the key step's hold.
+/// the entity's id, then its write filter, whose record takes over the key step's hold; then what
+/// the record keeps of the entity, its id and its plain way, and the words its key is lent in.
 pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
     engine: &E,
     request: FilteredRequest<'_>,
 ) -> Result<DeclaredFiltered, DeclareRefusal> {
+    if let Some(dialect) = request.canon {
+        return declare_canonized(engine, request, dialect);
+    }
     let FilteredRequest {
         keyexpr,
         held,
@@ -628,6 +681,8 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
         schema,
         links,
         node,
+        plain,
+        canon: _,
     } = request;
     admitted(CLOSED_BUILT, Some(writer_kind(plane)), |kind| {
         engine.admit_declared(keyexpr, kind)
@@ -674,34 +729,55 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
                 )
             };
             declared
-                .map(|declared| DeclaredFiltered {
-                    filter: declared.id,
-                    entity,
-                    key: declared.key,
-                    own: own.declaration(),
-                })
+                .map(|declared| (declared.id, entity, declared.key))
                 .map_err(DeclareRefusal::Entity)
         }
         None => Err(DeclareRefusal::Id),
     };
     settle(engine, taken, declared.is_ok());
-    let declared = declared?;
+    let (filter, entity, key) = declared?;
     // A set the engine keeps after the declaration and cannot honour refuses the entity, its
     // filter, which took over the key's hold, undeclared: nothing is left declared.
     if links.is_restricted() && !on_set {
-        if let Err(refused) = engine.limit_write_filter_links(declared.filter, links.set()) {
-            engine.undeclare_write_filter(declared.filter);
+        if let Err(refused) = engine.limit_write_filter_links(filter, links.set()) {
+            engine.undeclare_write_filter(filter);
             return Err(DeclareRefusal::Entity(refused));
         }
     }
     // A node the engine cannot address refuses the entity as a set does.
     if let Some(node) = node {
-        if let Err(refused) = engine.address_write_filter(declared.filter, node) {
-            engine.undeclare_write_filter(declared.filter);
+        if let Err(refused) = engine.address_write_filter(filter, node) {
+            engine.undeclare_write_filter(filter);
             return Err(DeclareRefusal::Entity(refused));
         }
     }
-    Ok(declared)
+    let own = own.declaration();
+    // The words the door writes the loan of the key in, which an engine that lends no key or no
+    // words has none of: the entity is refused as one of a closed session, its filter undeclared.
+    let loan = (!key.is_absent())
+        .then(|| engine.filter_key_loan(filter))
+        .flatten();
+    let Some(loan) = loan else {
+        engine.undeclare_write_filter(filter);
+        return Err(DeclareRefusal::Entity(Refusal::Closed));
+    };
+    if let Some(words) = engine.filter_facts(filter) {
+        // SAFETY: the words lie in the filter's row, which stands, and no one reads them before
+        // the entity's handle is handed out.
+        unsafe { words.as_ptr().write([entity as usize]) };
+    }
+    // The plain way names the key by a declaration, which a key the entity declared none of has
+    // not: such an entity writes the general way, which a fresh row keeps already.
+    if let Some(params) = plain.filter(|_| own.id != 0) {
+        engine.keep_write_filter_plain(filter, Some((params, own)));
+    }
+    Ok(DeclaredFiltered {
+        filter,
+        entity,
+        key,
+        own,
+        loan,
+    })
 }
 
 #[cfg(test)]

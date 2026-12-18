@@ -551,7 +551,7 @@ The bodies of each family, largest first (client; the peer's where it differs):
 |---|---|---|
 | declare a publisher, a subscriber, a matching listener | `z_declare_publisher` 223 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_declare_publisher(`), `z_declare_subscriber` 222 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_declare_subscriber(`), `z_publisher_declare_matching_listener` 283 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_publisher_declare_matching_listener(`), five undeclare and background doors 117; the work below them is the session's (`_z_declare_publisher`, `vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_declare_publisher(`; `_z_write_filter_create` 1,054, `vendor/zenoh-pico/src/net/filtering.c` @ `z_result_t _z_write_filter_create(`, called by the door) | `PlainPublisher::declare` 1,211 (`pubsub.rs:2126`), `door::declare_entity` 790 (`door.rs:376`), `z_declare_publisher` 463 (peer 1,750, the publisher's declaration inlined), `matching::declare_on_filter` 212, `write_filter::door_entity` 124, six doors 236 |
 | make, copy, declare and let go of a key | the view and owned makers 44 to 185 each (`z_view_keyexpr_from_substr` 140, `vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_view_keyexpr_from_substr(`; `z_keyexpr_from_substr_autocanonize` 185), `_z_keyexpr_append_suffix` 287, `z_subscriber_keyexpr` 280, `z_declare_keyexpr` (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_declare_keyexpr(`), `z_undeclare_keyexpr` 99; the object is the session's `_z_declared_keyexpr_t` (`vendor/zenoh-pico/include/zenoh-pico/session/keyexpr.h` @ `} _z_declared_keyexpr_t;`) | `lent_of` 1,004 (`keyexpr.rs:298`), `key_from` 670 (peer 908), `z_declare_keyexpr` 646, `kept_with` 552, `store_canonized` 507 (peer 938), `key_compose` 330, `z_undeclare_keyexpr` 220, `judge_canon` 217 (peer 496), `DeclaredKeyexpr::drop` 205, `key_pair` 172, `wire_key_on` 151, `z_keyexpr_clone` 138, `kept_text` 137, `owned_text` 95 |
-| put and delete, on a session and a publisher | `_z_publisher_put_impl` 483 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t _z_publisher_put_impl(`), `_z_publisher_delete_impl` 263, `z_put` 207, `z_delete` 155: each reads its options where they lie and calls `_z_write` (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_write(`) with them | `write_family` 1,049 (`pubsub.rs:4933`), `SendParts::of` 561 (`:3252`) and `SendParts::fold` 351, `PlainPublisher::apply` 249, `PublisherQos::apply` 133, `QosLevels::apply` 99, `read_moved_bytes` 58, the doors 260 |
+| put and delete, on a session and a publisher | `_z_publisher_put_impl` 483 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t _z_publisher_put_impl(`), `_z_publisher_delete_impl` 263, `z_put` 207, `z_delete` 155: each reads its options where they lie and calls `_z_write` (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_write(`) with them | `write_family` 1,049 (`pubsub.rs:4933`), `SendParts::of` 561 (`:3252`) and `SendParts::fold` 351, `PlainPublisher::apply` 249, `PublisherQos::apply` 133 (deleted since, by DS-6 of `docs/size/steps/one-filtered-declaration.md`), `QosLevels::apply` 99, `read_moved_bytes` 58, the doors 260 |
 | a sample, lent and kept | the loaned sample is the session's `_z_sample_t` (`vendor/zenoh-pico/include/zenoh-pico/net/sample.h` @ `typedef struct _z_sample_t {`), read by field; `z_sample_take` 175; a kept one is `_z_sample_copy` (`vendor/zenoh-pico/src/net/sample.c` @ `z_result_t _z_sample_copy(`) | `SampleParts::write_kept` 966 (`pubsub.rs:648`), the views written on call (`SampleMarshal::encoding_view` 158, `timestamp_view` 154, `attachment_view` 116, `claim` 48, `pubsub.rs:308`), `z_timestamp_new` 318 |
 | open a session | `z_open` 549 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_open(`), `_z_open` 430 (peer 744, `vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(`), `_z_open_locators` 447, `_z_open_locators_peer` 367, `_z_open_locators_client` 180, the config's copy and nulls 371 | `place_session` 1,794 (`session.rs:5195`; in the peer inlined into `z_open`, 3,297), `open_request` 936 (peer 1,903, `:1681`), `opened_group` 150 (peer 715, `:198`), `batch_door` 306, `pico_uuid_wire` 265, `place_requested` 115, `declaration_prologue` 148 |
 | ownership and the rest | one macro body per type and closure (`include/zenoh-pico/api/olv_macros.h`), 8 to 47 each | `abi::element_copy_into` 316, `obj_retire` 93, `option_defaults::write_defaults` 121, `refusal::refusal_code` 119, `z_random_fill` 88, `CountIn::let_go` 84, `release_entity_handle` 76, `InCallback` 138 |
@@ -612,8 +612,9 @@ it away: one form for each value, the engine's, laid out as the C object, and no
   through one `#[repr(C)]` description of the fields a put, a delete and a publisher's put share
   (the encoding, the levels, the express flag, the timestamp, the attachment), as `_z_write`
   takes its arguments. `PublishOptions` is built nowhere. Deleted whole: `SendParts` (`of`,
-  `fold`), `SendFacts`, `PlainPublisher::apply`, `PublisherQos::apply`, `QosLevels::apply`, and
-  `write_family`'s two senders folded into one body.
+  `fold`), `SendFacts`, `PlainPublisher::apply`, `QosLevels::apply`, and `write_family`'s two
+  senders folded into one body. `PublisherQos::apply` is gone already: the declaration's plain way
+  is read off its levels (DS-6, `docs/size/steps/one-filtered-declaration.md`).
 - **D3, one sample form.** The engine writes a delivered sample once, in the C layout, before the
   callback, and hands its address; an accessor reads a field. A kept sample is one copy of that
   record and its bytes into one block, with the payload's share where it lies. Deleted whole: the
@@ -667,3 +668,141 @@ keep, the channels' rows), from the bodies of section 12.1.
 Each step deletes the old bodies in the commit that adds the new one, and is measured in the three
 images against its base; a step that leaves any image larger is undone, not kept beside a later
 one. Payload has no step: it is at zenoh-pico's bytes.
+
+### 12.6 D1 read again on the explain of 2026-12-18
+
+Status: reading, lane edge-doors, nothing built. Readings: the size ledger's explain (function bytes
+by area and by job) of `pico-client-coop-nostd` and `pico-api-coop-nostd` on `658235b02c` and of
+`pico-peer-coop` on `03ed6315f0` for the jobs, and of all three on `f11c065625` / `03ed6315f0` for
+the bodies; each body counted whole over every area its lines are placed in.
+
+**What of D1 is already on main.** The one form of a key's loan landed with `024c3ef4db`
+(2026-12-17): `lent_of`, `Lent`, `Covering`, `ROW_TAG`, `kept_with` and `extended_from` are
+gone, and `key_compose`, `store_canonized`, `kept_text` and `owned_text` are folded into
+`key_make`. The estimate of 12.5 was read before that, on the bodies of 12.1; it is not the
+remainder.
+
+**What the losing family is.** The doors' `keyexpr` family loses, the key's own job wins:
+
+| case | doors/keyexpr wz | zenoh-pico | keyexpr job wz | zenoh-pico | both wz | both zenoh-pico | both, wz less zenoh-pico |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| client | 3,757 | 1,538 | 8,757 | 12,387 | 12,514 | 13,925 | -1,411 |
+| api | 4,645 | 1,730 | 9,863 | 13,237 | 14,508 | 14,967 | -459 |
+| peer | 3,840 | 1,538 | 8,804 | 12,387 | 12,644 | 13,925 | -1,281 |
+
+zenoh-pico's key doors are calls into `src/session/keyexpr.c` and `src/protocol/keyexpr.c`, whose
+bytes the `keyexpr` job counts (`z_declare_keyexpr` 5 B, `z_keyexpr_clone` 5 B in its api.c); wz
+makes the key in the door (`key_make`, `key_from`, `DeclaredKeyexpr::keeping` and `made_of`), so
+the same work is counted in the doors. Most of the family's excess is that placement, not a second
+form: the key's work as a whole is already under zenoh-pico's in each case. So D1 deletes neither
+the key engine (`wz_keyexpr_match`, `wz_session_core::keyexpr_canon`) nor the door's making of a
+key, which is that work; it deletes only what the door holds twice.
+
+**The bodies, whole (api / client / peer).**
+
+| body | bytes | what it is |
+|---|---:|---|
+| `key_make` | 600 / 954 / 954 | making an owned key (the canonizing walk inlined where it has one caller) |
+| `key_from` | 591 / 589 / 589 | the constructors' judgement and keep |
+| `DeclaredKeyexpr::keeping` | 489 / 489 / 489 | the declaration's hold of the text |
+| `z_declare_keyexpr` | 432 / 428 / 428 | the declaration |
+| `key_pair` | 376 / 376 / 376 | reading two keys for a relation |
+| `DeclaredKeyexpr::made_of` | 347 / 347 / 347 | a made key kept with the declaration it begins with |
+| `judge_canon`, `let_go`, `z_undeclare_keyexpr`, `z_keyexpr_clone`, `wire_key_on` | 941 / 906 / 906 | the rest of the key's own work |
+| `canonized_then`, one copy per caller of `with_sent_key` | 1,662 / 532 / 532 | each caller's whole operation compiled a second time behind the rewriting of a key not in canon form: `session_get` 508, `declare_advanced_publisher` 345, `send_on_session` 331 (305), `declare_querier_into` 251, `declare_publisher_into` 227 |
+
+The only body held twice is the last: `canonized_then` is generic over the caller's operation, so
+each caller's put, get or declaration is laid out once in the caller and once again in the cold
+copy. Folding it so the operation is one body leaves one call of the canonizer in each copy
+(about 60 to 100 B each). What D1 can still delete: about -350 to -450 (client and peer) and
+-1,100 to -1,400 (api), less what the one body costs in the call it adds; to be read on a spike
+before a step is drawn, as 12.5 asks of every step.
+
+**Can a key be put in canon form where it is made, so that no door sends a rewriting?** Read
+against the ABI, no, for two of the keys that reach the rewriting:
+
+- A view made unchecked (`z_view_keyexpr_from_str_unchecked`, `_from_substr_unchecked`) lends the
+  caller's `const char *` where it lies, as zenoh-pico's does
+  (`vendor/zenoh-pico/src/api/api.c` @ `keyexpr->_val = _z_declared_keyexpr_alias_from_substr(name, len);`):
+  there is no byte of the key's own to write a form into, so a put or a get of it still needs the
+  form made where it is sent.
+- An owned key made of a text taken as given keeps the text as given, by the decision of
+  2026-12-17 (the pico preset takes a text not in canon form and returns 0): a subscriber, a
+  queryable and a declaration of it send the same bytes zenoh-pico sends, the text as given; only a
+  put and a get send its canon form. Writing the form where the key is made would change those
+  bytes and what `z_keyexpr_as_view_string` answers.
+
+So the one body needs a place for the form that is neither the sender's frame (256 B, the bound)
+nor a second copy of the operation. The session's key arena is that place: a form kept in it for
+the call (an ask of the arena that copies the text into a block of its own length and canonizes
+it there, the form never longer than the text) is read by the operation once and let go of after
+it. The door then has one non-generic, out-of-line `sent_key` and each operation one body; the
+rare path takes the session's lock twice and may be refused for no room in the arena
+(`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), which today's rewriting is not. The ask is the session core's
+(`key_arena`), not the door's.
+
+### 12.7 D1-a: a declaration's key canonized where the tables keep it
+
+Status: the publisher's and the querier's on branch `doors-d1a-1218` (register row D1-a); the
+advanced publisher's is not, for the reason at the end of this section. Lane edge-doors; the
+coordinator's decision of 2026-12-18. What it changes is structure only. Behaviour,
+refusals and RAM stay as they are today: a publisher, a querier and an advanced publisher declared on a
+text not in canon form keep, announce and answer its canon form (the declaration message's key and
+`z_publisher_keyexpr`, `z_querier_keyexpr`, `ze_advanced_publisher_keyexpr`). The step deletes
+the three declarations' `canonized_then` (api 227 + 251 + 345, and DS-5's +278 on the querier's;
+client and peer 227). The door hands the engine the caller's text and passes the caller's
+declaration on only where that text is in canon form, the one judgement `with_sent_key` makes
+today. The engine keeps the form in the arena first, under the take that makes the row.
+
+Held by name, written with the step, red on main's behaviour changing:
+
+- a publisher declared on an unchecked view of a text not in canon form announces the canon form
+  in its declaration message, byte for byte;
+- `z_publisher_keyexpr`, `z_querier_keyexpr` and `ze_advanced_publisher_keyexpr` of an entity
+  declared on such a text answer its canon form;
+- a declaration whose text is in canon form keeps no second block in the arena (the arena's
+  `counts` before and after).
+
+**The session core's ask, the least API it needs** (`wz-session-core`, its owner's lane):
+
+1. `keyexpr_canon::canon_len(input, dialect) -> Result<usize, KeyexprCanonError>`: the length of
+   the form, written nowhere. This is `verdict_walk`'s reader length, already the pass `canon_verdict` runs.
+2. `keyexpr_canon::is_form_of(kept: &[u8], input, dialect) -> bool`: whether `kept` is
+   `input`'s form, compared as the pass writes. This is `is_canon_walked`'s comparison against
+   given bytes instead of the input itself.
+3. `KeySpace::canon_key(&self, text, dialect) -> Result<KeyRef, CanonUnkept>`: a text in canon
+   form is `Self::key(text)` as today, with no copy and no second block. Otherwise the block that
+   keeps its form, one holder more (the walk `kept` makes, comparing by `is_form_of`). If none
+   keeps it, a new block of the form's length (`canon_len`) written by `canonize_into` straight
+   from the caller's text. `CanonUnkept` is the arena's `KeysExhausted` or the pass's refusal.
+
+The block is never longer than the form, and no room is taken for the text first. So the arena
+holds what it holds today: the form, which the declaration keeps whether it is written on the
+sender's frame or here. A declaration the arena takes today is not refused by this ask. The rows
+read the kept text: the key step's lookup (`find` / `key_found`), the own declaration's prefix
+(`order_of`) and the filter's Interest name (`named_by`) must read the kept form and not the
+caller's text. So the engine calls `canon_key` first under the take, before the order is made.
+That reordering of the coop engine's `declare_filtered` and `declare_entity` belongs to the
+step. The ask is items 1 to 3 alone.
+
+**put and get (`send_on_session`, `session_get`, 839 B api).** The codec-tx lane's answer of
+2026-12-18: the key's field can be canonized where the batch holds it (one `Layout` method beside
+`lay_push`'s suffix write, the form never longer, the zint length one byte shorter only across 128
+and the body moved back by one). Two conditions: the counted path of `store_tx` rewinds to
+what was written, as the window path does, and the step comes after S4 to S7 land, after S7c.
+Left open there: the local subscribers' delivery reads the key before the writer. The step is
+drawn only once that is read. Until then, put and get keep their rewriting; the door-query lane's
+non-generic cold reader for get (`ask_canonized`) is a separate, interim form for those two, not
+for the declarations.
+
+**What the step did not take: the advanced publisher.** Its block writes the `@adv/pub/...` keys
+from the key's text before anything is declared (`Block::begin`: the widest key's length and the
+outbound gate first, then the beacon's), so the door needs the form's text before the engine keeps
+it. Reading it from the inner publisher's row would declare first and retract on a refused derived
+key, which a peer sees. So `declare_advanced_publisher` keeps `with_sent_key` until its derived
+keys are written where the engine keeps the form. `canonized_then` itself stays for put and get.
+The pins as written: `a_key_not_in_canon_form_is_declared_and_lent_in_its_canon_form` (pico: both
+keys lent in the form, the declaration each names on the wire covering the whole form, a text
+with no form refused with `Z_EINVAL`), `a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form`
+(coop: the form takes what its own text takes, and shares its block) and the arena's
+`a_texts_form_is_one_block_found_again_from_any_text_of_it`.

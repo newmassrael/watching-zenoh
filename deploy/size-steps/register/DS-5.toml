@@ -1,0 +1,16 @@
+title = "a declaration door in zenoh-pico's shape: one engine declare, the door writes the handle"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "12"
+status = "branch"
+branch = "doors-d5-1218"
+change = "I402949cd89a939943a7467a1bba768182bee666e"
+families = ["doors", "declare"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "doors-struct-1218"
+# FD-1, on this branch, keeps the filter's facts and its plain way and names the loan's words in
+# its one declare; this door step drops the door's own three. Its share is both steps' measure
+# against their merge-base less FD-1's (docs/size/steps/one-filtered-declaration.md 7).
+estimate = [1400, 2200]
+measured = ["nostd=-896", "pdef=-608", "api=-512"]
+after = ["FD-1"]
+deletes = ["PlainPublisher::declare", "door::declare_entity", "write_filter::door_entity", "matching::declare_on_filter", "declare_filtered's key_loan, retract and facts branches", "PlainPublisher::declare's keep_plain"]
