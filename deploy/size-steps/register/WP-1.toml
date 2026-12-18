@@ -3,11 +3,12 @@ design = "docs/size/steps/wp1-one-face-table.md"
 section = "3"
 status = "not-started"
 families = ["read-turn", "peers", "lease", "rest"]
-cases = ["pico-peer-coop"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
 owner = "l3-readturn-1215"
 # session_turn and walk_dues (3,340 and 456 B, peer) went to RD-1, which owns the session's own turn.
 # The look, the wait, the accept and the close's drain are l3-W1's, l3-W2's, PF-4's and close-P1's
 # (the design's section 1); Session::walk stays as the face row's step, inlined into row_turn.
 # lease and rest stay named until a row of the session's dues names this case; this step reaches neither.
-estimate = [750, 1500]
-deletes = ["PumpRows::hold_face", "PumpRows::set_rests", "PumpRows::any_awake", "AddedFaces::push_face", "Session::dial_besides"]
+# WP-1a (the dials) -150 to -400, b2 (one address) -250 to -600, b1 (one kind column) -150 to -350.
+estimate = [550, 1350]
+deletes = ["Session::dial_besides", "LentOnceRows::row", "with_dial_row", "count_face_rows", "make_face_row", "ArenaPlan::lay_direct_faces", "AddedFaces::push_face", "PumpRows::hold_group"]

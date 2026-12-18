@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement WP-1 design for b2 and b1: one face_sets block holds each face place and its direct face at one stride; the made byte and the second part leave.
+'''
+changes = '''
+docs wp1-one-face-table.md sections 4.1, 7, 8; register WP-1 cases, estimate [550,1350], deletes restated.
+'''
+verification = '''
+Docs only; size_register, reason_citation, row_table, prose_dep_graph, soft_job rc 0.
+'''
+carry = '''
+b2 code: the strided row store, then the open and arena, then tests; b1 after.
+'''
