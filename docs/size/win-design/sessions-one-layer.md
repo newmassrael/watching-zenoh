@@ -193,7 +193,9 @@ OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn; rx-deli
 OL-6 is split into OL-6a (readturn), OL-6b (perf-tx) and OL-6c (l3-group). OL-6b is 0: the
 send state is already one (`transport_tx::BatchTx` is `send_place::SendPlace`), so there is no
 second copy on the session's side to delete, and a move of code as it stands only moves bytes
-between areas.
+between areas. OL-6c is read in `docs/size/steps/group-one-face.md` section 0.6: the ledger's
+rules moved 5,255 B at `a73668e755`, three more rules move the last 787, and what stays in the
+area are lines of shared modules inside the group's bodies, which OL-8c's steps delete.
 
 **Each job to its bound (OL-8, 2026-12-16).** The steps above name bodies and fall short of the
 gap. Read by job (section 1), the area reaches the gap only when every job over its bound lands

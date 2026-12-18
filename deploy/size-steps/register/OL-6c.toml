@@ -5,4 +5,7 @@ status = "not-started"
 families = ["multicast"]
 cases = ["*"]
 owner = "group-one"
-estimate = [6000, 7600]
+# Read by owner at 7fa31a59d7 (docs/size/steps/group-one-face.md section 0.6): 5,255 B moved
+# by the ledger's rules at a73668e755, 787 by three more (multicast_peer_lost, multicast_params,
+# group_hold); a place, every image 0.
+estimate = [6000, 6100]
