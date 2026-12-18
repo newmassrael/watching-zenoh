@@ -261,7 +261,7 @@ impl<X> CopiedLane<X> {
     ) -> Admission {
         let captured = Captured::of(view);
         let reliability = captured.meta.reliability;
-        if overload == SubscriberOverload::Block
+        if crate::policy_binding::in_build(overload) == SubscriberOverload::Block
             && (self.whole || self.lane.can_ever_fit(captured.total))
         {
             // The callback the sample owes is room too: one that would be refused for it waits.
@@ -277,7 +277,7 @@ impl<X> CopiedLane<X> {
                 return Admission::Held;
             }
         }
-        if overload == SubscriberOverload::KeepLatest {
+        if crate::policy_binding::in_build(overload) == SubscriberOverload::KeepLatest {
             self.make_room(captured.total);
         }
         match self.write(captured.slices, captured.total, captured.meta, extra) {

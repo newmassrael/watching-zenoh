@@ -4928,6 +4928,10 @@ impl<
     fn established(&self) -> bool {
         self.session.handshake_completed()
     }
+
+    fn stands(&self) -> bool {
+        self.session.is_established()
+    }
 }
 
 /// How the part of a pump's iteration before its clock reading ended ([`LinkSession::step`]).

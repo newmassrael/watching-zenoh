@@ -5,6 +5,9 @@ status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "l3-readturn"
-estimate = [2654, 5000]
-deletes = ["KeptWaits", "OnKept", "Turned", "Session::pass_on_kept", "Session::step_kept", "Session::goes_on", "Session::end_at_bound", "Session::settle_kept", "Session::unlent_due_us", "Session::look_input", "DirectFace::next_input"]
-after = ["l3-W1"]
+# Judged whole on the pass and its wait of pico-api-coop-nostd (the pump, link_wait, end_wait),
+# 5,810 B over zenoh-pico's there: the target is that excess gone. The look and the session's
+# turn are another replacement's, which changes the turn once this one took the wait out of it.
+estimate = [5810, 5810]
+deletes = ["KeptWaits", "OnKept", "Turned", "Session::pass_on_kept", "Session::step_kept", "Session::goes_on", "Session::end_at_bound", "Session::settle_kept", "Session::unlent_due_us"]
+after = ["l3-W2-PW3"]

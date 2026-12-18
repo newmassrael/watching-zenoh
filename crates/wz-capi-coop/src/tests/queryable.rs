@@ -1455,8 +1455,11 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
 
 /// The thread that holds the send place of the face at row `face` of `engine`, the hold taken and
 /// told over `held`, and let go of once `go` says so or ten seconds passed: whether `go` said
-/// so, `None` where the place held no link.
+/// so, `None` where the place held no link. Built where the engine's hold of a send place is
+/// (`Session::holding_the_send_place_of`): a debug build on `std`'s locks and threads.
 #[cfg(all(
+    feature = "std",
+    feature = "threads",
     feature = "listen",
     feature = "query",
     feature = "queryable",
@@ -1488,6 +1491,8 @@ fn hold_until_told<'s>(
 /// read that waits for the held place (the step never returns while it is held, and the holder is
 /// let go of by its own timeout), a Final sent past the holder or never, or one sent twice.
 #[cfg(all(
+    feature = "std",
+    feature = "threads",
     feature = "listen",
     feature = "query",
     feature = "queryable",
@@ -1797,7 +1802,7 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
 /// keeps take a batch or less, so what its peer wrote to it leaves the stream and the peer finds
 /// room for what it owes in turn. CONTROL: each callback answers. Turned red by a read that stops
 /// while its link is owed answers and keeps less than a batch (`DirectSink::takes_another`), or a
-/// wait for that link's room alone (`LinkSupervisor::idle_wait`): each session then waits for
+/// wait for that link's room alone (`row_wait`): each session then waits for
 /// room only the other's read makes, and neither reads.
 #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
 #[cfg(wz_owes_answers)]

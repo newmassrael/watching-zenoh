@@ -1,0 +1,10 @@
+title = "every ABI's get door writes the order"
+design = "docs/size/steps/get-order.md"
+section = "6"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [0, 0]
+deletes = ["wz_capi_port::GetAsk", "SessionApi::get's forwarding"]
+after = ["GO-2"]

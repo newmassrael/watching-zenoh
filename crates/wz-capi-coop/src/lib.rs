@@ -482,6 +482,9 @@ pub mod time_base;
 /// The process's owners of faces turned by a driver of the program's executor.
 #[cfg(feature = "driven-reader")]
 pub use engine::drive_read_team;
+/// A key's canon form, written on a cold frame of its own for the send that names it.
+#[cfg(any(feature = "query", feature = "push"))]
+pub use engine::in_canon_form;
 /// How many threads own faces in the process, the pool every session's faces go to.
 #[cfg(feature = "read-team")]
 pub use engine::name_read_team;

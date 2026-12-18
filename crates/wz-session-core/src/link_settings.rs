@@ -950,7 +950,10 @@ impl PathTasks {
     const fn states_dispatch_lane(&self) -> bool {
         self.dispatch_events.is_some()
             || self.dispatch_callbacks.is_some()
-            || !matches!(self.dispatch_overload, SubscriberOverload::Block)
+            || !matches!(
+                crate::policy_binding::in_build(self.dispatch_overload),
+                SubscriberOverload::Block
+            )
     }
 
     /// Whether the path runs any task apart from the session's read.
@@ -1038,6 +1041,12 @@ pub enum PathRefused {
     /// A lane of more events than the build sizes a lane's event slots for
     /// (`caps::DELIVERY_LANE_EVENTS`).
     DispatchEventsPastSlots,
+    /// A lane's answer (`dispatch_overload`) the build's `subscriber-overload` domain leaves out,
+    /// as a subscriber's own is held to it: a build of one answer keeps no code of another.
+    OverloadOutsideDomain {
+        /// The answer stated.
+        overload: SubscriberOverload,
+    },
     /// The heap had no room to keep the path.
     NoRoom,
 }
@@ -1151,6 +1160,11 @@ impl LinkStatements {
         }
         if tasks.dispatch_bytes.is_some() && !tasks.receive {
             return Err(PathRefused::UnreadDispatch);
+        }
+        if !SubscriberOverload::DOMAIN.contains(tasks.dispatch_overload) {
+            return Err(PathRefused::OverloadOutsideDomain {
+                overload: tasks.dispatch_overload,
+            });
         }
         if tasks.dispatch_bytes.is_none() && tasks.states_dispatch_lane() {
             return Err(PathRefused::DispatchLaneUnasked);
@@ -2054,6 +2068,37 @@ mod tests {
             stated.with_retry(None).retry_stated(),
             RetryStated::default()
         );
+    }
+
+    /// A path's lane answer is one the build's `subscriber-overload` domain holds, as a
+    /// subscriber's own is, and a refused path leaves the statements as they were. Turned red by
+    /// a path that keeps an answer the build cannot honour.
+    #[test]
+    fn a_lane_answer_the_domain_leaves_out_is_refused() {
+        for overload in [
+            SubscriberOverload::Block,
+            SubscriberOverload::Reject,
+            SubscriberOverload::KeepLatest,
+        ] {
+            let mut statements = LinkStatements::new();
+            let tasks = PathTasks {
+                receive: true,
+                dispatch_bytes: NonZeroUsize::new(4096),
+                dispatch_overload: overload,
+                ..PathTasks::NONE
+            };
+            let stated = statements.state_path(PATH, &[LISTEN], LinkSettings::default(), tasks);
+            if SubscriberOverload::DOMAIN.contains(overload) {
+                assert_eq!(stated, Ok(()), "{overload:?}");
+            } else {
+                assert_eq!(
+                    stated,
+                    Err(PathRefused::OverloadOutsideDomain { overload }),
+                    "{overload:?}"
+                );
+                assert_eq!(statements, LinkStatements::new());
+            }
+        }
     }
 
     /// A crossing is one the build's `crossing-links` domain holds, as the session's own is.

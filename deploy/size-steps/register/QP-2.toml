@@ -1,12 +1,16 @@
 title = "a reply handed as the sample a subscriber is handed, beside its reply word"
 design = "docs/size/steps/query-path.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "qp2-1218"
+change = "I5277a0b0297d17e633e0186c5672ea8a503a1115"
 families = ["doors", "query"]
 cases = ["pico-api-coop-nostd"]
-owner = "door-query"
-# Written with GQ's hand_reply: the engine reads a Response into a SampleRef, the row's callback
-# hands marshal_sample's view inside the loaned reply.
-estimate = [900, 1300]
-deletes = ["hand_reply", "lend_parts", "ReplyMarshal::sample_of", "ReplyMarshal::lent"]
+owner = "reds-1215"
+# Form B (coordinator 2026-12-18): the reply keeps its own view, since a SampleRef of runs would
+# add a lend to every subscriber and delete no more. A get's callback is told whether it shows
+# the timestamp, as a subscriber's is, so the engine hands the reply once and copies none; the
+# sample's marshal is viewed through one out-of-line body.
+estimate = [600, 900]
+deletes = ["the get's second inlined hand and its ReplyRef::without_timestamp copy (engine get.rs)", "SampleMarshal::viewing inlined in hand_reply::{closure#0}"]
 after = ["QP-1"]

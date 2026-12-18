@@ -1,11 +1,9 @@
 title = "one order, and the issue one body of the core over the session, the callback by one door"
 design = "docs/size/steps/one-get-method.md"
 section = "5"
-status = "not-started"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"
-estimate = [800, 1600]
-deletes = ["Session::begin_issue", "GetBy", "PendingGetAsk", "cancel_get_in"]
-# The replacement's experiment: the issue's new body read by symbol on nostd, pdef and api against
-# the bodies it deletes; its pass decides GQ-2. Its deltas are recorded here.
+measured = ["nostd=+0", "pdef=+256", "api=+1008"]
+reason = "the get's record moved through the issue's results costs a copy and a drop at each return: api +1,008 with the one door, +16 with the begun row alone; a ReplyRow is written in place in its row or not moved"

@@ -56,11 +56,12 @@ pub(crate) enum Kind {
     // `z_owned_keyexpr_t` (`crate::keyexpr::DeclaredKeyexpr`).
     /// An encoding the program holds (`z_owned_encoding_t`), its schema in the slot.
     Encoding = 14,
-    /// A get the program issued, held until its last leg ends (`crate::get_row::GetRecord`).
-    #[cfg(feature = "query")]
+    /// A get the program issued. It lies in no place, the engine's row of it all of it: its number
+    /// names a pool a report reads as kept by none (`crate::process_pool::pool_of_kind`).
+    #[cfg(all(feature = "query", any(test, feature = "object-pool")))]
     Get = 15,
-    /// A liveliness get the program issued, held as a get is.
-    #[cfg(feature = "liveliness-get")]
+    /// A liveliness get the program issued, in no place as a get is.
+    #[cfg(all(feature = "liveliness-get", any(test, feature = "object-pool")))]
     LivelinessGet = 16,
     // 17 was a matching listener's, whose handle is an entity's, its engine and its row
     // (`crate::entity_handle::EntityHandle`).

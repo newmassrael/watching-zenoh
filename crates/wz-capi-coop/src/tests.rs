@@ -941,13 +941,44 @@ impl Router {
     }
 
     /// A stand-in that accepts on `port`, the node `zid` announcing itself as `whatami`.
-    fn start_at(port: u16, (zid, whatami): (u8, WhatAmI), catch_all: CatchAll) -> Self {
+    fn start_at(port: u16, node: (u8, WhatAmI), catch_all: CatchAll) -> Self {
+        Self::start_leasing_at(port, node, ROUTER_LEASE_MS, catch_all)
+    }
+
+    /// [`Self::start`] whose session advertises `lease_ms`: an acceptor keeps its own lease
+    /// under `link-lease` = `dialler-adopts` and paces its keep-alives by it, so a session of a
+    /// shorter lease hears a quiet router in time only from a router of a lease no longer than
+    /// its own.
+    #[cfg(feature = "push")]
+    fn start_leasing(lease_ms: u64, catch_all: CatchAll) -> Self {
+        Self::start_leasing_at(
+            router_port(),
+            (ROUTER_ZID, WhatAmI::Router),
+            lease_ms,
+            catch_all,
+        )
+    }
+
+    /// [`Self::start_at`] whose session advertises `lease_ms`.
+    fn start_leasing_at(
+        port: u16,
+        (zid, whatami): (u8, WhatAmI),
+        lease_ms: u64,
+        catch_all: CatchAll,
+    ) -> Self {
         let (commands, inbox) = channel();
         let (ready, bound) = channel();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let reported = seen.clone();
         let thread = std::thread::spawn(move || {
-            run_router(port, (zid, whatami), catch_all, inbox, reported, ready)
+            run_router(
+                port,
+                (zid, whatami),
+                (lease_ms, catch_all),
+                inbox,
+                reported,
+                ready,
+            )
         });
         bound.recv().expect("the router bound its port");
         Self {
@@ -1087,7 +1118,7 @@ fn answer_token_interests(
 fn run_router(
     port: u16,
     (zid, whatami): (u8, WhatAmI),
-    catch_all: CatchAll,
+    (lease_ms, catch_all): (u64, CatchAll),
     inbox: Receiver<Command>,
     seen: Arc<Mutex<Seen>>,
     ready: std::sync::mpsc::Sender<()>,
@@ -1108,7 +1139,7 @@ fn run_router(
             whatami,
             role: SessionRole::Acceptor,
             catch_all,
-            lease_ms: ROUTER_LEASE_MS,
+            lease_ms,
         },
         seen,
         host::Entropy,
@@ -5548,12 +5579,14 @@ fn a_session_whose_link_is_lost_holds_no_transport_until_it_dials_again() {
 
 /// A session keeps its lease while the program steps it: over three of its own leases with
 /// nothing published, the router keeps it and still reaches its subscriber. A session that sent
-/// no keep-alive would be expired by the router after one lease.
+/// no keep-alive would be expired by the router after one lease. The router is quiet, so the
+/// session hears it by its keep-alives alone: a router of the session's lease paces them for it
+/// under either `link-lease` rule.
 #[test]
 #[cfg(feature = "push")]
 fn a_stepped_session_keeps_its_lease() {
-    let router = Router::start(CatchAll::None);
     let lease_ms = 600;
+    let router = Router::start_leasing(lease_ms, CatchAll::None);
     let engine = open_with(CoopConfig {
         lease_ms,
         ..config(&router)

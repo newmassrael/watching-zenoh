@@ -27,6 +27,9 @@ pub enum Refusal {
     NoEntityId,
     /// The session is closed.
     Closed,
+    /// The session was opened held for its program to start, and is not started: its links are
+    /// not opened, so a call that asks them has no one to ask.
+    NotStarted,
     /// This build does not hold the plane the entity is declared on, or this engine does not carry
     /// the kind of call at all (a declaration watch on an engine that watches no peer).
     NotBuilt,
@@ -116,6 +119,7 @@ impl core::fmt::Display for Refusal {
             Self::KeyTooLong => "the key is longer than the session holds",
             Self::NoEntityId => "the session has no entity id left",
             Self::Closed => "the session is closed",
+            Self::NotStarted => "the session is not started",
             Self::NotBuilt => "this build does not hold the plane the declaration needs",
             Self::NotHonoured(statement) => return core::fmt::Display::fmt(statement, f),
             Self::ExceedsCapacity => "the request is larger than the session's codec carries",
@@ -149,6 +153,7 @@ mod tests {
             Refusal::KeyTooLong,
             Refusal::NoEntityId,
             Refusal::Closed,
+            Refusal::NotStarted,
             Refusal::NotBuilt,
             Refusal::NotHonoured(StatementNotHonoured::TargetPeer),
             Refusal::ExceedsCapacity,

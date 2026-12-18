@@ -365,8 +365,8 @@ steps = ["G0-lt"]
 function = "wz_capi_pico::keyexpr::canonized_then"
 cases = ["*"]
 owner = "door-query"
-steps = ["D1-a"]
-reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), a row on the door-query lane's branch; the declarations' are D1-a's"
+steps = ["D1-a", "QP-1"]
+reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), written by the engine's one cold body; the declarations' are D1-a's; the advanced publisher's declaration keeps the last"
 
 [[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"
@@ -489,12 +489,20 @@ path = "docs/size/steps/codec-rx.md"
 about = "the codec's receive side against zenoh-pico's decode: where its bytes are and the steps that cut them"
 
 [[document]]
+path = "docs/size/steps/one-chain-walker.md"
+about = "one chain walker an image, the wz side of C2': the walk's four arguments, the shared admission, a read into the slot"
+
+[[document]]
 path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
 
 [[document]]
 path = "docs/size/steps/generic-one-body.md"
 about = "One generic, one body: the copies of each generic function read by what they copy, against zenoh-pico's macro bodies, and their owners"
+
+[[document]]
+path = "docs/size/steps/pass-wait.md"
+about = "the read's pass and its wait read against zenoh-pico's read task, and the steps PW-1 to PW-3"
 
 [[document]]
 path = "docs/size/steps/remote-one-relation.md"
@@ -666,7 +674,7 @@ about = "the links job of the three images by work, wz body against zenoh-pico b
 
 [[document]]
 path = "docs/size/steps/in-build.md"
-about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table"
+about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table; complete when no row is kept because its tests read every value and every other kept row states the reason of its kind"
 
 [[document]]
 path = "docs/size/steps/links-open.md"
@@ -787,6 +795,14 @@ about = "One filtered declaration: the engine keeps a publisher's id and plain w
 [[document]]
 path = "docs/size/steps/query-path.md"
 about = "The query path: each query job one record from the door to the wire (replacement query-path)"
+
+[[document]]
+path = "docs/size/steps/get-order.md"
+about = "The get's order: one record written where it is read (replacement get-order)"
+
+[[document]]
+path = "docs/size/steps/get-issue.md"
+about = "The get's issue: a query writes its legs into its row, and the walk writes them (replacement get-issue)"
 
 [[document]]
 path = "docs/size/steps/one-get-method.md"

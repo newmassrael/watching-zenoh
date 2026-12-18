@@ -284,7 +284,7 @@ where
 /// `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`),
 /// and not at `os-default`, where lwIP's own is none, as zenoh's TCP link sets none.
 fn keeps_alive(keepalive: TcpKeepalive) -> bool {
-    keepalive == TcpKeepalive::On
+    wz_session_core::policy_binding::in_build(keepalive) == TcpKeepalive::On
 }
 
 /// What a failed connect means to the stack: a table without room is worth a retry, a receive
@@ -781,6 +781,14 @@ mod tests {
             (TcpKeepalive::On, true, &KEPT_LISTENER, 47_521),
             (TcpKeepalive::OsDefault, false, &UNKEPT_LISTENER, 47_522),
         ] {
+            // A value the build's domain leaves out is read as the build's.
+            let on = if <TcpKeepalive as wz_session_core::policy_binding::PolicyValue>::DOMAIN
+                .contains(keepalive)
+            {
+                on
+            } else {
+                build
+            };
             listener.listen(port).unwrap();
             let listen = LwipTcpListen::new(link, listener);
             assert_eq!(listener.keeps_alive(), build, "a port of the build's value");
@@ -828,23 +836,22 @@ mod tests {
     static QUIET_LISTENER: LwipTcpListener<RX, 2> = LwipTcpListener::new();
 
     /// A peer that never reads keeps the connection's send buffer full. The link writes what the
-    /// connection takes, owes the rest and stands (the CONTROL); once a frame has waited a lease
-    /// with no byte taken, the link ends as lost (`Timeout`) at the session's lease and not at a
-    /// bound of the write's own. Turned red by a write that waits inside itself for room
+    /// connection takes, owes the rest and stands (the CONTROL), a frame behind the owed one
+    /// published without a wait; once its ring holds no more, a send is answered at once with no
+    /// slot and the link still stands: a link keeps no lease of its own, its session's lease of
+    /// the peer ends it. Turned red by a write that waits inside itself for room
     /// (`LwipTcpStream::write`), whose bound ends the link with the write's error after seconds,
-    /// or by a wait for room that answers room while the connection takes nothing
-    /// (`LwipTcpStream::wait_writable`), which counts no wait toward the lease.
+    /// or by a link that ends itself while its stream takes nothing.
     #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
     #[test]
-    fn a_peer_that_never_reads_ends_the_link_at_its_lease() {
+    fn a_peer_that_never_reads_leaves_the_link_owing_and_standing() {
         use wz_runtime_coop::link_body::LinkBody;
         use wz_runtime_coop::link_storage::TxRegion;
         use wz_runtime_coop::session_drive::SessionDatagramLink;
         use wz_runtime_coop::stream_link::StreamFlow;
-        use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, LostCause};
+        use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
 
-        const LEASE_MS: u32 = 300;
         let (_gate, link) = lwip_test_link();
         let link: &'static LwipLink = std::boxed::Box::leak(std::boxed::Box::new(link));
         QUIET_LISTENER.listen(47_512).unwrap();
@@ -862,35 +869,33 @@ mod tests {
         // Held and never read: its receive window closes, then the dialler's send buffer fills.
         let _accepted = accepted.expect("the connection that arrived");
 
-        // Slots for the frame owed, the one that waits behind it and the one that waits a lease.
         let client: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
             StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048)).into();
-        client.set_lease(u64::from(LEASE_MS));
         let batch = [5u8; 1_000];
         let mut owed_and_standing = false;
+        let mut refused = None;
         let started = link.now_ms();
         for _ in 0..100_000 {
-            let sent = client.send_blocking(&batch, Reliability::Reliable);
-            if client.lost().is_some() {
-                break;
+            match client.send_blocking(&batch, Reliability::Reliable) {
+                LinkSendOutcome::Sent => owed_and_standing |= client.owes_write(),
+                other => {
+                    refused = Some(other);
+                    break;
+                }
             }
-            assert!(
-                matches!(sent, LinkSendOutcome::Sent),
-                "{sent:?} with the link standing"
-            );
-            owed_and_standing |= client.owes_write();
         }
         let spent = link.now_ms().wrapping_sub(started);
         assert!(
             owed_and_standing,
             "CONTROL: the link owed a frame and stood"
         );
-        assert_eq!(client.lost(), Some(LostCause::Timeout), "lost at the lease");
-        assert!(spent >= LEASE_MS, "not before the lease: {spent} ms");
-        assert!(
-            spent < 4_000,
-            "at the lease, not a bound of the write's: {spent} ms"
+        assert_eq!(
+            refused,
+            Some(LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)),
+            "a ring that holds no more"
         );
+        assert_eq!(client.lost(), None, "the link stands");
+        assert!(spent < 1_000, "no write waited for room: {spent} ms");
     }
 
     /// Both ends of a connection are the same stream: a dial and an accept yield streams that the

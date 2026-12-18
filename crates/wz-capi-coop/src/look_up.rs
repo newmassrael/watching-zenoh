@@ -153,6 +153,33 @@ pub(crate) const fn cell_holding(look: Layout) -> usize {
     look.size().saturating_add(ARENA_ALIGN - 1)
 }
 
+/// Whether cells of `bytes` each hold the place of a look over `port` ([`cell_holding`]): what
+/// the open asks of the room its plan gives the looks before it takes anything ([`admit`]), and
+/// what a lookup's holder asks of the cells it is made over.
+#[cfg(not(wz_on_use))]
+const fn room_holds(port: &LookupPort, bytes: usize) -> bool {
+    bytes >= cell_holding(lookup_place(port))
+}
+
+/// Judge, before the open takes anything, the room its plan gives the looks of a session that
+/// looks its node up as `ask` says: cells of `room_bytes` (`ArenaPlan::lookup_room_bytes`)
+/// too short for a look's place, or none, are no memory for a look, and the open is refused with
+/// nothing to give back. A session that looks nothing up (`None`) is admitted.
+#[cfg(not(wz_on_use))]
+pub(crate) fn admit(
+    ask: Option<&LookAsk>,
+    room_bytes: usize,
+) -> Result<(), crate::arena::ArenaRefused> {
+    match ask {
+        Some(ask) if !room_holds(ask.port, room_bytes) => {
+            Err(crate::arena::ArenaRefused::NoMemory {
+                bytes: lookup_place(ask.port).size(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What gives a lookup the bytes of its looks' place: a table of cells of the session's arena, its
 /// links' transmit slots, or the one its plan lays out where those are too short to hold a look
 /// (`ArenaPlan::lay_lookup`).
@@ -230,9 +257,9 @@ struct PlaceHolder {
 #[cfg(not(wz_on_use))]
 impl PlaceHolder {
     /// The holder of the place of looks over `port` in a cell of `room`; `None` where it has no
-    /// cell, or cells too short for the place ([`cell_holding`]).
+    /// cell, or cells too short for the place ([`room_holds`]).
     fn over(port: &'static LookupPort, room: LookupRoom) -> Option<Self> {
-        (room.size() >= cell_holding(lookup_place(port))).then_some(Self {
+        room_holds(port, room.size()).then_some(Self {
             port,
             room,
             held: None,

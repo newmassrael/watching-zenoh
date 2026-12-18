@@ -52,6 +52,7 @@ use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant};
 #[cfg(feature = "alloc")]
 use alloc::string::String;
 
+use crate::policy_binding::in_build;
 use crate::WhatAmI;
 
 /// `open::ext::RemoteBound`'s header: id `0x7`, Z64, M clear.
@@ -500,7 +501,7 @@ pub fn wire_legality(
             future,
             entities,
             ..
-        } if beside_peer && entities => match asks.entities {
+        } if beside_peer && entities => match in_build(asks.entities) {
             PeerAsksPeersEntities::WhenARouter => WireVerdict::Legal,
             // zenoh's dispatcher drops an Interest asking only for now before its hat reads it.
             PeerAsksPeersEntities::Never if current && !future => WireVerdict::Dropped,
@@ -516,7 +517,9 @@ pub fn wire_legality(
         InterestSent::Ask { .. } => WireVerdict::Legal,
         InterestSent::Final if north => WireVerdict::Legal,
         InterestSent::Final if south && remote == WhatAmI::Client => WireVerdict::Abort,
-        InterestSent::Final if beside_peer && asks.ends == PeerEndsAsksOnPeers::Always => {
+        InterestSent::Final
+            if beside_peer && in_build(asks.ends) == PeerEndsAsksOnPeers::Always =>
+        {
             WireVerdict::Legal
         }
         // Two clients meet nowhere: the link has no receiver's rule to break.
@@ -609,7 +612,7 @@ impl InterestSent {
 /// every receiver drops. An Interest for what is declared later goes only where its Final is taken.
 const fn carried_by(beside_peer: bool, asks: PeerAsks, sent: InterestSent) -> bool {
     use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
-    let end_taken = !beside_peer || matches!(asks.ends, PeerEndsAsksOnPeers::Always);
+    let end_taken = !beside_peer || matches!(in_build(asks.ends), PeerEndsAsksOnPeers::Always);
     match sent {
         InterestSent::Final => end_taken,
         InterestSent::Ask {
@@ -619,7 +622,7 @@ const fn carried_by(beside_peer: bool, asks: PeerAsks, sent: InterestSent) -> bo
             tokens,
         } => {
             let taken = if beside_peer && entities {
-                !current || matches!(asks.entities, PeerAsksPeersEntities::WhenARouter)
+                !current || matches!(in_build(asks.entities), PeerAsksPeersEntities::WhenARouter)
             } else {
                 !(current && !future && (entities || !tokens))
             };
@@ -686,7 +689,7 @@ pub const fn declaration_interest(
     match cause {
         DeclarationCause::InterestReply(id) => Some(id),
         DeclarationCause::Spontaneous => None,
-        DeclarationCause::InitialPush => match (face, policy) {
+        DeclarationCause::InitialPush => match (face, in_build(policy)) {
             (DeclaredFace::PeerHat, crate::policy::InitialPushInterestId::Zero) => {
                 Some(INITIAL_INTEREST_ID)
             }

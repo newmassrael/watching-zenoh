@@ -45,7 +45,7 @@
 //! bounded already ([`crate::caps::MAX_PENDING_QUERIES`]).
 
 use crate::bounded::{
-    Arena, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
+    Arena, At, Laid, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
 };
 use crate::declare::remote::{
     kinds, DeclKind, RemoteDeclPeer, RemoteQueryables, RemoteSubscribers, RemoteTokens,
@@ -940,6 +940,20 @@ pub fn lend_peer_pools(
 ) -> Result<(), LendRefused> {
     let _ = (arena, keys, rows);
     Ok(())
+}
+
+/// [`lend_peer_pools`] over the `bytes` at `at` of `laid`, which the plan the arena was
+/// reserved by laid out for the pools `rows` states: the span is the bytes
+/// [`PeerPoolRows::arena_bytes`] counts, by that plan, so nothing is refused and the open that
+/// lays the pools out has no refusal past its take. Out of line, so every open calls the one body.
+#[inline(never)]
+pub fn lay_peer_pools(laid: &Laid, at: At, bytes: usize, keys: KeySpace, rows: PeerPoolRows) {
+    debug_assert!(
+        rows.arena_bytes().is_some_and(|whole| whole <= bytes),
+        "the plan laid out the pools' span"
+    );
+    let lent = lend_peer_pools(&mut laid.arena_at(at, bytes), keys, rows);
+    debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
 }
 
 /// What each pool `keys`, a session's key arena, names holds now; `None` where the session lent
@@ -1876,6 +1890,37 @@ mod lent_tests {
         assert!(
             (written..bytes).all(marked),
             "nothing past the heads is written"
+        );
+    }
+
+    /// Pools laid at their offset of an arena a plan laid out are those a lend of their own span
+    /// makes: each place of the directory the rows of its own count, named by the key arena. Turned
+    /// red by a lay that lends another count, or leaves the directory unnamed.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn pools_laid_at_their_offset_are_lent_their_counts() {
+        let rows = PeerPoolRows {
+            aliases: 3,
+            remote_decls: 5,
+            interests: 7,
+        };
+        let bytes = rows.arena_bytes().expect("small pools");
+        let at = At::START.past(ARENA_ALIGN);
+        let blocks = (bytes + ARENA_ALIGN) / ARENA_ALIGN;
+        let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, zero, leaked and used by nothing else.
+        let arena =
+            unsafe { Arena::over_zeroed(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
+        // SAFETY: the pools' span at `at` lies inside the arena, apart from any other table, and
+        // is laid once.
+        let laid = unsafe { Laid::over(&arena) };
+        let space = keys(1024);
+        lay_peer_pools(&laid, at, bytes, space, rows);
+        let counts = peer_pool_counts(space).expect("the pools were laid");
+        assert_eq!(
+            (counts.aliases.rows, counts.subscribers.rows),
+            (3, 5),
+            "each place its own count"
         );
     }
 
