@@ -11535,6 +11535,21 @@
       "carry_forward_bullets": [
         "Linked-symbol matching does not separate same-named types inside one crate; Region and LinkBody rows may be overstated."
       ]
+    },
+    "Round 6430": {
+      "decision_summary": "Defect fix (tests): two group tests padded an endpoint with keys the pico build rule stops at, so after the one endpoint reader (9abc9f6f23) kept only the read extent the padding vanished and the refusals they pin were never reached. They now pad with a key every rule reads and the group socket ignores; no code moves.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/group.rs: padded() and the shared-port endpoint pad with the tout key."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --features group,app-transport --lib on the two tests: ran 2 passed 2 (both failed on origin/main 418b3d4bd6, ran 3 failed 3 with the unicast read test); clippy --all-targets -D warnings in that form clean; 14 static gates and deterministic_test_layer_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The unicast read test the_read_that_hands_what_one_receive_took_moves_the_links_once stays red on main; its repair is a separate item."
+      ]
     }
   },
   "inventory_entries": {
