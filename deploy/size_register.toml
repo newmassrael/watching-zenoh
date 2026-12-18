@@ -298,6 +298,18 @@ area = "transport"
 family = "interest-replay"
 reason = "the transport area's share of a family wz wins: interest-replay is wz 3871 B (sessions 3163, transport 708) against zenoh-pico 5824 B, all in its sessions area, at the reading of 2026-12-15. The share is the replay's and the Interests' sends (send_interest, send_change, at_once::send), which wz's session actions place in the transport area and zenoh-pico's _z_interest_send_decl_* in its sessions area; what the replay does over zenoh-pico's by job is its paced turns, the wait for a link's room and the session's write filters' Interests told again, work zenoh-pico does not do, and RXD-P1 moves this image by 0 (docs/size/steps/replay-one-walk.md sections 3 and 5)"
 
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "interest-replay"
+reason = "the transport area's share of a family wz wins: interest-replay is wz 6931 B (sessions 5455, transport 1268, driver 208) against zenoh-pico 8092 B, all in its sessions area, at the reading of 2026-12-15. The share (1268 B) is the replay's and the Interests' sends and the group member's answers (send_interest, send_change, StageReplies::offer), which wz's session actions place outside the sessions area and zenoh-pico's _z_interest_send_decl_* in it; the one walk that was to take the second copy of the walk out of this image (RXD-P1) grew every image and is withdrawn (docs/size/steps/replay-one-walk.md section 5)"
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "interest-replay"
+reason = "the driver area's share of a family wz wins: interest-replay is wz 6931 B (sessions 5455, transport 1268, driver 208) against zenoh-pico 8092 B, all in its sessions area, at the reading of 2026-12-15. The share (208 B) is the replay's and the Interests' sends and the group member's answers (send_interest, send_change, StageReplies::offer), which wz's session actions place outside the sessions area and zenoh-pico's _z_interest_send_decl_* in it; the one walk that was to take the second copy of the walk out of this image (RXD-P1) grew every image and is withdrawn (docs/size/steps/replay-one-walk.md section 5)"
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
