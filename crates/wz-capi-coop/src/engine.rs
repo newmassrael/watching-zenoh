@@ -8844,6 +8844,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// and every session placed in the row is lent: one for the row's life, ready again for each
     /// link placed in it (`Session::place_link_session`).
     type Common = wz_session_core::peer_row::PeerCommon<direct::LinkWord>;
+    type Life = wz_session_core::link_life::FaceLife;
+    type Up = CoreFaceUp;
     type Words = direct::DirectWords<L, C, Abi>;
 
     fn drop_row(row: &mut PeerRow<Self>) {

@@ -320,6 +320,8 @@ fn counted<W: LinkCounts, M>(link: &Link<W, M>) -> Option<BuildMessageReading> {
 pub trait PeerLink<N: CountKind = OneTask>:
     PeerParts<
         Placed: LinkCounts + PlacedWire<PeerRow<Self>>,
+        Life = wz_session_core::link_life::FaceLife,
+        Up = face_table::FaceUp,
         Replay: Default,
         Facts: Default,
         Ingress: Default,
@@ -390,7 +392,9 @@ pub trait PeerLink<N: CountKind = OneTask>:
 /// What the row keeps of its link while the link is established, whether or not the session's
 /// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
 /// over.
-pub fn established<K: PeerParts>(row: &PeerLocked<K>) -> Option<&K::Placed> {
+pub fn established<K: PeerParts<Life = wz_session_core::link_life::FaceLife>>(
+    row: &PeerLocked<K>,
+) -> Option<&K::Placed> {
     if row.life.phase() == LinkPhase::Up {
         row.link.placed()
     } else {
@@ -400,7 +404,7 @@ pub fn established<K: PeerParts>(row: &PeerLocked<K>) -> Option<&K::Placed> {
 
 /// The wire of the row's link while it is established ([`established`]), its place `place` in
 /// `row`.
-pub fn established_wire<'w, K: PeerParts>(
+pub fn established_wire<'w, K: PeerParts<Life = wz_session_core::link_life::FaceLife>>(
     place: &'w PeerLocked<K>,
     row: &'w PeerRow<K>,
 ) -> Option<WireOf<'w, K>>
@@ -5452,6 +5456,8 @@ mod tests {
         Body = (),
         Group = (),
         Common = (),
+        Life = FaceLife,
+        Up = FaceUp,
         Words = (),
     >
     {
@@ -6298,6 +6304,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for TestFace {
@@ -7990,6 +7998,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for ApartFace {
@@ -8271,6 +8281,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for DrainFace {
@@ -10411,6 +10423,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     #[cfg(any(unix, windows))]
@@ -10700,6 +10714,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     #[cfg(feature = "lifetime-counts")]
@@ -11033,6 +11049,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for Keeping {

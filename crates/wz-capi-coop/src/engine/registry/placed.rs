@@ -549,6 +549,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     /// The head keeps no place of a face: its registry is the same bytes whatever the engine's

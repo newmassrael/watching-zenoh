@@ -989,6 +989,8 @@ pub(super) trait RowParts:
     PeerParts<
         Row = RowHold,
         Told = Told,
+        Life = wz_session_core::link_life::FaceLife,
+        Up = wz_session_core::face_table::FaceUp,
         Replay: Default,
         Facts: Default,
         Ingress: Default,
@@ -1001,6 +1003,8 @@ impl<
         K: PeerParts<
                 Row = RowHold,
                 Told = Told,
+                Life = wz_session_core::link_life::FaceLife,
+                Up = wz_session_core::face_table::FaceUp,
                 Replay: Default,
                 Facts: Default,
                 Ingress: Default,
@@ -1051,6 +1055,8 @@ impl PeerParts for NoLink {
     type Body = ();
     type Group = ();
     type Common = ();
+    type Life = wz_session_core::link_life::FaceLife;
+    type Up = wz_session_core::face_table::FaceUp;
 }
 
 /// A table no engine's links take part in joins no group.

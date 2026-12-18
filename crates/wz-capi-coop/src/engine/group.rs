@@ -457,6 +457,9 @@ impl<
     type Body = ();
     type Group = GroupSlot<K, C, G, Abi>;
     type Common = ();
+    /// A group's joins keep their own life (`JoinLife`), and its row's place holds no link.
+    type Life = ();
+    type Up = ();
 }
 
 /// One group's row of the face table's groups' range.
@@ -7495,6 +7498,31 @@ mod place_tests {
                 link: sender,
             })
         }
+    }
+
+    /// A group's place in the face table's groups' range holds no life of a link and nothing a
+    /// life left of one, as its joins keep their own (`JoinLife`). CONTROL: a link's life and
+    /// what it left each take room. Turned red by a group's row whose `Life` or `Up` is a link's
+    /// (`GroupRec`'s parts).
+    #[test]
+    fn a_groups_place_lays_no_life_and_nothing_its_life_left_of_a_link() {
+        type Rec = GroupRec<
+            dyn wz_session_core::link::BoxedLinkDriver,
+            Frozen,
+            wz_runtime_coop::group_transport::NoGroup,
+            wz_capi_port::PortCallbacks,
+        >;
+        let place = core::mem::size_of::<wz_session_core::peer_row::PeerLocked<Rec>>();
+        let life = core::mem::size_of::<wz_session_core::link_life::FaceLife>();
+        let up = core::mem::size_of::<wz_session_core::face_table::FaceUp>();
+        assert!(
+            life > 0 && up > 0,
+            "CONTROL: a link's life and what it left take room"
+        );
+        assert!(
+            place < life && place < up,
+            "a group's place ({place} B) holds neither a life ({life} B) nor what one left ({up} B)"
+        );
     }
 
     /// The session's groups' rows hold a row for each group its config states, made at the open,

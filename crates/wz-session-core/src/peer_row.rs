@@ -39,8 +39,6 @@ use core::sync::atomic::Ordering;
 use wz_codecs::whatami::WhatAmI;
 
 #[cfg(feature = "session-unicast")]
-use crate::face_table::FaceUp;
-#[cfg(feature = "session-unicast")]
 use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
 use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
@@ -404,6 +402,12 @@ pub trait PeerParts: 'static {
     type Body: 'static;
     /// What the row holds of the group a group's row stands for: its members' rows.
     type Group: 'static;
+    /// Where the row's link stands ([`FaceLife`]), for a row whose place holds a link; nothing
+    /// for a row that holds none, a group's, whose joins keep a life of their own.
+    type Life: 'static;
+    /// What the row's life left of its link ([`FaceUp`](crate::face_table::FaceUp)), for a row whose place holds a link;
+    /// nothing for a row that holds none.
+    type Up: 'static;
     /// What every transport keeps alike of the row's peer (`PeerCommon`), for a row that stands
     /// for one peer; nothing for a row that stands for many.
     type Common: 'static;
@@ -687,13 +691,13 @@ pub struct PeerLocked<K: PeerParts> {
     pub id: u64,
     /// Where the face's link stands: the one state of it the session keeps, moved with the
     /// census of the session's faces (`FaceLife::input`).
-    pub life: FaceLife,
+    pub life: K::Life,
     /// The session's half of the face: what its peer wrote and is owed.
     pub row: K::Row,
     /// What the face's watchers are still to be told of it.
     pub told: K::Told,
     /// What the face's life left of its link, written by the look at the life.
-    pub up: FaceUp,
+    pub up: K::Up,
     /// Whether the row holds a face: a place taken for a face still being made, one whose face
     /// was dropped while the session keeps its row, and a group's hold none.
     pub held: bool,
@@ -737,7 +741,9 @@ impl<K: PeerParts> PeerLocked<K> {
         times: LinkTimes,
         role: LinkRole,
         endpoints: usize,
-    ) {
+    ) where
+        K: PeerParts<Life = FaceLife>,
+    {
         // SAFETY: the caller's contract; the life is written whole by `init_in` (a
         // `MaybeUninit<T>` has the layout of `T`, and a `FaceLife` the layout of its life).
         unsafe {
@@ -767,6 +773,7 @@ impl<K: PeerParts> PeerLocked<K> {
         K::Facts: Default,
         K::Ingress: Default,
         K::Lost: Default,
+        K::Up: Default,
     {
         // A part added to the row and not written here or by its makers above would be read
         // uninitialised: this names every field with no `..`, so adding one does not compile
@@ -790,7 +797,7 @@ impl<K: PeerParts> PeerLocked<K> {
         // SAFETY: the caller's contract; each part is written once through a pointer to it.
         unsafe {
             addr_of_mut!((*at).told).write(K::Told::default());
-            addr_of_mut!((*at).up).write(FaceUp::default());
+            addr_of_mut!((*at).up).write(K::Up::default());
             addr_of_mut!((*at).held).write(held);
             addr_of_mut!((*at).dial).write(None);
             addr_of_mut!((*at).link).write(LinkStage::Idle);
@@ -827,6 +834,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = FaceLife;
+        type Up = crate::face_table::FaceUp;
     }
 
     /// The times a test's row counts its life in: none of them is reached, as nothing steps the
@@ -919,6 +928,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = FaceLife;
+        type Up = crate::face_table::FaceUp;
 
         fn drop_row(row: &mut PeerRow<Self>) {
             assert_eq!(row.words, 9, "the engine's drop sees the row whole");
@@ -1010,6 +1021,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = FaceLife;
+        type Up = crate::face_table::FaceUp;
     }
 
     /// A group's row of the two ranges' test: a group part and nothing of a link.
@@ -1032,6 +1045,8 @@ mod tests {
         type Body = ();
         type Group = u64;
         type Common = ();
+        type Life = FaceLife;
+        type Up = crate::face_table::FaceUp;
     }
 
     /// A table of a links' range and a groups' range over rows of two kinds: each range's places
