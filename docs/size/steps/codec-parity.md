@@ -898,6 +898,9 @@ bytes unchanged. The receive side's gap is codec-C8's and C9-fin's.
 
 **Steps.** codec-tx-S2 request (measured on its experiment: -2,128 in api and pdef, 0 in nostd,
 RAM 0; it deletes `RequestWire::write_envelope`, `QueryWire::write_printed` and the get's entry
-helpers from the image); codec-tx-S3 response; codec-tx-S4 push, after the put's open steps;
-codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
+helpers from the image); codec-tx-S3 response (measured: -1,112 in api, 0 in nostd, RAM 0; it
+deletes `ResponseWriter::with_envelope`, `ResponseWire::write_envelope`, `ReplyWire::write_envelope`
+and `ReplyWire::write_printed` from the image, and leaves `DeclareWire::write_envelope` +175 alone, the
+body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push, after the put's
+open steps; codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.
