@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement S3-6: adds row S3-6-4 (the window door: start is one session word, stop flushes only the faces the window wrote and reads the client owed in the same take; target batch_door <= 45 Ir/op), orders the steps 1c, 4, 2, 3, 1b, and restates the rest-puts capability with today's package-arm figures built by the pinned compiler (put 1,987 vs 2,227; window 16 put 1,655 vs 1,640).
+'''
+changes = '''
+deploy/size-steps/register S3-6-4 and after chain; docs/size/steps/s3-6-put-lane.md §8 §8.1; ship_capabilities rest-puts row.
+'''
+verification = '''
+Lane: 17 static gates rc 0. Docs and register only.
+'''
+carry = '''
+one-message-paths P6 still holds the old machine-compiler figures.
+'''
