@@ -69,6 +69,9 @@ scripts/lib/lane_forms.toml merge=wz-row-table
 deploy/test-sets/removed.toml merge=wz-row-table
 deploy/ship_capabilities.toml merge=wz-row-table
 docs/crossimpl/links.toml merge=wz-row-table
+deploy/capi-pico-differential/families.toml merge=wz-row-table
+deploy/capi-pico-differential/cells.toml merge=wz-row-table
+deploy/capi-pico-differential/not-compared.toml merge=wz-row-table
 
 # A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each
 # file scripts/lib/wz_config.py generates of deploy/wz-config.toml. Two branches that each add a
