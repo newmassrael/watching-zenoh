@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One-owner completion proof for the doors cell by layer: the excess is a second form the wz doors build of work zenoh-pico hands to net and session, and three records of one entity across three layers.
+'''
+changes = '''
+docs/size/steps/doors-by-layer.md; size_register document entry.
+'''
+verification = '''
+Docs only; 14 static gates rc 0.
+'''
+carry = '''
+Entity steps of the one-owner design take these bodies.
+'''
