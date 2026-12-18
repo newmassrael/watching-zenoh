@@ -73,8 +73,9 @@ of work inside one area of one case, read from the explain report the size ledge
 - `[[generic]]`: the owner of one generic function's copies (`function`, the name the explain
   report gives it, its generic arguments taken off), in the `cases` it names (`*` every case):
   the lane (`owner`), the steps of the register that make its copies one body (`steps`) and why
-  what no step still to land takes stays (`reason`: an owner's ruling, or the step of another
-  lane not yet a row of this register); one of the two at least.
+  what no step still to land takes stays (`reason`: an owner's ruling, the reading a design gives
+  of copies that each hold their own work, or the step of another lane not yet a row of this
+  register); one of the two at least.
 - `[[document]]`: every document under `docs/size/`, with what it is and what it replaces.
 - `[[reading]]`, `[[row]]` and `[[instance]]`: a case's file under the readings, written by
   `--refresh`; below the mark in the composed text. An instance row is one generic function whose
