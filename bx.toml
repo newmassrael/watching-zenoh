@@ -1423,6 +1423,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/artifact_root.py",
     "scripts/lib/build-evidence.sh",
+    "scripts/lib/cache_budget.py",
     "scripts/lib/formal_units.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/sce-codegen-oracle.sh",
@@ -1699,6 +1700,7 @@ inputs = [
     "scripts/lib/build_inputs.py",
     "scripts/lib/build_normalization.py",
     "scripts/lib/build_tools.py",
+    "scripts/lib/cache_budget.py",
     "scripts/lib/capability_cost_gate.py",
     "scripts/lib/capi_c_abi_pin.py",
     "scripts/lib/capi_c_wz_door_header.py",
@@ -2016,7 +2018,8 @@ local = "never"
 #   landing's regeneration.
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
-#   its own and published by rename; a valid entry is never removed.
+#   its own and published by rename; held to its budget (scripts/lib/cache_budget.py), which never
+#   removes an entry a run took within six hours.
 # - .cache/watching-zenoh/oracles/fixtures: the test fixtures (scripts/lib/fixtures.py), an entry per
 #   digest of a fixture's inputs, built in place under a lock of its key and read only once its
 #   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by

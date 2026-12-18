@@ -198,6 +198,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."cache_budget.py"]
+mem_mb = 512
+where = "local"
+
+[tool."cache_budget.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."cache_prune.py"]
 mem_mb = 512
 where = "local"

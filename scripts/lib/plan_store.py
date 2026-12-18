@@ -38,8 +38,9 @@ Two checkouts, or a bx slot and the tree it was sent from, may each write a reco
 and agree to the byte; what each alone saw (an index, a count) is never in a tree they share.
 
 A record is a cache entry, read and written through `read_text` and `write_text`: each store
-keeps what was used last up to its limit (`LIMITS`, `WZ_PLAN_STORE_LIMIT_<NAME>`) and a write
-past it lets go of the least recently used (`trim`). A record let go is made again, to the same
+keeps what was used last up to its limit (`LIMITS`, the row `plan-store` of the machine's cache
+table, scripts/lib/cache_budget.py; `WZ_PLAN_STORE_LIMIT_<NAME>`) and a write past it lets go of the
+least recently used (`trim`). A record let go is made again, to the same
 value, so a trim costs work and never changes what a plan selects. An index is bounded alike.
 
     python3 scripts/lib/plan_store.py --selftest
@@ -58,6 +59,7 @@ import time
 from collections.abc import Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import cache_budget  # noqa: E402
 from artifact_root import CHECKOUT, artifact  # noqa: E402
 
 try:
@@ -77,10 +79,11 @@ TAG = "CACHEDIR.TAG"
 TAG_TEXT = ("Signature: 8a477f597d28d172789f06886806bc55\n"
             "# The planner's records (scripts/lib/plan_store.py): a record lost is made again.\n")
 
-#: The bytes a store may hold, by store; a store not named here holds `DEFAULT_LIMIT`. The
+#: The bytes a store may hold, by store; a store not named here holds `DEFAULT_LIMIT`. Both are the
+#: machine's cache table's (cache_budget.py), where every store of the cache has its budget. The
 #: analyses are the large records (a reader's change starts a new set of them), so they hold most.
-LIMITS = {"lane-digest/analyses": 2 << 30}
-DEFAULT_LIMIT = 512 << 20
+LIMITS = cache_budget.PLAN_LIMITS
+DEFAULT_LIMIT = cache_budget.PLAN_DEFAULT
 #: `<LIMIT_ENV><NAME>` moves the limit of one store: NAME is the store's name upper-cased with
 #: every other character `_` (`lane-digest/analyses` is `LANE_DIGEST_ANALYSES`), the value a
 #: count of bytes with an optional K, M or G.
@@ -386,7 +389,7 @@ def _bounded_selftest(base: pathlib.Path, expect) -> None:
                                           LIMIT_ENV + "LANE_DIGEST_ANALYSES": "200K"})
     # Red if the variable does not move the limit of the store it names, or moves another's.
     expect(limit_of("lane-digest/analyses", {LIMIT_ENV + "LANE_DIGEST_ANALYSES": "3M"}) == 3 << 20
-           and limit_of("lane-digest/analyses", {}) == 2 << 30
+           and limit_of("lane-digest/analyses", {}) == 1 << 30 and DEFAULT_LIMIT == 256 << 20
            and limit_of("lane-digest/texts", {LIMIT_ENV + "LANE_DIGEST_ANALYSES": "1"}) == DEFAULT_LIMIT,
            "a limit is not read per store")
     for bad in ("", "-1", "2T", "x"):

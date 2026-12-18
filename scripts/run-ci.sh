@@ -4732,6 +4732,9 @@ layer_c0_test_discipline() {
     # Where the planner keeps what it read, once for every checkout of a clone: the selftest's
     # clone, worktree and unpacked tree are directories of its own.
     _runci_leg plan_store.selftest -- python3 scripts/lib/plan_store.py --selftest
+    # What each store of the machine's cache may hold, and the one pruner that holds it there: the
+    # selftest prunes stores of its own, under locks it holds itself.
+    _runci_leg cache_budget.selftest -- python3 scripts/lib/cache_budget.py --selftest
     # The one count of every Python pool's workers, the rule of the Rust tools' wz_corpus::jobs:
     # the selftest's table is that rule's test's. A read of its own variables.
     _runci_leg jobs.selftest -- python3 scripts/lib/jobs.py --selftest
