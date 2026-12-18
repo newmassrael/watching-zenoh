@@ -26,9 +26,9 @@ use crate::wire_id::EntityId;
 #[cfg(doc)]
 use super::EntityAsk;
 use super::{
-    DeclaredEntity, FilterAsk, HeldKeyexprs, InterestName, KeyGoes, KeyIdRule, KeyexprDeclared,
-    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, Plane,
-    Retraction, RowCallbacks, SessionTables,
+    DeclaredEntity, FilterAsk, InterestName, KeyGoes, KeyIdRule, KeyexprDeclared, KeyexprGone,
+    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, Plane, Retraction,
+    RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::outbound_key_gate::OutboundKeyGate;
@@ -694,7 +694,7 @@ pub struct NotDeclared {
     /// The step that refused.
     pub at: RefusedAt,
     /// The declarations that went, in the order their retractions are told.
-    pub gone: [Option<KeyexprGone>; 4],
+    pub gone: [Option<KeyexprGone>; 2],
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -831,12 +831,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<Made<'k>, NotDeclared> {
         let retract = entity.retract().map_err(|why| NotDeclared {
             at: order.refused(why),
-            gone: [None, None, None, None],
+            gone: [None, None],
         })?;
         let mut step = Step::default();
         let numbered = matches!(entity, RowAsk::WriteFilter { .. });
         if let Err(at) = self.name_key(order, numbered, &mut step, usable) {
-            return Err(self.give_back(&step, at, (None, None)));
+            return Err(self.give_back(&step, at));
         }
         let (declared, (own, handed)) = order.row_keys(&step);
         let form = self
@@ -912,7 +912,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     name => super::FilterNumber::Spends(name),
                 };
                 self.put_entity_filter(filter, number, form, order.links)
-                    .map_err(|why| (why, (None, None)))
             }
         };
         match written {
@@ -929,9 +928,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     listener,
                 })
             }
-            Err((why, kept)) => {
-                Err(self.give_back(&step, RefusedAt::Entity(Unnamed::Table(why)), kept))
-            }
+            Err(why) => Err(self.give_back(&step, RefusedAt::Entity(Unnamed::Table(why)))),
         }
     }
 
@@ -945,19 +942,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Give back what the key step `step` took, refused `at`, which no peer was told, and `kept`,
-    /// the holds a refused row could not give back where they lie: the own declaration it made
-    /// held `Local` again, the entity's id, and each hold let go of as its holder's going does.
-    /// The declarations that went with their last hold are answered, after the one a full table
-    /// evicted on the way, a declaration made now going with nothing to retract.
+    /// Give back what the key step `step` took, refused `at`, which no peer was told: the own
+    /// declaration it made held `Local` again, the entity's id, and its hold of the own
+    /// declaration let go of as its holder's going does. The declaration that went with its last
+    /// hold is answered, after the one a full table evicted on the way, a declaration made now
+    /// going with nothing to retract.
     // Out of line: a refused row and a refused step give back by this one body.
     #[inline(never)]
-    fn give_back(
-        &mut self,
-        step: &Step,
-        at: RefusedAt,
-        (prefix, held): HeldKeyexprs,
-    ) -> NotDeclared {
+    fn give_back(&mut self, step: &Step, at: RefusedAt) -> NotDeclared {
         if let Some(made) = step.told.rows[0] {
             self.untell_keyexpr(made);
         }
@@ -965,11 +957,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.next_entity.give_back(step.entity);
         }
         let own = step.own.and_then(|own| own.row).filter(|_| step.handed);
-        let [prefix, held, own] = [prefix, held, own]
-            .map(|hold| hold.and_then(|hold| self.let_go_of_keyexpr(hold, KeyGoes::AsRuled)));
+        let own = own.and_then(|own| self.let_go_of_keyexpr(own, KeyGoes::AsRuled));
         NotDeclared {
             at,
-            gone: [step.told.evicted, prefix, held, own],
+            gone: [step.told.evicted, own],
         }
     }
 }

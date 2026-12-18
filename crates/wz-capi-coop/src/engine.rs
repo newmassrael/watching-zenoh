@@ -13356,13 +13356,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     wz_session_core::link_restriction::RowLinks::ANY,
                 ) {
                     Ok(declared) => declared,
-                    Err(why) => {
-                        let (prefix, named) = why.kept;
-                        for kept in [prefix, named].into_iter().flatten() {
-                            let _ = self.undo(DeclaredRow::of(kept), true, false, legs);
-                        }
-                        return Err(Declined::from(why.why));
-                    }
+                    Err(why) => return Err(Declined::from(why.why)),
                 }
             }
             // Named as the tokio engine's C ABI names it (`wz-capi-core`'s `filter_ask`): the

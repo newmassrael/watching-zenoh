@@ -576,7 +576,7 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
 /// only once the table admits it, the ask taken out of its place; a full table leaves the ask in
 /// its place, the callback never made, and spends no id. Turned red by a maker called before the
 /// table admits the row, or more than once (`SessionTables::declare_listener_on`,
-/// `SubscriberPlace::put_made`), or by a refusal that leaves anything but the ask's own value.
+/// `SubscriberPlace::put_entity`), or by a refusal that leaves anything but the ask's own value.
 #[test]
 fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_back_unmade() {
     let mut tables = of_build::<Calls>();
@@ -606,7 +606,7 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
     let refused = tables
         .declare_listener_on("b", KeyForm::default(), &mut ask, maker(), RowLinks::ANY)
         .unwrap_err();
-    assert_eq!(refused, (RegisterError::TableFull, (None, None)));
+    assert_eq!(refused, RegisterError::TableFull);
     assert!(matches!(
         ask.map(ListenerAsk::into_callback),
         Some(EntityCallback::Samples(8))
@@ -615,7 +615,7 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
         .declare_listener_on("b", KeyForm::default(), &mut None, maker(), RowLinks::ANY)
         .unwrap_err();
     assert_eq!(
-        refused.0,
+        refused,
         RegisterError::TableFull,
         "an empty place admits nothing"
     );
@@ -653,7 +653,7 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
     let refused = tables
         .declare_listener_on("b", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap_err();
-    assert_eq!(refused.0, RegisterError::TableFull);
+    assert_eq!(refused, RegisterError::TableFull);
     let left = ask.expect("the refused ask left in its place");
     assert_eq!(
         (left.kind(), left.origin()),
@@ -2527,7 +2527,7 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
 /// undeclared, moves the declared epoch once: a filter that counts the session's own entities
 /// reads them anew after any of them. A refusal and an undeclaration of a row already gone move
 /// nothing. Turned red by a kind whose declaration or undeclaration leaves the count where it was
-/// (a queryable's put, `SubscriberPlace::put_listener` moving it for a subscriber alone), or by a
+/// (a queryable's put, `SubscriberPlace::write_listener` moving it for a subscriber alone), or by a
 /// filter declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
 #[test]
 fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
@@ -2602,8 +2602,7 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
     let declared = tables
         .admit_subscriber("a/b", Locality::Any, KeyForm::default())
         .expect("the slot is free again")
-        .put(4)
-        .expect("put");
+        .put(4);
     assert_eq!(epoch(&tables), start.wrapping_add(1));
     assert_eq!(
         tables
@@ -5739,7 +5738,7 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
 /// each kind's facts and moves the epoch a sample's match cache is read under for a subscriber
 /// alone: a queryable keeps its origin and completeness, a liveliness subscriber its history, and
 /// neither, nor a token, moves the epoch. The CONTROL is the subscriber, which moves it by one.
-/// Turned red by `put_listener` moving the epoch for a row no sample reaches, or dropping a field
+/// Turned red by `write_listener` moving the epoch for a row no sample reaches, or dropping a field
 /// of `RowFacts` it was handed.
 #[test]
 fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_alone() {
@@ -5818,7 +5817,6 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
             .declare_entity(&long, KeyForm::default(), ask)
             .unwrap_err();
         assert_eq!(refused.why, RegisterError::TableFull, "refused");
-        assert_eq!(refused.kept, (None, None));
     }
     assert_eq!(space.counts().used, used, "no block kept");
     assert_eq!(tables.keyexprs().len(), 0);
@@ -5861,7 +5859,6 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(matches!(refused.callback, TakenRow::Subscriber(2)));
-    assert_eq!(refused.kept, (None, None));
     assert_eq!(holds(&tables, held.handle), Some(1), "as before");
 
     let own = tables.declare_keyexpr("demo/c").unwrap();
@@ -5873,7 +5870,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
     let refused = tables
         .declare_entity("demo/c/x", handed, EntityAsk::subscriber(Locality::Any, 3))
         .unwrap_err();
-    assert_eq!(refused.kept, (None, None));
+    assert_eq!(refused.why, RegisterError::TableFull);
     assert_eq!(holds(&tables, held.handle), Some(1), "as before");
     assert_eq!(holds(&tables, own.handle), Some(1), "the caller's");
     assert_eq!(
@@ -6992,7 +6989,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
 /// # Control
 ///
 /// `Declaring::declare` holding the handed declaration once more reds the first and the third
-/// retractions (the declaration outlives the row); `Declaring::holdable` refusing a handed full
+/// retractions (the declaration outlives the row); `admit_key` refusing a handed full
 /// count reds the full declaration's token; a refusal that takes the hold reds the last
 /// `undeclare_keyexpr`.
 #[test]
@@ -7073,7 +7070,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
 ///
 /// # Control
 ///
-/// `Declaring::holdable` answering `Ok` for a full count reds the three refusals (a row that names
+/// `admit_key` answering `Ok` for a full count reds the three refusals (a row that names
 /// the declaration and holds nothing); the declaration once one holder let it go is declared.
 #[test]
 fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
@@ -8939,7 +8936,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
 /// # Control
 ///
 /// `declare_filter` holding the handed declaration once more reds the first count (two) and the
-/// last retraction; `Declaring::holdable` refusing a handed full count reds the full filter; a
+/// last retraction; `admit_key` refusing a handed full count reds the full filter; a
 /// refusal that takes the hold reds the last `undeclare_keyexpr`.
 #[test]
 fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
@@ -11410,15 +11407,17 @@ fn a_tokens_fan_pins_the_liveliness_subscribers_it_reaches_in_one_hold() {
 }
 
 /// A declaration's row is counted at its own address by the generation its holder's row was taken
-/// at: one more hold there up to the count's bound, the holds given back there down to the last,
-/// which only the table lets go of; a hold at another generation is neither taken nor given back
-/// there, and the row names its own tables and no other.
+/// at: one more hold there up to one short of the count's bound, whose last hold only the table
+/// takes, the holds given back there down to the last, which only the table lets go of; a hold at
+/// another generation is neither taken nor given back there, and the row names its own tables and
+/// no other.
 ///
 /// # Control
 ///
-/// A `retain` that does not stop at the bound reds the `Full` assertion; a `release_shared` that
-/// lets go of the last reds the assertion that the row stands until `undeclare_keyexpr`; a count
-/// that does not carry the generation reds the assertions on the other generation.
+/// A `retain` that does not stop short of the bound reds `the last is the table's`; a table hold
+/// past the bound reds `the table's own hold meets the bound`; a `release_shared` that lets go
+/// of the last reds the assertion that the row stands until `undeclare_keyexpr`; a count that
+/// does not carry the generation reds the assertions on the other generation.
 #[test]
 fn a_rows_count_is_taken_at_its_address_by_its_generation_and_its_last_hold_by_the_table() {
     let mut tables = of_build::<Calls>();
@@ -11445,16 +11444,21 @@ fn a_rows_count_is_taken_at_its_address_by_its_generation_and_its_last_hold_by_t
     assert_eq!(head.count().retain(declared.handle), Ok(()));
     assert!(!head.count().release_shared(stranger));
     assert_eq!(head.holds(), 2);
-    while head.holds() < KeyexprHolds::MAX {
-        head.count().retain(declared.handle).unwrap();
-    }
+    while head.count().retain(declared.handle).is_ok() {}
+    assert_eq!(
+        head.holds(),
+        KeyexprHolds::MAX - 1,
+        "the last is the table's"
+    );
+    assert!(tables.retain_keyexpr(declared.handle));
+    assert_eq!(head.holds(), KeyexprHolds::MAX);
     assert_eq!(
         head.count().retain(declared.handle),
         Err(RowHoldRefused::Full)
     );
     assert!(
         !tables.retain_keyexpr(declared.handle),
-        "the table's own hold meets the same bound"
+        "the table's own hold meets the bound"
     );
     while head.count().release_shared(declared.handle) {}
     assert_eq!(
@@ -12929,6 +12933,55 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     assert_eq!(subscriber.id, 1, "no id spent");
 }
 
+/// A row judged at its admission to have room for its hold of a declaration takes it at its put
+/// even where holders without the session's lock took every hold they may meanwhile: they leave
+/// the count's last hold to the tables, so the put refuses nothing. Once the table took that last
+/// hold, the next entity on the declaration is refused at its admission, taking nothing.
+///
+/// # Control
+///
+/// A `KeyexprCount::retain` that takes the count's last hold reds `the last is left to the row`;
+/// an admission that does not judge the count's room reds `refused at admission`.
+#[test]
+fn a_row_admitted_with_room_takes_its_hold_past_holders_without_the_lock() {
+    let mut tables = of_build::<Calls>();
+    let declared = tables.declare_keyexpr("demo/r").unwrap();
+    let at: *const _ = tables.keyexprs().get(declared.handle).unwrap().head();
+    // SAFETY: the row stands where it was put until the end; the table's calls in between take no
+    // `&mut` of it.
+    let head = unsafe { &*at };
+    let form = KeyForm {
+        prefix: Some(declared.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let next = tables.next_entity_id().unwrap();
+    let place = tables
+        .admit_subscriber("demo/r/x", Locality::Any, form)
+        .unwrap();
+    while head.count().retain(declared.handle).is_ok() {}
+    assert_eq!(
+        head.holds(),
+        KeyexprHolds::MAX - 1,
+        "the last is left to the row"
+    );
+    let put = place.put(1);
+    assert_eq!(head.holds(), KeyexprHolds::MAX, "the row took the last");
+    assert_eq!(put.id, next, "numbered by the id left for it");
+    let taken = tables.next_entity_id();
+    assert_eq!(taken, next.checked_add(1));
+    let refused = tables
+        .declare_subscriber("demo/r/y", Locality::Any, form, 2)
+        .unwrap_err();
+    assert_eq!(
+        refused.why,
+        RegisterError::KeyexprHoldsFull,
+        "refused at admission"
+    );
+    assert_eq!(tables.next_entity_id(), taken, "no id taken");
+    assert_eq!(tables.subscribers().len(), 1);
+}
+
 /// An entity takes the hold of each declaration its key names once, at its put: an admitted place
 /// holds nothing, so dropped unput it leaves the count as it was; a row put keeps its hold; a
 /// declaration that is both the key's prefix and its own is held once; and a refusal for one full
@@ -12961,8 +13014,7 @@ fn an_entity_holds_each_declaration_once_from_its_put() {
     tables
         .admit_subscriber("demo/h/x", Locality::Any, form)
         .unwrap()
-        .put(1)
-        .expect("put");
+        .put(1);
     assert_eq!(
         holds(&tables, declared.handle),
         Some(2),
@@ -12986,78 +13038,12 @@ fn an_entity_holds_each_declaration_once_from_its_put() {
         .declare_subscriber("demo/h/f", Locality::Any, refusing, 2)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
-    assert_eq!(refused.kept, (None, None), "nothing kept");
     assert_eq!(
         holds(&tables, declared.handle),
         Some(3),
         "the prefix's hold given back"
     );
     assert_eq!(tables.next_entity_id(), next, "and its id");
-}
-
-/// The declaration at `handle` as an entity's put finds it: its handle and its count.
-fn found_in(tables: &Tables, handle: KeyexprHandle) -> FoundDeclaration<'_> {
-    let row = tables
-        .keyexprs()
-        .get(handle)
-        .expect("a declaration that stands");
-    FoundDeclaration {
-        handle,
-        count: row.head.count(),
-    }
-}
-
-/// A hold a refused entity took and gives back is given back where it lies while another holder
-/// holds the declaration, and is kept, named by the refusal, where every other holder let go of it
-/// meanwhile, which a holder outside the session's lock may: the table lets it go then, as a last
-/// hold goes, and the declaration is retracted, so no declaration is left held by no one.
-///
-/// # Control
-///
-/// The give-back while the declarer still holds it, given back where it lies. A give-back that
-/// lets a last hold go where it lies (the declaration then held by no one and never retracted)
-/// reds `kept`; one that keeps a hold another still shares reds `given back where it lies`.
-#[test]
-fn a_refused_entitys_last_hold_is_kept_for_the_table_to_let_go() {
-    let mut tables = of_build::<Calls>();
-    let declared = tables.declare_keyexpr("demo/r").unwrap();
-    let full = tables.declare_keyexpr("demo/r/f").unwrap();
-    while tables.retain_keyexpr(full.handle) {}
-    let wanted = [
-        Some(found_in(&tables, declared.handle)),
-        Some(found_in(&tables, full.handle)),
-    ];
-    assert_eq!(
-        take_holds(wanted),
-        Err((None, None)),
-        "given back where it lies"
-    );
-    assert_eq!(
-        tables
-            .keyexprs()
-            .get(declared.handle)
-            .map(|row| row.holds()),
-        Some(1),
-        "CONTROL: the declarer's hold alone"
-    );
-
-    // The refused entity took its hold, and the declarer let go of its own meanwhile.
-    let prefix = found_in(&tables, declared.handle);
-    assert!(
-        prefix.count.retain(prefix.handle).is_ok(),
-        "the entity's hold"
-    );
-    assert!(
-        prefix.count.release_shared(prefix.handle),
-        "the declarer lets go"
-    );
-    assert_eq!(prefix.give_back(), Some(declared.handle), "kept");
-    assert_eq!(
-        tables.undeclare_keyexpr(declared.handle),
-        Some(declared.id),
-        "let go of by the table, which retracts it"
-    );
-    assert!(tables.keyexprs().get(declared.handle).is_none());
 }
 
 /// A face's link (`link-sets`): the slot `n` names.
@@ -14896,7 +14882,7 @@ type OrderOf<F> = EntityCallback<
 /// A declaration refused: why, the retractions it answers, and the order left in its place.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
-    gone: [Option<KeyexprGone>; 4],
+    gone: [Option<KeyexprGone>; 2],
     back: Option<ListenerAsk<OrderOf<F>>>,
 }
 
@@ -15341,7 +15327,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
             refused.at,
             refused.gone.map(|gone| gone.map(|gone| gone.told))
         )),
-        Err((RefusedAt::Id, [None, None, None, Some(false)])),
+        Err((RefusedAt::Id, [None, Some(false)])),
         "its key's declaration answered gone, with nothing to retract"
     );
     assert!(
@@ -15398,7 +15384,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let refused = declare_in(&mut tables, ask("demo/r"), numbered())
         .map(|_| ())
         .expect_err("no id left");
-    assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 4]));
+    assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 2]));
     assert_eq!(
         stage(&tables),
         Some(KeyexprStage::Retired),
@@ -15410,7 +15396,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         .expect_err("no id left");
     assert_eq!(
         refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, None, None, Some(false)],
+        [None, Some(false)],
         "made now, it goes untold"
     );
 }
@@ -15447,7 +15433,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     );
     assert_eq!(
         refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, None, None, Some(false)],
+        [None, Some(false)],
         "untold: it goes with nothing to retract"
     );
     assert!(tables.keyexprs().is_empty());
@@ -15504,7 +15490,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     );
     assert_eq!(
         refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, None, None, Some(false)],
+        [None, Some(false)],
         "its key goes with nothing to retract"
     );
     assert!(
