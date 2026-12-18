@@ -137,7 +137,9 @@ impl<'w> Layout<'w> {
     #[cfg(any(
         feature = "codec-response",
         feature = "request-query",
-        all(feature = "codec-push", feature = "alloc")
+        all(feature = "codec-push", feature = "alloc"),
+        feature = "codec-init-body",
+        feature = "codec-open-body"
     ))]
     pub(crate) fn zbuf(&mut self, bytes: &[u8]) {
         self.vle(len_of(bytes.len()));
@@ -153,6 +155,29 @@ impl<'w> Layout<'w> {
     pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
         self.vle(len_of(run.len()));
         run.each(&mut |slice| self.bytes(slice));
+    }
+
+    /// One extension entry: its header, with the encoding its body is written in and the `Z` bit
+    /// set where `more` says another entry follows, then the body. A transport message's chain is
+    /// written entry by entry from where its entries are held, as zenoh-pico writes each from its
+    /// field (`_z_msg_ext_encode`), and no list of the codec's entries is made to be walked.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    #[inline(never)]
+    pub(crate) fn entry(&mut self, entry: Entry<'_>, more: bool) {
+        use crate::ext_header::{EXT_ENC_MASK, EXT_FLAG_Z};
+        let (encoding, body) = match entry.body {
+            EntryBody::Unit => (0, None),
+            EntryBody::Zint(value) => (1, Some(Ok(value))),
+            EntryBody::Zbuf(bytes) => (2, Some(Err(bytes))),
+            EntryBody::Unknown(tag) => (tag, None),
+        };
+        let flags = (encoding << 5) & EXT_ENC_MASK | if more { EXT_FLAG_Z } else { 0 };
+        self.byte(entry.header & !(EXT_ENC_MASK | EXT_FLAG_Z) | flags);
+        match body {
+            Some(Ok(value)) => self.vle(value),
+            Some(Err(bytes)) => self.zbuf(bytes),
+            None => {}
+        }
     }
 
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
@@ -205,12 +230,60 @@ pub(crate) const fn chained(header: u8, more: usize) -> u8 {
 ))]
 const EXT_FLAG_Z: u8 = 0x80;
 
+/// One extension entry as [`Layout::entry`] writes it: the header the entry is held with, whose
+/// encoding bits and `Z` bit the write states again, and the body.
+#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Entry<'e> {
+    /// The id, the mandatory bit and whatever encoding and `Z` bits the entry was held with.
+    pub(crate) header: u8,
+    /// What follows the header.
+    pub(crate) body: EntryBody<'e>,
+}
+
+/// The body of an extension entry, borrowed where it is held: none, a VLE, or a ZBuf's bytes. An
+/// entry of an encoding the protocol names no body for carries its encoding's two bits and no
+/// body, as the codec writes it.
+#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryBody<'e> {
+    /// No body.
+    Unit,
+    /// A VLE.
+    Zint(u64),
+    /// The bytes, after their length.
+    Zbuf(&'e [u8]),
+    /// An encoding no body is named for: its bits.
+    Unknown(u8),
+}
+
+#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+impl<'e> Entry<'e> {
+    /// `entry`, a held chain's, with its body borrowed from it.
+    pub(crate) fn of(entry: &'e crate::transport_profile::ExtEntryOwned) -> Self {
+        use crate::transport_profile::ExtEntryOwnedVariant as Body;
+        Self {
+            header: entry.header,
+            body: match &entry.body {
+                Body::CodecZenohExtUnit(_) => EntryBody::Unit,
+                Body::CodecZenohExtZint(z) => EntryBody::Zint(z.value),
+                Body::CodecZenohExtZbuf(z) => {
+                    EntryBody::Zbuf(z.value.as_bytes().into_inner().as_slice())
+                }
+                Body::Default { tag, .. } => EntryBody::Unknown(tag.get()),
+            },
+        }
+    }
+}
+
 /// A length as the VLE that writes it.
 #[cfg(any(
     feature = "codec-response",
     feature = "request-query",
     feature = "codec-declare",
-    all(feature = "codec-push", feature = "alloc")
+    all(feature = "codec-push", feature = "alloc"),
+    feature = "codec-init-body",
+    feature = "codec-open-body"
 ))]
 pub(crate) fn len_of(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
