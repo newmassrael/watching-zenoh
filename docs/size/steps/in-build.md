@@ -105,6 +105,7 @@ Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 | ib-5 | delivery, replies, queries, replay (5.5) | branch ib5-1218 | measured |
 | ib-5b | a path's lane answer held to the domain (5.5b) | branch ib6-1218 | measured |
 | 6 | crates outside the pico images (5.6) | branch ib7-1218 | none in a case |
+| ib-7 | the rules kept for their every-value tests (5.7) | branch ib8-1218 | measured |
 
 The target, per case, is that a build whose domain is one value links no body of any other value.
 For client and peer, that is the sum of those bodies. No body was read by bytes before a step,
@@ -223,3 +224,19 @@ support's, which leave with the tokio engine. The 24 kept rows are by kind: a re
 check itself (2), a fact the core reports (6), a fixed form zenoh's builders write (2), zenoh's
 own naming or consolidation column (3), a generic package seam whose build caller folds (3), a
 group's own option beside the session's (1), and a rule its tests read for every value (7).
+
+### 5.7 ib-7: the rules kept for their every-value tests
+
+`policy.rs::drops`, `::lost_at`, `::pushes_to`, `reply_sink.rs::on_timeout`,
+`session_tables.rs::hands_held`, `reply_stage.rs::with_err_form` (ReplyErrQos) and
+`get.rs::lend_parts` read their value by the domain. Their tests read a value the build's domain
+leaves out as the build's: each still states the rule of every value, which a build whose domain
+holds them all reads whole. No row of this kind is kept.
+
+### 5.8 Completion
+
+The replacement is complete when no row is kept because its tests read every value, and every
+other kept row states the reason of its kind: a refusal or domain check itself, a fact the core
+reports, a fixed form zenoh's builders write, zenoh's own naming or consolidation column, a
+generic package seam whose build caller reads by the domain, or a program's own option beside the
+session's. What is left in `sites` leaves with the tokio engine.
