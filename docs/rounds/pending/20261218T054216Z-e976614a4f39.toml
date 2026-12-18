@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reading: codec cell section 14 of codec-parity.md on main 3123ff3d5f explain. Send is done (api wz 14,009 against pico encode 14,099; client -7,014, peer -6,127); one generated writer left in the images (Scout, 244 B in api and peer). The whole loss is receive: api 34,110 against pico 18,643 (+15,467), client +7,712, peer +9,106.
+'''
+changes = '''
+docs/size/codec-parity.md section 14 (six parts).
+'''
+verification = '''
+Docs only; static gates rc 0 (lane).
+'''
+carry = '''
+receive side wz-only structure; Scout hand writer.
+'''
