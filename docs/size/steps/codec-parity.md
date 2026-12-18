@@ -901,6 +901,8 @@ RAM 0; it deletes `RequestWire::write_envelope`, `QueryWire::write_printed` and 
 helpers from the image); codec-tx-S3 response (measured: -1,112 in api, 0 in nostd, RAM 0; it
 deletes `ResponseWriter::with_envelope`, `ResponseWire::write_envelope`, `ReplyWire::write_envelope`
 and `ReplyWire::write_printed` from the image, and leaves `DeclareWire::write_envelope` +175 alone, the
-body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push, after the put's
-open steps; codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
+body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push (it deletes
+`PushWire::encode_codec_zenoh_msg_put` and `_msg_del`, the Push's envelope writer, the Put's and the
+Del's printed writers on the send, and `EntrySlots`, `UNUSED_ENTRY` and `frame_run` with their last
+user); codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.

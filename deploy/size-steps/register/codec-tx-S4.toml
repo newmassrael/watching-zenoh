@@ -1,0 +1,12 @@
+title = "a publication's extensions written from its fields, no entry list"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "branch"
+branch = "codec-tx-s4-1218"
+change = "I8596e51a68a327826660b3d91eec4ff6d6bc5fbf"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+estimate = [900, 2000]
+deletes = ["PushWire::encode_codec_zenoh_msg_put", "PushWire::encode_codec_zenoh_msg_del", "PushWire::write_envelope", "MsgPutWire::write_printed", "MsgDelWire::write_printed_in", "EntrySlots", "UNUSED_ENTRY", "frame_run"]
+after = ["codec-tx-S3"]
