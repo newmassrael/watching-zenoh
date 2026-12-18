@@ -132,20 +132,16 @@ impl<R: PortReply> RowRecord<R, GetShown, ()> {
         }
     }
 
-    /// Hand `reply` to the get's callback, its timestamp left out unless the get shows it, unless
-    /// the get was cancelled since: what the one hand-out makes of a call begun on the row, and of
-    /// the row of an ended get it took out of the tables (`Session::call_pinned`). A call begun
-    /// before an end by answer or by deadline still hands it, and the callback is dropped only once
-    /// the last call ended.
+    /// Hand `reply` to the get's callback, told to leave its timestamp out unless the get shows
+    /// it, unless the get was cancelled since: what the one hand-out makes of a call begun on the
+    /// row, and of the row of an ended get it took out of the tables (`Session::call_pinned`). A
+    /// call begun before an end by answer or by deadline still hands it, and the callback is
+    /// dropped only once the last call ended.
     pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
         if self.shown.cancelled.load(Ordering::Acquire) {
             return;
         }
-        if self.shown.expose {
-            self.sink.hand(reply);
-        } else {
-            self.sink.hand(&reply.without_timestamp());
-        }
+        self.sink.hand(reply, self.shown.expose);
     }
 
     /// Mark the get cancelled, with the session held, before its row is retired: no call of its

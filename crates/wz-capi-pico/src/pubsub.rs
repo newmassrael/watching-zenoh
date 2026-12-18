@@ -391,6 +391,9 @@ impl SampleMarshal {
     ///
     /// # Safety
     /// `sample` is live, and outlives the marshal with the bytes it borrows.
+    // Out of line: a subscriber's sample, a stretch of them, a kept sample and a reply are viewed
+    // through this one body.
+    #[inline(never)]
     unsafe fn viewing(sample: *const SampleRef<'static>, shows_timestamp: bool) -> Self {
         let parts = &*sample;
         Self {
