@@ -33,7 +33,7 @@ use core::cell::UnsafeCell;
 #[cfg(feature = "session-unicast")]
 use core::mem::MaybeUninit;
 #[cfg(feature = "session-unicast")]
-use core::ptr::addr_of_mut;
+use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::Ordering;
 
 use wz_codecs::whatami::WhatAmI;
@@ -471,16 +471,70 @@ impl<K: PeerParts> PeerRow<K> {
         // SAFETY: the caller's contract; a field's place is taken, not read.
         unsafe { core::ptr::addr_of_mut!((*at).words) }
     }
+}
 
-    /// Write the row's locked part empty, its other parts written by the engine where the row lies.
+/// The places of a range of the table of faces in the rows of that range: each place is the locked
+/// part of its row ([`PeerRow::locked_at`]), the rows `stride` bytes apart from the first, so the
+/// table's hold of a place is a hold of its row's locked part and of nothing else of the row.
+#[cfg(feature = "session-unicast")]
+pub struct RowPlaces<K: PeerParts> {
+    first: NonNull<PeerRow<K>>,
+    stride: usize,
+    rows: usize,
+}
+
+// SAFETY: the store holds no value, only where the rows lie; the table that holds the locked parts
+// is sent and shared with it, under the session's lock.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> Send for RowPlaces<K> {}
+// SAFETY: as `Send`; a shared store hands out the places' addresses alone.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> Sync for RowPlaces<K> {}
+
+#[cfg(feature = "session-unicast")]
+impl<K: PeerParts> RowPlaces<K> {
+    /// The places of the `rows` rows that lie from `first`, `stride` bytes apart.
     ///
     /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it.
-    pub unsafe fn write_locked(at: *mut Self) {
-        // SAFETY: the caller's contract; a cell of an uninitialised value is written as one.
-        unsafe {
-            core::ptr::addr_of_mut!((*at).locked).write(UnsafeCell::new(MaybeUninit::uninit()))
-        };
+    /// `first` and each `stride` bytes after it, `rows` times, are places of rows aligned for a
+    /// row, inside one allocation that stays where it is for as long as the store stands, `stride`
+    /// is at least a row's size, and nothing but the store's table reaches a row's locked part.
+    pub const unsafe fn over(first: NonNull<PeerRow<K>>, stride: usize, rows: usize) -> Self {
+        Self {
+            first,
+            stride,
+            rows,
+        }
+    }
+
+    /// The row `at`, `None` past the rows; nothing is read.
+    pub fn row(&self, at: usize) -> Option<NonNull<PeerRow<K>>> {
+        if at >= self.rows {
+            return None;
+        }
+        let offset = at.checked_mul(self.stride)?;
+        // SAFETY: `at` is short of the rows, each `stride` bytes after the first inside the one
+        // allocation the store was made over, which is not null.
+        Some(unsafe { NonNull::new_unchecked(self.first.as_ptr().cast::<u8>().add(offset).cast()) })
+    }
+}
+
+// SAFETY: each place is the locked part of its own row, the rows at least a row apart in memory the
+// constructor's caller keeps in place for as long as the store stands, so no two places overlap.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> crate::face_table::PlaceStore<PeerLocked<K>> for RowPlaces<K> {
+    fn places(&self) -> usize {
+        self.rows
+    }
+
+    fn place(&mut self, at: usize) -> Option<NonNull<PeerLocked<K>>> {
+        self.made(at)
+    }
+
+    fn made(&self, at: usize) -> Option<NonNull<PeerLocked<K>>> {
+        let row = self.row(at)?;
+        // SAFETY: the row lies in the store's allocation (`Self::row`), aligned for a row.
+        Some(unsafe { NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
     }
 }
 
@@ -771,6 +825,228 @@ mod tests {
             TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
             told_before,
             "the locked part is the table's to drop"
+        );
+    }
+
+    /// What the two ranges' told parts drop, counted apart from the test above's.
+    static LINK_TOLD_DROPS: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+    static GROUP_TOLD_DROPS: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
+    /// A link's told part that counts its drops.
+    #[derive(Default)]
+    struct LinkTold;
+
+    impl Drop for LinkTold {
+        fn drop(&mut self) {
+            LINK_TOLD_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A group's told part that counts its drops.
+    #[derive(Default)]
+    struct GroupTold;
+
+    impl Drop for GroupTold {
+        fn drop(&mut self) {
+            GROUP_TOLD_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A link's row of the two ranges' test.
+    struct Linked;
+
+    impl PeerParts for Linked {
+        type Row = ();
+        type Told = LinkTold;
+        type Placed = ();
+        type Made = ();
+        type Dial = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+        type Slot = ();
+        type Words = u32;
+        type Site = ();
+        type Session = ();
+        type Body = ();
+        type Group = ();
+    }
+
+    /// A group's row of the two ranges' test: a group part and nothing of a link.
+    struct Grouped;
+
+    impl PeerParts for Grouped {
+        type Row = ();
+        type Told = GroupTold;
+        type Placed = ();
+        type Made = core::convert::Infallible;
+        type Dial = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
+        type Group = u64;
+    }
+
+    /// A table of a links' range and a groups' range over rows of two kinds: each range's places
+    /// are the locked parts of its own rows, a place's number picks its range, a link is never
+    /// taken into a group's place nor a group past its range, and each range drops its own values,
+    /// as a group goes and as the table does. Turned red by a range picked by any other rule, by a
+    /// place that is not its row's locked part, or by a value dropped by the other range's kind.
+    #[test]
+    fn a_table_of_two_ranges_holds_each_kind_in_its_own_rows() {
+        use crate::face_table::{FaceKind, FaceTable, PeerAt, PeerRanges};
+        type Table = FaceTable<
+            PeerLocked<Linked>,
+            RowPlaces<Linked>,
+            4,
+            (),
+            PeerLocked<Grouped>,
+            RowPlaces<Grouped>,
+        >;
+        let link_row = |words| PeerRow::<Linked> {
+            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            slot: (),
+            site: (),
+            session: (),
+            body: (),
+            group: (),
+            words,
+        };
+        let mut links = [link_row(1), link_row(2)];
+        let mut groups = [PeerRow::<Grouped> {
+            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            slot: (),
+            site: (),
+            session: (),
+            body: (),
+            group: 30,
+            words: (),
+        }];
+        let link_places: [*const PeerLocked<Linked>; 2] = [
+            // SAFETY: a field's place is named, not read.
+            unsafe { PeerRow::locked_at(addr_of_mut!(links[0])) },
+            // SAFETY: as above.
+            unsafe { PeerRow::locked_at(addr_of_mut!(links[1])) },
+        ];
+        // SAFETY: as above.
+        let group_place: *const PeerLocked<Grouped> =
+            unsafe { PeerRow::locked_at(addr_of_mut!(groups[0])) };
+        let mut table = MaybeUninit::<Table>::uninit();
+        // SAFETY: the rows are this test's, an array's each a row apart, and only the table
+        // reaches their locked parts until it is dropped, before them.
+        let mut table = unsafe {
+            Table::write_ranged_in(
+                NonNull::from(&mut table).cast(),
+                RowPlaces::over(
+                    NonNull::from(&mut links[0]),
+                    core::mem::size_of::<PeerRow<Linked>>(),
+                    2,
+                ),
+                RowPlaces::over(
+                    NonNull::from(&mut groups[0]),
+                    core::mem::size_of::<PeerRow<Grouped>>(),
+                    1,
+                ),
+                (),
+            );
+            table.assume_init()
+        };
+        let ranges = table.ranges();
+        assert_eq!(ranges, PeerRanges::new(2, 1));
+        assert_eq!(ranges.at(1), Some(PeerAt::Link(1)));
+        assert_eq!(ranges.at(2), Some(PeerAt::Group(0)));
+        assert_eq!(ranges.at(3), None);
+        assert_eq!(ranges.group_place(0), Some(2));
+        assert_eq!(ranges.group_place(1), None);
+        let face = |id| {
+            move |place: &mut MaybeUninit<PeerLocked<Linked>>, _: &mut ()| {
+                // SAFETY: the table hands out a place of a whole value to write.
+                unsafe {
+                    PeerLocked::write_face(place.as_mut_ptr(), id, TIMES, LinkRole::Taken, 0);
+                    PeerLocked::write_parts(place.as_mut_ptr(), true);
+                }
+            }
+        };
+        // SAFETY: `face` writes the place whole.
+        let taken = unsafe { table.take(1, FaceKind::Taken, face(11)) }.map(|p| &*p as *const _);
+        assert_eq!(
+            taken,
+            Some(link_places[1]),
+            "a link's place is its row's locked part"
+        );
+        assert_eq!(table.get(1).map(|p| p.id), Some(11));
+        // SAFETY: as above.
+        let refused = unsafe { table.take(2, FaceKind::Taken, face(12)) }.is_some();
+        assert!(!refused, "a link is not taken into a group's place");
+        let group = |id| {
+            move |place: &mut MaybeUninit<PeerLocked<Grouped>>| {
+                // SAFETY: as a link's.
+                unsafe {
+                    PeerLocked::write_face(place.as_mut_ptr(), id, TIMES, LinkRole::Taken, 0);
+                    PeerLocked::write_parts(place.as_mut_ptr(), false);
+                }
+            }
+        };
+        // SAFETY: `group` writes the place whole.
+        let joined = unsafe { table.take_group(0, group(21)) }.map(|p| &*p as *const _);
+        assert_eq!(
+            joined,
+            Some(group_place),
+            "a group's place is its row's locked part"
+        );
+        // SAFETY: as above.
+        assert!(
+            unsafe { table.take_group(1, group(22)) }.is_none(),
+            "past the range"
+        );
+        assert_eq!(table.kind(2), Some(FaceKind::Group));
+        assert_eq!(table.group(0).map(|p| p.id), Some(21));
+        assert_eq!(
+            table
+                .held_groups()
+                .map(|(at, _)| at)
+                .collect::<std::vec::Vec<_>>(),
+            [0]
+        );
+        assert_eq!(
+            table
+                .held_places()
+                .map(|(at, _)| at)
+                .collect::<std::vec::Vec<_>>(),
+            [1]
+        );
+        let (links_before, groups_before) = (
+            LINK_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
+            GROUP_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
+        );
+        assert!(table.let_go_group(0));
+        assert!(table.group(0).is_none());
+        assert_eq!(
+            GROUP_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
+            groups_before + 1
+        );
+        drop(table);
+        assert_eq!(
+            LINK_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
+            links_before + 1,
+            "the table's drop lets the link go"
+        );
+        assert_eq!(
+            GROUP_TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
+            groups_before + 1
+        );
+        assert_eq!(
+            groups[0].group, 30,
+            "the group's part is the row's, not the table's"
         );
     }
 

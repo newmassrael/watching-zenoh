@@ -6182,7 +6182,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             addr_of_mut!((*at).words.gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).words._of).write(PhantomData);
-            PeerRow::write_locked(at);
             addr_of_mut!((*at).words.row).write(row);
             addr_of_mut!((*at).site).write(RowSite::empty());
             #[cfg(wz_transmit_hold)]
