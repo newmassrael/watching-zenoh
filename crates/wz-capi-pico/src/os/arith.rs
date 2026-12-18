@@ -57,6 +57,12 @@ pub fn ticks_advance(duration: u32, frequency: i64, unit: Unit) -> i64 {
     (f64::from(duration) * frequency as f64 / units_per_second(unit)) as i64
 }
 
+/// The counter reading `reading` moved forward by `duration` `unit`s: the largest reading past
+/// what an `i64` holds, never one moved back, as pico's wrapping `LARGE_INTEGER` addition would.
+pub fn ticks_advanced(reading: i64, duration: u32, frequency: i64, unit: Unit) -> i64 {
+    reading.saturating_add(ticks_advance(duration, frequency, unit))
+}
+
 /// The counter reading of `nanos` on a counter of `frequency` ticks a second, truncated: what
 /// the clock of a model run, kept in nanoseconds, reads as on this host's counter. The product is
 /// taken in 128 bits, so no reading of a run overflows it; past `i64::MAX` ticks it saturates.
@@ -102,27 +108,37 @@ pub fn filetime_of_unix_secs(secs: i64) -> Option<u64> {
 /// the milliseconds within the second.
 pub type Stamp = (i64, u16);
 
-/// Milliseconds elapsed on the wall clock (`system.c:377-383`), in the arithmetic of a
-/// 32-bit `unsigned long`: the seconds difference is truncated, scaled by 1000 and
-/// added to the signed millisecond difference, all wrapping. No clamp, so a stamp in
-/// the future wraps to a huge value, which is upstream's behaviour and not a bug wz
-/// repairs.
+/// The signed milliseconds from `then` to `now`, saturating.
+fn wall_millis(now: Stamp, then: Stamp) -> i64 {
+    now.0
+        .saturating_sub(then.0)
+        .saturating_mul(1000)
+        .saturating_add(i64::from(now.1).saturating_sub(i64::from(then.1)))
+}
+
+/// `elapsed` as this host's 32-bit `unsigned long`: a negative interval is none and one past
+/// the type's range its largest value. pico's arithmetic wraps in that type, so a
+/// stamp in the future, as a clock the host set back leaves one, reads there as a huge
+/// interval, which a timeout compares as long expired.
+fn clamped_u32(elapsed: i64) -> u32 {
+    u32::try_from(elapsed.max(0)).unwrap_or(u32::MAX)
+}
+
+/// Milliseconds elapsed on the wall clock (`system.c:377-383`), clamped (`clamped_u32`).
 pub fn wall_elapsed_ms(now: Stamp, then: Stamp) -> u32 {
-    let secs = now.0.wrapping_sub(then.0) as u32;
-    // Two `u16` differ by less than an `i32` spans.
-    let millis = i32::from(now.1).wrapping_sub(i32::from(then.1));
-    secs.wrapping_mul(1000).wrapping_add(millis as u32)
+    clamped_u32(wall_millis(now, then))
 }
 
-/// Microseconds elapsed on the wall clock: pico's is the milliseconds times 1000,
-/// wrapping (`system.c:375`).
+/// Microseconds elapsed on the wall clock: the milliseconds times 1000 (`system.c:375`),
+/// clamped.
 pub fn wall_elapsed_us(now: Stamp, then: Stamp) -> u32 {
-    wall_elapsed_ms(now, then).wrapping_mul(1000)
+    clamped_u32(wall_millis(now, then).saturating_mul(1000))
 }
 
-/// Whole seconds elapsed on the wall clock (`system.c:385-391`).
+/// Whole seconds elapsed on the wall clock (`system.c:385-391`), clamped: the interval's own,
+/// so 1.9 s to 2.1 s is none, where pico's difference of the seconds alone reads one.
 pub fn wall_elapsed_s(now: Stamp, then: Stamp) -> u32 {
-    now.0.wrapping_sub(then.0) as u32
+    clamped_u32(wall_millis(now, then).checked_div(1000).unwrap_or(0))
 }
 
 /// How many bytes `%Y-%m-%dT%H:%M:%SZ` takes, terminator included: twenty characters
@@ -215,6 +231,14 @@ mod tests {
         assert_eq!(ticks_advance(1, 1, Unit::Micro), 0);
     }
 
+    /// A counter reading moved past the largest `i64` is the largest reading. Turned red by a
+    /// wrapping add, which moves it to a negative one, far in the past.
+    #[test]
+    fn advancing_a_counter_past_its_range_saturates() {
+        assert_eq!(ticks_advanced(5, 2, F, Unit::Second), 20_000_005);
+        assert_eq!(ticks_advanced(i64::MAX - 5, 2, F, Unit::Second), i64::MAX);
+    }
+
     #[test]
     fn a_condvar_deadline_becomes_a_finite_block_in_milliseconds() {
         assert_eq!(remaining_millis(1_500_000, 0, F), 150);
@@ -257,11 +281,22 @@ mod tests {
         let (now, then) = ((100, 250), (98, 900));
         assert_eq!(wall_elapsed_ms(now, then), 1_350);
         assert_eq!(wall_elapsed_us(now, then), 1_350_000);
-        assert_eq!(wall_elapsed_s(now, then), 2, "whole seconds of the stamps");
-        // A stamp in the future WRAPS rather than clamping to zero.
+        assert_eq!(wall_elapsed_s(now, then), 1, "the interval's whole seconds");
+        assert_eq!(wall_elapsed_s((2, 100), (1, 900)), 0, "1.9 s to 2.1 s");
+    }
+
+    /// A stamp in the future reads as no time elapsed in every unit, and an interval past a
+    /// 32-bit `unsigned long` as its largest value. Turned red by the wrapping arithmetic of
+    /// that type, which reads the one as a huge interval and the other as a short one.
+    #[test]
+    fn a_wall_interval_is_clamped_to_the_unsigned_long() {
+        let now = (100, 250);
         let future = (now.0 + 3_600, now.1);
-        assert!(wall_elapsed_s(now, future) > u32::MAX / 2);
-        assert!(wall_elapsed_ms(now, future) > u32::MAX / 2);
+        assert_eq!(wall_elapsed_s(now, future), 0);
+        assert_eq!(wall_elapsed_ms(now, future), 0);
+        assert_eq!(wall_elapsed_us(now, future), 0);
+        assert_eq!(wall_elapsed_us((5_000, 0), (0, 0)), u32::MAX, "5e9 us");
+        assert_eq!(wall_elapsed_ms((5_000_000, 0), (0, 0)), u32::MAX, "5e9 ms");
     }
 
     #[test]

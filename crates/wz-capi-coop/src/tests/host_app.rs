@@ -263,13 +263,13 @@ fn open_on_under(
     (Stepped::new(engine), transport)
 }
 
-/// A listener of the program's transport waits on the set it kept between the puts of a client:
+/// A listener of the program's transport waits on its seat between the puts of a client:
 /// its port is asked for a stream once a wait finds the program's accept, which wakes the wait,
 /// so it owes the session no look at each step. CONTROL: each put was heard. Turned red by a
 /// listener of the program's asked at every step (`AppStreamListener::asked_when_ready` false),
-/// which keeps every read off its kept set.
+/// which keeps every read off its seat.
 #[test]
-fn an_app_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn an_app_listener_s_read_waits_on_its_seat_between_puts() {
     const KEY: &str = "demo/app/kept";
     let bridge = Arc::new(Bridge::default());
     let (listener, _listening) = open_on(
@@ -321,7 +321,7 @@ fn an_app_listener_s_read_waits_on_its_kept_set_between_puts() {
             .expect("a put the link carries");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for _ in 0..20 {
         let before = heard.load(Ordering::SeqCst);
         dialler
@@ -334,10 +334,10 @@ fn an_app_listener_s_read_waits_on_its_kept_set_between_puts() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
     drop(dialler);
     drop(listener);

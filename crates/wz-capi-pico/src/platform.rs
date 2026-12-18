@@ -177,8 +177,9 @@ pub unsafe extern "C" fn zp_clock_elapsed_ms_since(
 
 /// Elapsed whole seconds between two readings (pico `zp_clock_elapsed_s_since`).
 ///
-/// Sub-second parts are DROPPED rather than rounded — upstream's body reads
-/// only `tv_sec` on a Unix (`system.c:245-248`), so a 0.9 s gap is 0.
+/// The interval's whole seconds, its sub-second part truncated: 1.9 s to 2.1 s is
+/// 0, where upstream's body reads only `tv_sec` on a Unix (`system.c:245-248`)
+/// and so reads 1.
 ///
 /// # Safety
 /// As [`zp_clock_elapsed_us_since`].
@@ -301,11 +302,10 @@ pub unsafe extern "C" fn z_time_now_as_str(
 /// Microseconds elapsed on the WALL clock since `time` (pico
 /// `z_time_elapsed_us`).
 ///
-/// No clamp, unlike the monotonic siblings: upstream casts a signed difference
-/// straight to `unsigned long` (`system.c:307-313`), so a `time` in the future
-/// WRAPS rather than reading 0. Reproduced, because a program that compares
-/// against a huge value is reading upstream's behaviour, not a bug wz should
-/// silently repair.
+/// Clamped as the monotonic siblings are: a `time` in the future reads 0, and an
+/// interval past the `unsigned long` its largest value. pico casts the signed
+/// difference to `unsigned long` (`system.c:307-313`), so a wall clock the host set
+/// back reads there as a huge interval, which a timeout compares as long expired.
 ///
 /// # Safety
 /// `time` must be null or a valid `z_time_t`.

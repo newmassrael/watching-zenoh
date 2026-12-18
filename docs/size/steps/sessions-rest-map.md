@@ -150,3 +150,34 @@ do not name yet.
 - The figures of the 12-15 reading are not read again: the bodies are `40e52bfc`'s.
 - Section 3 proposes family patterns; it changes no ceiling and no reading.
 - Whether a lane is alive is read from this clone's branches and worktrees only.
+
+## 7. The cell read again for OL-8j, 2026-12-18
+
+Read from the explain reports of main `3123ff3d5f` with the families as the register holds them
+after the patterns of section 3 landed: the sessions `rest` cell is 2,055 / 1,122 / 1,146 B (api,
+client, peer) against zenoh-pico's 0, thirteen bodies, each the work of a family its patterns did
+not name. Named by these patterns (`deploy/size_register.toml`), they leave the cell at 0 / 7 / 0:
+
+| body | api / client / peer (sessions) | family | why |
+|---|---:|---|---|
+| `Session::order_of` | 555 / 555 / 555 | `declare` | the one order every door hands the tables' declaration |
+| `face::write_end` | 422 / - / - | `text` | a face's locator text, either end, as the faces' rows write it |
+| `Session::walk_read` | 227 / 185 / 185 | `read-turn` | the one walk of a link's records |
+| `Session::read_dialled` | 192 / - / - | `text` | the dialled endpoint's text, lent |
+| `Session::standing` | 171 / 151 / 151 | `declare` | the row an entity's word names |
+| `engine::router_among` | 155 / 143 / 146 | `matching` | whether a peer is a router, for the answer and a write filter's rule |
+| `Session::read_listen` | 113 / - / - | `text` | a listened endpoint's text |
+| `Session::look_input` | 51 / - / - | `read-turn` | the read's look at a link's input |
+| `kept::Shared::last_placed_retiring` | 46 / 26 / 26 | `open-close` | the last hold of a placed session let go of |
+| `face_plane::Order::hold` | 39 / - / - | `connectivity` | a change of a face held for its watchers |
+| `Session::with_places` | 36 / 35 / 35 | `open-close` | the session's places, lent |
+| `region::StateRegion::place` | 28 / - / 28 | `open-close` | the session's state placed in its region |
+| `RuntimeTables::laid_runtime` | 20 / 20 / 20 | `open-close` | the runtime laid in its tables |
+
+The same patterns move these bodies' bytes of the transport and driver areas too (`look_input`
+1,576 B of api transport, `laid_runtime` 268 B of each case's driver, `write_end` 222 of api driver,
+`walk_read`, `read_dialled`, `standing`, `router_among`, `with_places`, `last_placed_retiring`),
+and no body of any other family. So OL-8j, REST to its bound, has no body left to delete: its
+estimate's `ResponseWriter::write_layout` and `RequestWriter::write_layout` are the codec area's
+now, and `end_held` and `end_with_links` are not in the cell. It is withdrawn by this reading; the
+bodies' bytes are their families' cells', counted by the steps that reach those.

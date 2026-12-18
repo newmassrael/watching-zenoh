@@ -385,6 +385,17 @@ the group's replies (`StageReplies`, `MulticastReplySink`, about 1,400) are its 
 push: neither goes. The step is taken for its structure, one policy read and one encoder path for
 every face, more than for its bytes.
 
+G0-lt goes with it, the lends of a group's row's send part. Five sites lend the part through the
+row's send place, each with a closure of its own behind the thin callback `LendTx`, so the image
+holds one copy of `LendTx::new::call` for each (`api` at `3123ff3d5f`: five, 1,680 B, 729 over
+one body): `GroupNotes::tell_now` (an operation told), `answer_member` (a member's Interest
+answered), `group_locked` (the group's link closed), `group_last` (the group asked of its
+members) and `answer_owed` (the owed answers). Three of them read the session the same way
+(`session.live()`, then one call with the part). The lend is one body over an enum of what it
+lends the part for, each arm the call its closure makes today, so the image holds one `call` and
+the three reads of the session one; the close's arm stays under the build that closes from the
+place. It is G0-L's shape on the side of the place's lends, and lands with it or before it.
+
 ### 2.2 The steps
 
 Bytes are `api` / `pdef` / `ship` whole symbols at `80538a862c`. "Goes" is what the step
