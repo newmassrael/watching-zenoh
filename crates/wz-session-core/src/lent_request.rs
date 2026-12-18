@@ -11,13 +11,13 @@
 //! and the Query's consolidation, parameters, value, source info and attachment, each only in a
 //! build that composes it, as the owned builder reads them.
 //!
-//! The bytes are the codec's: the description is presented to the entry of `RequestWire` for a
-//! Query (`encode_codec_zenoh_query`) as the envelope's parts and a source of the Query of this
-//! module's own, which presents the parameters and the `_anyke` flag after them as one run of
-//! slices (SCE ADR 0171, decision 7). The Query's chain is the codec's parts: the value as its
-//! encoding and its payload (`query_value`, the entry chosen by its identity), the source info
-//! and the attachment as plain ZBuf bodies. Nothing is copied together and no byte of a value is
-//! laid out here. The timestamp stack a query starts is the last envelope extension.
+//! The bytes are the codec's, laid out by this module's one body until the codec writes a chain's
+//! known extensions from typed fields (SCE request SR30): each extension is written from the
+//! field of the description that states it, in the order the documents state them, its `Z` bit
+//! set while another is left, as zenoh-pico's `_z_request_encode` and `_z_query_encode` write
+//! them, with no list of entries made and taken apart again. The tests hold these bytes to the
+//! owned builder's, which are the generated codec's. When the codec writes typed extensions, the
+//! body goes and the codec's writer takes its place (size register row `codec-tx-S2`).
 //!
 //! [`GetParts`]: crate::query_parts::GetParts
 
@@ -130,7 +130,8 @@ impl<'a> RequestWriter<'a> {
     /// field past its bound.
     ///
     /// The one body of the get's bytes, for its count, its window and its sink alike: out of line,
-    /// so no caller holds a copy of it.
+    /// so no caller holds a copy of it. Written by hand until the codec writes typed extensions
+    /// (module doc); the codec's writer replaces it then.
     #[inline(never)]
     fn write_layout(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let GetParts { rid, key, query } = self.parts;
