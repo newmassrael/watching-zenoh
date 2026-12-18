@@ -9426,6 +9426,36 @@
       "carry_forward_bullets": [
         "router, group and told-at-once forms of the two replay conditions."
       ]
+    },
+    "Round 6290": {
+      "decision_summary": "Defect fix: the size-ship action failed on main. Its copied sources lacked docs/abi, so ship_image could not read docs/abi/capi-pico/register.toml (zext_spi.h cannot be shipped: no register); and the build read rust-toolchain.toml, which the action did not declare, so bx applied nothing.",
+      "changes_bullets": [
+        "bx.toml [actions.size-ship]: docs/abi in the measured and peer source paths; scripts/toolchain/cc/pin.json and rust-toolchain.toml as inputs, as the other size actions declare the cc pin."
+      ],
+      "verification_bullets": [
+        "bx --product size-ship --at 781382ded7: made its products 8ea571d552a3 (rc 0) on pc6; at origin/main 3c696f0ff3 the same action failed with the register refusal, then with the undeclared input."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Re-measure bwland on ship once this lands."
+      ]
+    },
+    "Round 6291": {
+      "decision_summary": "Defect fix: after item 2801 main failed size_register_gate --check with step WS-2c on a branch and naming no change. The step landed with 2801 by f58b3b3619; file it.",
+      "changes_bullets": [
+        "deploy/size-steps/pending/WS-2c.toml: step WS-2c, change I032b7f9780c6c3428bad4c7143faa1509f3f0b40, commit f58b3b3619."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0 on the tip (FAIL on origin/main e88ed57b72). Data file only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

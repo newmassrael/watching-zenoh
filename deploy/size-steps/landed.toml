@@ -874,3 +874,8 @@ change = "I1750272a52dcaeafc41b685282b8f65c99af4a7d"
 [[landed]]
 step = "codec-tx-S7c"
 change = "I15dd4b2e17f71cf2429c23e4f89f52a3290a1f0a"
+
+[[landed]]
+step = "WS-2c"
+change = "I032b7f9780c6c3428bad4c7143faa1509f3f0b40"
+commit = "f58b3b3619"
