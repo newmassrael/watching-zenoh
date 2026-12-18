@@ -130,14 +130,14 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegNote {
     /// Its link took the request.
-    Took = 0,
+    Took,
     /// Beside [`Self::Took`], its link's egress gate refused the request, the leg answered at
     /// once; without it, its link took nothing and ended under the send, which the session passes
     /// over, or carries no such request. Neither is a refusal of the get's.
-    Gone = 1,
+    Gone,
     /// Its link took nothing as a stream whose end its write found: the leg alone ends, and the
     /// link is left to its receive, which reads what the peer sent before its end.
-    Left = 2,
+    Left,
 }
 
 /// What became of a get's request at each face one issue sent it to: a plane of bits for each
@@ -149,24 +149,42 @@ pub enum LegNote {
 /// `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LegNotes<const WORDS: usize> {
-    planes: [[u64; WORDS]; 3],
+    took: [u64; WORDS],
+    gone: [u64; WORDS],
+    left: [u64; WORDS],
 }
 
 impl<const WORDS: usize> LegNotes<WORDS> {
     /// No face told yet.
     pub const NONE: Self = Self {
-        planes: [[0; WORDS]; 3],
+        took: [0; WORDS],
+        gone: [0; WORDS],
+        left: [0; WORDS],
     };
+
+    /// The plane of `note`.
+    fn plane(&self, note: LegNote) -> &[u64; WORDS] {
+        match note {
+            LegNote::Took => &self.took,
+            LegNote::Gone => &self.gone,
+            LegNote::Left => &self.left,
+        }
+    }
 
     /// Note `note` of the face at place `at`; a place past the table's is noted nowhere.
     pub fn note(&mut self, note: LegNote, at: usize) {
-        let _ = set_bit(rows_of_mut(&mut self.planes[note as usize]), at);
+        let plane = match note {
+            LegNote::Took => &mut self.took,
+            LegNote::Gone => &mut self.gone,
+            LegNote::Left => &mut self.left,
+        };
+        let _ = set_bit(rows_of_mut(plane), at);
     }
 
     /// Whether the face at place `at` was noted `note`.
     pub fn has(&self, note: LegNote, at: usize) -> bool {
         owed_bit(at).is_some_and(|(word, bit)| {
-            rows_of(&self.planes[note as usize])
+            rows_of(self.plane(note))
                 .get(word)
                 .is_some_and(|plane| plane & bit != 0)
         })
@@ -175,7 +193,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     /// The places noted `note`, as the links' legs of a get.
     fn legs(&self, note: LegNote) -> OwedLegs<WORDS, 0> {
         let mut legs = OwedLegs::NONE;
-        legs.owed = self.planes[note as usize];
+        legs.owed = *self.plane(note);
         legs
     }
 
