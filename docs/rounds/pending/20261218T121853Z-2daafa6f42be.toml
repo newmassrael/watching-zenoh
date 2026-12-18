@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement get-order step 2 of 3: issue_get one body reads life, link refusal and filter scope and calls get_on; canon form answers through a generic FnOnce.
+'''
+changes = '''
+wz-capi-coop issue_get; Session::issue_on, its closure and the handed record deleted; in_canon_form generic; publish_in_form closure body moved into the instance. New test for an order with no form within the bound.
+'''
+verification = '''
+coop get 3, filter_scope 7, pico noncanon, get_completion, querier 15 pass; clippy coop three forms and pico check rc 0; 4 static gates rc 0.
+'''
+carry = '''
+Size verdict of GO-1 and GO-2 when the pinned cc is built; GO-3 retires GetAsk and get_on.
+'''
