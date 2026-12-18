@@ -124,6 +124,8 @@ use crate::prelude::*;
 use wz_session_core::judged::{JudgedFacts, JudgedKey, JudgedKind};
 #[cfg(feature = "access-acl-multicast")]
 use wz_session_core::session_actions::EgressVerdict;
+#[cfg(feature = "access-acl-multicast")]
+use {wz_router_core::interceptor::InterceptorChain, wz_session_core::link::LinkSubject};
 
 use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
@@ -392,8 +394,9 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     /// govern its groups: what a member's records are judged by as they are read
     /// (`direct::RecordActions::ingress_peer`).
     #[cfg(feature = "access-acl-multicast")]
-    pub(super) fn governed(&self) -> Option<&super::ingress::GroupPeer> {
-        self.row().cells().governed.get()
+    pub(super) fn governed(&self) -> Option<&RowCells> {
+        let cells = self.row().cells();
+        cells.governs().then_some(cells)
     }
 }
 
@@ -834,11 +837,23 @@ pub(super) struct RowCells {
     /// the session's epoch (`GroupPlace::reads`), and so holds no absolute time.
     #[cfg(feature = "resource-snapshot")]
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
-    /// The group as the session's traffic policy judges it, where the session governs its groups
+    /// The link the group runs over as the session's traffic policy reads it, the subject of each
+    /// member's records and of the group's sends, where the session governs its groups
     /// (`govern-multicast`): written once by the join once its transport is placed
-    /// (`GroupFaces::join_group`), and empty otherwise.
+    /// (`Self::govern`), and empty otherwise, which no rule judges. The rules read no zid of a
+    /// member, as its JOIN states one no handshake checks, and no name it authenticated as.
     #[cfg(feature = "access-acl-multicast")]
-    governed: core::cell::OnceCell<super::ingress::GroupPeer>,
+    governed: core::cell::OnceCell<LinkSubject>,
+    /// One chain of rate limits for the whole governed group, made on its first ask: upstream's
+    /// group transport is one face and keeps nothing per member, and a limit per member would be
+    /// one its sender chooses.
+    #[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+    rate: core::cell::OnceCell<InterceptorChain>,
+    /// The chain of the egress rules every send of the governed group asks
+    /// (`super::egress::group_verdict`), the group's own as a link's gate is the link's; empty
+    /// where no rule judges what the session sends.
+    #[cfg(feature = "access-acl-multicast")]
+    egress: core::cell::OnceCell<InterceptorChain>,
     /// The rest of the answer to a member's Interest the group had no room for, gone on with by
     /// the row's walk (`GroupNotes::answer_owed`): one at most, kept and gone on with where it
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
@@ -867,6 +882,10 @@ impl RowCells {
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
             #[cfg(feature = "access-acl-multicast")]
             governed: core::cell::OnceCell::new(),
+            #[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+            rate: core::cell::OnceCell::new(),
+            #[cfg(feature = "access-acl-multicast")]
+            egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             told: core::sync::atomic::AtomicUsize::new(0),
@@ -891,8 +910,67 @@ impl RowCells {
         #[cfg(feature = "access-acl-multicast")]
         {
             self.governed = core::cell::OnceCell::new();
+            self.egress = core::cell::OnceCell::new();
+        }
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-downsampling"))]
+        {
+            self.rate = core::cell::OnceCell::new();
         }
         *self.owed.get_mut() = None;
+    }
+
+    /// Govern this join of the group by the session's rules: the group over `transport`, of the
+    /// group `locator` names, read as a UDP group on the NIC its `#iface=` names
+    /// (`group_subject`), and a raw Ethernet group, which no link kind names, as a link its rules
+    /// read as undetermined (`LinkSubject::UNKNOWN`), so a rule narrowed by protocol or NIC holds
+    /// it as one it cannot tell, and NICs past `interfaces`, the runtime's bounds, as not told.
+    /// Its sends are judged by the egress rules of `policy`, the policy a link of the session
+    /// judges its own by. Written once a join, after the join renewed the cells.
+    #[cfg(feature = "access-acl-multicast")]
+    fn govern<T: GroupTransport + ?Sized>(
+        &self,
+        transport: &T,
+        locator: &wz_session_core::group_locator::GroupLocator,
+        interfaces: wz_session_core::link::InterfaceBounds,
+        policy: Option<&super::SessionTrafficPolicy>,
+    ) {
+        let subject = match locator.udp() {
+            Some(udp) => wz_runtime_coop::group_transport::group_subject(
+                transport,
+                wz_session_core::link::LinkKind::Udp,
+                udp.iface(),
+                interfaces,
+            ),
+            None => LinkSubject::UNKNOWN,
+        };
+        let _ = self.governed.set(subject);
+        if let Some(chain) = policy
+            .map(|policy| policy.build_chain(wz_router_core::interceptor::InterceptorFlow::Egress))
+            .filter(|chain| !chain.is_empty())
+        {
+            let _ = self.egress.set(chain);
+        }
+    }
+
+    /// Whether the session's rules judge this join of the group (`Self::govern`).
+    #[cfg(feature = "access-acl-multicast")]
+    fn governs(&self) -> bool {
+        self.governed.get().is_some()
+    }
+
+    /// The chain of the egress rules the governed group's sends ask, `None` where none judges
+    /// them or the group is not governed.
+    #[cfg(feature = "access-acl-multicast")]
+    fn egress(&self) -> Option<&InterceptorChain> {
+        self.egress.get()
+    }
+
+    /// The link the governed group runs over as the rules read it: what the session's router
+    /// judges the group by once it holds it (`Session::route_groups`); `None` for a group not
+    /// governed.
+    #[cfg(all(feature = "access-acl-multicast", feature = "router"))]
+    pub(super) fn link_subject(&self) -> Option<&LinkSubject> {
+        self.governed.get()
     }
 
     /// Ask the session for its JOIN at its next step, beside its cadence, as zenoh-pico's
@@ -969,6 +1047,30 @@ impl RowCells {
         }
         #[cfg(not(wz_group_senders))]
         let _ = event;
+    }
+}
+
+/// A governed group as the session's rules read each of its members, the join's cells being the
+/// group's one face (`SlotRef::governed`, which hands them out only once `RowCells::govern` wrote
+/// them): no zid and no name, the link the group runs over as the subject, and one chain of rate
+/// limits for the whole group.
+#[cfg(feature = "access-acl-multicast")]
+impl super::ingress::FacePeer for RowCells {
+    fn peer_zid_routing(&self) -> Option<wz_router_core::interceptor::Zid> {
+        None
+    }
+
+    fn peer_username(&self) -> Option<alloc::string::String> {
+        None
+    }
+
+    fn lend_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        read(self.governed.get());
+    }
+
+    #[cfg(feature = "access-downsampling")]
+    fn ingress_rate(&self) -> Option<&core::cell::OnceCell<InterceptorChain>> {
+        Some(&self.rate)
     }
 }
 
@@ -2123,16 +2225,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // its subject is read off the transport the row now holds, once for the join.
         #[cfg(feature = "access-acl-multicast")]
         if self.engine.policy.govern_multicast() {
-            let _ = slot
-                .row()
-                .cells()
-                .governed
-                .set(super::ingress::GroupPeer::of(
-                    &link,
-                    plan.locator(),
-                    wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
-                    self.engine.config.link_traffic_policy(),
-                ));
+            slot.row().cells().govern(
+                &link,
+                plan.locator(),
+                wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
+                self.engine.config.link_traffic_policy(),
+            );
         }
         // The group is a transport of the session's registry where its admin space reads one,
         // labelled by the addresses its datagrams go to and leave from.
@@ -3087,10 +3185,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// reply is judged by the rules before it is written (`StageReplies`).
     #[cfg(feature = "access-acl-multicast")]
     fn judges_egress(&self) -> bool {
-        self.cells()
-            .governed
-            .get()
-            .is_some_and(|peer| peer.egress().is_some())
+        self.cells().egress().is_some()
     }
 
     /// Whether the egress rules of a governed group admit the owned reply `send`, read off the
@@ -3455,10 +3550,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     // Judged at the group's clock, the one its driver paces its waits with.
     #[cfg(feature = "access-acl-multicast")]
     fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict {
-        match self.cells().governed.get() {
-            Some(peer) => {
-                super::egress::group_verdict(peer, facts, self.stage().driver().pace().now_us())
-            }
+        let cells = self.cells();
+        match cells.egress() {
+            Some(chain) => super::egress::group_verdict(
+                chain,
+                cells,
+                facts,
+                self.stage().driver().pace().now_us(),
+            ),
             None => EgressVerdict::Admit,
         }
     }
@@ -4204,7 +4303,7 @@ impl<
     pub(super) fn governed(&self) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         {
-            self.cells().governed.get().is_some()
+            self.cells().governs()
         }
         #[cfg(not(feature = "access-acl-multicast"))]
         {
@@ -5277,6 +5376,54 @@ mod row_cells_tests {
         assert!(!row.took.get() && !row.stop.get());
         assert!(!row.end_written(), "no end");
         assert!(!row.take_join_ask(), "no JOIN asked");
+    }
+
+    /// A join renews what the rules govern the join before by: its subject, its egress chain and
+    /// its rate chain, so a join the session no longer governs is judged by no rule. The CONTROL
+    /// is each read before the renewal. Turned red by a renewal that leaves the subject
+    /// (`governs`) or the egress chain (`egress`) of the join before, or the rate chain made
+    /// on its first ask.
+    #[cfg(feature = "access-acl-multicast")]
+    #[test]
+    fn a_join_renews_what_the_rules_governed_the_join_before_by() {
+        let mut row = RowCells::new();
+        assert!(
+            !row.governs() && row.egress().is_none(),
+            "a row no join governed"
+        );
+        let _ = row.governed.set(LinkSubject::UNKNOWN);
+        let _ = row.egress.set(InterceptorChain::new());
+        #[cfg(feature = "access-downsampling")]
+        let _ = row.rate.set(InterceptorChain::new());
+        assert!(row.governs() && row.egress().is_some(), "CONTROL: governed");
+        #[cfg(feature = "access-downsampling")]
+        assert!(row.rate.get().is_some(), "CONTROL: a rate chain made");
+        row.renew();
+        assert!(!row.governs(), "no subject");
+        assert!(row.egress().is_none(), "no egress chain");
+        #[cfg(feature = "access-downsampling")]
+        assert!(row.rate.get().is_none(), "no rate chain");
+    }
+
+    /// A governed group as its rules read each member: no zid and no name, its link's subject,
+    /// and the one rate chain of the row. Turned red by a peer that answers a zid or a name, or
+    /// lends a subject that is not the one `RowCells::govern` wrote.
+    #[cfg(feature = "access-acl-multicast")]
+    #[test]
+    fn a_governed_groups_member_is_read_as_the_group() {
+        use super::super::ingress::FacePeer;
+        let row = RowCells::new();
+        let _ = row.governed.set(LinkSubject::UNKNOWN);
+        assert!(row.peer_zid_routing().is_none(), "no zid");
+        assert!(row.peer_username().is_none(), "no name");
+        let mut lent = None;
+        row.lend_link_subject(&mut |subject| lent = Some(subject.cloned()));
+        assert_eq!(lent, Some(Some(LinkSubject::UNKNOWN)));
+        #[cfg(feature = "access-downsampling")]
+        assert!(
+            core::ptr::eq(row.ingress_rate().expect("the group's chain"), &row.rate),
+            "the row's one rate chain"
+        );
     }
 
     /// The frame a message left open is owed the session's next step once however many messages

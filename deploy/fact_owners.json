@@ -1224,15 +1224,17 @@
       "owner": [
         "wz-session-core::peer_row::PeerRow",
         "wz-session-core::peer_row::PeerCommon",
-        "wz-capi-coop::engine::group::GroupState",
+        "wz-capi-coop::engine::group::GroupSlot",
+        "wz-capi-coop::engine::group::GroupRow",
+        "wz-capi-coop::engine::group::RowCells",
         "wz-session-core::multicast_dispatch::PeerSlot"
       ],
+      "owner_why": "GroupRow is the half of the group's row that names no Abi (GroupTx and the face table's row name it), RowCells the cells each join writes again; GroupSlot alone holds them by value",
       "placement": [],
       "lane": "ONE-group",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::multicast_dispatch::PeerSlot",
-        "wz-capi-coop::engine::ingress::GroupPeer"
+        "wz-session-core::multicast_dispatch::PeerSlot"
       ],
       "seeds_from": "entity-holders-1218, read field by field",
       "identity": [],
@@ -1240,7 +1242,6 @@
         "wz-capi-coop::engine::group::GroupRow",
         "wz-capi-coop::engine::group::GroupSlot",
         "wz-capi-coop::engine::group::RowCells",
-        "wz-capi-coop::engine::ingress::GroupPeer",
         "wz-session-core::multicast_dispatch::PeerSlot"
       ]
     },

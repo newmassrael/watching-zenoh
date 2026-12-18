@@ -796,7 +796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .groups
                     .slot(row)?
                     .governed()
-                    .map(|peer| peer.link_subject().clone())
+                    .and_then(|cells| cells.link_subject().cloned())
             })
         });
         if let Some(subject) = subject {
