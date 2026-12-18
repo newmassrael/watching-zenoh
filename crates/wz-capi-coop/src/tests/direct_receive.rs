@@ -2952,12 +2952,19 @@ fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     const INTEREST: u64 = 41;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        // A node asks no peer it stands north of (`extbound::stands_north_of`), so the Interest
+        // comes from a stand-in that announces itself as the client the session is.
+        let peer = sim.stand_in_announcing(
+            STAND_IN_AT,
+            super::ROUTER_ZID,
+            wz_session_core::WhatAmI::Client,
+            CatchAll::None,
+        );
         let engine = sim.open(sim.config());
         let interests =
             || engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst);
         let before = interests();
-        router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+        peer.send(Command::AskSubscribers(INTEREST, "demo/**"));
         sim.reads_until(&engine, "the Interest to be handed", || {
             interests() > before
         });
