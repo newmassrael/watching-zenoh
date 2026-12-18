@@ -158,6 +158,5 @@ features = ["fixtures"]
 # role it plays for `wz-tls-record` and `wz-analyze`: a record these doors open
 # must have been sealed by an implementation that is not this workspace's.
 [dev-dependencies.rustls]
-version = "0.23"
-default-features = false
+workspace = true
 features = ["ring", "std"]

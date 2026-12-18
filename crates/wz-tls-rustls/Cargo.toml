@@ -29,7 +29,7 @@ publish = false
 [dependencies]
 # The TLS state machine, without `std`: upstream zenoh's provider (`ring`) and versions (TLS 1.3
 # and 1.2).
-rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
+rustls = { workspace = true, features = ["ring", "tls12"] }
 # The public authorities a dial trusts beside the roots its config names, as zenoh's TLS link
 # seeds them (src/trust.rs, `Roots`, cites the line).
 webpki-roots = "1"
