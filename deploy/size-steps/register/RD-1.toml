@@ -9,5 +9,6 @@ owner = "unit-receive"
 # api 9,800, client 4,100, peer 8,100 with W2's pass (P1); the low is the client's, the high the api's.
 # session_turn's share of WP-1 and OL-8b is counted here, not there.
 estimate = [1700, 11000]
-deletes = ["Session::session_turn", "Session::walk_dues", "Timing::left_dues"]
+# P4 first (8.4.3): the session's duties as armed entries, its due written by the arms.
+deletes = ["Session::session_turn", "Session::walk_dues", "Timing::left_dues", "Session::serve_session", "Timing::quiet_dues", "Timing::quiet_due_us", "Timing::due_inputs", "Timing::due_unmoved", "DueInputs"]
 after = ["l3-W1"]
