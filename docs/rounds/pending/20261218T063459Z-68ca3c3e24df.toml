@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement AX-6, step 1 of 1 (complete): every record kind is handed over by one body (hand_over); take_record_apart and HANDED_IN_PLACE are deleted. Judged on the completed replacement: api -80, RAM 0, no old path left. Filed with its pending record (the earlier item 2846 lacked it and was cancelled).
+'''
+changes = '''
+crates/wz-session-core/src/network_message/pull.rs, network_message.rs; test a_record_the_namespace_drops_is_refused_and_the_pull_reads_on; deploy/size-steps/pending/AX-6.toml.
+'''
+verification = '''
+Coordinator size-verdict at 9063c43b16: api -80, RAM 0; pdef not comparable (bx debt 644). Lane: 14 static gates and size_register_gate --check rc 0 on 68ca3c3e24.
+'''
+carry = '''
+AX-10 lend_view one body; land preflight to --check the merged candidate tree.
+'''
