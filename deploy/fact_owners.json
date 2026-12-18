@@ -1159,13 +1159,11 @@
       "lane": "ONE-link",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::peer_rx::PeerRx",
         "wz-session-core::link_life::UnicastLink",
         "wz-session-core::face_rejoin::FaceRejoin",
         "wz-session-core::face_table::FaceUp",
         "wz-runtime-coop::stream_link::StreamFlow",
         "wz-runtime-coop::session_drive::LinkSession",
-        "wz-capi-coop::engine::FaceUp",
         "wz-capi-coop::engine::direct::LinkRx"
       ],
       "seeds_from": "entity-holders-1218, read field by field",
