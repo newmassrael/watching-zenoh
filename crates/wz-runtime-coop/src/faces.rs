@@ -14504,8 +14504,9 @@ mod tests {
     /// (`hold_owed`), which a seat that keeps the session's own entries reads to know they moved
     /// before the hold is made, and the seat written after a change names the port exactly where
     /// it is not held (`LinkSupervisor::seat_waits`, `seat_wait`); turned red too by a
-    /// `hold_owed` that reads the hold asked alone, a seat that names a held port, or a hold that
-    /// does not move the seat's entries (`LinkSupervisor::entries_moves`).
+    /// `hold_owed` that reads the hold asked alone, a seat that names a held port, a hold that
+    /// does not move the seat's entries (`LinkSupervisor::entries_moves`), or a seat that keeps
+    /// another bound than its turn wrote (`SeatWaits::most_us`, the read's whole bound).
     #[cfg(feature = "listen")]
     #[test]
     fn held_ports_are_neither_asked_nor_waited_on_until_let_go() {
@@ -14545,9 +14546,15 @@ mod tests {
         // session keeps its own entries in the reader's seat gathers it.
         let seat_of = |faces: &mut Supervised<Ports>| {
             let mut seat = SeatWaits::reserved(4).expect("the heap holds a seat");
+            assert_eq!(
+                seat.most_us(),
+                u64::MAX,
+                "a seat no turn wrote bounds nothing"
+            );
             faces
                 .links
                 .seat_waits(&mut seat, &faces.table, [], None, 10_000, 0);
+            assert_eq!(seat.most_us(), 10_000, "the bound the turn wrote");
             let wait = seat_wait(
                 face_waits(&mut faces.room, core::iter::empty()),
                 &seat,

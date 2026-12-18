@@ -9527,9 +9527,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if quiet {
             self.takes.quiet_waited(&gathered);
         }
+        // The read's whole bound: the session's, as the seat holds it, within the read's own. A
+        // session that waits on its groups under its lock writes no seat: any wait for a time
+        // is its whole bound there.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let spent =
-            waits && most_us > 0 && gathered.bound_us() == Some(most_us) && !gathered.found_any();
+        let whole_us = own.seat.most_us().min(most_us);
+        #[cfg(all(feature = "threads", feature = "group"))]
+        let whole_us = if self.joins_groups { 1 } else { whole_us };
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let spent = waits
+            && !gathered.found_any()
+            && gathered
+                .bound_us()
+                .is_some_and(|us| us > 0 && us >= whole_us);
         #[cfg(any(feature = "listen", feature = "group"))]
         let wait = Some(gathered);
         // Where the dial role's face is the only face, no port is asked off what a wait found

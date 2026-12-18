@@ -352,6 +352,13 @@ impl SeatWaits {
     pub fn entries(&self) -> &[LinkWait] {
         &self.waits
     }
+
+    /// The most a wait lasts for the session's sake, as its turn last wrote it: the config's
+    /// bound of a wait for input, or a look where the program moves the clock with no wake.
+    /// `u64::MAX` in a seat no turn wrote.
+    pub fn most_us(&self) -> u64 {
+        self.most_us
+    }
 }
 
 /// What a read waits for once the buffer it gathers in was not put back (`face_waits`): a look
