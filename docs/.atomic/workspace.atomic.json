@@ -9336,6 +9336,21 @@
       "carry_forward_bullets": [
         "tests::replay two failures from 201c460e53: a face no longer standing still owes replays and lends its link."
       ]
+    },
+    "Round 6284": {
+      "decision_summary": "Structural step RXD-R1 (answer the bound row from a peer bind) with three zenoh session rules under switches, and the sessions lane reading notes: delivery, row view by job, sessions map with DUES by executor, replay against pico push and answer.",
+      "changes_bullets": [
+        "wz-session-core: declaration-repeats-once, sourced-tokens, unknown-retraction-count switches (sources/features, deploy/wz-config.toml, generated config, docs/abi/pending); bound row answered from a peer bind; docs/size/steps deliver-one-hand-out, row-view-by-job, replay-one-walk, sessions-map; sessions-one-layer and win-peer rows; size_register rows."
+      ],
+      "verification_bullets": [
+        "size-verdict of the RXD-R1 tip against its merge-base: api -1840, nostd -640, RAM 0; pdef not read (bx debt 644, base and head built by different tools). Lane: clippy per crate and form rc 0, named tests passed, static gates rc 0. Merges onto origin/main cleanly (merge-tree rc 0)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef reading of RXD-R1 after bx debt 644; RXD-P1 103705c7e4 queued for measurement."
+      ]
     }
   },
   "inventory_entries": {

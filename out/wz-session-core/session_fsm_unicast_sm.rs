@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 2fd4abd264113ff02eeb37fa694db67813ed5d633736a5c7db9a34954bd8d9e8
+// source-hash: d97eedbccb7b50be7f26e6373bafca53cd336482f6cd715837a2a0512ac3c653
 // source: session_fsm_unicast.scxml
 
 
@@ -2428,6 +2428,8 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-repeats-once", not(feature = "alloc")))]
+compile_error!("feature `declaration-repeats-once` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-lose-link", not(feature = "alloc")))]
 compile_error!("feature `declaration-sync-lose-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
@@ -2696,6 +2698,8 @@ compile_error!("feature `shared-application-half` requires `alloc`, which this b
 compile_error!("feature `shared-application-half` requires `link-sets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "key-wire-forms")))]
 compile_error!("feature `shared-key-ids` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "sourced-tokens", not(feature = "alloc")))]
+compile_error!("feature `sourced-tokens` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]
 compile_error!("feature `south-subregions` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "handshake-regions")))]

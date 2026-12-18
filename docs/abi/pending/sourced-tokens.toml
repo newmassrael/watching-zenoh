@@ -1,3 +1,0 @@
-summary = '''A token a peer declares by its keyexpr (id 0) held for each keyexpr and found again by it, in a build with sourced-tokens (off by default, as in the zenoh-pico preset); without it such a token is held under the id 0 it came by.'''
-change = "addition"
-adds = ["sourced-tokens"]
