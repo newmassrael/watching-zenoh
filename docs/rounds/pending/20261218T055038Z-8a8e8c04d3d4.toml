@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design note links OPEN sections 5.1 and 5.2: per work, body bytes, whether pico does it, what turns it on and whether it can be off; only device bind and keepalive os-default can be off (lo-4). Lists the policy values carried in runtime fields where the build domain is one value, each a later in_build step; proposes OPEN family patterns.
+'''
+changes = '''
+docs/size/steps links OPEN note 5.1, 5.2; lo-3 withdrawn note; register lo-4 row.
+'''
+verification = '''
+Docs and register only; size_register_gate --check rc 0 (lane).
+'''
+carry = '''
+lo-4 spike measured by the coordinator; in_build sweep.
+'''
