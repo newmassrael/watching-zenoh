@@ -10915,6 +10915,51 @@
       "carry_forward_bullets": [
         "Readings rows move by those bytes at the next refresh."
       ]
+    },
+    "Round 6389": {
+      "decision_summary": "Structural replacement RD-1 and PF-4 design: P4 and B1 targets by line, the endpoints dial left to WP-1a, AC-1, AC-2, AC-4 folded into PF-4.",
+      "changes_bullets": [
+        "docs read-life-by-events section 8.4.3, peer-as-pico section 3.1 with the stack accept lines, accept-one-outcome folded note; register AC rows folded, PF-4 deletes and estimate."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 static gates rc 0; pre-commit pass; coordinator size_register_gate --check."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "M3b; P4 spike after PW-3; PF-2 on-use experiment."
+      ]
+    },
+    "Round 6390": {
+      "decision_summary": "Structural replacement WW-E design: the peer case read; the lease row by each body own path; the completion condition stated.",
+      "changes_bullets": [
+        "docs ww-e-chart.md section 7.6 peer case, 7.7 steps; register WW-E cases add pico-peer-coop; transport-l2 section 6.10 item 5 as completion condition."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Family table defects to the reds lane; E1 exploration documents after the spike and the SCE answer."
+      ]
+    },
+    "Round 6391": {
+      "decision_summary": "Structural replacement G0-s and G0-o design: the two-stage join serves one transport; a group session opens at its join, the late answer of the program transport a pending dial.",
+      "changes_bullets": [
+        "docs group-one-face.md section 2.8; register new rows G0-s1 to G0-s3."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-s1 code; seat deleted in the app-link build too at completion."
+      ]
     }
   },
   "inventory_entries": {
