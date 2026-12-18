@@ -59,207 +59,261 @@ the list to one on the way in. The change is the pico ABI's reading of its confi
 | `crates/wz-capi-pico/src/config_plan/record.rs:100-112` | the recorded plan's `listens` (already a count) |
 | `crates/wz-capi-pico/src/result.rs:194-200` | the code's text names pico's refusal |
 
+
 Nothing in the cooperative engine's accept path assumes one port: a link taken off a port names its
-row (`EndpointAt::Listen(row)`, `crates/wz-capi-coop/src/engine.rs:1298`), a port refused is retried
-apart by its row (`:1388-1400`, `faces.rs:3054-3058`), and the handshakes admitted at once
-(`accept_pending`) are the session's, shared by its ports (`arena.rs:890-892`), as zenoh's
-`transport/unicast/accept_pending` is the manager's and not a listener's.
+row (`EndpointAt::Listen(row)`, `crates/wz-capi-coop/src/engine.rs:1298`), and a port refused is
+retried apart by its row (`:1388-1400`, `faces.rs:3054-3058`). What is one today is the budget of
+handshakes admitted at once (`accept_pending`): the session's, read whole
+(`crates/wz-capi-coop/src/engine/faces_added.rs:505-521`, `handshakes_full`), and the hold of the
+ports it drives, one flag for every port (`crates/wz-runtime-coop/src/faces.rs:4476-4485`,
+`hold_ports`; `crates/wz-runtime-coop/src/faces/ports.rs`, `Ports::held`). zenoh's is the
+manager's too: one counter every listener's accept reads
+(`io/zenoh-transport/src/unicast/manager.rs` @
+`if incoming_counter.load(SeqCst) >= self.config.unicast.accept_pending {`, line 940 of the pinned
+tree).
 
 ## 2. The target structure
 
 ### 2.1 Switches
 
-- A capability `listen-set` (Kconfig `WZ_CAP_LISTEN_SET`, bool, default off, `implies = ["peer"]`,
-  `abis = ["pico"]`, `upstream_off = ["zenoh-pico"]`, `upstream_on = ["zenoh", "zenoh-c"]`). It is
-  input-gated in the sense of `docs/design/behaviour-capabilities-as-policies.md` section 2.3: it
-  acts only on a config that states a second listen locator, which zenoh-pico refuses, so a program
-  written for zenoh-pico sees nothing new and no policy is needed. The zenoh-c ABI and the core
-  are not gated by it: they hold the list today.
+- A capability `listen-set` (Kconfig `WZ_CAP_LISTEN_SET`, bool, default off,
+  `implies = ["peer", "config-document"]`, `abis = ["pico"]`, `upstream_off = ["zenoh-pico"]`,
+  `upstream_on = ["zenoh", "zenoh-c"]`). It is input-gated in the sense of
+  `docs/design/behaviour-capabilities-as-policies.md` section 2.3: it acts only on a document that
+  states a second listen address, which zenoh-pico refuses, so a program written for zenoh-pico
+  sees nothing new and no policy is needed. It implies `config-document` because the document is
+  its one door (section 2.2). The engine crates carry a feature of the same name for the budget of
+  section 2.4; the zenoh-c ABI does not turn it on, and keeps the one budget zenoh's manager has.
 - A limit `MAX_LISTENS` (Kconfig `WZ_LIMIT_MAX_LISTENS`, `kind = "bound"`, `scope = "session"`,
-  `binding_fixed = "build"`, default 1), the listen twin of `MAX_STATIC_CONNECT`, as
-  `MAX_SESSION_GROUPS` is the bound of `session-groups`. Its `[limit.pico]` is `bound = 1`
-  (the refusal of section 1); its `[limit.upstream]` is `zenoh = "none"`. A build asserts
-  `MAX_LISTENS <= MAX_ADMIN_LOCATORS` (every listener is a row of the engine's table and a locator
-  of the admin space), and without `listen-set` the value is 1 whatever is stated (the build
-  refuses another value by name, as a limit of a capability that is off). A session states less
-  through `zext/limits` or a named profile.
+  `binding_fixed = "build"`, default 1): the most local addresses a session listens on, counted
+  over every entry of section 2.2, so an entry of three addresses takes three. Its `[limit.pico]`
+  is `bound = 1` (the refusal of section 1), its `[limit.upstream]` `zenoh = "none"`. A build
+  asserts `MAX_LISTENS <= MAX_ADMIN_LOCATORS`: every address is a port row of the engine's table
+  (`ENDPOINT_TEXT_ROWS`) and a locator of the admin space. Without `listen-set` the open refuses
+  more than one listen address whatever the limit says, as today.
 
 The engine's table is the existing one: the arena lends one port row and one endpoint-text row for
-each endpoint the config states (`lay_port_rows`), so a session pays for the listeners it states
-and not for the bound; `ENDPOINT_TEXT_ROWS` and `MAX_ADMIN_LOCATORS` do not change. Nothing takes
-the heap: under `table-memory-at-open` the rows are in the session's region, under `on-use` they
-are counted rows taken at the first port, as today.
+each address the config states (`lay_port_rows`), so a session pays for the addresses it states and
+not for the bound. Nothing takes the heap at run time.
 
-### 2.2 The config: `Z_CONFIG_LISTEN_KEY` with several values
+### 2.2 The unit: a listener entry, an address set and its accept budget
 
-- `zp_config_insert(cfg, Z_CONFIG_LISTEN_KEY, x)` keeps zenoh-pico's meaning in every build: it
-  replaces every listen value the config held with `x`. A program written for the preset that
-  inserts twice keeps one listener (the rule `docs/design/pico-session-groups.md` section 1.1
-  states for groups).
-- The document door is the door of several: `zext_config_apply_document(cfg, "{ listen: {
-  endpoints: [a, b] } }")`, the text a zenoh-c program hands
-  `zc_config_insert_json5(cfg, "listen/endpoints", "[a, b]")` (zenoh-c's insert of the key also
-  replaces the whole list). In a build with `listen-set`, `ConfigState::insert_each` keeps each
-  unicast locator of the list as a value of `Z_CONFIG_LISTEN_KEY` in the list's order (the
-  `ConfigEntries::push` path `Z_CONFIG_CONNECT_KEY` takes), after dropping the values the key held.
-- `zext_config_link_name(cfg, "listen", endpoint, id)` (pico-session-groups section 1.1) already
-  names "one entry of the listen list": with several entries it names the one whose text is
-  `endpoint`, unchanged.
-- `zp_config_get(cfg, Z_CONFIG_LISTEN_KEY)` answers the first value, as it answers the first
-  connect locator.
+A listener entry is a set of 1 to N local addresses of one scheme and the budget of handshakes its
+addresses admit at once. Every address of an entry is a socket and a port row of its own: links
+taken on it are faces of their own, named by its row; what the entry's addresses share is the
+budget (section 2.4) and, for `udp/`, the session's book of datagram peers (section 2.3).
 
-Refused, each with the config left as it was:
+zenoh's form is an entry of one address for each locator of `listen/endpoints`: a document
+that states nothing more opens what zenoh opens, and its entries share the session's budget as
+zenoh's listeners share the manager's. Gathering several addresses under one entry, and giving an
+entry a budget of its own, is wz's, stated in the document's `zext` member:
 
-| Input | Build | Answer |
-|---|---|---|
-| a document listen list of more than `MAX_LISTENS` unicast locators | with `listen-set` | `Z_ERR_CONFIG_INVALID_VALUE` at the door (`config_members.rs` `written`) |
-| a document listen list of two unicast locators | without `listen-set` | `Z_ERR_CONFIG_INVALID_VALUE`, as today (`config_members.rs:489`, `:531-533`) |
-| a config whose listen values outnumber the session's `MAX_LISTENS` at the open (a limit stated below the build's, a bucket mate as in `session.rs:2910-2928`) | both | `OpenRefused::Listens`, `Z_ERR_CONFIG_LOCATOR_INVALID`, as today |
-| a listen locator the build's reader refuses (scheme, port, length) | both | as today, judged per locator (section 2.4) |
+```json5
+{
+  listen: { endpoints: ["udp/10.0.0.1:7447", "tcp/10.0.0.1:7447"] },
+  zext: {
+    "listen-entries": [
+      { endpoint: "udp/10.0.0.1:7447",
+        binds: ["udp/10.0.1.1:7447", "udp/10.0.2.1:7447"],
+        "accept-pending": 4 },
+    ],
+  },
+}
+```
+
+- `listen-entries`: a list of objects, at most one for each unicast locator of
+  `listen/endpoints`; a locator no object names is an entry of itself alone.
+- `endpoint` (required): a unicast locator of the session's `listen/endpoints`, as written there.
+  It is the entry's first address.
+- `binds` (optional): the entry's further addresses, each a unicast locator of the same scheme as
+  `endpoint`, bound after it in the list's order.
+- `accept-pending` (optional): how many links taken on the entry's addresses may be in their
+  handshake at once, 1 to `MAX_ACCEPT_PENDING`. An entry that states none takes from the session's
+  `transport/unicast/accept_pending`, shared with every other entry that states none.
+- Each address keeps what wz states per endpoint text: its link name
+  (`zext_config_link_name(config, "listen", endpoint, id)`), its retry pace
+  (`#retry_period_init_ms`, `#retry_period_max_ms` under `link-settings`, read by
+  `port_pace(row)`, `crates/wz-runtime-coop/src/transport/state.rs:880-886`) and its socket buffers
+  (`#so_sndbuf`, `#so_rcvbuf`, `crates/wz-session-core/src/locator_grammar.rs:585-600`). No new
+  member is needed for them.
+
+The listen rows are written in order: each unicast locator of `listen/endpoints`, then the binds
+of its entry. They are values of `Z_CONFIG_LISTEN_KEY`, so `zp_config_insert(cfg,
+Z_CONFIG_LISTEN_KEY, x)` keeps zenoh-pico's meaning in every build: it replaces every listen value,
+and the entries and budgets with them (a program written for the preset that inserts twice keeps
+one listener). `zp_config_get` answers one listen value, as it answers one connect locator. The
+config keeps each row's entry and budget beside the values, in the rows' order.
+
+Refused at the document door with `Z_ERR_CONFIG_INVALID_VALUE`, the value the door answers every
+listen list it refuses today (`config_members.rs:489`, `:531-533`), the config left as it was:
+
+| Input | Build |
+|---|---|
+| more listen addresses, `listen/endpoints`' unicast locators and every `binds` entry together, than `MAX_LISTENS` | with `listen-set` |
+| a bind of another scheme than its entry's `endpoint` | with `listen-set` |
+| one address twice (compared by its text up to `#`), among the endpoints and the binds | with `listen-set` |
+| an `endpoint` that is no unicast locator of `listen/endpoints`, or two objects naming the same one | with `listen-set` |
+| an `accept-pending` of 0 or past `MAX_ACCEPT_PENDING`, a member the object does not know, a bind that is a group | with `listen-set` |
+| `zext/listen-entries` at all | without `listen-set`, as any name the reader does not hold |
+| two unicast locators in `listen/endpoints` | without `listen-set`, as today |
+
+At the open, a config whose listen values outnumber the session's `MAX_LISTENS` (a limit stated
+below the build's) is refused with `OpenRefused::Listens`, `Z_ERR_CONFIG_LOCATOR_INVALID`, as
+today.
+
+Q3, a C door for an image without `config-document`: none until a program asks for one; the
+document is the one form that states an entry whole, and a key-by-key door would be a second
+reading of it.
 
 ### 2.3 Groups, and UDP beside TCP
 
 A listen list mixes three kinds; the reading sorts them once (`listen_kept` becomes that sort):
 
 - unicast stream ports (`tcp/`, `tls/`, `ws/`, `quic/`, `unixsock-stream/`, serial): port rows;
-- unicast datagram ports (`udp/` without an interface key, `dtls/`), under `udp-listen`: port rows
-  that also take a cell of the links' table and the port's peer rows (`arena.rs` `udp_ports`), the
-  datagram slots (`UDP_PORT_SLOTS`) shared by every port as today; a `udp/` port and a `tcp/` port
-  of the same number are two rows and two sockets;
-- groups (`udp/...#iface=`, `reth/`): group joins, never port rows.
+- unicast datagram ports (`udp/` without an interface key, `dtls/`), under `udp-listen`: port rows,
+  a socket each, that also take a cell of the links' table. Their datagram peers are rows of the
+  session's one book (`crates/wz-runtime-coop/src/udp_link.rs`, `PortRows`, `UDP_PORT_SLOTS`), keyed
+  by the port and the peer: an entry's sockets share it, as every port of the session does today,
+  and a link is the socket's it was taken on;
+- groups (`udp/...#iface=`, `reth/`): group joins, never port rows, and never an entry or a bind.
 
-The groups keep the rules they have: with no unicast locator, the key's group is the first group
-(slot 0) and the session's transport is that group, as zenoh-pico's; with unicast locators, every
-group is a row beside them, which needs `session-groups` (its `multicast-beside-unicast`), and a
-build without it refuses a group beside a unicast listener as it does today. `MAX_LISTENS` counts
-the port rows only; the groups are counted by `MAX_SESSION_GROUPS`.
+The groups keep their rules: with no unicast locator the key's group is the first and the
+session's transport is that group; beside unicast locators each group is a row of its own under
+`session-groups`, refused without it as today. `MAX_LISTENS` counts port rows; groups are
+`MAX_SESSION_GROUPS`'.
 
-### 2.4 The open: each listener accepted, closed and reported on its own
+### 2.4 The accept budget
 
-- `OpenConfig::listen` becomes the key's values (`KeyValues`, as `connect` is), `listens` their
-  count; every reader of section 1.1 walks them. The order is the list's: the engine binds them
-  in that order, as `bind_listeners_impl` does.
-- `judged_endpoints` judges each listen locator with the session's listen persistence
-  (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, `Z_CONFIG_LISTEN_TIMEOUT_KEY`): one refused under
-  `exit_on_failure` refuses the open with its code; otherwise it is passed over and the others
-  go on, as zenoh skips an endpoint whose `exit_on_failure` is false. The session listens when at
-  least one is admitted; the dial role is a peer's then (`dialled_endpoints`).
-- Each port is its row of the engine's table: a link taken off it is a face of its own and names
-  its row; a link that closes frees its face and no other; a port the network refuses after the
-  open is retried apart at its row's pace under `listen-in-background`, or let go as zenoh-pico's
-  accept task ends, without touching the other rows. The connectivity and link-event doors already
-  report a link with its endpoint, so a listener's links are told apart by the endpoint the link
-  was taken on.
-- The admin space's transport end (`TransportEnd::Listen`) names the first listen row; the
-  locators it lists are every port that listens (`listening`). The Hello names every port, as
-  today. A zid derived by `address-ports` is headed by the first listener that binds an address
-  of the node's, as `derived_zid` does already.
+- An entry that states no `accept-pending` takes from the session's pool, `accept_pending`, which
+  every such entry shares: with no entry stated, the pool counts every taken link in its handshake
+  and holds every port once it is full, exactly today's rule and zenoh's
+  (`io/zenoh-transport/src/unicast/manager.rs` @
+  `if incoming_counter.load(SeqCst) >= self.config.unicast.accept_pending {`).
+- An entry that states one has a pool of its own, which the links taken on its addresses count
+  against and no other: a handshake on another entry neither holds its ports nor frees room in
+  them. Its links do not count against the session's pool.
+- A taken face's life keeps the row of the port it was taken on (the row a taken life leaves
+  unread today, `link_life.rs:1437-1442`), so a pool's count is a walk of the faces in their
+  handshake, made only when some entry states a pool; with none the session's count is the
+  census it is today (`lives.handshakes()`).
+- The hold is per port: a port is held while its pool is full (and every port of a client, as
+  today); under `accept-pending-close` no port is held and a link taken on a port whose pool is full
+  is closed unread, as today for the session's one pool.
 
-### 2.5 zext header
+### 2.5 The open: each address judged, accepted, closed and reported on its own
 
-`config.h:117-124` and `:167-171` change in the same commit as the reading: listen/endpoints
-names at most MAX_LISTENS unicast locators in a build with the listen-set capability, one without
-it, with the revision of the ABI that brings it (`@abi-revision`). No new door.
+- `OpenConfig` reads the listen values in the rows' order; every reader of section 1.1 walks them.
+  The engine binds them in that order, as `bind_listeners_impl` does.
+- Q4: `judged_endpoints` applies the session's one `exit_on_failure` and timeout
+  (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, `Z_CONFIG_LISTEN_TIMEOUT_KEY`) to each address on its own,
+  as zenoh applies its retry config to each endpoint
+  (`zenoh/src/net/runtime/orchestrator.rs` @
+  `zenoh_config::get_retry_config(guard, Some(endpoint), true)`): one refused under
+  `exit_on_failure` refuses the open with its code; otherwise it is passed over and the others go
+  on. The session listens when at least one address is admitted.
+- A link that closes frees its face and no other; a port the network refuses after the open is
+  retried apart at its row's pace under `listen-in-background`, without touching the other rows.
+
+### 2.6 Admin space, Hello, zid (Q5)
+
+zenoh lists every locator it listens on in its admin space
+(`zenoh/src/net/runtime/adminspace.rs` @ `.get_locators_noloopback()`, line 642 of the pinned
+tree), and wz's admin locators and Hello already list every port that listens
+(`crates/wz-capi-coop/src/advertised.rs:27-48`, `crates/wz-capi-coop/src/scout_answer.rs:252-262`):
+every address of every entry is listed with no change. The pico admin space's transport end
+(`TransportEnd::Listen`, `crates/wz-capi-pico/src/admin_space.rs:107-126`) is zenoh-pico's one
+transport, `transports/0`, which has no list: it names the first listen row. A zid derived by
+`address-ports` is headed by the first listener that binds an address of the node's
+(`derived_zid`), as today.
+
+### 2.7 zext header
+
+`config.h:117-124` and `:167-171` change in the reading's commit: `listen/endpoints` names up to
+MAX_LISTENS unicast locators and `zext/listen-entries` gathers them, in a build with the
+listen-set capability, with the ABI revision that brings it.
 
 ## 3. Bytes
 
 Off images (nostd = pico-client-coop-nostd, pdef = pico-default, api = pico-api-coop-nostd): 0 by
-construction. All three are client builds (`configs/zenoh-pico_defconfig`: `CONFIG_WZ_ROLE_CLIENT=y`)
-and `listen-set` implies `peer`; the pico ABI's new reading is behind
-`#[cfg(feature = "listen-set")]` at every use, and the build without it keeps today's bodies
-(`values(LISTEN).first()`, the `listens > 1` refusal), so even a peer build that leaves it off is
-unchanged.
+construction. All three are client builds (`configs/zenoh-pico_defconfig`:
+`CONFIG_WZ_ROLE_CLIENT=y`) and `listen-set` implies `peer` and `config-document`; every new body
+of the pico ABI and the engine is behind `#[cfg(feature = "listen-set")]`, and the build without it
+keeps today's bodies (`values(LISTEN).first()`, the `listens > 1` refusal, the one hold flag).
 
-On images (a peer build with the capability, `MAX_LISTENS = 4`), expected, to be measured at the
-code step:
+On images (the release library, `MAX_LISTENS = 4`), expected, measured by the coordinator:
 
 | Part | Flash | RAM |
 |---|---|---|
-| config store: the listen key pushed by the document door | about 100 B | 0 |
-| document reader: the sort of section 2.3 in place of `listen_kept` | about 200 B | 0 |
-| open reading over a list (`judged_endpoints`, TLS, link settings, device requirement, app transport, admin end) | about 600 to 1,200 B | 0 |
-| engine | 0 (the list is compiled in wherever `listen` is) | per listener, lent at the open |
+| document reader: `listen-entries`, the sort of section 2.3 | about 1 to 1.5 KB | 0 |
+| open reading over a list | about 600 to 1,200 B | 0 |
+| engine: pools, per-port hold | about 400 to 700 B | a row's entry and budget, 4 B a row |
 
-RAM, per listener a session states, in its region (64-bit host; a 32-bit MCU about two thirds):
-
-| Row | Bytes |
-|---|---|
-| endpoint text row (`MAX_LOCATOR_LEN` 270 and its length) | about 272 |
-| port row (`PortRow<Listener>`: listener, endpoint row, wait, state, retry pace) | about 64 to 96 |
-| read-wait row (`MAX_FACES + MAX_ADMIN_LOCATORS + groups`) | about 16 to 32 |
-| a `udp/` port: its cell of the links' table and its peer rows | about 100 to 200 more |
-
-So about 350 to 400 B a TCP listener and 450 to 600 B a UDP one, nothing for a listener not
-stated, and nothing static: the bound sizes no reservation. The faces the listeners take are the
-session's `MAX_FACES`, unchanged. The exact numbers are the plan's own rows (port rows, endpoint
-texts, read waits) read by the arena's explain at the code step.
+RAM per address a session states, in its region (64-bit host): an endpoint text row (about 272 B),
+a port row (about 64 to 96 B), a read-wait row (16 to 32 B), and for `udp/` its cell and peer rows
+(100 to 200 B more): about 350 to 400 B a TCP address and 450 to 600 B a UDP one, nothing for an
+address not stated.
 
 ## 4. Tests
 
-Unit (wz-capi-pico, each with the line whose change turns it red named in its doc comment):
+Unit, wz-capi-pico (document and open reading):
 
-1. A document listing two `tcp/` endpoints writes both as listen values in order, in a build with
-   `listen-set`; the same document is refused with `Z_ERR_CONFIG_INVALID_VALUE` without it.
-2. A list of `MAX_LISTENS + 1` unicast locators is refused at the door, the config kept; one of
-   `MAX_LISTENS` is taken.
-3. `zp_config_insert` of the listen key twice keeps the second alone, in both builds.
-4. A list of two unicast locators and two groups: both locators are listen values, both groups
-   rows (with `session-groups`); without it the groups beside a unicast locator are refused.
-5. `read_open` admits `MAX_LISTENS` and answers `Listens` past it; a session whose stated limit is
-   1 refuses two; the bucket-mate case of `session.rs:2910-2928` keeps its answer without the
-   capability.
-6. `judged_endpoints`: one listen locator refused and the other admitted opens under
-   `exit_on_failure = false` and refuses under `true`, with the refused one's code.
+1. A document listing two `tcp/` endpoints writes both as listen values in order with
+   `listen-set`; without it the same document is refused with `Z_ERR_CONFIG_INVALID_VALUE`.
+2. Addresses past `MAX_LISTENS`, endpoints and binds together, are refused at the door and the
+   config kept; exactly `MAX_LISTENS` are taken.
+3. `zp_config_insert` of the listen key after a document keeps the one value and drops the
+   entries.
+4. `listen-entries`: binds are written after their endpoint; each row's entry and budget are kept.
+5. Refused, each with `Z_ERR_CONFIG_INVALID_VALUE` and the config as it was: a bind of another
+   scheme, one address twice, an endpoint not in the list, an `accept-pending` of 0.
+6. `read_open`: two listen values open with `listen-set`; a session limit of 1 refuses them with
+   `Listens`; `judged_endpoints` passes over a refused address under `exit_on_failure = false` and
+   refuses the open under `true`.
 
-Sessions (the in-process world of `crates/wz-capi-pico/src/sim_world.rs` and a loopback twin):
+Unit, wz-capi-coop (budget and hold):
 
-7. A session listening on two `tcp/` ports; a peer dials each. Each peer's put reaches the
-   session's subscriber, the session's put reaches both, and the session lists two peers. The
-   CONTROL is the same session with one port and one peer.
-8. One of the two peers closes its session; the other's puts and the session's still cross both
-   ways, and the session lists one peer. Then the first redials the same port and is taken again.
-9. A `tcp/` port and a `udp/` port (`udp-listen`), a peer on each: as test 7.
-10. Two ports of which the first is already bound by another socket, `exit_on_failure = false`:
-    the session opens on the second, a peer dials it and exchanges; under `listen-in-background`
-    the first is listened on again once freed and takes a dial.
-11. The Hello and the admin space name both ports; a zid by `address-ports` is headed by the first.
-12. Refused: `MAX_LISTENS + 1` endpoints at the open (a limit stated below the build's); a build
-    without `listen-set` refuses two at the door, as zenoh-pico refuses them at its open.
+7. Two entries that state no budget share the session's: with `accept_pending = 1` a handshake on
+   the first holds the second's port.
+8. Two entries with a budget of 1 each: a handshake on the first holds the first's ports and
+   leaves the second's asked.
+9. One entry of two addresses with a budget of 1: a handshake taken on its first address holds
+   its second.
+10. Under `accept-pending-close`, a link taken on a port whose pool is full is closed unread and
+    the other pool's port takes its link.
+
+Sessions (the in-process world and a loopback twin):
+
+11. A session listening on two `tcp/` addresses; a peer dials each; puts cross both ways and the
+    session lists two peers. One peer closes; the other keeps exchanging.
+12. A `tcp/` and a `udp/` address (`udp-listen`), a peer on each, as 11; and an entry of two
+    `udp/` addresses with a peer on each.
+13. The admin locators and the Hello name every address.
 
 The zenoh-c ABI keeps `crates/wz-capi-c/tests/it/files/listen_set.rs` as its own proof.
 
 ## 5. Profiles
 
 - The core's default, the zenoh-pico preset and the three off images: off, `MAX_LISTENS = 1`.
-- The release library (`configs/profiles/host-peer-ext-admin.conf`): on, with
-  `MAX_LISTENS = MAX_ADMIN_LOCATORS` (4), as the release carries every input-gated capability; its
-  value is a row of `deploy/ship_capabilities.toml` in the commit that turns it on. A session with
-  no profile behaves as zenoh-pico's for every config zenoh-pico opens.
-- A package's comparison profile states nothing more: a session that states several listeners in
-  its document opens them; a named profile that wants fewer states a lower `MAX_LISTENS` row.
+- The release library (`configs/profiles/host-peer-ext-admin.conf` and its twins): on, with
+  `MAX_LISTENS = 4`, a release-required feature; its bytes are a row of
+  `deploy/ship_capabilities.toml` in the commit that turns it on.
 
 ## 6. Steps
 
-1. `listen-set` and `MAX_LISTENS` rows in `deploy/wz-config.toml`, the generated Kconfig, caps and
-   defconfigs, the feature in `crates/wz-capi-pico` and the build assertion; nothing reads them.
-2. The config store and the document reader (sections 2.2, 2.3), tests 1 to 4.
-3. The open's reading over a list and the hand-over to the engine (section 2.4), tests 5 to 12,
-   the header text of section 2.5.
-4. The release profile, its `ship_capabilities.toml` row, the size verdict of the off images (0)
-   and of the release DLL.
+1. `listen-set` and `MAX_LISTENS` rows, the generated files, the features and the build assertion;
+   nothing reads them.
+2. The engine's pools and per-port hold (section 2.4), tests 7 to 10.
+3. The config store and the document reader (sections 2.2, 2.3), tests 1 to 5.
+4. The open's reading over a list (section 2.5), the header text, tests 6 and 11 to 13.
+5. The release profiles and the `ship_capabilities.toml` row.
 
-## 7. Open questions
+## 7. Decisions taken
 
-- Q1. A limit of its own (`MAX_LISTENS`) or the engine's `MAX_ADMIN_LOCATORS` read as the listen
-  bound. This note takes a limit of its own, with `MAX_SESSION_GROUPS` beside `session-groups` as
-  the precedent and the default of 1 as the preset's; the engine keeps `MAX_ADMIN_LOCATORS`.
-- Q2. Whether the release library turns `listen-set` on in step 4 or only a package build does.
-  This note says the release, as an input-gated capability.
-- Q3. A C door to state several listeners in a build without `config-document` (an MCU image that
-  configures by keys alone). None in this note: `zp_config_insert` keeps replacing, and a door
-  would be a second way to say what the document says.
-- Q4. Per-endpoint `exit_on_failure` and timeout (zenoh reads them per endpoint,
-  `zenoh/src/net/runtime/orchestrator.rs` @
-  `zenoh_config::get_retry_config(guard, Some(endpoint), true)`); this note applies the session's one pair to each listener, as
-  zenoh-pico's keys are the session's.
-- Q5. Whether the admin space's transport end should list every port rather than the first.
+- Q1: a limit of its own, `MAX_LISTENS`, asserted at most `MAX_ADMIN_LOCATORS`.
+- Q2: the release library turns it on, `MAX_LISTENS = 4`, a release-required feature.
+- Q3: no C door without `config-document` (section 2.2).
+- Q4: one `exit_on_failure` and timeout, applied to each address on its own (section 2.5).
+- Q5: every address listed where zenoh lists its locators; pico's one transport end names the
+  first (section 2.6).
+- Q6: the unit is the entry, an address set and its budget (section 2.2); several UDP addresses
+  under one entry share its budget and the session's peer book.
