@@ -359,6 +359,10 @@ path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
 
 [[document]]
+path = "docs/size/steps/byte-writer-loop.md"
+about = "BW: the doors' byte writer as zenoh-pico's fill-and-open loop, and the byte chain after it"
+
+[[document]]
 path = "docs/size/steps/close-drain.md"
 about = "a link's close by one path, and the read turn's wait"
 
