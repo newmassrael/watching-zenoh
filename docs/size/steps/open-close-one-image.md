@@ -1467,3 +1467,64 @@ as it lays the peers out (`ArenaPlan::face_sets`), the open and the plan's own l
 site, `Sets::laid` takes it, and `ArenaPlan::peers` lends the peers rather than copying them.
 OI-10 is then OI-10a to OI-10c and OI-10e, judged whole; past it, the open's one structure left of
 this kind is OI-7's.
+
+### 10.9 OI-7: the open's cells of the heap in its image
+
+Status: reading, 2026-12-18. The six parts of a structural step's note; parts 5 and 6 wait on the
+main session's measurements (**M**). Basis: section 10.4's first part and the explain of
+`Session::assemble` of the api at OI-10c's tip (section 10.8).
+
+**1. zenoh-pico's same work.** `z_open` takes the session's one block and the block of its counted
+handle (`src/api/api.c` @ `_z_session_t *s = (_z_session_t *)z_malloc(sizeof(_z_session_t));` and
+@ `_z_session_rc_t zsrc = _z_session_rc_new(s);`) and nothing else at the open: it keeps no cell
+for its entropy, which it draws of the platform at each ask (`src/system/unix/system.c` @
+`void z_random_fill(void *buf, size_t len) {`), and a read waits on its sockets through a set made
+on its stack at each wait (`src/system/unix/network.c` @ `fd_set read_fds;` in
+`_z_socket_wait_readable`). So its open has one refusal of memory and its close one give.
+
+**2. wz's bodies today.** Besides its image the open takes, refuses and gives back at the close up
+to four cells of the heap, each by its own path (section 10.4, part 1):
+
+| cell | taken by | given back by | api, in `assemble` **L** | other images |
+|---|---|---|---:|---|
+| the entropy source's counted cell | `SessionEntropy::try_held_by` (`try_locked` where reads lead), a `CellRc` of `HeapCells` | the last handle's drop | 28 | **M** |
+| the read's wait room | `WaitRoom::reserved`, a `Vec<LinkWait>` of `wz_heap::take_block` | the room's drop, the `Vec`'s | 118 (the layout, the take, the refusal) | **M** |
+| the claim room (`wz_leaders`) | `ClaimRoom::reserved` | its drop | 0 (not in the api) | **M** |
+| the link admission's rows (`link-admission`) | `admission_rows` | the admission's drop | 0 (not in the api) | **M** |
+
+Their gives lie in the drop chain at the open's last brace (162 in the api, shared with the
+inputs' drops) and in the session's drop; neither is read by line yet (**M**: the explain of
+`assemble`, `let_go_state` and the engine's drop glue in the four images). None of the four
+has a body of its own in the api or the pdef image at the merge base (by their symbols): each is
+inlined at its taker and its giver.
+
+**3. The structural cause.** Each count is the plan's before the image is taken
+(`read_wait_room`, `ArenaPlan::face_sets`, `plan.links()`), and the entropy source's type is
+the build's, but the cells were made before the plan laid the image out by shape, so each kept
+its own take, its own refusal mapped into `OpenError` and its own give.
+
+**4. The step and the bodies it deletes.** Each cell becomes a span of the arena laid out by the
+plan and made at its offset by its shape, as OI-Z made the tables: the entropy cell a cell of a
+table of one, lent its flags, through `in_cells_of` of the lent table (`LentCells`, whose claim
+the links' cells already link in an image whose links are lent theirs); the wait room the plan's
+span of `LinkWait` rows held by the room as a lent buffer of that count instead of a `Vec`, the
+read's waits gathered into it as they are now (`put_wait`, `IdleWait::Input`, `wait_ready`
+reads a slice already); the claim room and the admission's rows likewise spans of their rows.
+Deletes, in every image that has the cell: the four heap takes, their refusals and their maps into
+`OpenError`, and their gives. Two cells stay the heap's (section 10.4): the ports' book and the
+links' hold.
+
+**5. The new shape, measured.** One spike before the steps: the wait room as a span of the image,
+the largest of the four in the api, read against its merge-base in the four images (**M**).
+
+**6. The completion proof.** Starts only when, in every image, (b) the new path less (a) the
+bodies deleted is at most 0, and RAM does not grow (the cells leave the heap for the image, so the
+image's slot grows by their bytes where the image is a process pool's, and the heap's reservation
+shrinks by as much):
+
+| image | (a) deleted | (b) new path | (b) - (a) | RAM |
+|---|---:|---:|---:|---|
+| nostd | at least 65 (section 10.6) | **M** | **M** | **M** |
+| api | at least 146 **L** (the entropy's 28 and the wait room's 118 in `assemble`), gives **M** | **M** | **M** | **M** |
+| pdef | **M** | **M** | **M** | **M** |
+| ship | **M** | **M** | **M** | **M** |
