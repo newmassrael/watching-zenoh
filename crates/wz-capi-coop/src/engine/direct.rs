@@ -3202,6 +3202,18 @@ fn wait_left_us(until_us: u64, now_us: u64, most_us: u64) -> Option<u64> {
     (until_us > now_us).then(|| until_us.saturating_sub(now_us).min(most_us))
 }
 
+/// When the wait `wait`, begun at `began_us`, has run out the read's whole bound `whole_us`
+/// (the session's bound of a wait for input, within the read's own): its end, where it is
+/// bounded by no less; `u64::MAX` where a due, a look or nothing bounds it short, so its end
+/// does not end the read task's run (`Waited::spent`).
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+fn whole_bound_ends(wait: &IdleWait, began_us: u64, whole_us: u64) -> u64 {
+    match wait.bound_us() {
+        Some(us) if us > 0 && us >= whole_us => began_us.saturating_add(us),
+        _ => u64::MAX,
+    }
+}
+
 /// The bound a driven read's driver is handed where the read gathers no wait of its own (another
 /// read holds the seat, or a group's receive is what it would wait in): a look, at most `most_us`,
 /// in the program's milliseconds.
@@ -9476,7 +9488,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut awaited_us,
             )
         };
-        let Some(mut gathered) = gathered else {
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let Some((mut gathered, ends_us)) = gathered
+        else {
+            return ControlFlow::Break(Err(SessionClosed));
+        };
+        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+        let Some(mut gathered) = gathered
+        else {
             return ControlFlow::Break(Err(SessionClosed));
         };
         #[cfg(test)]
@@ -9527,19 +9546,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if quiet {
             self.takes.quiet_waited(&gathered);
         }
-        // The read's whole bound: the session's, as the seat holds it, within the read's own. A
-        // session that waits on its groups under its lock writes no seat: any wait for a time
-        // is its whole bound there.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let whole_us = own.seat.most_us().min(most_us);
-        #[cfg(all(feature = "threads", feature = "group"))]
-        let whole_us = if self.joins_groups { 1 } else { whole_us };
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let spent = waits
-            && !gathered.found_any()
-            && gathered
-                .bound_us()
-                .is_some_and(|us| us > 0 && us >= whole_us);
+        let found = gathered.found_any();
         #[cfg(any(feature = "listen", feature = "group"))]
         let wait = Some(gathered);
         // Where the dial role's face is the only face, no port is asked off what a wait found
@@ -9552,9 +9560,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // pass's end, told under the take that serves the session's own entry where no look told
         // it (`Self::end_pass`). A session closed meanwhile turns no row: the wait's buffer goes
         // back to the room.
+        // Whether the wait ran out the read's whole bound with nothing found: read off the clock,
+        // as a wait may end short of its time with nothing found.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let spent;
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let pass = match self.pass_reading(wait.as_ref(), ready) {
             Some(reading) => {
+                spent = waits && !found && reading.now_us >= ends_us;
                 let ready: &ReadyRows = ready;
                 reading.with(ready)
             }
@@ -10359,7 +10372,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lent: impl RowsLent,
         most_us: u64,
         #[cfg(feature = "group")] awaits: &mut Option<u64>,
-    ) -> Option<IdleWait> {
+    ) -> Option<(IdleWait, u64)> {
+        // A session that waits on its groups under its lock writes no seat: a wait for any time
+        // is its whole bound there.
         #[cfg(feature = "group")]
         if self.joins_groups {
             #[cfg(test)]
@@ -10368,7 +10383,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 due_us: self.pass_wait_due(lent),
                 lent,
             };
-            return self.link_wait(&mut own.room, rows, most_us, awaits);
+            let began_us = self.due.clock.now_us();
+            let wait = self.link_wait(&mut own.room, rows, most_us, awaits)?;
+            let ends_us = whole_bound_ends(&wait, began_us, 1);
+            return Some((wait, ends_us));
         }
         // A face the router does not read now is passed over as a lent one is.
         #[cfg(feature = "router")]
@@ -10380,7 +10398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-            return Some(IdleWait::None);
+            return Some((IdleWait::None, u64::MAX));
         }
         if self.closed.load(Ordering::Acquire) {
             return None;
@@ -10433,6 +10451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let faces = wz_runtime_coop::faces::face_waits(&mut own.room, self.face_entries(lent));
         let wait = wz_runtime_coop::faces::seat_wait(faces, &own.seat, lent, left_us, now_us);
+        let ends_us = whole_bound_ends(&wait, now_us, own.seat.most_us().min(most_us));
         #[cfg(test)]
         if let IdleWait::Input { on, .. } = &wait {
             if stands && on.iter().any(|entry| entry.room) {
@@ -10442,7 +10461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.takes.seat_port_waits.fetch_add(1, Ordering::Relaxed);
             }
         }
-        Some(wait)
+        Some((wait, ends_us))
     }
 
     /// The session's due as its last hold left it (`SessionDue`), in microseconds from its epoch:
