@@ -1,0 +1,10 @@
+title = "one consumer type a walk's hand: the walk's questions out of the record's read"
+design = "docs/size/steps/codec-rx.md"
+section = "4"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "codec-rx-sr31"
+estimate = [0, 3000]
+deletes = ["pull::lend_view's copy of each kind's read for a second consumer type (KnowsNone, KnowsRepeats)"]
+after = ["AX-6"]

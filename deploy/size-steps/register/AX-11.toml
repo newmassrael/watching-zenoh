@@ -1,0 +1,10 @@
+title = "the kind-free middle of a lent record's report one body a sink"
+design = "docs/size/steps/codec-rx.md"
+section = "4"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "codec-rx-sr31"
+estimate = [0, 800]
+deletes = ["report_lent_record's member tag, alias literal and admission in each kind's read"]
+after = ["AX-6"]
