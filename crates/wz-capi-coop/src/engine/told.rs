@@ -403,7 +403,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 #[cfg(feature = "group")]
-                'groups: for (at, group) in self.engine.groups.placed() {
+                'groups: for (at, group) in groups_of(&self.faces).placed() {
                     for row in 0..group.member_rows() {
                         let stands = match asked {
                             AskedRow::Standing(_) => group.member(row).is_some(),
@@ -421,18 +421,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = 'read: {
                 match at {
                     RowAt::Face(at) => {
-                        let Some(place) = self.faces.face_mut(at) else {
-                            break 'read None;
-                        };
-                        let names = &place.up.names;
+                        // The change is taken with the table borrowed unique, and the names read
+                        // after with it shared: the texts read the groups' endpoints from the same
+                        // table (`FaceTable::group_store`).
+                        let mut untold = None;
                         if let AskedRow::Untold = asked {
-                            let (kind, row) = match place.told.untold.take_first() {
+                            let Some(place) = self.faces.face_mut(at) else {
+                                break 'read None;
+                            };
+                            untold = Some(match place.told.untold.take_first() {
                                 Some(UntoldChange::Came(went)) => {
                                     (FaceEventKind::Up, went.or_else(|| place.facts.get()?.row))
                                 }
                                 Some(UntoldChange::Went(row)) => (FaceEventKind::Down, Some(row)),
                                 None => break 'read None,
-                            };
+                            });
+                        }
+                        let Some(place) = self.faces.face(at) else {
+                            break 'read None;
+                        };
+                        let names = &place.up.names;
+                        if let Some((kind, row)) = untold {
                             Some((kind, row, Some(names), said_at(&place.told)))
                         } else {
                             #[cfg(wz_face_joins)]
@@ -482,7 +491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "group")]
                     RowAt::Member(at, row) => {
-                        let Some(group) = group_at(&self.faces, &self.engine.groups, at) else {
+                        let Some(group) = group_at(&self.faces, at) else {
                             break 'read None;
                         };
                         let found = match asked {
@@ -521,7 +530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return None;
             };
             #[cfg(feature = "group")]
-            let groups: &dyn group::GroupEndpoints = &self.engine.groups;
+            let groups: &dyn group::GroupEndpoints = self.faces.group_store();
             let told = row.map(|row| {
                 let texts = FaceTexts {
                     names,
@@ -599,7 +608,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             RowAt::Member(at, _) => {
                 let said = wz_capi_port::LinkFacts {
                     messages_lost_this_life: Some(
-                        group_at(&self.faces, &self.engine.groups, at)?.messages_lost_this_life(),
+                        group_at(&self.faces, at)?.messages_lost_this_life(),
                     ),
                     ..wz_capi_port::LinkFacts::unstated(&told.row)
                 };
@@ -619,9 +628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-facts")]
     fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
         #[cfg(feature = "group")]
-        let groups_messages = self
-            .engine
-            .groups
+        let groups_messages = groups_of(&self.faces)
             .placed()
             .map(|(_, group)| group.messages_lost_this_life())
             .fold(0, u64::saturating_add);
@@ -629,9 +636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "group"))]
         let groups_messages = 0;
         #[cfg(all(feature = "link-loss-detail", feature = "group"))]
-        let groups_framed_data = self
-            .engine
-            .groups
+        let groups_framed_data = groups_of(&self.faces)
             .placed()
             .map(|(_, group)| group.framed_data_lost_this_life())
             .fold(0, u64::saturating_add);
@@ -684,7 +689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read: impl Fn(&UpFacts) -> X + 'a,
     ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a {
         #[cfg(feature = "group")]
-        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
+        let groups: &dyn group::GroupEndpoints = self.faces.group_store();
         let rows = &self.faces;
         let faces = rows.placed().filter_map(move |(index, place)| {
             let face = place;
@@ -711,7 +716,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some((snapshot, Some(read(facts))))
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(self.engine.groups.placed().flat_map(move |(_, group)| {
+        let faces = faces.chain(groups_of(&self.faces).placed().flat_map(move |(_, group)| {
             let texts = FaceTexts {
                 names: None,
                 #[cfg(feature = "group")]

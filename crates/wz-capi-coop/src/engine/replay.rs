@@ -1201,7 +1201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &mut Legs<'_, C, L, Abi>) {
         let mut entry = None;
-        let groups = self.engine.groups.joins();
+        let groups = crate::engine::groups_of(&self.faces).joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
             legs.tell_group(group, change, &mut entry);
         }

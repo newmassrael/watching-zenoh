@@ -126,9 +126,9 @@ pub(in crate::engine) struct Lent<
     /// its own over the session's chain buffers.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(in crate::engine) faces: direct::FaceSlots<L, C, Abi>,
-    /// The table of the groups the config states, each row made where it lies.
+    /// The rows of the groups the config states, each made where it lies: their one owner.
     #[cfg(feature = "group")]
-    pub(in crate::engine) groups: group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>,
+    pub(in crate::engine) groups: group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>,
     /// The place of each face's claim: a read that leads a pass holds what it claims there.
     #[cfg(wz_leaders)]
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,

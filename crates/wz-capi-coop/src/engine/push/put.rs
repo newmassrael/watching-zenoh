@@ -3148,8 +3148,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // record its send reads (`EngineState::group_shm`), by the same rule as a face.
         #[cfg(feature = "group")]
         let to_groups = groups.map_or(0, |reached| {
-            core.engine
-                .groups
+            groups_of(&core.faces)
                 .joins()
                 .filter(|group| {
                     reached.is_none_or(|reached| reached.contains(group.at()))

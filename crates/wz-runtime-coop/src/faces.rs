@@ -3407,11 +3407,13 @@ where
     }
 }
 
-impl<K, N, S, const P: usize, M> FacePlaces<K, N> for FaceTable<PeerLocked<K>, S, P, M>
+impl<K, N, S, const P: usize, M, GPl, G> FacePlaces<K, N>
+    for FaceTable<PeerLocked<K>, S, P, M, GPl, G>
 where
     K: PeerLink<N>,
     N: CountKind,
     S: face_table::PlaceStore<PeerLocked<K>>,
+    G: face_table::PlaceStore<GPl>,
 {
     const TAKES: bool = P > 1;
 

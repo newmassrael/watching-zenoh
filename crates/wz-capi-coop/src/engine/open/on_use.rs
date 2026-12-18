@@ -453,12 +453,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         rows: usize,
         member_keys: group::MemberKeys,
-    ) -> Result<group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
-        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(
-            rows,
-            self.chains(),
-            member_keys,
-        )
+    ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
+        group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(rows, self.chains(), member_keys)
     }
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, what was

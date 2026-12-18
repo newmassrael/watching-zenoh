@@ -6681,7 +6681,7 @@ fn note_group_waiting<
         .column
         .group()
         .and_then(super::group::GroupPump::waiting);
-    if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, place) {
+    if let Some(group) = group_at_mut(&mut state.faces, place) {
         group.note_waiting(waiting);
     }
 }
@@ -10906,7 +10906,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = &held.0;
             if let Some(most_us) =
                 super::group::awaited_alone(on, *us, core.wake_left_to_groups(), |only| {
-                    core.engine.groups.joins().any(|group| group.awaits(only))
+                    groups_of(&core.faces)
+                        .joins()
+                        .any(|group| group.awaits(only))
                 })
             {
                 *awaits = Some(most_us);
@@ -11167,8 +11169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .group()
             .and_then(super::group::GroupPump::waiting);
         let place = face.at();
-        let (read, brings, over) = match group_at_mut(&state.faces, &mut state.engine.groups, place)
-        {
+        let (read, brings, over) = match group_at_mut(&mut state.faces, place) {
             Some(group) => {
                 group.note_look(waiting, after == Some(false));
                 let read = group.join_read();
@@ -11227,8 +11228,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> (bool, bool) {
         use super::group::{JoinRead, JoinStep};
         let place = face.at();
-        let plan = group_at(&state.faces, &state.engine.groups, place)
-            .and_then(|group| state.engine.groups.plan(group.row()));
+        let plan = group_at(&state.faces, place)
+            .and_then(|group| groups_of(&state.faces).plan(group.row()));
         let times = super::group_join_times(
             &state.engine.config,
             state.engine.group_redial_ms,
@@ -11239,7 +11240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = plan;
         let mut now_us = now_us;
         loop {
-            let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, place) else {
+            let Some(group) = group_at_mut(&mut state.faces, place) else {
                 self.arm_life(face, u64::MAX);
                 return (false, false);
             };
@@ -11318,7 +11319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // first step; the row's send part, which reaches whichever join the row holds, is made for
         // the caller to place where the place holds none yet.
         let mut joined = None;
-        if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, place) {
+        if let Some(group) = group_at_mut(&mut state.faces, place) {
             let (rx, beside) = slot.parts_mut();
             if rx
                 .column
@@ -11331,10 +11332,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if read.took_row || read.up {
-            let joined = state.engine.groups.joins().any(|group| group.joined());
+            let joined = groups_of(&state.faces).joins().any(|group| group.joined());
             self.groups_joined.store(joined, Ordering::Release);
         }
-        let group = group_at(&state.faces, &state.engine.groups, place);
+        let group = group_at(&state.faces, place);
         if let Some(pump) = slot.rx_mut().column.group_mut() {
             pump.looked();
         }
@@ -11869,7 +11870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             core.group_judged(at, joined)?;
             // A group passed over holds no join.
-            if group_at(&core.faces, &core.engine.groups, at_place).is_none() {
+            if group_at(&core.faces, at_place).is_none() {
                 continue;
             }
             // The row is the group's from its join on, which its read walks to.
@@ -11880,8 +11881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-tasks")]
             self.paths.place(
                 at_place,
-                core.engine
-                    .groups
+                groups_of(&core.faces)
                     .plan(at)
                     .map(|plan| plan.locator().endpoint()),
             );
@@ -15905,7 +15905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: Option<super::filter_scope::GroupPlaces>,
         skip: Option<&DroppedOn>,
     ) -> GroupsSent {
-        if group_at(&core.faces, &core.engine.groups, at).is_none()
+        if group_at(&core.faces, at).is_none()
             || reached.is_some_and(|reached| !reached.contains(at))
         {
             return GroupsSent::NONE;
@@ -15941,7 +15941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn groups_told(&self) -> usize {
         self.live()
-            .map(|held| held.0.engine.groups.joins().map(GroupFace::told).sum())
+            .map(|held| groups_of(&held.0.faces).joins().map(GroupFace::told).sum())
             .unwrap_or_default()
     }
 
@@ -16510,7 +16510,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let rows = self.direct.group_rows().map(|(at, _)| at).collect();
         let places = self
             .live()
-            .map(|held| held.0.engine.groups.joins().map(GroupFace::at).collect())
+            .map(|held| {
+                groups_of(&held.0.faces)
+                    .joins()
+                    .map(GroupFace::at)
+                    .collect()
+            })
             .unwrap_or_default();
         (rows, places)
     }
@@ -16528,12 +16533,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn group_row_and_rejoin_due_us(&self) -> Option<(u64, Option<u64>)> {
         let (at, face) = self.direct.group_rows().next()?;
         let row = face.words.read.due.earliest_us();
-        let rejoin = self.live().and_then(|held| {
-            match group_at(&held.0.faces, &held.0.engine.groups, at)?.join_phase() {
+        let rejoin = self
+            .live()
+            .and_then(|held| match group_at(&held.0.faces, at)?.join_phase() {
                 super::group::JoinPhase::Waiting { until_us } => Some(until_us),
                 _ => None,
-            }
-        });
+            });
         Some((row, rejoin))
     }
 
@@ -16569,7 +16574,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .collect();
         let places = self
             .live()
-            .map(|held| held.0.engine.groups.joins().map(GroupFace::at).collect())
+            .map(|held| {
+                groups_of(&held.0.faces)
+                    .joins()
+                    .map(GroupFace::at)
+                    .collect()
+            })
             .unwrap_or_default();
         (rows, places)
     }
@@ -17427,9 +17437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn group_drops(&self) -> u32 {
         self.live().map_or(0, |held| {
-            held.0
-                .engine
-                .groups
+            groups_of(&held.0.faces)
                 .joins()
                 .map(GroupFace::drops_total)
                 .sum()

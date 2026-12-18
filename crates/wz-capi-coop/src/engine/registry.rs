@@ -312,13 +312,13 @@ impl Sets {
     /// # Safety
     /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
     /// what it held is overwritten without a drop.
-    pub(super) unsafe fn write_face_table<Rec: PeerParts>(
+    pub(super) unsafe fn write_face_table<Rec: PeerParts + FaceGroups>(
         self,
         at: NonNull<FaceTable<Rec>>,
         store: FacePlaceStore<Rec>,
     ) {
         // SAFETY: the caller's contract.
-        unsafe { FaceTable::write_in(at, store, self) };
+        unsafe { FaceTable::write_ranged_in(at, store, Rec::no_groups(), self) };
     }
 
     /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
@@ -987,27 +987,42 @@ pub(super) fn place_is_spent<Rec: RowParts>(place: &FacePlace<Rec>) -> bool {
 /// face's link beside them is named by whoever lays the table out, none of it read by a dispatch.
 pub(super) trait RowParts:
     PeerParts<
-    Row = RowHold,
-    Told = Told,
-    Replay: Default,
-    Facts: Default,
-    Ingress: Default,
-    Lost: Default,
->
+        Row = RowHold,
+        Told = Told,
+        Replay: Default,
+        Facts: Default,
+        Ingress: Default,
+        Lost: Default,
+    > + FaceGroups
 {
 }
 
 impl<
         K: PeerParts<
-            Row = RowHold,
-            Told = Told,
-            Replay: Default,
-            Facts: Default,
-            Ingress: Default,
-            Lost: Default,
-        >,
+                Row = RowHold,
+                Told = Told,
+                Replay: Default,
+                Facts: Default,
+                Ingress: Default,
+                Lost: Default,
+            > + FaceGroups,
     > RowParts for K
 {
+}
+
+/// The groups' range of the session's table of faces, as the parts of its links' rows name it:
+/// what each of its places holds and where they lie ([`FaceTable`]'s groups' range). An engine
+/// that joins no group names a range of no place.
+pub(super) trait FaceGroups {
+    /// What a group's place holds.
+    type Place;
+    /// Where the groups' places lie: in the rows of the session's groups, each place the locked
+    /// part of its row.
+    type Store: wz_session_core::face_table::PlaceStore<Self::Place>;
+
+    /// The store of no place, which the table is written over before the groups' rows are made
+    /// (`FaceTable::replace_group_store`).
+    fn no_groups() -> Self::Store;
 }
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
@@ -1035,6 +1050,16 @@ impl PeerParts for NoLink {
     type Session = ();
     type Body = ();
     type Group = ();
+}
+
+/// A table no engine's links take part in joins no group.
+impl FaceGroups for NoLink {
+    type Place = ();
+    type Store = wz_session_core::face_table::NoPlaces;
+
+    fn no_groups() -> Self::Store {
+        wz_session_core::face_table::NoPlaces
+    }
 }
 
 /// Where the places of the session's table of faces lie: each is the locked part of its face's
@@ -1134,8 +1159,14 @@ pub(super) const FACE_PLACES: usize = FACE_SETS;
 /// ([`FaceSets`]), and by the link machine, which reads each face's life by its place. A group's
 /// members are no rows of it: they are the rows of the group's member table, which its face holds
 /// (`group::GroupFace`).
-pub(super) type FaceTable<Rec> =
-    wz_session_core::face_table::FaceTable<FacePlace<Rec>, FacePlaceStore<Rec>, FACE_PLACES, Sets>;
+pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
+    FacePlace<Rec>,
+    FacePlaceStore<Rec>,
+    FACE_PLACES,
+    Sets,
+    <Rec as FaceGroups>::Place,
+    <Rec as FaceGroups>::Store,
+>;
 
 /// Write in `place` the place of face `id` of the face table: its row's set columns by `make_row`,
 /// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
