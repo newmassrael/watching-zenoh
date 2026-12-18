@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the size-ship action failed on main. Its copied sources lacked docs/abi, so ship_image could not read docs/abi/capi-pico/register.toml (zext_spi.h cannot be shipped: no register); and the build read rust-toolchain.toml, which the action did not declare, so bx applied nothing.
+'''
+changes = '''
+bx.toml [actions.size-ship]: docs/abi in the measured and peer source paths; scripts/toolchain/cc/pin.json and rust-toolchain.toml as inputs, as the other size actions declare the cc pin.
+'''
+verification = '''
+bx --product size-ship --at 781382ded7: made its products 8ea571d552a3 (rc 0) on pc6; at origin/main 3c696f0ff3 the same action failed with the register refusal, then with the undeclared input.
+'''
+carry = '''
+Re-measure bwland on ship once this lands.
+'''
