@@ -1703,6 +1703,7 @@ inputs = [
     "crates/wz-session-core/src/static_key_ids/fixture.json",
     "crates/wz-zenoh/DEFAULT_CONFIG.json5",
     "configs/profiles/**",
+    "configs/session-profiles/**",
     "deploy/wz-config.toml",
     "deploy/fixtures/manifests/measured/**",
     "deploy/host-slot-node/.cargo/**",
