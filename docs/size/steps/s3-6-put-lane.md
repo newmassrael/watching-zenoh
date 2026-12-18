@@ -8,21 +8,34 @@ receive and multicast put. Nothing here is built or measured yet beyond section 
 
 ## 1. Where a put loses to zenoh-pico
 
-The host opprofile of base `185189c651` (2026-12-11, tcp, 8 B, one face, `PICO_CMP_OPPROF_INCLUSIVE=40`):
-instructions per put, self, each function given to the body that does its work, the run of 12,000
-less the run of 2,000 over 10,000. zenoh-pico (P) 2,541.0, wz (W) 2,852.9.
+The opcount of put-one's tip `560c374d6b` (2026-12-18, base `3123ff3d5f`) in the default arm,
+the size gate's `pico-client-coop-nostd`, whose faces share the session's send lock
+(`wz_send_lock`): tcp, 8 B, one face, instructions per put, self, the run of 12,000 less the run
+of 2,000 over 10,000. zenoh-pico (P) 2,227.0, wz (W) 2,675.1; a put of the batch window of 16, P
+1,640.3, W 1,986.5. The run printed the twenty largest functions of each side, W 1,440 of its
+2,675 and P 1,340 of its 2,227; what lies under them, each function below 31, is given to no body
+here and is read by a run with `PICO_CMP_OPPROF_INCLUSIVE`.
 
-| body | P | W | W - P | the largest functions (W; P) |
+| body | P | W | W - P | the functions (W; P) |
 |---|---:|---:|---:|---|
-| session: decide and walk the faces | 135 | 789 | +654 | `put_on_links` 266, `legs_after_take` 245, `send_prepared` 104, `LinkLeg::send_as` 70; `_z_write` 74, `_z_send_n_msg` 52 |
-| transport: dispatch, batch, slot | 684 | 901 | +217 | `push_within` 200, `dispatch_network_message_in` 193, `RingLend::lend` 104, `TxRoute::write` 92, `send_batch` 78; `_z_wbuf_*` 420, `_z_transport_tx_send_n_msg` 117 |
-| link: the socket's write | 181 | 288 | +107 | `StreamFlow::hand_over` 104, `wait_for_room_lent` 51; `_z_link_send_wbuf` 70 |
-| the message's encoding | 347 | 369 | +22 | `push_as` 97, `write_wire` 65, `send_push_at` 59; `_z_push_body_encode` 79, `_z_zint64_encode` 69 |
-| door: API, sample, key, bytes | 526 | 272 | -254 | |
-| call stubs | 206 | 14 | -192 | |
-| heap | 132 | 0 | -132 | |
-| locks | 176 | 66 | -110 | |
-| harness | 154 | 154 | 0 | |
+| door: the API's put | 102 | 102 | 0 | `write_family`; `_z_publisher_put_impl` |
+| session: decide and walk the faces | 117 | 305 | +188 | `put_on_faces` 72, `put_on_links` 57, `send_by_passes` 85, `LinkLeg::send_as` 91; `_z_write` 64, `_z_send_n_msg` 53 |
+| transport and the message's encoding | 598 | 699 | +101 | `push_within` 193, `dispatch_network_message_in` 191, `TxRoute::write` 99, `send_batch` 65, `offer_lent` 58, `EncodeBuf::append` 48, `RingLend::lend` 45; `_z_wbuf_write_bytes` 172, `_z_transport_tx_send_n_msg` 123, `_z_push_body_encode` 75, `_z_wbuf_write` 66, `_z_push_encode` 59, `_z_zint64_encode` 54, `_z_bytes_encode` 49 |
+| link: the socket's write | 65 | 205 | +140 | `StreamFlow::hand_over` 111, `StreamFlow::room_for` 63, `PosixTcpSocket::write` 31; `_z_link_send_wbuf` 65 |
+| heap and the message's copies | 200 | 0 | -200 | ; `_int_free` 54, `_z_svec_copy` 54, `_z_n_msg_make_push_put` 47, `malloc` 45 |
+| locks | 144 | 0 | -144 | ; `pthread_mutex_unlock` 63, `pthread_mutex_lock` 44, `pthread_mutex_trylock` 37 |
+| harness (the `none` operation) | 155 | 155 | 0 | |
+
+A put of the window walks the same 305 of the session; the transport's `push_within` takes 146,
+`TxRoute::write` 94 and `dispatch_network_message_in` 191, and the link's bodies are the flush's.
+
+The release library is read in the package arm: `PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin`
+(`face-send-places`, `reader-never-waits`) given to the run's own environment
+(`bx -- env PICO_CMP_PACKAGE_PROFILE=... bash scripts/pico-compare.sh opcount ...`; a variable
+set before `bx` does not reach a run on another machine, whose environment `bx.toml` `[env]`
+passes). Its zenoh-pico is built over that profile's `config.h`, so its pair is another: P 2,548,
+W 1,968 a put and P 1,820, W 1,183 a put of the window of 144 (section 7.2). The two arms are
+judged apart (section 8).
 
 The bytes a put writes cost the two sides about the same. wz loses where each put decides again
 what was already decided: the session walks its faces through the checks of a general fan-out
@@ -163,8 +176,10 @@ multicast put, so no other cell moves.
 4. **2.** The dispatch plan (2.4).
 5. **3.** The link's write (2.5).
 
-Expected, not measured: the session body from 789 toward zenoh-pico's 135 (1a-1c), the transport
-and encoding from 1,270 toward 800 (2), the link from 288 toward 190 (3): a put under 2,541.
+Expected, not measured, in the default arm of section 1: the session body from 305 toward
+zenoh-pico's 117 (1b, 1c), the transport and encoding from 699 by about 250 (2), the link from 205
+toward 65 (3): a put near 2,130 and a put of the window near 1,550, under zenoh-pico's 2,227 and
+1,640.
 
 ## 6. Rejected
 
@@ -256,3 +271,38 @@ is stale builds it and takes the same body. 2 and 2b are each one replacement of
 - **Windows.** No step adds a primitive the Windows build lacks: the version is a `RisingCount`,
   the slot's words are the atomics it reads now, and the hold is the place's.
 - **The tests of section 4**, and S3-5's of its section 6, hold in every form.
+
+## 8. The replacement as approved (2026-12-18)
+
+The coordinator approved steps 1b, 1c, 2 and 3 as one structural replacement, each landed as it
+is ready and the whole judged when it is done. Each is a row of the size register:
+
+| row | step | what it is | where |
+|---|---|---|---|
+| `S3-6-1b` | 1b | the lane in the row | section 7.2, in both forms below |
+| `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
+| `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4 and 7.2 |
+| `S3-6-3` | 3 | the link's one write | section 2.5 |
+
+Section 7 reads the face-places form, the release library's. The default arm's form shares the
+session's send lock (`wz_send_lock`), whose prepared puts are kept as plain values under that
+lock (`HeldPuts`), and whose walk of a put is `put_on_faces`, `put_by_passes`,
+`send_by_passes`, `legs_after_take`, `lend_after_take`, the leg's `send_on` through
+`dyn LegAfterTake`, `LinkLeg::send_as` and `push_on` before the one send `send_put`. Step 1c
+takes that walk out of a put in this form too: `write_lane` holds each face of the lane under the
+send lock the put holds, marks it as the send's (`SendingOn`), as a droppable put that tries the
+lock reads it, and calls `send_put`. `send_by_passes` and `legs_after_take` stay a get's
+request's (`own_after_take`), another message.
+
+**What the whole is judged by.** In the default arm a put at or under zenoh-pico's 2,227 and a put
+of the window at or under 1,640; in the package arm no put slower than at the base the replacement
+began on; every body the four rows delete gone; the RAM of no image grown.
+
+**What a lane may not hide.** Two facts a put reads today become facts a lane is built from, and a
+test of each holds that its write makes every lane stale, so the put after it takes the session:
+
+- a link given to a face's place after the lane was kept (today `DirectFace::reached_by`, the
+  link's number against the set's mark, read for each face of each put);
+- a waiter standing in the line of a face of the lane, and one leaving it (today
+  `BehindWaiters` and `passes_over_owing`, read for each face of each put where sends do not end
+  in their calls).

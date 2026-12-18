@@ -1,0 +1,10 @@
+title = "every put written by one walk of its lane"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "7.2"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [1000, 3000]
+deletes = ["LinkLeg", "Session::put_by_passes", "Session::legs_unheld", "walk_lent_legs", "face_leg", "LinkLeg::send_alone", "LinkLeg::send_to", "LinkLeg::send_as", "LinkLeg::push_on"]
+after = ["S3-6-1b"]

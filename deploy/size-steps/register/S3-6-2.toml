@@ -1,0 +1,10 @@
+title = "a link's dispatch plan read once and one hold of the face's place"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "7.2"
+status = "not-started"
+families = ["transport"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [500, 2000]
+deletes = ["SessionLinkActions::put_by", "SessionLinkActions::dispatch_asked", "PutOnRow", "SenderInside"]
+after = ["S3-6-1c"]

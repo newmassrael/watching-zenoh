@@ -1,0 +1,10 @@
+title = "a sealed slot written by one call to the link's socket"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "2.5"
+status = "not-started"
+families = ["transport"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [0, 500]
+deletes = ["StreamFlow::hand_over"]
+after = ["S3-6-2"]
