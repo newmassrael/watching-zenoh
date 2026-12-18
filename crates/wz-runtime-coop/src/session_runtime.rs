@@ -1517,8 +1517,8 @@ mod cookie_nonce_draw_tests {
             )
         );
         assert!(
-            Cell::<DrawnShared<Device>>::cell_bytes_of()
-                < Cell::<wz_host_sync::in_place::Mutex<Device>>::cell_bytes_of(),
+            core::mem::size_of::<DrawnShared<Device>>()
+                < core::mem::size_of::<wz_host_sync::in_place::Mutex<Device>>(),
             "CONTROL: a lock has bytes of its own"
         );
 
