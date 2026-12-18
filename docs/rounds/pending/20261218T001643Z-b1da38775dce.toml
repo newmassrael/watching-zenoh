@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step WW-ROW R4-3: a row reads its link's facts off the link it holds, not through a readiness vtable.
+'''
+changes = '''
+- Deleted LinkCells::facts, PlacedWire::facts and WireBuilt::link; RowLink::facts reads the row's link.
+- told_owes is one body; note and register R4-3 measured.
+'''
+verification = '''
+- clippy rc0 in seven forms; named test passed in two forms; static gates rc0.
+- Kind: structural replacement step (WW-ROW R4-3); api -768, nostd -24, row RAM -2 words.
+'''
+carry = '''
+- The last PlacedActions::row word.
+'''
