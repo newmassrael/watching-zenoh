@@ -349,9 +349,14 @@ impl ReplyMarshal {
     ///
     /// # Safety
     /// The marshal is let go before `sample`, `payload` and the borrows they hold end.
-    unsafe fn lent(view: &ReplyRef<'_>, sample: &SampleRef<'_>, payload: &ByteBuf) -> Self {
+    unsafe fn lent(
+        view: &ReplyRef<'_>,
+        sample: &SampleRef<'_>,
+        payload: &ByteBuf,
+        shows_timestamp: bool,
+    ) -> Self {
         // SAFETY: the caller's.
-        let mut lent = unsafe { SampleMarshal::lent(sample, true) };
+        let mut lent = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
         if payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del) {
             // SAFETY: the caller's: `payload` outlives the marshal.
             unsafe { lent.view_payload(payload) };
@@ -573,7 +578,7 @@ pub(crate) fn reply_callback(
 }
 
 /// Hand `view` to a C reply closure: the function the get's callback holds, erased, called with
-/// `context`.
+/// `context`, the reply's timestamp shown only when `shows_timestamp`.
 ///
 /// # Safety
 /// `call` is a reply callback `erase_reply_call` erased, `context` its closure's context, and
@@ -582,9 +587,10 @@ pub(crate) unsafe fn marshal_reply(
     call: wz_capi_port::CCall,
     context: *mut c_void,
     view: &ReplyRef<'_>,
+    shows_timestamp: bool,
 ) {
     // SAFETY: the caller's.
-    unsafe { hand_reply(call, context, view) };
+    unsafe { hand_reply(call, context, view, shows_timestamp) };
 }
 
 /// A C reply closure's parts as the cooperative engine's get holds them: this ABI's own get
@@ -626,13 +632,18 @@ fn erase_reply_call(
 ///
 /// # Safety
 /// [`marshal_reply`]'s.
-unsafe fn hand_reply(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
+unsafe fn hand_reply(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    view: &ReplyRef<'_>,
+    shows_timestamp: bool,
+) {
     // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
     // drops a reply its heap cannot hold.
     let pieces = crate::session::opening_policy().held_payload_pieces();
     lend_parts(view, pieces, &mut |parts| {
         // SAFETY: the caller's.
-        unsafe { hand_whole(call, context, view, parts) }
+        unsafe { hand_whole(call, context, view, parts, shows_timestamp) }
     });
 }
 
@@ -645,11 +656,12 @@ unsafe fn hand_whole(
     context: *mut c_void,
     view: &ReplyRef<'_>,
     parts: &ReplyParts<'_>,
+    shows_timestamp: bool,
 ) {
     let sample = ReplyMarshal::sample_of(view, parts);
     // SAFETY: the marshal is dropped at the end of this call, before `sample` and inside the
     // borrows of `view` and `parts`.
-    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload) };
+    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload, shows_timestamp) };
     // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), so the pointer
     // is the marshal's mutable one, erased to the port's argument.
     let reply = core::ptr::from_mut(&mut marshal)
@@ -1929,7 +1941,7 @@ mod tests {
     ) -> R {
         let sample = ReplyMarshal::sample_of(view, parts);
         // SAFETY: the marshal is let go before `sample`, `view` and `parts`.
-        let marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload) };
+        let marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload, true) };
         then(&marshal)
     }
 
@@ -2051,7 +2063,7 @@ mod tests {
             None,
         );
         let hand = |reply: &ReplyRef<'_>| {
-            wz_session_core::callbacks::GetCallback::hand(&callback, reply);
+            wz_session_core::callbacks::GetCallback::hand(&callback, reply, true);
             // SAFETY: the context is `read`, which the callback wrote and returned from.
             unsafe { core::mem::take(&mut *context.cast::<ReadReply>()) }
         };
@@ -2073,6 +2085,36 @@ mod tests {
                 payload: Some(b"boom".to_vec()),
             }
         );
+        drop(callback);
+    }
+
+    /// The time of the timestamp a C reply callback's sample shows, `None` for one it shows none.
+    unsafe extern "C" fn read_stamp(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        let stamp = crate::pubsub::z_sample_timestamp(z_reply_ok(reply));
+        *context.cast::<Option<u64>>() =
+            (!stamp.is_null()).then(|| crate::pubsub::z_timestamp_ntp64_time(stamp));
+    }
+
+    /// A get's callback shows its C closure the reply's timestamp only when it is told to, the
+    /// marshal hiding it rather than the reply being copied without it, as a subscriber's sample
+    /// is: the get that shows timestamps reads the record's, the one that does not reads none.
+    /// Turned red by a hand-out that drops the flag (`ReplyMarshal::lent` lending with `true`)
+    /// or reads the record's timestamp whatever it is told.
+    #[test]
+    fn a_gets_callback_shows_the_timestamp_only_when_told() {
+        let mut seen: Option<u64> = Some(0);
+        let context = (&mut seen as *mut Option<u64>).cast::<c_void>();
+        let callback = reply_callback(
+            CReplyClosure::uncounted(context, Some(read_stamp), None),
+            None,
+        );
+        let hand = |shows: bool| {
+            wz_session_core::callbacks::GetCallback::hand(&callback, &stamped(Some(42)), shows);
+            // SAFETY: the context is `seen`, which the callback wrote and returned from.
+            unsafe { *context.cast::<Option<u64>>() }
+        };
+        assert_eq!(hand(true), Some(42), "shown");
+        assert_eq!(hand(false), None, "hidden");
         drop(callback);
     }
 

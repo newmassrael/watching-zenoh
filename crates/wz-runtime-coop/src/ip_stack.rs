@@ -1485,7 +1485,7 @@ where
 
     // A source a read took off the socket first waits in the book, where no wait on the socket
     // finds it: the port names no wait until a take finds none, and is looked at again as a port
-    // that names none is (`LinkSupervisor::idle_wait`), not waited on for a datagram gone.
+    // that names none is (`LinkSupervisor::put_session_waits`), not waited on for a datagram gone.
     fn input_wait(&self) -> Option<WaitOn> {
         if self.port.holds_fresh() {
             None

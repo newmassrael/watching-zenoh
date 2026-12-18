@@ -81,13 +81,15 @@ impl QueryableCallback for core::convert::Infallible {
 /// delivers, and let go of at the get's end, which its drop is, once, after its last call. Called
 /// through a shared borrow, from any thread and at any depth, as a [`SampleCallback`] is.
 pub trait GetCallback: Send + Sync {
-    /// Hand `reply` to the callback.
-    fn hand(&self, reply: &ReplyRef<'_>);
+    /// Hand `reply` to the callback, its timestamp shown only when `shows_timestamp`: the reply
+    /// is lent as it lies, and a callback not to see its timestamp leaves it out, as a
+    /// [`SampleCallback`] does.
+    fn hand(&self, reply: &ReplyRef<'_>, shows_timestamp: bool);
 }
 
 // The get callback of a set whose build asks no query: no row holds one, so none is made.
 impl GetCallback for core::convert::Infallible {
-    fn hand(&self, _reply: &ReplyRef<'_>) {
+    fn hand(&self, _reply: &ReplyRef<'_>, _shows_timestamp: bool) {
         match *self {}
     }
 }

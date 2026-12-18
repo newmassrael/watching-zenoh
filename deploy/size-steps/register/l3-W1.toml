@@ -4,8 +4,10 @@ section = "4"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-readturn"
+owner = "unit-receive"
 # Judged whole once L1 to L5 have landed; each step is a row of its own and lands as it is ready.
-estimate = [9000, 11000]
-deletes = ["Session::look", "Session::face_look", "LookOf", "LinkTurn", "Session::look_input", "Session::carry_look", "DirectFace::begin_look", "DirectFace::step_look", "SessionState::look", "Session::session_turn", "Session::tell_found"]
+# Read again by its completion proof (section 8.4): the image keeps what moves out of
+# session_turn, and the client is not shown to win until the spike of section 8.5 is measured.
+estimate = [130, 880]
+deletes = ["Session::look", "Session::face_look", "LookOf", "LinkTurn", "Session::look_input", "Session::carry_look", "DirectFace::begin_look", "DirectFace::step_look", "DirectFace::next_input", "Session::tell_found"]
 after = ["l3-W1-L1", "l3-W1-L2", "l3-W1-L3", "l3-W1-L4", "l3-W1-L5"]

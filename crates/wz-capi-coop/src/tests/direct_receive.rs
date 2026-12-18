@@ -1395,7 +1395,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held input
 /// that leaves the look at the life or the pump's due work to the next read that waits
 /// (`Session::row_turn`), or that still reads the clock for its wait (`Session::seat_wait`,
-/// `Session::link_wait`).
+/// `Session::seat_wait`).
 #[cfg(all(feature = "push", feature = "query"))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1678,7 +1678,9 @@ fn a_keep_alive_runs_no_bookkeeping() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
+        // The router is silent here, so the session hears it by its keep-alives alone: a router of
+        // the session's lease paces them for it under either `link-lease` rule.
+        let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(CoopConfig {
             lease_ms: LEASE_MS,
             ..sim.config()
@@ -2825,7 +2827,7 @@ fn a_message_reads_no_clock() {
 /// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
 /// atomic word, read with nothing held. Turned red
 /// by a wait that takes the session's lock before it reads the faces' facts
-/// (`Session::link_wait`, `Session::seat_wait`).
+/// (`Session::seat_wait`).
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
     each_seed(|seed| {
@@ -2950,12 +2952,19 @@ fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     const INTEREST: u64 = 41;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        // A node asks no peer it stands north of (`extbound::stands_north_of`), so the Interest
+        // comes from a stand-in that announces itself as the client the session is.
+        let peer = sim.stand_in_announcing(
+            STAND_IN_AT,
+            super::ROUTER_ZID,
+            wz_session_core::WhatAmI::Client,
+            CatchAll::None,
+        );
         let engine = sim.open(sim.config());
         let interests =
             || engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst);
         let before = interests();
-        router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+        peer.send(Command::AskSubscribers(INTEREST, "demo/**"));
         sim.reads_until(&engine, "the Interest to be handed", || {
             interests() > before
         });

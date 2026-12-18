@@ -3019,16 +3019,19 @@ const FILL_AT_MOST: usize = 8;
 /// each of which takes nothing more until that wait: the droppable put's answer, and how many
 /// times each client heard it. The listener is in the send-lock form (zenoh-pico's transmit lock
 /// for every face), where the faces the blocking put waits on are the faces a droppable put is
-/// dropped on (`BehindWaiters`) under the pico profile the tests' sessions open with.
+/// dropped on (`BehindWaiters`) under the pico profile the tests' sessions open with. It opens
+/// under `held-publish-drop = publish_drop`, which says whether the put is dropped on those faces
+/// alone.
 #[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 fn behind_a_wait_on(
     seed: u64,
     withheld: &[usize],
+    publish_drop: wz_session_core::policy::HeldPublishDrop,
 ) -> (Option<Result<usize, wz_capi_port::FanoutError>>, Vec<usize>) {
     use super::sim::room_again;
 
     let sim = Sim::new(seed);
-    let (listener, endpoint) = world_listening(&sim, |config| {
+    let tune = |config: &mut CoopConfig| {
         config.max_faces = 4;
         // Each message written as it is sent, so a link whose room is withheld owes its stream
         // and a blocking put waits on that stream's room; the session kept past an expiry.
@@ -3038,7 +3041,15 @@ fn behind_a_wait_on(
         config.tx_queue.batching = false;
         config.tx_queue.no_progress_us = None;
         config.tx_queue.expiry_keeps_session = true;
+    };
+    let (listener, endpoint) = world_listener_under(&sim, SESSION_HOST, tune, |config| {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_held_publish_drop(publish_drop)
+            .expect("the build's domain holds both values");
+        policy
     });
+    let listener = sim.hand(listener);
     let clients: Vec<HandedSession> = (0..4u8)
         .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
         .collect();
@@ -3105,20 +3116,24 @@ fn behind_a_wait_on(
 }
 
 /// In the send-lock form, a droppable put made while a blocking put waits for the room of one of
-/// the listener's four faces is dropped on that face alone and sent to the other three, each of
-/// which hears it once, and its caller is answered as sent, as zenoh-pico's put fails only where
-/// it wrote the message to no peer: a caller told of a failure sends again and hands those three
-/// faces a second copy. Made while the blocking put waits on all four faces, it is dropped on
-/// each, heard by none, and its caller told (`FanoutError::HeldConduit`). In a build whose sends
-/// end in their calls the blocking put waits under the one send lock, as zenoh-pico's under its
-/// transmit lock, so a droppable put behind it is dropped on every face either way, and its caller
-/// told. Turned red by the
-/// put's answer read off the last face's drop alone (`SendWait::answer` not asked where the put's
-/// passes end, `Session::put_on_links`), or by one that reads a face that took nothing as one that
-/// took the put. Run under each seed of `SEEDS`, every session handed to the world.
+/// the listener's four faces is dropped on that face alone and sent to the other three under
+/// `held-publish-drop = held-faces`, each of which hears it once, and its caller is answered as
+/// sent: a caller told of a failure sends again and hands those three faces a second copy. Under
+/// `every-face`, zenoh-pico's value, whose peers share one transmit lock, it is dropped on every
+/// face, heard by none, and its caller told (`FanoutError::HeldConduit`). Made while the blocking
+/// put waits on all four faces, it is dropped on each and its caller told under either value. In
+/// a build whose sends end in their calls the blocking put waits under the one send lock, as
+/// zenoh-pico's under its transmit lock, so a droppable put behind it is dropped on every face
+/// under either value, and its caller told. Turned red by the put's answer read off the last
+/// face's drop alone (`SendWait::answer` not asked where the put's passes end,
+/// `Session::put_on_links`), by one that reads a face that took nothing as one that took the put,
+/// or by a put dropped on every face under `held-faces` (`wz_drops_whole`). Run under each seed
+/// of `SEEDS`, every session handed to the world.
 #[cfg(all(feature = "push", all(feature = "std", wz_send_lock)))]
 #[test]
 fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::policy::HeldPublishDrop;
     use wz_session_core::session_init_params::HeldDrop;
 
     assert_eq!(
@@ -3126,32 +3141,27 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
         HeldDrop::DropAtOnce,
         "CONTROL: the tests' sessions drop at once"
     );
-    each_seed(|seed| {
-        let (answer, heard) = behind_a_wait_on(seed, &[0]);
-        #[cfg(not(wz_in_place))]
-        assert_eq!(
-            (answer, heard),
-            (Some(Ok(0)), vec![0, 1, 1, 1]),
-            "dropped on the face waited on alone, and answered as sent"
-        );
-        #[cfg(wz_in_place)]
-        assert_eq!(
-            (answer, heard),
-            (
-                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
-                vec![0; 4]
-            ),
-            "dropped behind the send lock, and told"
-        );
-
-        let (answer, heard) = behind_a_wait_on(seed, &[0, 1, 2, 3]);
-        assert_eq!(
-            answer,
-            Some(Err(wz_capi_port::FanoutError::HeldConduit)),
-            "dropped on every face and told"
-        );
-        assert_eq!(heard, [0, 0, 0, 0], "no face heard it");
-    });
+    let told = (Some(Err(FanoutError::HeldConduit)), vec![0; 4]);
+    for publish_drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+        // What the put behind a wait on the first face alone comes to under `publish_drop`.
+        let one_face = if cfg!(wz_in_place) || publish_drop == HeldPublishDrop::EveryFace {
+            told.clone()
+        } else {
+            (Some(Ok(0)), vec![0, 1, 1, 1])
+        };
+        each_seed(|seed| {
+            assert_eq!(
+                behind_a_wait_on(seed, &[0], publish_drop),
+                one_face,
+                "behind a wait on one face under {publish_drop:?}"
+            );
+            assert_eq!(
+                behind_a_wait_on(seed, &[0, 1, 2, 3], publish_drop),
+                told,
+                "dropped on every face and told under {publish_drop:?}"
+            );
+        });
+    }
 }
 
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face
@@ -4394,6 +4404,45 @@ fn the_rows_bound_stands_under_each_links_due() {
                 bound_us <= due_us,
                 "the rows' bound {bound_us} stands past a link's due {due_us}"
             );
+        }
+    });
+}
+
+/// A step of an established face arms its pump at the instant its link's clock reaches the
+/// link's due, the instant the row's word holds: a wait the word ends finds the pump due, and
+/// turns the face for what came. The step's reading lies 437 us into a millisecond of the
+/// session's epoch (the CONTROL), where a due counted from the reading lies that much past the
+/// word's. Turned red by a pump's due counted from the step's reading (`Session::walk`'s
+/// `due_us` from `now_us` and the milliseconds left), which leaves each wait the word ends
+/// before it a turn that serves nothing. Run under each seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn a_faces_pump_is_due_where_its_links_word_is() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
+        put(&client, "demo/quiet/x", b"q");
+        let (since_us, _) = listener.rows_pump_and_link_dues_us();
+        sim.advance_us(1000 - since_us % 1000 + 437);
+        let mut reads = 0;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(reads < READS, "CONTROL: the put heard");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        let (since_us, dues) = listener.rows_pump_and_link_dues_us();
+        assert_eq!(
+            since_us % 1000,
+            437,
+            "CONTROL: the step read the clock inside a millisecond"
+        );
+        assert!(
+            dues.iter().any(|(_, word_us)| *word_us != u64::MAX),
+            "CONTROL: an established link's due, {dues:?}"
+        );
+        for (pump_us, word_us) in dues {
+            assert_eq!(pump_us, word_us, "the pump due where the link's word is");
         }
     });
 }

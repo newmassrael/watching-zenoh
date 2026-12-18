@@ -24,9 +24,9 @@
 //!   ends on its own deadline, in the turn the program's time passes it.
 //! - [`c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals`] — the
 //!   same gate for the `connect` role.
-//! - [`c_get_completes_promptly_when_the_face_dies_mid_flight`] — the case an
-//!   N-finals COUNTER hangs on forever (a dead face's pending entry is dropped,
-//!   never swept, so it fires no final).
+//! - [`c_get_completes_once_when_the_face_dies_mid_flight`] — a face lost
+//!   mid-flight: the get ends promptly where its legs are kept by face, and at
+//!   its deadline where its Finals are counted, never twice and never not at all.
 //! - [`c_close_completes_an_in_flight_get`] — the fifth way a get ends: the
 //!   close, which no face of the session reaches by itself.
 //! - [`c_get_with_no_peer_completes_immediately_without_a_reply`] — the
@@ -45,7 +45,7 @@
 //!
 //! A per-face `query()` erroring AT ISSUE is deliberately NOT given a test of
 //! its own. Forcing one needs a face caught mid-teardown; it ends the get as face
-//! death does, which `c_get_completes_promptly_when_the_face_dies_mid_flight`
+//! death does, which `c_get_completes_once_when_the_face_dies_mid_flight`
 //! pins.
 //!
 //! The sessions are sessions of the simulated world (`crate::world`) over streams of the
@@ -85,6 +85,9 @@ const KEYEXPR: &str = "demo/g";
 
 /// World time past a declaration by which the other session holds it: a few turns.
 const DECLARED_MS: u64 = 100;
+
+/// The deadline of the get a face dies under: far beyond the turn a link's close is seen in.
+const GET_TIMEOUT_MS: u64 = 30_000;
 
 // --- the C side ------------------------------------------------------------
 
@@ -588,17 +591,16 @@ fn c_get_with_no_peer_completes_immediately_without_a_reply() {
     }
 }
 
-/// A face dying mid-flight must still complete the get, PROMPTLY — the case
-/// that kills an N-finals counter design.
-///
-/// The dead face's pending entry goes with the face, not with a timeout, so it
-/// fires no final: a counter waiting for one would hang until the session ended.
+/// A face dying mid-flight still completes the get exactly once: PROMPTLY in a build that keeps
+/// a get's legs by face (`get-legs-by-face`), where the dead face's leg goes with the face, and
+/// at the get's deadline in a build that counts its Finals, as zenoh-pico does, where the lost
+/// face's Final is still owed and only the deadline ends the get.
 ///
 /// The face is killed by the PEER going away (it closes its session, and with it
 /// the link) — the link-loss path. Closing the LOCAL session would be a
 /// different mechanism and would not take one face down at all.
 #[test]
-fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
+fn c_get_completes_once_when_the_face_dies_mid_flight() {
     let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
@@ -613,9 +615,11 @@ fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
         // otherwise the peer would just answer it and the test would prove nothing.
         far.go_silent();
 
-        // A 30 s timeout: far beyond the bound below, so the timeout cannot be what completes
-        // this get.
-        let probe = issue_get(z_session_loan(&*zs), 30_000);
+        // A 30 s timeout: far beyond the bound below, so in a build that keeps the legs by face
+        // the timeout cannot be what completes this get.
+        #[cfg(not(feature = "get-legs-by-face"))]
+        let issued_at = world.now_ms();
+        let probe = issue_get(z_session_loan(&*zs), GET_TIMEOUT_MS);
         world.for_ms(DECLARED_MS);
         assert!(
             !probe.is_complete(),
@@ -628,11 +632,21 @@ fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
         far.die(&world);
         let elapsed = probe.await_completion(&world, died_at);
         // The fallback, were the link's close not seen, is the 10 s lease; the timeout is 30 s.
+        #[cfg(feature = "get-legs-by-face")]
         assert!(
             elapsed < 1_000,
             "face death completes the get from the PEER's link closing, not from the \
              lease expiring and not from the timeout (took {elapsed} ms)"
         );
+        #[cfg(not(feature = "get-legs-by-face"))]
+        {
+            let since_issued = elapsed + (died_at - issued_at);
+            assert!(
+                (GET_TIMEOUT_MS..GET_TIMEOUT_MS + 1_000).contains(&since_issued),
+                "a get that counts its Finals still owes the lost face's, so its deadline ends \
+                 it, not the link's close (took {since_issued} ms from its issue)"
+            );
+        }
         assert_eq!(
             probe.completions.load(Ordering::SeqCst),
             1,

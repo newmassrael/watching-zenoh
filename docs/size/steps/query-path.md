@@ -121,17 +121,26 @@ reads it, and read where it lies.** The record is the core's; the door adds no f
   canon form, for the get and the put alike), `_anyke` and the consolidation, the row, the legs,
   and the callback's one door back on every refusal. `GetAsk`, `GetOf`, `QueryAsk` as a record
   the door writes, `GetAsked`, `PendingGetAsk` and `GetBy` go.
-- **A reply is handed as a sample** (`QP-2`, with `GQ`'s `hand_reply`): the engine reads a
-  Response into the `SampleRef` a Push is read into, beside the reply's own word (ok or error,
-  the replier); the row's callback hands `marshal_sample`'s view, the one a subscriber is handed,
-  inside the loaned reply. `lend_parts`, `ReplyMarshal::sample_of`, `ReplyMarshal::lent` and the
-  hand's closure go.
+- **A reply is handed as a sample is** (`QP-2`): a get's callback is told whether it shows the
+  timestamp, as a subscriber's is, so the engine hands the reply once, as it lies, and the C
+  marshal hides the timestamp rather than the engine copying the reply without it; the reply's
+  sample is viewed through the one out-of-line body a subscriber's is (`SampleMarshal::viewing`).
+  The get's second inlined hand, its `ReplyRef::without_timestamp` copy and the inlined view go.
+  Reading a Response into a `SampleRef` was weighed and not taken: a `SampleRef` whose payload
+  is a run would add a lend to every subscriber, and the reply's attachment and schema, runs
+  under `advanced-cache`, still need `lend_runs` (shared with the advanced subscriber's held
+  sample), so it deletes no more than this form (line table of 2026-12-18: J2's 1,797 B are
+  `RowRecord<PicoReply>::hand` 890, `hand_reply::{closure#0}` 856, `lend_parts::{closure#1}` 46
+  and a shim of 5).
 - **A kept query is one copy** (`QP-3`): the bytes laid once into one block of the pools, and the
-  marshal written by the dispatch's own constructor over the block's view, where it stays.
-  `write_deferred_copy`, the copy's `bind` and `clone_query_marshal`'s rebinding go.
+  marshal written by the dispatch's own constructor over the block's view, where it stays: one
+  out-of-line body (`QueryMarshal::write_at`) writes the dispatch's marshal in its frame and a
+  kept copy in its slot, and binds each there. `write_deferred_copy`, the copy's `bind` and
+  `clone_query_marshal`'s rebinding go.
 - **A reply is the core's answer** (`QP-4`, with `GQ-6`): each reply door reads its options and
   what it was moved straight into `QueryAnswer` on its frame and calls the responder once.
-  `take_reply`, `send_reply`, `PendingReply` and `answer_of` go.
+  `take_reply`, `PendingReply` and `answer_of` go; `send_reply` stays as the three doors' one
+  body, as `_z_send_reply` is zenoh-pico's.
 
 What goes, whole, by step (api / pdef, section 2's bodies), and what each step writes in their
 place, read from the line table of `QP-1`'s experiment (`3f9a22d68f`, pico-api-coop-nostd):
@@ -139,9 +148,9 @@ place, read from the line table of `QP-1`'s experiment (`3f9a22d68f`, pico-api-c
 | step | deletes | deleted, api | written, api | saving, api | pdef |
 |---|---|---:|---:|---:|---:|
 | QP-1 | `get_family`, `Getting::ask`, `session_get`, `canonized_then`'s copies for the get and the put, `querier::get_through`, `liveliness::get_tokens`, `GetSource`, `GetFor`, `Asks`, `IssueGet`, `fan_get`, `fan_get_told` | 4,942 | 2,650 to 3,350 | 1,600 to 2,300 | measured at the step |
-| QP-2 | `hand_reply::{closure#0}`, `lend_parts` and its closure, `ReplyMarshal::sample_of`, `ReplyMarshal::lent`, `RowRecord<PicoReply>::hand`'s lay | about 1,400 of J2's 1,797 | 0 | about 1,400 | about 1,150 |
+| QP-2 | the get's second inlined hand and its `ReplyRef::without_timestamp` copy, the view inlined in `hand_reply::{closure#0}` | 600 to 900 of J2's 1,797 | 0 | 600 to 900 | about 600 |
 | QP-3 | `write_deferred_copy`, `clone_query_marshal`'s rebinding, the copy's `bind` | about 600 of `keep_copy` | 0 | about 600 | about 600 |
-| QP-4 | `take_reply`, `send_reply`, `answer_of`, `PendingReply` | 1,123 | 0 | 1,123 | 1,123 |
+| QP-4 | `take_reply`, `answer_of`, `PendingReply`, and `send_reply` rewritten over them | 1,123 | 0 | 1,123 | 1,123 |
 
 `QP-1`'s written bodies: `order_get` 2,158 with `z_get` alone on it (1,367 of its own lines: the
 request's parts, the shape, the key's form and the order, as zenoh-pico's door writes
@@ -161,17 +170,17 @@ it linked. Each step's measured experiment replaces these before the step lands.
 
 ### 5.1 What completion deletes
 
-The doors' bodies of section 2, 11,659 api and 12,457 pdef, of which the steps delete about 8,065
-api (QP-1 4,942, QP-2 about 1,400, QP-3 about 600, QP-4 1,123) and write the bodies of section 4
-in their place, about 2,650 to 3,350 of them `QP-1`'s: a saving of about 5,100. nostd 0; ship
-not read.
+The doors' bodies of section 2, 11,659 api and 12,457 pdef, of which the steps delete about 7,400
+to 7,700 api (QP-1 4,942, QP-2 600 to 900, QP-3 about 600, QP-4 1,123) and write the bodies of
+section 4 in their place, about 2,650 to 3,350 of them `QP-1`'s: a saving of about 4,400 to 4,700.
+nostd 0; ship not read.
 
 ### 5.2 Each step's experiment
 
 | step | experiment | deleted, api | nostd | pdef | api | ship | RAM |
 |---|---|---:|---:|---:|---:|---:|---:|
 | QP-1 | `z_get` alone writing `GetOrder` into the engine's issue, the other get doors left on the old path (`3f9a22d68f`, against its merge-base; nothing deleted yet) | 0 | 0 | +1,968 | +2,672 | | 0 |
-| QP-2 | `z_reply_ok` read from a reply handed as `marshal_sample`'s view | about 1,400 | | | | | |
+| QP-2 | a reply handed once, told whether it shows the timestamp | 600 to 900 | | | | | |
 | QP-3 | `z_query_take_from_loaned` as one copy | about 600 | | | | | |
 | QP-4 | `z_query_reply` writing `QueryAnswer` | 1,123 | | | | | |
 
@@ -200,7 +209,7 @@ green.
 | step | structure | written with | held by |
 |---|---|---|---|
 | QP-1 | a get the core's order, written by its door | `GQ-1` | `a_get_from_a_querier_and_from_a_session_adopt_alike`, `a_get_adopts_its_closure_before_a_refusal_for_room` (`get.rs`), `a_get_through_a_querier_let_go_of_is_refused_as_closed` (`vacated_entities.rs`), the canon-form tests of `keyexpr.rs`, `tests/get.rs` |
-| QP-2 | a reply handed as a sample | `GQ`'s `hand_reply` | the reply accessor tests of `get.rs`, `local_query.rs` |
+| QP-2 | a reply handed as a sample is | `GQ`'s `hand_reply` | the reply accessor tests of `get.rs`, `local_query.rs`; the timestamp shown only when told (`get.rs`, the port's `query.rs`) |
 | QP-3 | a kept query one copy | | the kept-query tests of `query.rs` |
 | QP-4 | a reply the core's answer | `GQ-6` | the reply tests of `query.rs`; a test that each door consumes what it was moved on every refusal |
 

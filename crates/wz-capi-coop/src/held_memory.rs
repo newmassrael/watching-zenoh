@@ -265,7 +265,7 @@ mod taken_on_use {
                 kinds: plan.session().kind_rows(),
                 key_bytes: plan.session().key_bytes(),
                 transport: *plan.transport(),
-                faces: (plan.peers().sets(), face_bytes),
+                faces: (plan.face_sets(), face_bytes),
             }
         }
 

@@ -15981,3 +15981,24 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
         "a close begun retires"
     );
 }
+
+/// A key whose canon form was not kept is refused as a key: a text with no form as one past the
+/// bound, a form past the bound as one, and a form with no room as a full table. Turned red by
+/// `RegisterError::of_canon_unkept` reading one cause as another.
+#[test]
+fn a_canon_form_not_kept_is_refused_as_its_key() {
+    use crate::bounded::{CanonUnkept, KeyUnkept};
+    use crate::keyexpr_canon::KeyexprCanonError;
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Refused(KeyexprCanonError::EmptyChunk)),
+        RegisterError::KeyexprTooLong
+    );
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Unkept(KeyUnkept::TooLong)),
+        RegisterError::KeyexprTooLong
+    );
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Unkept(KeyUnkept::NoRoom)),
+        RegisterError::TableFull
+    );
+}

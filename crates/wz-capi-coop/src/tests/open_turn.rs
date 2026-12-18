@@ -43,7 +43,7 @@ fn an_open_returns_with_its_link_up_and_waits_for_nothing_after_it() {
 /// ends: the dial names its answer to the wait (`PendingDial::answer_wait`), so with every wait at
 /// rest spending its bound of the world's clock, the clock stands through the open. The CONTROL is
 /// the one dial the open began. Turned red by a wait that leaves the dial's answer out
-/// (`LinkSupervisor::idle_wait`), which spends the dial's paced look of the clock before the open
+/// (`LinkSupervisor::put_session_waits`), which spends the dial's paced look of the clock before the open
 /// asks the dial again: on a clock the program moves, which stands while the program waits in its
 /// open, that open waits for good.
 #[cfg(feature = "dial-in-flight")]

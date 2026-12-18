@@ -1374,3 +1374,186 @@ so its refusal (`write_into`'s 123) goes too. Deletes: the scopes' ends of `asse
 lend (api 330), and the refusals' share that is the copy of an `OpenError` past a value that
 drops. Estimate **R** api 300 to 700, client 200 to 450, peer 250 to 550; completion proof as 10.6,
 (a) the scopes' ends and the refusals' lines it deletes **L** (api 330 + up to 704), (b) **M**.
+
+Its first step, **OI-10a**, judges the texts: `OpenEndpoints::admit` asks of every text, before
+the lend takes the image, that its row holds it, that it states nothing its reader refuses, and
+that the plan counts a row of its role for it, answering the same refusal by role and row as the
+write did; the write after the take (`write_into`) is then refused nothing in the region form
+(its error type is `Infallible`) and, where the tables take their memory on use, only the memory
+of a role's rows. Deletes: `write_into`'s `?` in the lend and `unwritten`.
+
+**OI-10b** judges the lookup's room the same way: `look_up::admit` asks, before the take, that the
+cells the plan gives the looks (`ArenaPlan::lookup_room_bytes`: its table of one, or a transmit
+slot of the links) hold a look's place, by the one test a lookup's holder is made by
+(`room_holds`); the lookup made after the take refuses nothing in the region form.
+
+**OI-10c** takes the last two: the peers' pools and the faces' places are made over the spans the
+plan laid out, through the plan's certificate, the `Laid` arena (`Laid::over`, unsafe, whose
+contract is that the plan laid each table it is handed): `peer_tables::lay_peer_pools` lends the
+pools of the plan's rows at their offset, and `registry::Sets::laid` takes the faces' run as
+`Laid::span` gives it; neither can refuse, and each checks its span only by a debug assertion
+inside it. The pools' span is the plan's own count of the same rows; the faces' run is the plan's
+place bytes, which a region laid out for another engine may hold fewer of, so the open judges this
+engine's place against the span before the take (`admit_face_rows`, the refusal the lend gave).
+`lend_peer_pools` over a free arena and `Sets::reserved` stay for the tests. Past it the region
+form's lend refuses after the take only where a feature takes the heap or judges a limit there
+(the gossip's fill, the udp ports' book, the late rows' commit, the declaration watches' rows, the
+chains that grow with the peers); the making half apart is the step after.
+
+**The making half apart, as a closure: read and not taken.** A spike moved everything of
+`assemble` past its last refusal into one out-of-line body, `open::make_apart`, called with a
+`move` closure over every value the judging half made. Against its merge-base: api +16, pdef +64,
+nostd +16, RAM 0. The closure's body is api 1,572, pdef 1,439 and nostd 840 B: the copy of the
+captures into the closure takes about all the inlined makers gained by lying in one body, so a
+body apart is neutral in that form. The making half is therefore not a closure but a function that
+takes one value: the judging half borrows its inputs, so a refusal drops nothing it holds, and
+answers either its refusal, through one exit, or a single `Judged` value that holds what it made;
+the making half takes that value alone and refuses nothing (step OI-10d, withdrawn once the open
+was read past OI-10c, below).
+
+**OI-10a to OI-10c as first built, read.** Against their merge-base the three came to api +16, RAM
+0 (pdef and nostd unread), by the api image's symbols:
+
+| body | before | after | delta |
+|---|---:|---:|---:|
+| the texts' walks: `write_into` and `write_text`, then also `admit` and `admit_text` | 683 | 895 | +212 |
+| the pools: `lend_peer_pools` out of line, then `lay_peer_pools` with it inlined | 489 | 638 | +149 |
+| `Session::assemble` (the lend inlined) | 5,383 | 5,152 | -231 |
+| drop glue of the image's claim and the open's places, and the rest | | | -114 |
+
+The refusals and their drops went as estimated (-231 in `assemble`, -74 of drop glue), but two
+bodies were built twice. The admission walked both roles' lists, each over its views and then its
+strings, in a loop of its own beside the write's (`admit` 458 against `write_into`'s 259 after),
+and `lay_peer_pools` counted the pools' bytes again (`PeerPoolRows::arena_bytes`) that the plan had
+counted. So the admission and the write now hand one out-of-line walk (`OpenEndpoints::walk`) a
+visit each, and `lay_peer_pools` takes the plan's bytes, checking them only by a debug assertion.
+
+**The open at OI-10c's tip, read.** By the main session's explain of `Session::assemble` of the api
+at the tip that carries OI-10a to OI-10c and the shared walk (5,218 B, the lend inlined), each line
+put in a kind:
+
+| kind | api |
+|---|---:|
+| the judgments before anything is taken (`plan_session` and its helpers, the region asked, the zid, the lend's plan, the texts', the looks' and the faces' admissions) | 1,309 |
+| the heap's takes before the image (the engine's row, the entropy's cell, the links' waits, the wait room) | 198 |
+| the image's take (`take_with_arena`, the heap's take, the zeroing) | 236 |
+| the lend's call | 36 |
+| the lend's lays of the tables over the arena, past the take | 413 |
+| the makers inlined (the links' supervisor 165, the ABI's places 129, the bounded rows 102, the links' buffers 80, the ports' rows 76, the queryables' plane 73, the faces' table 72, the rooms 62, the rest under 60 each) | 1,367 |
+| the writes of the state's fields (`engine.rs` and the lend's `unsafe` block) | 778 |
+| `engine_of`'s call | 139 |
+| the drops at the body's last brace | 162 |
+| no line (the frame and its spills) | 580 |
+
+The drops at the last brace are one chain: a vector's free is in it once (52, the config's
+groups), so the refusals already share one drop of each value, as the compiler builds the drops of
+a body's exits as one tree whose deeper exits run on into the shallower ones' drops. A judging half
+that borrows the inputs and answers through one exit leaves the inputs with its caller, which drops
+them on that exit as this body does: it deletes no drop. What a refusal costs past its judgment is
+its error written in the return place, which a half apart writes too, and the spike above showed a
+body apart paying its arguments' copy. So OI-10d, the making half apart behind a `Judged` value,
+is withdrawn. What is left of OI-10's structure is OI-7's: the heap's four takes before the image
+(198 here, and their gives in the chain) made in the image, which leaves the image's take the one
+refusal of the open that holds anything.
+
+The makers stay where they are. Each is inlined at the open, its one caller in this image (the
+rooms' maker calls `RoomTable::over`, which is out of line), so its bytes are its own stores, the
+plain field writes zenoh-pico's `_z_*_init` functions make, without their calls; a maker out of
+line would add a call and the moves of its arguments.
+
+One judgment is read many times: `FacePeers::sets`, 158 B over its sites (the faces' admission,
+the rooms' places, the faces' rows and sets), each copying the peers out of the plan
+(`ArenaPlan::peers`, 28) and saturating again. **OI-10e** reads it once: the plan keeps the count
+as it lays the peers out (`ArenaPlan::face_sets`), the open and the plan's own lays read it at each
+site, `Sets::laid` takes it, and `ArenaPlan::peers` lends the peers rather than copying them.
+OI-10 is then OI-10a to OI-10c and OI-10e, judged whole; past it, the open's one structure left of
+this kind is OI-7's.
+
+### 10.9 OI-7: the open's cells of the heap in its image
+
+Status: reading, 2026-12-18. The six parts of a structural step's note; parts 5 and 6 wait on the
+main session's measurements (**M**). Basis: section 10.4's first part and the explain of
+`Session::assemble` of the api at OI-10c's tip (section 10.8).
+
+**1. zenoh-pico's same work.** `z_open` takes the session's one block and the block of its counted
+handle (`src/api/api.c` @ `_z_session_t *s = (_z_session_t *)z_malloc(sizeof(_z_session_t));` and
+@ `_z_session_rc_t zsrc = _z_session_rc_new(s);`) and nothing else at the open: it keeps no cell
+for its entropy, which it draws of the platform at each ask (`src/system/unix/system.c` @
+`void z_random_fill(void *buf, size_t len) {`), and a read waits on its sockets through a set made
+on its stack at each wait (`src/system/unix/network.c` @ `fd_set read_fds;` in
+`_z_socket_wait_readable`). So its open has one refusal of memory and its close one give.
+
+**2. wz's bodies today.** Besides its image the open takes, refuses and gives back at the close up
+to four cells of the heap, each by its own path (section 10.4, part 1):
+
+| cell | taken by | given back by | api, in `assemble` **L** | other images |
+|---|---|---|---:|---|
+| the entropy source's counted cell | `SessionEntropy::try_held_by` (`try_locked` where reads lead), a `CellRc` of `HeapCells` | the last handle's drop | 25 | client 19, peer 24 |
+| the read's wait room | `WaitRoom::reserved`, a `Vec<LinkWait>` of `wz_heap::take_block` | the room's drop, the `Vec`'s | 118 (the layout, the take, the refusal) | client 103, peer 105 |
+| the claim room (`wz_leaders`) | `ClaimRoom::reserved` | its drop | 0 (not in the api) | **M** |
+| the link admission's rows (`link-admission`) | `admission_rows` | the admission's drop | 0 (not in the api) | **M** |
+
+Read by line at OI-10's tip (f440d10fa5; `assemble` 5,091 in the api, 2,747 in the client,
+3,832 in the peer). The gives: `let_go_state` drops one `Vec` of the state through
+`drop_part` (`alloc::raw_vec`, api 31, client 24, peer 24), which the spike left as it was, so it is
+another `Vec`'s; the wait room's give lay in the session's drop glue (`drop_in_place` of
+`Session`), which the spike shrank (part 5); the entropy
+cell's give lies in its handle's drop, not read by line in these three. None of the four
+has a body of its own in the api or the pdef image at the merge base (by their symbols): each is
+inlined at its taker and its giver.
+
+**3. The structural cause.** Each count is the plan's before the image is taken
+(`read_wait_room`, `ArenaPlan::face_sets`, `plan.links()`), and the entropy source's type is
+the build's, but the cells were made before the plan laid the image out by shape, so each kept
+its own take, its own refusal mapped into `OpenError` and its own give.
+
+**4. The step and the bodies it deletes.** Each cell becomes a span of the arena laid out by the
+plan and made at its offset by its shape, as OI-Z made the tables: the entropy cell a cell of a
+table of one, lent its flags, through `in_cells_of` of the lent table (`LentCells`, whose claim
+the links' cells already link in an image whose links are lent theirs); the wait room the plan's
+span of `LinkWait` rows held by the room as a lent buffer of that count instead of a `Vec`, the
+read's waits gathered into it as they are now (`put_wait`, `IdleWait::Input`, `wait_ready`
+reads a slice already); the claim room and the admission's rows likewise spans of their rows.
+Deletes, in every image that has the cell: the four heap takes, their refusals and their maps into
+`OpenError`, and their gives. Two cells stay the heap's (section 10.4): the ports' book and the
+links' hold.
+
+**5. The new shape, measured.** One spike before the steps (OI-7a): the wait room as a span of
+the image, the largest of the four in the api. The plan lays the read's waits out as one row of
+its arena by its shape (`PlanShape::read_waits`, which counts the scouting socket of a build
+that answers Scouts whatever its config asks, so a region admits a config that does), the
+region's lend makes the room over that span (`PlaceRows::wait_room_from`), and the room holds
+`WaitRows`, rows it does not own, in place of a `Vec`: no take, no refusal, no give. An open
+whose tables take their memory on use keeps its rows in a `wz_heap::Block` the reader holds
+beside the room. The rows move from the heap to the image, (2 + groups' rows + faces + ports)
+entries of a `LinkWait` each on the arena's 16-byte span.
+
+Read by line at the spike (5be356eeae) against OI-10's tip (f440d10fa5), the two differing by the
+spike alone, the images' function bytes by the explain's line table:
+
+| image | `assemble` | `drop_in_place` of `Session` | `let_go_state` | image's wz total |
+|---|---:|---:|---:|---:|
+| api | 5,091 to 4,662 (-429) | 677 to 625 (-52) | 847 (0) | 486,633 to 485,657 (-976) |
+| client | 2,747 to 2,819 (+72) | 248 to 220 (-28) | 225 (0) | 194,073 to 193,396 (-677) |
+| peer | 3,832 to 3,771 (-61) | 543 to 521 (-22) | 321 (0) | 240,843 to 240,226 (-617) |
+
+A body of the face table the explain matched at OI-10's tip (client 265, peer 317), its `take`
+with `assemble`'s closure, is no body of its own at the spike: the compiler inlined it into
+`assemble`, whose client body holds the same lines (`face_table.rs`, `placed_rows.rs`,
+`registry.rs`, the open's take of the face) for about 227 bytes of the 265, which is the
+client's `assemble` growing by 72 while the image shrinks.
+The rest of each image shrank where the read gathered into a `Vec` (`IdleWait::wait` among them:
+peer -132, client -32). pdef and ship, and
+RAM: **M** (the size verdict).
+
+**6. The completion proof.** Starts only when, in every image, (b) the new path less (a) the
+bodies deleted is at most 0, and RAM does not grow (the cells leave the heap for the image, so the
+image's slot grows by their bytes where the image is a process pool's, and the heap's reservation
+shrinks by as much):
+
+| image | (a) deleted | (b) new path | (b) - (a) | RAM |
+|---|---:|---:|---:|---|
+| nostd | at least 65 (section 10.6) | **M** | **M** | **M** |
+| api | at least 146 **L** (the entropy's 28 and the wait room's 118 in `assemble`), gives **M** | **M** | **M** | **M** |
+| pdef | **M** | **M** | **M** | **M** |
+| ship | **M** | **M** | **M** | **M** |
