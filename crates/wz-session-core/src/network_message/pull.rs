@@ -165,7 +165,8 @@ fn lend_next<'f, E: EachRecord<'f>>(
 }
 
 /// A record of kind `V` read at `cursor`, judged, offered to the consumer's namespace and handed to
-/// `each`. One body for each kind, out of line, so a kind's frame is as large as its own view.
+/// `each`. One body for each kind, out of line, so a kind's frame is as large as its own view, and
+/// the consumer's hand of the kind is compiled into it ([`hand_over`]).
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
     all(feature = "codec-request", feature = "rx-request"),
@@ -204,9 +205,10 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     })
 }
 
-/// `one`, a record of any kind just read, handed to `each`, or to no reader where the namespace
-/// dropped it (`kept` false). One body for every kind: what a consumer does of a record is larger
-/// than the read of one, and the kind is `one`'s to name, so no kind's read holds a copy of it.
+/// `one`, a record just read, handed to `each`, or to no reader where the namespace dropped it
+/// (`kept` false). Compiled into each kind's read: `one` names its kind there as a constant, so the
+/// consumer's hand of that kind alone is compiled in its place and no kind is asked of the record at
+/// run time; each kind's hand is in one read only, as each case of one `switch` is.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
     all(feature = "codec-request", feature = "rx-request"),
@@ -214,7 +216,7 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     all(feature = "codec-response-final", feature = "rx-response"),
     feature = "rx-control"
 ))]
-#[inline(never)]
+#[inline(always)]
 fn hand_over<'f, E: EachRecord<'f>>(
     each: &mut E,
     one: WalkedRecord<'_, 'f>,
@@ -222,10 +224,28 @@ fn hand_over<'f, E: EachRecord<'f>>(
 ) -> Result<(), crate::parse_error::InboundParseError> {
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     if !kept {
-        each.refuse_record(one);
+        refuse(each, one);
         return Ok(());
     }
     each.take_record(one)
+}
+
+/// `one`, which the namespace dropped, handed to `each` to be counted and read no further. Of no
+/// kind: one body for each consumer, out of every kind's read.
+#[cfg(all(
+    any(feature = "routing-namespace", feature = "multicast-declarations"),
+    any(
+        all(feature = "codec-push", feature = "rx-push"),
+        all(feature = "codec-request", feature = "rx-request"),
+        all(feature = "codec-response", feature = "rx-response"),
+        all(feature = "codec-response-final", feature = "rx-response"),
+        feature = "rx-control"
+    )
+))]
+#[cold]
+#[inline(never)]
+fn refuse<'f, E: EachRecord<'f>>(each: &mut E, one: WalkedRecord<'_, 'f>) {
+    each.refuse_record(one);
 }
 
 /// One kind of record, read at a cursor and handed on as its view.

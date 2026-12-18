@@ -2219,6 +2219,8 @@ struct Counting<'c, E> {
     ))
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
+    // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
+    #[inline(always)]
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
@@ -2308,6 +2310,8 @@ struct Admitting<'c, 'i, E> {
     )
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
+    // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
+    #[inline(always)]
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
