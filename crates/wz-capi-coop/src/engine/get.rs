@@ -117,16 +117,14 @@ impl super::RowShown for GetShown {
 }
 
 /// A get of the session's own as its row in the tables holds it: the program's callback and what
-/// it is shown. A get keeps no key of the ABI's (its gate is the tables' copy), so its row keeps
-/// no anchor.
+/// it is shown.
 pub(crate) type ReplyRow<Abi> =
-    RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Reply, GetShown, ()>;
+    RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Reply, GetShown>;
 
-impl<R: PortReply> RowRecord<R, GetShown, ()> {
+impl<R: PortReply> RowRecord<R, GetShown> {
     /// A get handing its replies to `callback`, shown `shown`.
     pub(crate) fn for_get(callback: R, shown: GetShown) -> Self {
         Self {
-            _anchor: (),
             sink: callback,
             shown,
         }
