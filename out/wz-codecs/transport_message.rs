@@ -2267,27 +2267,22 @@ impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, A3: ?Sized, A4: ?Sized, A5: ?Sized,
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// What a form of `TransportMessage` says beside the arm of its variant: its presented
-/// fields, which the entry of an arm (`TransportMessageWire::encode_{arm}`) reads
-/// apart from the arm's body (docs/adr/0171).
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`TransportMessageSource`], by filling the
-/// parts ([`TransportMessageParts::of`]).
-#[doc(hidden)]
-pub trait TransportMessageEnvelopeForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `TransportMessage` says beside the arm of its variant: its
+/// presented fields, which the entry of an arm (`TransportMessageWire::encode_{arm}`)
+/// reads apart from the arm's body (docs/adr/0171).
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait TransportMessageEnvelopeSource {
 }
 
-/// The forms of `TransportMessage` its printed body writes: their fields
-/// ([`TransportMessageEnvelopeForm`]) and the arm of the variant each holds, written by the
-/// form the build gives the codec.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`TransportMessageSource`], by filling the
-/// parts ([`TransportMessageParts::of`]).
-#[doc(hidden)]
-pub trait TransportMessageForm: TransportMessageEnvelopeForm {
+/// What a value of `TransportMessage` says: its presented fields
+/// ([`TransportMessageEnvelopeSource`]) and the arm of its variant it holds, each
+/// arm's body a source of the arm's codec.
+pub trait TransportMessageSource: TransportMessageEnvelopeSource {
     #[cfg(all(not(feature = "codec-close"), not(feature = "codec-fragment"), not(feature = "codec-init-body"), not(feature = "codec-join"), not(feature = "codec-keep-alive"), not(feature = "codec-open-body")))]
     /// The arm of the variant this value holds.
     fn body(&self) -> TransportMessageVariantForm<'_, impl super::transport_oam::TransportOamForm, impl super::transport_frame_header::TransportFrameHeaderForm, impl super::transport_oam::TransportOamForm>;
@@ -2481,11 +2476,21 @@ pub trait TransportMessageForm: TransportMessageEnvelopeForm {
     /// The arm of the variant this value holds.
     fn body(&self) -> TransportMessageVariantForm<'_, impl super::transport_oam::TransportOamForm, impl super::transport_init::TransportInitForm, impl super::transport_open::TransportOpenForm, impl super::transport_close::TransportCloseForm, impl super::transport_keep_alive::TransportKeepAliveForm, impl super::transport_frame_header::TransportFrameHeaderForm, impl super::transport_fragment_header::TransportFragmentHeaderForm, impl super::transport_join::TransportJoinForm, impl super::transport_oam::TransportOamForm>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        TransportMessageWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::TransportMessageEnvelopeSource as TransportMessageEnvelopeForm;
+
+#[doc(hidden)]
+pub use self::TransportMessageSource as TransportMessageForm;
 
 impl<T: TransportMessageEnvelopeForm + ?Sized> TransportMessageEnvelopeForm for &T {
 }
@@ -2753,23 +2758,6 @@ impl<T: TransportMessageForm + ?Sized> TransportMessageForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `TransportMessage` says beside the arm of its variant: its presented
-/// fields, each in the type its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`TransportMessageParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait TransportMessageEnvelopeSource {
-}
-
-/// What a value of `TransportMessage` says: its presented fields ([`TransportMessageEnvelopeSource`]) and
-/// the arm of its variant it holds, as its parts hold it.
-pub trait TransportMessageSource: TransportMessageEnvelopeSource {
-    /// The arm of the variant this value holds.
-    fn body(&self) -> TransportMessagePartsBody<'_>;
-}
-
 /// The arm of `TransportMessage`'s variant that [`TransportMessageParts`] holds, its body in place.
 // The arms hold bodies of different sizes in place, as the value's enum
 // does, which a table reads by its layout.
@@ -2798,8 +2786,9 @@ pub enum TransportMessagePartsBody<'a> {
 /// A value of `TransportMessage` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -2816,10 +2805,6 @@ pub struct TransportMessageParts<'a> {
 #[derive(Debug, Clone)]
 pub struct TransportMessageEnvelopeParts {
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for TransportMessageParts<'a> {}
-
-impl ::sce_forge_runtime::__private::Form for TransportMessageEnvelopeParts {}
 
 impl<'a> TransportMessageEnvelopeForm for TransportMessageParts<'a> {
 }
@@ -4105,10 +4090,6 @@ impl<'a> TransportMessageForm for TransportMessageParts<'a> {
             TransportMessagePartsBody::Default { tag, body } => TransportMessageVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        TransportMessageWire::write_printed(self, w)
-    }
 }
 
 impl TransportMessageEnvelopeForm for TransportMessageEnvelopeParts {
@@ -4116,31 +4097,11 @@ impl TransportMessageEnvelopeForm for TransportMessageEnvelopeParts {
 
 #[allow(dead_code)]
 impl<'a> TransportMessageParts<'a> {
-    /// The parts of what `src` says, each accessor of [`TransportMessageSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: TransportMessageSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            body: src.body(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         TransportMessageWire::encode_form(self, w)
-    }
-}
-
-#[allow(dead_code)]
-impl TransportMessageEnvelopeParts {
-    /// The parts of what `src` says, each accessor of [`TransportMessageEnvelopeSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: TransportMessageEnvelopeSource + ?Sized>(_src: &S) -> Self {
-        Self {
-        }
     }
 }
 
@@ -4157,8 +4118,6 @@ impl<'a> TransportMessageParts<'a> {
         body: TransportMessagePartsBody::CodecZenohTransportOam(<super::transport_oam::TransportOamParts<'a>>::VACANT),
     };
 }
-
-impl<S: TransportMessageWrite> ::sce_forge_runtime::__private::Form for TransportMessageOwned<S> {}
 
 impl<S: TransportMessageWrite> TransportMessageEnvelopeForm for TransportMessageOwned<S> {
 }
@@ -5444,13 +5403,7 @@ impl<S: TransportMessageWrite> TransportMessageForm for TransportMessageOwned<S>
             TransportMessageOwnedVariant::Default { tag, body } => TransportMessageVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        TransportMessageWire::write_printed(self, w)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for TransportMessageView<'a> {}
 
 impl<'a> TransportMessageEnvelopeForm for TransportMessageView<'a> {
 }
@@ -6736,10 +6689,6 @@ impl<'a> TransportMessageForm for TransportMessageView<'a> {
             TransportMessageViewVariant::Default { tag, body } => TransportMessageVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        TransportMessageWire::write_printed(self, w)
-    }
 }
 
 /// The codec `TransportMessage` itself: what writes a form of its value (its value,
@@ -6820,13 +6769,13 @@ impl TransportMessageWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_transport_oam<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_oam::TransportOamParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_oam<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_oam::TransportOamForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_oam(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_oam`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_transport_oam<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_oam::TransportOamParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_oam<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_oam::TransportOamForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_oam::TransportOamForm::write_form(body, w)?;
         Ok(())
@@ -6837,7 +6786,7 @@ impl TransportMessageWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_transport_oam(src: &TransportMessageEnvelopeParts, body: &super::transport_oam::TransportOamParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_oam<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_oam::TransportOamForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_oam::TransportOamWire::size_of(body);
@@ -6850,14 +6799,14 @@ impl TransportMessageWire {
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
     #[cfg(feature = "codec-init-body")]
-    pub fn encode_codec_zenoh_transport_init<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_init::TransportInitParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_init<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_init::TransportInitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_init(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_init`] without the guard a parent has already made.
     #[doc(hidden)]
     #[cfg(feature = "codec-init-body")]
-    pub fn write_codec_zenoh_transport_init<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_init::TransportInitParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_init<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_init::TransportInitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_init::TransportInitForm::write_form(body, w)?;
         Ok(())
@@ -6869,7 +6818,7 @@ impl TransportMessageWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     #[cfg(feature = "codec-init-body")]
-    pub fn count_codec_zenoh_transport_init(src: &TransportMessageEnvelopeParts, body: &super::transport_init::TransportInitParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_init<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_init::TransportInitForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_init::TransportInitWire::size_of(body);
@@ -6882,14 +6831,14 @@ impl TransportMessageWire {
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
     #[cfg(feature = "codec-open-body")]
-    pub fn encode_codec_zenoh_transport_open<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_open::TransportOpenParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_open<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_open::TransportOpenForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_open(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_open`] without the guard a parent has already made.
     #[doc(hidden)]
     #[cfg(feature = "codec-open-body")]
-    pub fn write_codec_zenoh_transport_open<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_open::TransportOpenParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_open<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_open::TransportOpenForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_open::TransportOpenForm::write_form(body, w)?;
         Ok(())
@@ -6901,7 +6850,7 @@ impl TransportMessageWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     #[cfg(feature = "codec-open-body")]
-    pub fn count_codec_zenoh_transport_open(src: &TransportMessageEnvelopeParts, body: &super::transport_open::TransportOpenParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_open<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_open::TransportOpenForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_open::TransportOpenWire::size_of(body);
@@ -6914,14 +6863,14 @@ impl TransportMessageWire {
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
     #[cfg(feature = "codec-close")]
-    pub fn encode_codec_zenoh_transport_close<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_close::TransportCloseParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_close<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_close::TransportCloseForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_close(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_close`] without the guard a parent has already made.
     #[doc(hidden)]
     #[cfg(feature = "codec-close")]
-    pub fn write_codec_zenoh_transport_close<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_close::TransportCloseParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_close<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_close::TransportCloseForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_close::TransportCloseForm::write_form(body, w)?;
         Ok(())
@@ -6933,7 +6882,7 @@ impl TransportMessageWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     #[cfg(feature = "codec-close")]
-    pub fn count_codec_zenoh_transport_close(src: &TransportMessageEnvelopeParts, body: &super::transport_close::TransportCloseParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_close<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_close::TransportCloseForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_close::TransportCloseWire::size_of(body);
@@ -6946,14 +6895,14 @@ impl TransportMessageWire {
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
     #[cfg(feature = "codec-keep-alive")]
-    pub fn encode_codec_zenoh_transport_keep_alive<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_keep_alive::TransportKeepAliveParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_keep_alive<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_keep_alive::TransportKeepAliveForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_keep_alive(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_keep_alive`] without the guard a parent has already made.
     #[doc(hidden)]
     #[cfg(feature = "codec-keep-alive")]
-    pub fn write_codec_zenoh_transport_keep_alive<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_keep_alive::TransportKeepAliveParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_keep_alive<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_keep_alive::TransportKeepAliveForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_keep_alive::TransportKeepAliveForm::write_form(body, w)?;
         Ok(())
@@ -6965,7 +6914,7 @@ impl TransportMessageWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     #[cfg(feature = "codec-keep-alive")]
-    pub fn count_codec_zenoh_transport_keep_alive(src: &TransportMessageEnvelopeParts, body: &super::transport_keep_alive::TransportKeepAliveParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_keep_alive<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_keep_alive::TransportKeepAliveForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_keep_alive::TransportKeepAliveWire::size_of(body);
@@ -6977,13 +6926,13 @@ impl TransportMessageWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_transport_frame_header<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_frame_header::TransportFrameHeaderParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_frame_header<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_frame_header::TransportFrameHeaderForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_frame_header(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_frame_header`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_transport_frame_header<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_frame_header::TransportFrameHeaderParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_frame_header<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_frame_header::TransportFrameHeaderForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_frame_header::TransportFrameHeaderForm::write_form(body, w)?;
         Ok(())
@@ -6994,7 +6943,7 @@ impl TransportMessageWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_transport_frame_header(src: &TransportMessageEnvelopeParts, body: &super::transport_frame_header::TransportFrameHeaderParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_frame_header<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_frame_header::TransportFrameHeaderForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_frame_header::TransportFrameHeaderWire::size_of(body);
@@ -7007,14 +6956,14 @@ impl TransportMessageWire {
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
     #[cfg(feature = "codec-fragment")]
-    pub fn encode_codec_zenoh_transport_fragment_header<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_fragment_header::TransportFragmentHeaderParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_fragment_header<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_fragment_header::TransportFragmentHeaderForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_fragment_header(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_fragment_header`] without the guard a parent has already made.
     #[doc(hidden)]
     #[cfg(feature = "codec-fragment")]
-    pub fn write_codec_zenoh_transport_fragment_header<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_fragment_header::TransportFragmentHeaderParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_fragment_header<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_fragment_header::TransportFragmentHeaderForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_fragment_header::TransportFragmentHeaderForm::write_form(body, w)?;
         Ok(())
@@ -7026,7 +6975,7 @@ impl TransportMessageWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     #[cfg(feature = "codec-fragment")]
-    pub fn count_codec_zenoh_transport_fragment_header(src: &TransportMessageEnvelopeParts, body: &super::transport_fragment_header::TransportFragmentHeaderParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_fragment_header<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_fragment_header::TransportFragmentHeaderForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_fragment_header::TransportFragmentHeaderWire::size_of(body);
@@ -7039,14 +6988,14 @@ impl TransportMessageWire {
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
     #[cfg(feature = "codec-join")]
-    pub fn encode_codec_zenoh_transport_join<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_join::TransportJoinParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_transport_join<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_join::TransportJoinForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_transport_join(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_transport_join`] without the guard a parent has already made.
     #[doc(hidden)]
     #[cfg(feature = "codec-join")]
-    pub fn write_codec_zenoh_transport_join<K: SceSink>(src: &TransportMessageEnvelopeParts, body: &super::transport_join::TransportJoinParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_transport_join<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_join::TransportJoinForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         super::transport_join::TransportJoinForm::write_form(body, w)?;
         Ok(())
@@ -7058,7 +7007,7 @@ impl TransportMessageWire {
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     #[cfg(feature = "codec-join")]
-    pub fn count_codec_zenoh_transport_join(src: &TransportMessageEnvelopeParts, body: &super::transport_join::TransportJoinParts<'_>) -> usize {
+    pub fn count_codec_zenoh_transport_join<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_join::TransportJoinForm + ?Sized>(src: &S, body: &B) -> usize {
         let _ = src;
         let mut _n: usize = 0;
         _n += super::transport_join::TransportJoinWire::size_of(body);
@@ -7070,13 +7019,13 @@ impl TransportMessageWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_default<K: SceSink>(src: &TransportMessageEnvelopeParts, tag: TransportMessageUnknownTag, body: &super::transport_oam::TransportOamParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_default<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_oam::TransportOamForm + ?Sized, K: SceSink>(src: &S, tag: TransportMessageUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, tag, body, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_default<K: SceSink>(src: &TransportMessageEnvelopeParts, tag: TransportMessageUnknownTag, body: &super::transport_oam::TransportOamParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_default<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_oam::TransportOamForm + ?Sized, K: SceSink>(src: &S, tag: TransportMessageUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = src;
         let _ = tag;
         super::transport_oam::TransportOamForm::write_form(body, w)?;
@@ -7088,7 +7037,7 @@ impl TransportMessageWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_default(src: &TransportMessageEnvelopeParts, tag: TransportMessageUnknownTag, body: &super::transport_oam::TransportOamParts<'_>) -> usize {
+    pub fn count_default<S: TransportMessageEnvelopeForm + ?Sized, B: super::transport_oam::TransportOamForm + ?Sized>(src: &S, tag: TransportMessageUnknownTag, body: &B) -> usize {
         let _ = src;
         let _ = tag;
         let mut _n: usize = 0;
@@ -7136,17 +7085,6 @@ impl TransportMessageWire {
 #[cfg(feature = "codec-init-body")]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook0<'f>: super::transport_init::TransportInitHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_init::TransportInitHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7162,34 +7100,6 @@ pub trait TransportMessageGatedHook0<'f>: super::transport_init::TransportInitHo
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_init::TransportInitHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_init::TransportInitHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 #[cfg(feature = "codec-init-body")]
@@ -7198,14 +7108,6 @@ impl<'f, H: ?Sized + super::transport_init::TransportInitHook<'f>> TransportMess
 #[cfg(not(feature = "codec-init-body"))]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook0<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7218,31 +7120,6 @@ pub trait TransportMessageGatedHook0<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 #[cfg(not(feature = "codec-init-body"))]
@@ -7251,17 +7128,6 @@ impl<'f, H: ?Sized> TransportMessageGatedHook0<'f> for H {}
 #[cfg(feature = "codec-open-body")]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook1<'f>: super::transport_open::TransportOpenHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_open::TransportOpenHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7277,34 +7143,6 @@ pub trait TransportMessageGatedHook1<'f>: super::transport_open::TransportOpenHo
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_open::TransportOpenHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_open::TransportOpenHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 #[cfg(feature = "codec-open-body")]
@@ -7313,14 +7151,6 @@ impl<'f, H: ?Sized + super::transport_open::TransportOpenHook<'f>> TransportMess
 #[cfg(not(feature = "codec-open-body"))]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook1<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7333,31 +7163,6 @@ pub trait TransportMessageGatedHook1<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 #[cfg(not(feature = "codec-open-body"))]
@@ -7366,17 +7171,6 @@ impl<'f, H: ?Sized> TransportMessageGatedHook1<'f> for H {}
 #[cfg(feature = "codec-close")]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook2<'f>: super::transport_close::TransportCloseHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_close::TransportCloseHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7392,34 +7186,6 @@ pub trait TransportMessageGatedHook2<'f>: super::transport_close::TransportClose
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_close::TransportCloseHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_close::TransportCloseHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 #[cfg(feature = "codec-close")]
@@ -7428,14 +7194,6 @@ impl<'f, H: ?Sized + super::transport_close::TransportCloseHook<'f>> TransportMe
 #[cfg(not(feature = "codec-close"))]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook2<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7448,31 +7206,6 @@ pub trait TransportMessageGatedHook2<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 #[cfg(not(feature = "codec-close"))]
@@ -7481,17 +7214,6 @@ impl<'f, H: ?Sized> TransportMessageGatedHook2<'f> for H {}
 #[cfg(feature = "codec-keep-alive")]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook3<'f>: super::transport_keep_alive::TransportKeepAliveHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_keep_alive::TransportKeepAliveHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7507,34 +7229,6 @@ pub trait TransportMessageGatedHook3<'f>: super::transport_keep_alive::Transport
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_keep_alive::TransportKeepAliveHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_keep_alive::TransportKeepAliveHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 #[cfg(feature = "codec-keep-alive")]
@@ -7543,14 +7237,6 @@ impl<'f, H: ?Sized + super::transport_keep_alive::TransportKeepAliveHook<'f>> Tr
 #[cfg(not(feature = "codec-keep-alive"))]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook3<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7563,31 +7249,6 @@ pub trait TransportMessageGatedHook3<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 #[cfg(not(feature = "codec-keep-alive"))]
@@ -7596,17 +7257,6 @@ impl<'f, H: ?Sized> TransportMessageGatedHook3<'f> for H {}
 #[cfg(feature = "codec-fragment")]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook4<'f>: super::transport_fragment_header::TransportFragmentHeaderHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_fragment_header::TransportFragmentHeaderHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7622,34 +7272,6 @@ pub trait TransportMessageGatedHook4<'f>: super::transport_fragment_header::Tran
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_fragment_header::TransportFragmentHeaderHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_fragment_header::TransportFragmentHeaderHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 #[cfg(feature = "codec-fragment")]
@@ -7658,14 +7280,6 @@ impl<'f, H: ?Sized + super::transport_fragment_header::TransportFragmentHeaderHo
 #[cfg(not(feature = "codec-fragment"))]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook4<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7678,31 +7292,6 @@ pub trait TransportMessageGatedHook4<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 #[cfg(not(feature = "codec-fragment"))]
@@ -7711,17 +7300,6 @@ impl<'f, H: ?Sized> TransportMessageGatedHook4<'f> for H {}
 #[cfg(feature = "codec-join")]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook5<'f>: super::transport_join::TransportJoinHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_join::TransportJoinHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7737,34 +7315,6 @@ pub trait TransportMessageGatedHook5<'f>: super::transport_join::TransportJoinHo
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_join::TransportJoinHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_join::TransportJoinHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 #[cfg(feature = "codec-join")]
@@ -7773,14 +7323,6 @@ impl<'f, H: ?Sized + super::transport_join::TransportJoinHook<'f>> TransportMess
 #[cfg(not(feature = "codec-join"))]
 #[allow(dead_code)]
 pub trait TransportMessageGatedHook5<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7792,31 +7334,6 @@ pub trait TransportMessageGatedHook5<'f> {
         _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
-    }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
     }
 }
 
@@ -7830,38 +7347,6 @@ impl<'f, H: ?Sized> TransportMessageGatedHook5<'f> for H {}
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait TransportMessageHook<'f>: super::transport_oam::TransportOamHook<'f> + TransportMessageGatedHook0<'f> + TransportMessageGatedHook1<'f> + TransportMessageGatedHook2<'f> + TransportMessageGatedHook3<'f> + super::transport_frame_header::TransportFrameHeaderHook<'f> + TransportMessageGatedHook4<'f> + TransportMessageGatedHook5<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::transport_oam::TransportOamHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as TransportMessageGatedHook0<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as TransportMessageGatedHook1<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as TransportMessageGatedHook2<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as TransportMessageGatedHook3<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::transport_frame_header::TransportFrameHeaderHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as TransportMessageGatedHook4<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as TransportMessageGatedHook5<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -7898,78 +7383,17 @@ pub trait TransportMessageHook<'f>: super::transport_oam::TransportOamHook<'f> +
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::transport_oam::TransportOamHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as TransportMessageGatedHook0<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as TransportMessageGatedHook1<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as TransportMessageGatedHook2<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as TransportMessageGatedHook3<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::transport_frame_header::TransportFrameHeaderHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as TransportMessageGatedHook4<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as TransportMessageGatedHook5<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::transport_oam::TransportOamHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as TransportMessageGatedHook0<'f>>::table_refused(self, entry, site, refused)
-            || <Self as TransportMessageGatedHook1<'f>>::table_refused(self, entry, site, refused)
-            || <Self as TransportMessageGatedHook2<'f>>::table_refused(self, entry, site, refused)
-            || <Self as TransportMessageGatedHook3<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::transport_frame_header::TransportFrameHeaderHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as TransportMessageGatedHook4<'f>>::table_refused(self, entry, site, refused)
-            || <Self as TransportMessageGatedHook5<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> TransportMessageHook<'f> for H where H: super::transport_oam::TransportOamHook<'f> + TransportMessageGatedHook0<'f> + TransportMessageGatedHook1<'f> + TransportMessageGatedHook2<'f> + TransportMessageGatedHook3<'f> + super::transport_frame_header::TransportFrameHeaderHook<'f> + TransportMessageGatedHook4<'f> + TransportMessageGatedHook5<'f> {}
 
 /// A `TransportMessageHook` as the hook the table of `TransportMessageView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct TransportMessageTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + TransportMessageHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for TransportMessageTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as TransportMessageHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -7977,24 +7401,6 @@ impl<'f, H: ?Sized + TransportMessageHook<'f>> ::sce_forge_runtime::table::Table
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as TransportMessageHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as TransportMessageHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as TransportMessageHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
