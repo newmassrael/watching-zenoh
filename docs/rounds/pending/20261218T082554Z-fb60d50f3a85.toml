@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (test): the lwIP never-read test kept the premise that a link ends itself at its own lease; 60dcf52f99 (each link its own transmit ring) removed the link lease, and the session's lease of the peer ends the link. Renamed a_peer_that_never_reads_leaves_the_link_owing_and_standing: the link owes a frame and stands, a full ring answers Dropped(NoTxSlot) at once, lost() is None, spent < 1000 ms.
+'''
+changes = '''
+crates/wz-session-lwip test only. No code.
+'''
+verification = '''
+Lane: bisect 60dcf52f99^ pass / 60dcf52f99 fail; test wz-session-lwip(tcp) 1 passed; clippy rc 0; 14 static gates rc 0.
+'''
+carry = '''
+none
+'''
