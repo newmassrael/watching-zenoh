@@ -9606,6 +9606,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6302": {
+      "decision_summary": "Defect fix: zenoh-c declared four group capabilities its binary carries as absent (abis core and pico only), so its conformance statement differed from its binary and capability_cost_gate --selftest failed on the shm-arm statement case. The binary is the truth: the four capabilities name ABI c.",
+      "changes_bullets": [
+        "deploy capability declarations of multicast-send-hold, group-own-source-filter, group-port-kept, multicast-loopback: abis core, pico, c; upstream_off zenoh and zenoh-c with the pinned 1.10.2 source as ground; wz-capi-c features of the same names, os-host turns them on; Kconfig.capabilities and items_generated.rs written again."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest rc 0 (coordinator; red on origin/main); the statement case unchanged and now stated; 15 static gates rc 0 including census, abi_register, wz_config --check; check wz-capi-c and wz-conformance-build rc 0; clippy wz-capi-c --all-targets rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "about ten more capabilities os-host turns on whose abis lack c: same treatment, and a gate refusing the mismatch."
+      ]
+    },
+    "Round 6303": {
+      "decision_summary": "Design note of the links OPEN cell (links-open.md, six parts) with rows lo-1 (E2 one bounded connect), lo-2 (E1 one claim once the socket is made), lo-3 (one datagram open, not started).",
+      "changes_bullets": [
+        "docs/size/steps/links-open.md; deploy/size-steps/register lo-1, lo-2, lo-3; size_register [[document]] row."
+      ],
+      "verification_bullets": [
+        "Docs and register only; size_register_gate --check rc 0, 14 static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "E1 and E2 measurements into lo-1 and lo-2."
+      ]
     }
   },
   "inventory_entries": {
