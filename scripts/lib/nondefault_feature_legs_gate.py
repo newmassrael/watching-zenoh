@@ -103,12 +103,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "name, which only the zenoh preset turns on beside `admin-space`; wz-admin's leg with it "
         "runs the compressed leg's tests",
     ),
-    ("wz-capi-coop", "zenoh-session-rules"): Exemption(
-        "forward",
-        "the rules of zenoh's session, the session core's `carries-zenoh-session-rules`, which "
-        "only the crate of a preset that follows them turns on; the engine's tests carry it as a "
-        "dev-dependency, and the session core's leg with it runs the policy's tests",
-    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "

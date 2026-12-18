@@ -984,6 +984,9 @@
 "wz-capi-coop:*:e6c8b0f6 queryable" = ""
 "wz-capi-coop:*:e6c8b0f6 tables-on-use" = ""
 
+# A close that keeps each row for its key where the session selects it (`closed-entity-key`).
+"wz-capi-coop:*:e6c8b0f6 zenoh-session-rules" = ""
+
 # The engine's suite where one thread steps the session and its tables take their memory on use,
 # over a runtime plan. Scope `lane`: its tests ran 67 s beside other runs on a 32-core host
 # (2026-12-14).

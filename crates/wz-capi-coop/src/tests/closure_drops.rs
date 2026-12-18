@@ -197,6 +197,65 @@ fn a_subscribers_callback_is_dropped_once_on_close() {
     });
 }
 
+/// Where the close keeps a row for its key (`closed-entity-key` `keep`, zenoh-c's), the close lets
+/// go of a subscriber's callback and keeps its key, which its handle reads past the close until its
+/// undeclaration lets the row go; that undeclaration lets go of no callback more.
+///
+/// # Control
+///
+/// An undeclaration past the close that let the kept row be (the engine's `undeclare_entity_as`)
+/// reds `the undeclaration lets the key go`.
+#[cfg(feature = "zenoh-session-rules")]
+#[test]
+fn a_subscribers_key_past_the_close_is_kept_until_its_undeclaration() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_closed_entity_key(wz_session_core::policy::ClosedEntityKey::Keep)
+            .expect("a build carrying zenoh's session rules admits keep");
+        let engine = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        let counts = Counts::default();
+        let row = declare(&engine, "demo/drop/kept", counts.subscriber_sink()).expect("declared");
+        let lent = engine
+            .entity_key_loan(row)
+            .expect("a standing row lends its key");
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            counts.callbacks_dropped(),
+            1,
+            "the close lets the callback go"
+        );
+        assert_eq!(
+            engine.entity_key_loan(row),
+            Some(lent),
+            "the key stays where it lay"
+        );
+        assert_eq!(
+            engine.undeclare_entity(row),
+            wz_capi_port::Retraction::Closed
+        );
+        assert!(
+            engine.entity_key_loan(row).is_none(),
+            "the undeclaration lets the key go"
+        );
+        assert_eq!(
+            counts.callbacks_dropped(),
+            1,
+            "nothing more after the close"
+        );
+    });
+}
+
 /// A matching listener's sink, and what tells whether it is still held: the sink holds the one
 /// strong count of the value the weak one reads.
 #[cfg(feature = "key-matching-listener")]
