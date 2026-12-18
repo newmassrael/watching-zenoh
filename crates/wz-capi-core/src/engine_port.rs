@@ -738,7 +738,7 @@ impl wz_capi_port::SessionApi for SharedSession {
         let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
         // `get`'s is.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
         let fan = own.as_deref().or(fan);
         // Each leg keeps the query past the call, as options: the slots the caller lent are copied.
         let opts = &query.to_owned_options();
@@ -1089,10 +1089,10 @@ impl SharedSession {
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
         let fan = own.as_deref().or(fan);
         // Counted until it is let go of, so the close joins a call or an end of it on any thread.
-        let callback = self.live_gets.counted(callback);
+        let callback = self.live_gets.counted(query.owner, callback);
         // Each leg keeps the query past the call, as options: the slots the caller lent are copied.
         let opts = &query.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
@@ -1177,7 +1177,8 @@ impl SharedSession {
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         let callback = Arc::new(crate::pending_gets::PlacedGet {
-            callback: self.live_gets.counted(callback),
+            // A snapshot is asked for no owner.
+            callback: self.live_gets.counted(None, callback),
             _fan: token_fan.clone(),
             _place: place,
         });

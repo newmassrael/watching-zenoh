@@ -114,8 +114,9 @@ impl Drop for HeldLink {
     }
 }
 
-/// The get `callback` is asked under `link`: an owner's get is given a link of its own, on no
-/// token, kept under its owner ([`cancel_owned`]) and held by the get's callback, so it goes with
+/// The get `callback` is asked under `link`, for `owner` as its query states (`QueryAsk::owner`):
+/// an owner's get is given a link of its own, on no token, kept under its owner ([`cancel_owned`])
+/// and held by the get's callback, so it goes with
 /// the get, its undos forgotten; a link the program asked it under as well cancels that one, so
 /// either ends the get; and an owner's get a subscriber's column owns holds that column until its
 /// callback is let go of (`crate::column::held_by`). The owner's link, which the legs are recorded
@@ -123,9 +124,10 @@ impl Drop for HeldLink {
 /// callback as it was, for a get of no owner.
 pub fn owned_get(
     link: Option<&TokenLink>,
+    owner: Option<GetsOwner>,
     callback: ReplyCallback,
 ) -> (Option<Arc<TokenLink>>, ReplyCallback) {
-    let Some(owner) = callback.owner() else {
+    let Some(owner) = owner else {
         return (None, callback);
     };
     // The subscriber's column that owns the get, if one stands where the get's own callback is
@@ -334,9 +336,8 @@ mod tests {
             ENDED.lock().unwrap().push((owner as usize, tag));
         }
         // SAFETY: neither function reads the owner, which is only compared.
-        let callback =
-            unsafe { ReplyCallback::of_owner(call, owner, GetsOwner::of_place(owner), tag, end) };
-        let (own, callback) = owned_get(None, callback);
+        let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
+        let (own, callback) = owned_get(None, Some(GetsOwner::of_place(owner)), callback);
         let own = own.expect("an owner's get with no link is given one");
         assert!(record(&own, Box::new(move || drop(callback))));
     }
@@ -398,10 +399,8 @@ mod tests {
         let owner = core::ptr::from_mut(&mut owner).cast::<core::ffi::c_void>();
         let asked = |tag: u64, link: &TokenLink| {
             // SAFETY: neither function reads the owner, which is only compared.
-            let callback = unsafe {
-                ReplyCallback::of_owner(call, owner, GetsOwner::of_place(owner), tag, end)
-            };
-            let (own, callback) = owned_get(Some(link), callback);
+            let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
+            let (own, callback) = owned_get(Some(link), Some(GetsOwner::of_place(owner)), callback);
             let own = own.expect("an owner's get is given a link of its owner's");
             assert!(record(&own, Box::new(move || drop(callback))));
         };
@@ -438,7 +437,7 @@ mod tests {
     #[test]
     fn a_get_of_no_owner_is_given_no_link() {
         let link = link();
-        let (own, _callback) = owned_get(Some(&link), ReplyCallback::shared(|_| {}));
+        let (own, _callback) = owned_get(Some(&link), None, ReplyCallback::shared(|_| {}));
         assert!(own.is_none());
     }
 
@@ -454,9 +453,8 @@ mod tests {
             ENDED.lock().unwrap().push((owner as usize, tag));
         }
         // SAFETY: neither function reads the owner, which is only compared.
-        let callback =
-            unsafe { ReplyCallback::of_owner(call, owner, GetsOwner::of_place(owner), tag, end) };
-        let (own, callback) = owned_get(None, callback);
+        let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
+        let (own, callback) = owned_get(None, Some(GetsOwner::of_place(owner)), callback);
         drop(own.expect("an owner's get with no link is given one"));
         callback
     }

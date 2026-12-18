@@ -10,6 +10,7 @@ use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
 use crate::reply_sink::DeadlineTold;
 use crate::row_callback::{CClosure, RowCall};
+use crate::session_tables::GetsOwner;
 use crate::sink::RowAccess;
 use core::cell::Cell;
 use core::ptr::NonNull;
@@ -28,50 +29,47 @@ called_while_held!(u32);
 #[cfg(feature = "alloc")]
 called_while_held!(FrameEnds);
 
-/// A walk's ender of a test: it picks the gets whose callback is `owner`'s, each one where it names
-/// none, and notes how each it marks stood.
+/// A walk's ender of a test: it notes how each get it marks stood.
 #[derive(Default)]
 struct Ender {
-    owner: Option<u32>,
     marks: Vec<GetFate>,
 }
 
 impl EndsGets<Calls> for Ender {
-    fn picks(&self, callback: &u32) -> bool {
-        self.owner.is_none_or(|owner| *callback == owner)
-    }
-
-    fn stops(&self) -> Option<GetFate> {
-        None
-    }
-
     fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetFate) {
         self.marks.push(end);
     }
 }
 
 impl EndsGets<Latched> for Ender {
-    fn picks(&self, _: &CClosure<u32>) -> bool {
-        true
-    }
-
-    fn stops(&self) -> Option<GetFate> {
-        None
-    }
-
     fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate) {
         self.marks.push(end);
     }
 }
 
-/// The gets of `owner` a walk finds, each with how it stands.
+/// The gets of the owner `owner` names a walk finds, each with how it stands.
 fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
-    let ender = Ender {
-        owner: Some(owner),
-        ..Ender::default()
-    };
+    let picked = GetsPicked::Owner(GetsOwner::of_filter(owner));
     let mut cursor = 0;
-    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Each, &mut cursor, &ender)).collect()
+    core::iter::from_fn(|| tables.next_to_end(picked, &mut cursor)).collect()
+}
+
+/// A standing query asked for the owner `owner` names, its row filled as an engine fills one
+/// (`GetSlot::asked_for`), its callback `owner` too.
+fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
+    tables
+        .reserve_get(PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+            told: DeadlineTold::Reply,
+        })
+        .unwrap()
+        .asked_for(Some(GetsOwner::of_filter(owner)))
+        .fill(owner, false)
+        .0
+        .handle
 }
 
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
@@ -3905,21 +3903,7 @@ fn a_get_retired_while_its_call_ran_is_let_go_once_the_call_ended() {
 #[test]
 fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     let mut tables = of_build::<Calls>();
-    let mut begin = |callback| {
-        tables
-            .begin_get(
-                PendingGetAsk {
-                    kind: GetKind::Query,
-                    accept: ReplyAcceptance::Any,
-                    mode: ConsolidationMode::None,
-                    deadline: u64::MAX,
-                    told: DeadlineTold::Reply,
-                },
-                callback,
-            )
-            .unwrap()
-            .handle
-    };
+    let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     assert_eq!(
@@ -3950,37 +3934,20 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
 #[test]
 fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut tables = of_build::<Calls>();
-    let mut begin = |callback| {
-        tables
-            .begin_get(
-                PendingGetAsk {
-                    kind: GetKind::Query,
-                    accept: ReplyAcceptance::Any,
-                    mode: ConsolidationMode::None,
-                    deadline: u64::MAX,
-                    told: DeadlineTold::Reply,
-                },
-                callback,
-            )
-            .unwrap()
-            .handle
-    };
+    let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("a get ended");
-    let mut ender = Ender {
-        owner: Some(7),
-        ..Ender::default()
-    };
+    let mut ender = Ender::default();
     let mut retired = Vec::new();
     let mut cursor = 0;
     while let Some(get) = tables.take_get(
-        GetsPicked::Each,
+        GetsPicked::Owner(GetsOwner::of_filter(7)),
         &mut cursor,
         crate::policy::HeldRepliesAtDeadline::Deliver,
         &mut ender,
     ) {
-        assert!(matches!(get.removal, Removal::Taken(_)), "no call runs");
+        assert!(get.callback.is_some(), "no call runs");
         assert!(get.timeout.is_none(), "a pick's take hands no timeout");
         assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
@@ -3994,8 +3961,8 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     );
     assert_eq!(
         ender.marks,
-        [GetFate::Standing, GetFate::Answered],
-        "each marked before it left, with how it stood"
+        [GetFate::Cancelled, GetFate::Cancelled],
+        "each marked before it left, with the stop its owner's end writes"
     );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
@@ -4049,7 +4016,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         )
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
-    assert!(matches!(retired.removal, Removal::AfterCalls));
+    assert!(retired.callback.is_none(), "a call runs");
     assert!(retired.call.is_none(), "a pick's take begins no call");
     assert!(!retired.more, "no other get stands");
     assert!(ended(call), "the last call of a retired get");
@@ -4062,24 +4029,9 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
 /// retires a get it does not mark, or one that reaches a later get through a stale handle.
 #[test]
 fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
-    fn begin(tables: &mut Tables, callback: u32) -> PendingGetHandle {
-        tables
-            .begin_get(
-                PendingGetAsk {
-                    kind: GetKind::Query,
-                    accept: ReplyAcceptance::Any,
-                    mode: ConsolidationMode::None,
-                    deadline: u64::MAX,
-                    told: DeadlineTold::Reply,
-                },
-                callback,
-            )
-            .unwrap()
-            .handle
-    }
     let mut tables = of_build::<Calls>();
-    let cancelled = begin(&mut tables, 7);
-    let other = begin(&mut tables, 8);
+    let cancelled = begin_owned(&mut tables, 7);
+    let other = begin_owned(&mut tables, 8);
     let marked = core::cell::Cell::new(0u32);
     let removal = tables
         .cancel_get(cancelled, |callback| {
@@ -4096,7 +4048,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "a get gone is not retired again"
     );
     assert_eq!(marked.get(), 1, "nor marked");
-    let later = begin(&mut tables, 9);
+    let later = begin_owned(&mut tables, 9);
     assert!(
         tables
             .cancel_get(cancelled, |_| marked.set(marked.get().saturating_add(1)))
@@ -4386,8 +4338,8 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         &mut ender,
     ) {
         assert!(
-            matches!(get.removal, Removal::Taken(_)),
-            "no call of it runs, so its row is in hand"
+            get.callback.is_some(),
+            "no call of it runs, so its callback is in hand"
         );
         assert!(get.call.is_none(), "and no call is begun");
         if get.handle == replied && delivers {
@@ -4495,7 +4447,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         )
         .expect("the claim's get");
     assert!(
-        matches!(taken.removal, Removal::AfterCalls),
+        taken.callback.is_none(),
         "a call runs, so the get leaves after its calls"
     );
     assert!(taken.timeout.is_some(), "a get told by reply");
@@ -4616,7 +4568,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
             taken.timeout.is_some(),
             "{at_deadline:?}: the timeout is owed under either value"
         );
-        assert!(matches!(taken.removal, Removal::Taken(_)));
+        assert!(taken.callback.is_some());
         tables.give_held_back(taken.held);
         assert_eq!(
             held(&mut tables),
@@ -11932,9 +11884,8 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 
 /// The gets of `claim` as a hand-out walks them.
 fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetFate)> {
-    let (mut cursor, ender) = (0, Ender::default());
-    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor, &ender))
-        .collect()
+    let mut cursor = 0;
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor)).collect()
 }
 
 /// A hold takes the gets that ended under it and no other: a claim names each of its gets once, the
@@ -11983,8 +11934,8 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     assert!(tables.cancel_get(gets[3], |_| {}).is_some());
     assert_eq!(claimed(&tables, second), []);
     assert_eq!(
-        gets_of(&tables, 1),
-        [(gets[1], GetFate::Standing)],
+        tables.kept_pending_get(gets[1]).map(GetRow::fate),
+        Some(GetFate::Standing),
         "CONTROL: the get that stood stands"
     );
 }
@@ -16655,4 +16606,67 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         "the row's own callback, never taken by the close"
     );
     assert!(!tables.holds_row(row), "the row went whole");
+}
+
+/// A querier's facts give back what every get of it asks, each field from its own bits, the
+/// encoding's packed id beside them, and an encoding the word cannot hold is refused. Turned red
+/// by a field `FilterFacts::query_into` reads from another's bits, by one `query_word` leaves
+/// out, or by `query_word` keeping a packed id past `ENCODING_BITS`.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_queriers_facts_give_back_what_its_gets_ask() {
+    use crate::query_mode::QueryTarget;
+    use crate::query_parts::QueryAsk;
+
+    let mut stated = QueryAsk::PLAIN;
+    stated.parts.target = Some(QueryTarget::AllComplete);
+    stated.parts.consolidation = Some(ConsolidationMode::Monotonic);
+    stated.parts.anyke = true;
+    stated.parts.qos = crate::sample::QosLevel::from_parts(
+        crate::qos::Priority::RealTime,
+        crate::qos::CongestionControl::Drop,
+        true,
+    );
+    stated.allowed_destination = Locality::Remote;
+    let facts = FilterFacts::zero();
+    let word = FilterFacts::query_word(&stated, Some(9)).expect("a packed id the word holds");
+    facts.keep_query(word, 1_234);
+    let mut asked = QueryAsk::PLAIN;
+    facts.query_into(&mut asked);
+    assert_eq!(asked.parts.target, Some(QueryTarget::AllComplete));
+    assert_eq!(
+        asked.parts.consolidation,
+        Some(ConsolidationMode::Monotonic)
+    );
+    assert!(asked.parts.anyke);
+    assert_eq!(asked.parts.qos, stated.parts.qos);
+    assert_eq!(asked.allowed_destination, Locality::Remote);
+    assert_eq!(asked.parts.timeout_ms, 1_234);
+    assert_eq!(facts.encoding(), Some(9));
+
+    // CONTROL: a querier that names nothing gives back nothing named, whatever its gets held.
+    let mut plain = QueryAsk::PLAIN;
+    plain.parts.target = None;
+    plain.parts.consolidation = None;
+    plain.parts.anyke = false;
+    facts.keep_query(
+        FilterFacts::query_word(&plain, None).expect("no encoding"),
+        7,
+    );
+    facts.query_into(&mut asked);
+    assert_eq!(
+        (
+            asked.parts.target,
+            asked.parts.consolidation,
+            asked.parts.anyke
+        ),
+        (None, None, false)
+    );
+    assert_eq!(asked.parts.timeout_ms, 7);
+    assert_eq!(facts.encoding(), None);
+    assert_eq!(
+        FilterFacts::query_word(&plain, Some(1 << FilterFacts::ENCODING_BITS)),
+        None,
+        "a packed id past the word's bits"
+    );
 }

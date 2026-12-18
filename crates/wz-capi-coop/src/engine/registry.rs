@@ -168,6 +168,10 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
 #[cfg(feature = "query")]
 pub(super) type LinkLegs =
     wz_session_core::get_legs::OwedLegs<{ LEG_FACES.div_ceil(u64::BITS as usize) }, 0>;
+/// What one issue of a get noted of each face it sent the request to, as wide as [`LinkLegs`].
+#[cfg(feature = "query")]
+pub(super) type LinkNotes =
+    wz_session_core::get_legs::LegNotes<{ LEG_FACES.div_ceil(u64::BITS as usize) }>;
 /// See the form of a build that asks gets: a build that asks none keeps no column.
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;

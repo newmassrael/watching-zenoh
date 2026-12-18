@@ -4079,15 +4079,17 @@ mod routed_shared_memory {
                     .get_shm_on_wire(
                         SENT,
                         &WireKey::literal(),
-                        &opts.ask(),
+                        &wz_session_core::query_parts::QueryAsk {
+                            owner: Some(owner),
+                            ..opts.ask()
+                        },
                         issued.send_handle(),
                         None,
                         wz_capi_port::ReplyCallback::shared(
                             move |_: &wz_session_core::reply_sink::ReplyRef<'_>| {
                                 let _ = &alive;
                             },
-                        )
-                        .asked_for(owner),
+                        ),
                     )
                     .unwrap_or_else(|refused| panic!("{who} asks with the buffer: {refused:?}"));
                 sim.turns_until("the query to be kept", || !kept.lock().unwrap().is_empty());

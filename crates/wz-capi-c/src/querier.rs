@@ -642,9 +642,7 @@ unsafe fn querier_get_with_selector(
         let Some(held) = (unsafe { querier_handle(querier) }) else {
             return Z_ENULL;
         };
-        // The querier's handle is the owner its gets are asked for, which its undeclaration ends
-        // them by ([`undeclare`]).
-        let callback = crate::get::reply_callback(closure).asked_for(owner_of(held));
+        let callback = crate::get::reply_callback(closure);
         let mut opts = held.base.clone();
         if let Some(payload) = payload {
             opts = opts.with_payload(payload);
@@ -671,6 +669,9 @@ unsafe fn querier_get_with_selector(
             opts,
             value,
             callback,
+            // The querier's handle is the owner its gets are asked for, which its undeclaration
+            // ends them by ([`undeclare`]).
+            Some(owner_of(state)),
             token,
         )
     })

@@ -1336,7 +1336,7 @@
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::reply_hold::HeldReply",
         "wz-session-core::get_legs::OwedLegs",
-        "wz-session-core::session_tables::GetRow"
+        "wz-session-core::session_tables::get_row::GetRow"
       ],
       "placement": [
         "wz-capi-coop::engine::GetSend.answered",
@@ -1363,7 +1363,8 @@
         "wz-capi-pico::querier::QuerierHandle",
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::session_tables::SessionTables"
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::get_row::GetRow"
       ]
     },
     {

@@ -772,20 +772,16 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             .cast::<core::ffi::c_void>();
         // SAFETY: the owner stands for the process, and neither function holds a lock the engine
         // does.
-        let callback = unsafe {
-            wz_capi_port::ReplyCallback::of_owner(
-                owner_reply,
-                at,
-                wz_capi_port::GetsOwner::of_place(at),
-                7,
-                owner_end,
-            )
-        };
+        let callback =
+            unsafe { wz_capi_port::ReplyCallback::of_owner(owner_reply, at, 7, owner_end) };
         let issued = engine.issue_get(
             &wz_capi_port::GetOrder::plain(
                 "demo/ended/o/a",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Query(&local_get().ask()),
+                wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+                    owner: Some(wz_capi_port::GetsOwner::of_place(at)),
+                    ..local_get().ask()
+                }),
             ),
             None,
             callback,

@@ -485,22 +485,27 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
         #[cfg(all(feature = "shared-memory", wz_engine))]
         || engine.has_shm_peer(),
     )?;
-    let reply = reply_callback(callback, consolidation).asked_for(owner);
+    let reply = reply_callback(callback, consolidation);
+    // Asked for its owner, the session or the querier, whose end ends it by its row.
+    let query = wz_session_core::query_parts::QueryAsk {
+        owner: Some(owner),
+        ..options.ask()
+    };
     let token = query_token;
     // A value that is a buffer of shared memory is asked with as the buffer, as a put of one
     // is published.
     #[cfg(all(feature = "shared-memory", wz_engine))]
     let issued = match shm_value {
-        Some(value) => engine.get_shm_on_wire(key, &wire, &options.ask(), value, token, reply),
+        Some(value) => engine.get_shm_on_wire(key, &wire, &query, value, token, reply),
         None => engine.issue_get(
-            &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(&options.ask())),
+            &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(&query)),
             token,
             reply,
         ),
     };
     #[cfg(not(all(feature = "shared-memory", wz_engine)))]
     let issued = engine.issue_get(
-        &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(&options.ask())),
+        &wz_capi_port::GetOrder::plain(key, &wire, wz_capi_port::GetOf::Query(&query)),
         token,
         reply,
     );

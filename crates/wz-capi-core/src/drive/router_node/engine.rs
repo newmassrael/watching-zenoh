@@ -799,7 +799,7 @@ impl wz_capi_port::SessionApi for RouterState {
             wz_capi_port::GetOf::Query(query) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.
-                let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+                let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
                 let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
                 self.query_get(order.keyexpr, query, own.as_deref().or(fan), callback)
             }
@@ -838,7 +838,7 @@ impl wz_capi_port::SessionApi for RouterState {
         // `get` is.
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
         let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
         let fan = own.as_deref().or(fan);
         // The node keeps the query past the call, as options: the slots the caller lent are copied.
