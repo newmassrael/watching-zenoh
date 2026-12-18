@@ -8991,6 +8991,23 @@
       "carry_forward_bullets": [
         "REMOTE and DELIVER notes."
       ]
+    },
+    "Round 6262": {
+      "decision_summary": "Structural replacement step DT-4: a declaration's order makes its key cut once and every reader reads it there.",
+      "changes_bullets": [
+        "Deleted DeclareOrder::cut and four inlined copies of the cut.",
+        "Notes: undeclare and door declarations read by line; OL-2a and OL-3e move to this lane."
+      ],
+      "verification_bullets": [
+        "session-core 4 and capi-coop 1 named tests passed; clippy rc0 in three forms; static gates rc0.",
+        "Kind: structural replacement step (DT-4); nostd -288, api -352, pdef -480, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DT-5: Made written in the caller's slot."
+      ]
     }
   },
   "inventory_entries": {
