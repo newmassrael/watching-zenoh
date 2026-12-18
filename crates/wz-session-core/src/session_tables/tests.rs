@@ -33,7 +33,7 @@ called_while_held!(FrameEnds);
 #[derive(Default)]
 struct Ender {
     owner: Option<u32>,
-    marks: Vec<GetEnd>,
+    marks: Vec<GetFate>,
 }
 
 impl EndsGets<Calls> for Ender {
@@ -41,7 +41,11 @@ impl EndsGets<Calls> for Ender {
         self.owner.is_none_or(|owner| *callback == owner)
     }
 
-    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetEnd) {
+    fn stops(&self) -> Option<GetFate> {
+        None
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetFate) {
         self.marks.push(end);
     }
 }
@@ -51,13 +55,17 @@ impl EndsGets<Latched> for Ender {
         true
     }
 
-    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetEnd) {
+    fn stops(&self) -> Option<GetFate> {
+        None
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate) {
         self.marks.push(end);
     }
 }
 
 /// The gets of `owner` a walk finds, each with how it stands.
-fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetEnd)> {
+fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
     let ender = Ender {
         owner: Some(owner),
         ..Ender::default()
@@ -212,9 +220,7 @@ fn latched_tables() -> LatchedTables {
 }
 
 /// End `call`, begun on a row that has not moved since.
-fn ended<Cb, Lt: crate::row_callback::RowLatch>(
-    call: RowCall<crate::row_callback::Latched<Cb, Lt>>,
-) -> bool {
+fn ended<Row: crate::row_callback::LatchedRow>(call: RowCall<Row>) -> bool {
     // SAFETY: the tables these tests begin calls on are not moved while a call runs.
     unsafe { call.end() }
 }
@@ -240,10 +246,10 @@ impl CallNumber for PinnedCall {
     }
 }
 
-impl CallNumber for RowCall<ReplyCallback<Latched>> {
+impl CallNumber for RowCall<PendingGet<Latched, Region>> {
     fn call(&self) -> u32 {
         // SAFETY: as above.
-        unsafe { self.row() }.callback().call()
+        unsafe { self.row() }.callback().callback().call()
     }
 }
 
@@ -3398,14 +3404,14 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
             row.mode(),
             owed_finals(row.owed()),
             row.deadline(),
-            row.end()
+            row.fate()
         ),
         (
             Some("k"),
             ConsolidationMode::Latest,
             2,
             100,
-            GetEnd::Standing
+            GetFate::Standing
         )
     );
     assert_eq!(
@@ -3426,11 +3432,11 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         Some(50),
         "a get that stopped standing leaves the due time a lower bound"
     );
-    let end = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.end());
+    let end = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.fate());
     tables.time_out_gets(60);
     assert_eq!(
         end(&tables, first.handle),
-        Some(GetEnd::Standing),
+        Some(GetFate::Standing),
         "a get not yet due stands"
     );
     assert_eq!(
@@ -3443,7 +3449,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     tables.time_out_gets(200);
     assert_eq!(
         end(&tables, first.handle),
-        Some(GetEnd::Answered),
+        Some(GetFate::Answered),
         "a get its answer ended is not timed out"
     );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
@@ -3459,8 +3465,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     let claim = tables.take_ended_gets().expect("two gets ended");
     let ends = claimed(&tables, claim);
     assert_eq!(ends.len(), 2, "each ended get is found once");
-    assert!(ends.contains(&(first.handle, GetEnd::Answered)));
-    assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
+    assert!(ends.contains(&(first.handle, GetFate::Answered)));
+    assert!(ends.contains(&(second.handle, GetFate::TimedOut)));
     match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback().into_callback(), 7),
         _ => panic!("a get no call runs on is handed back at once"),
@@ -3555,11 +3561,11 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         tables.next_get_deadline().is_some_and(|due| due <= 100),
         "the due left is never past the standing get's deadline"
     );
-    let end = |tables: &Tables| tables.kept_pending_get(next).map(|row| row.end());
+    let end = |tables: &Tables| tables.kept_pending_get(next).map(|row| row.fate());
     tables.time_out_gets(60);
     assert_eq!(
         end(&tables),
-        Some(GetEnd::Standing),
+        Some(GetFate::Standing),
         "no get is expired at 60"
     );
     assert_eq!(
@@ -3568,7 +3574,7 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         "the miss settles the due on the standing get"
     );
     tables.time_out_gets(100);
-    assert_eq!(end(&tables), Some(GetEnd::TimedOut));
+    assert_eq!(end(&tables), Some(GetFate::TimedOut));
 }
 
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
@@ -3605,8 +3611,8 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
     assert_eq!(tables.answer_leg(get.handle, 0), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Over));
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Answered)
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Answered)
     );
 }
 
@@ -3807,7 +3813,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         })
         .unwrap();
     let reserved = slot.begun();
-    let (begun, row) = slot.fill(7);
+    let (begun, row) = slot.fill(7, false);
     assert_eq!(begun, reserved, "the get is what its reservation named");
     let handed: *const _ = row;
     let (found, kept) = tables.pending_get(begun.request()).unwrap();
@@ -3908,14 +3914,14 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     assert_eq!(
         gets_of(&tables, 7),
-        [(first, GetEnd::Standing), (last, GetEnd::Answered)],
+        [(first, GetFate::Standing), (last, GetFate::Answered)],
         "each once, the ended get too, and not the other asker's"
     );
-    assert_eq!(gets_of(&tables, 8), [(other, GetEnd::Standing)]);
+    assert_eq!(gets_of(&tables, 8), [(other, GetFate::Standing)]);
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
         gets_of(&tables, 7),
-        [(last, GetEnd::Answered)],
+        [(last, GetFate::Answered)],
         "a retired get is not found again"
     );
     assert!(tables.holds_a_get());
@@ -3978,13 +3984,13 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     );
     assert_eq!(
         ender.marks,
-        [GetEnd::Standing, GetEnd::Answered],
+        [GetFate::Standing, GetFate::Answered],
         "each marked before it left, with how it stood"
     );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
         gets_of(&tables, 8),
-        [(other, GetEnd::Standing)],
+        [(other, GetFate::Standing)],
         "CONTROL: another asker's get stands"
     );
     let mut cursor = 0;
@@ -4089,12 +4095,12 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
     );
     assert_eq!(
         gets_of(&tables, 9),
-        [(later, GetEnd::Standing)],
+        [(later, GetFate::Standing)],
         "the later get stands"
     );
     assert_eq!(
         gets_of(&tables, 8),
-        [(other, GetEnd::Standing)],
+        [(other, GetFate::Standing)],
         "CONTROL: the other get stands"
     );
 }
@@ -4242,7 +4248,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
 /// held lent whole and, for a get told by reply, its deadline's reply, each get marked once with
 /// how it stood, the first saying another follows and the last none. The CONTROL is the rows the
 /// get holds before the take. Turned red by a take that retires a get before it lent what it held
-/// (`GetEnd::hands_held` unread in `SessionTables::take_get`), one that hands a timeout to a get
+/// (`GetFate::hands_held` unread in `SessionTables::take_get`), one that hands a timeout to a get
 /// told silently, a lent row freed before it is given back, or a give back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -4322,7 +4328,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         [
             (
                 replied,
-                GetEnd::TimedOut,
+                GetFate::TimedOut,
                 DeadlineTold::Reply,
                 if delivers {
                     std::vec![
@@ -4337,7 +4343,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             ),
             (
                 silent,
-                GetEnd::TimedOut,
+                GetFate::TimedOut,
                 DeadlineTold::Silent,
                 Vec::new(),
                 None,
@@ -4348,7 +4354,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     );
     assert_eq!(
         ender.marks,
-        [GetEnd::TimedOut, GetEnd::TimedOut],
+        [GetFate::TimedOut, GetFate::TimedOut],
         "each marked once"
     );
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
@@ -4455,7 +4461,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
 /// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
 /// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
 /// hands what it held under either value. A value the build's domain leaves out is read as the
-/// build's. Turned red by a `GetEnd::hands_held` that reads no
+/// build's. Turned red by a `GetFate::hands_held` that reads no
 /// policy, or one that holds back what an answered get held.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -4466,8 +4472,8 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         HeldRepliesAtDeadline::Deliver,
         HeldRepliesAtDeadline::Discard,
     ] {
-        assert!(GetEnd::Answered.hands_held(at_deadline), "{at_deadline:?}");
-        assert!(GetEnd::Standing.hands_held(at_deadline), "{at_deadline:?}");
+        assert!(GetFate::Answered.hands_held(at_deadline), "{at_deadline:?}");
+        assert!(GetFate::Standing.hands_held(at_deadline), "{at_deadline:?}");
     }
     // A value the build's domain leaves out is read as the build's.
     let delivers = |at_deadline| {
@@ -4478,7 +4484,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         HeldRepliesAtDeadline::Discard,
     ] {
         assert_eq!(
-            GetEnd::TimedOut.hands_held(at_deadline),
+            GetFate::TimedOut.hands_held(at_deadline),
             delivers(at_deadline),
             "{at_deadline:?}"
         );
@@ -4521,7 +4527,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
                 &mut Ender::default(),
             )
             .expect("the get ended");
-        assert_eq!((taken.handle, taken.end), (get, GetEnd::TimedOut));
+        assert_eq!((taken.handle, taken.end), (get, GetFate::TimedOut));
         assert_eq!(
             lent_keys(&taken.held).len(),
             handed,
@@ -6004,7 +6010,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
     );
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("the snapshot ended");
-    assert_eq!(claimed(&tables, claim), [(snapshot, GetEnd::Answered)]);
+    assert_eq!(claimed(&tables, claim), [(snapshot, GetFate::Answered)]);
 }
 
 /// A build that asks for no liveliness snapshot holds queries alone: a snapshot finds no row
@@ -11690,7 +11696,7 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 }
 
 /// The gets of `claim` as a hand-out walks them.
-fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
+fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetFate)> {
     let (mut cursor, ender) = (0, Ender::default());
     core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor, &ender))
         .collect()
@@ -11721,29 +11727,29 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
         }
     }
     let second = tables.take_ended_gets().expect("three gets ended");
-    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, first), [(gets[3], GetFate::TimedOut)]);
     assert_eq!(
         claimed(&tables, second),
         [
-            (gets[0], GetEnd::Answered),
-            (gets[2], GetEnd::TimedOut),
-            (gets[4], GetEnd::Answered)
+            (gets[0], GetFate::Answered),
+            (gets[2], GetFate::TimedOut),
+            (gets[4], GetFate::Answered)
         ]
     );
     assert!(tables.cancel_get(gets[4], |_| {}).is_some());
     assert!(tables.cancel_get(gets[0], |_| {}).is_some());
     assert_eq!(
         claimed(&tables, second),
-        [(gets[2], GetEnd::TimedOut)],
+        [(gets[2], GetFate::TimedOut)],
         "the claim's first and last gone, the one between is found"
     );
-    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, first), [(gets[3], GetFate::TimedOut)]);
     assert!(tables.cancel_get(gets[2], |_| {}).is_some());
     assert!(tables.cancel_get(gets[3], |_| {}).is_some());
     assert_eq!(claimed(&tables, second), []);
     assert_eq!(
         gets_of(&tables, 1),
-        [(gets[1], GetEnd::Standing)],
+        [(gets[1], GetFate::Standing)],
         "CONTROL: the get that stood stands"
     );
 }
@@ -11764,16 +11770,16 @@ fn gets_left_for_another_thread_are_taken_once_and_together() {
     assert!(tables.leave_ended_gets());
     assert!(tables.time_out_get(gets[1]));
     let own = tables.take_ended_gets().expect("a get ended");
-    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, own), [(gets[1], GetFate::TimedOut)]);
     assert!(tables.time_out_get(gets[0]));
     assert!(tables.leave_ended_gets());
     let left = tables.take_left_gets().expect("two gets were left");
     assert_eq!(
         claimed(&tables, left),
-        [(gets[0], GetEnd::TimedOut), (gets[2], GetEnd::TimedOut)]
+        [(gets[0], GetFate::TimedOut), (gets[2], GetFate::TimedOut)]
     );
     assert_eq!(tables.take_left_gets(), None, "taken by the first alone");
-    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, own), [(gets[1], GetFate::TimedOut)]);
 }
 
 /// The facts of the entity a row names, read by its table: its id and the declarations it holds,
@@ -13421,7 +13427,7 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
     let claim = tables.take_ended_gets().expect("the get ended");
     assert_eq!(
         claimed(&tables, claim),
-        [(get.handle, GetEnd::Answered)],
+        [(get.handle, GetFate::Answered)],
         "ended answered, and once"
     );
 }
@@ -13461,8 +13467,8 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
     );
     assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Answered)
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Answered)
     );
     assert!(
         !tables.owe_leg(get.handle, 7, LegOwes::Final),
@@ -13523,8 +13529,8 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "taken back once"
     );
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Standing),
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Standing),
         "a take-back ends nothing"
     );
     assert_eq!(
@@ -13573,8 +13579,8 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         "the last leg taken back, the end read in the same write"
     );
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Answered)
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Answered)
     );
     assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
     assert!(
@@ -13642,8 +13648,8 @@ fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
     assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Standing),
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Standing),
         "CONTROL: one Final is still owed"
     );
     assert_eq!(
@@ -13670,7 +13676,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     assert!(tables.owe_leg(two.handle, 7, LegOwes::Members(2)));
     tables.lose_face_legs(3);
     let end = |tables: &Tables, get: &GetBegun| {
-        tables.pending_get(get.request()).map(|(_, row)| row.end())
+        tables.pending_get(get.request()).map(|(_, row)| row.fate())
     };
     let legs = |tables: &Tables, get: &GetBegun| {
         tables
@@ -13679,7 +13685,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     };
     assert_eq!(
         end(&tables, &one),
-        Some(GetEnd::Answered),
+        Some(GetFate::Answered),
         "its one leg was that face's"
     );
     assert_eq!(legs(&tables, &two), Some(5), "the groups still owe 3 and 2");
@@ -13689,7 +13695,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     tables.lose_face_legs(7);
     assert_eq!(
         end(&tables, &two),
-        Some(GetEnd::Answered),
+        Some(GetFate::Answered),
         "the last group's loss ends it"
     );
     let three = begun_get(&mut tables, GetKind::Query, 3);
@@ -13722,16 +13728,16 @@ fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owe
     let row = |tables: &Tables, get: &GetBegun| {
         tables
             .pending_get(get.request())
-            .map(|(_, row)| (row.end(), row.owed().owes(3), row.owed().owes(5)))
+            .map(|(_, row)| (row.fate(), row.owed().owes(3), row.owed().owes(5)))
     };
     assert_eq!(
         row(&tables, &ended),
-        Some((GetEnd::TimedOut, false, false)),
+        Some((GetFate::TimedOut, false, false)),
         "the ended get's bit is taken and its end kept"
     );
     assert_eq!(
         row(&tables, &owed),
-        Some((GetEnd::Standing, false, true)),
+        Some((GetFate::Standing, false, true)),
         "the other face still owes the standing get"
     );
     assert_eq!(

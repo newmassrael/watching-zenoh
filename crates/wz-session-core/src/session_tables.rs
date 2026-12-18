@@ -2593,57 +2593,6 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
     }
 }
 
-/// A get the session waits on: the key its replies must intersect, how they are consolidated
-/// over every leg, which faces still owe their Final, when it ends unanswered, and whether it
-/// ended. The request id its legs carry is its handle's ([`request_of`]), so the row keeps none.
-#[derive(Debug)]
-pub struct PendingGetRow<Key, Cb, L> {
-    /// `None` for a get that takes a reply on any key (pico's `_anyke`).
-    gate: Option<Key>,
-    /// One mode for the get, whatever leg a reply comes by, as zenoh keeps the reception mode in
-    /// the query's state.
-    mode: crate::query_mode::ConsolidationMode,
-    /// The faces whose legs owe it a Final, a group's by the count of its members: what the get
-    /// waits on, the last Final of it ending the get answered.
-    owed: L,
-    /// While the get stands, its deadline, `u64::MAX` for a get that waits with none. Once it ended,
-    /// when no deadline is read of it, whose its end is to hand out: the number of the claim it
-    /// ended under ([`EndedGets`]), or left to whoever takes it ([`ENDED_LEFT`]).
-    until: u64,
-    end: GetEnd,
-    /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
-    /// alignment leaves beside the row's other small columns.
-    told: crate::reply_sink::DeadlineTold,
-    /// The Interest id a liveliness snapshot is asked under, which every answer of a peer names: an
-    /// id of the session's one count of entities, which its other Interests take theirs from, so no
-    /// Interest of the session standing on a link carries it; 0 for a query, which none carries. So
-    /// it also says which kind the get is, and which bound it counts against.
-    #[cfg(feature = "liveliness-get")]
-    interest: crate::wire_id::InterestId,
-    /// The replies it holds back, a chain of the rows of the tables' hold: a column of the gets'
-    /// table, so a get let go of names the rows it hands back.
-    #[cfg(feature = "storage-profile")]
-    held: crate::reply_hold::HeldChain,
-    /// The one node whose replies and Final the get takes, by the member of a group each came
-    /// from; `None` for a get that takes them from every face it owes a leg.
-    #[cfg(feature = "addressed-gets")]
-    answerer: Option<SessionZid>,
-    callback: Cb,
-}
-
-/// Whether a pending get still takes replies. An ended get takes none, and its row stays until
-/// the caller has handed out what it held and its end, and retires it
-/// ([`SessionTables::cancel_get`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GetEnd {
-    /// Its legs still owe Finals, and its deadline has not passed.
-    Standing,
-    /// Every leg's Final came, or no leg is left to send one.
-    Answered,
-    /// Its deadline passed first: its callback is owed a timeout after what it held.
-    TimedOut,
-}
-
 /// An ended get's `until` once its end was left for another thread to take
 /// ([`SessionTables::leave_ended_gets`]): past every claim's number ([`EndedGets::number`]).
 const ENDED_LEFT: u64 = 1 << 32;
@@ -2669,107 +2618,6 @@ impl EndedGets {
     /// The claim `word` is with one get more.
     const fn with_one(word: u32) -> u32 {
         word | ((word & 1) << 1) | 1
-    }
-}
-
-impl GetEnd {
-    /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
-    /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
-    /// its rows go back with its retirement ([`SessionTables::cancel_get`]).
-    pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
-        !matches!(
-            (self, crate::policy_binding::in_build(at_deadline)),
-            (
-                GetEnd::TimedOut,
-                crate::policy::HeldRepliesAtDeadline::Discard
-            )
-        )
-    }
-}
-
-impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
-    /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
-    /// one the get takes: any where the get names no node to take them of
-    /// (`SessionTables::admit_answers_only_of`), and in a build that names none; where it names
-    /// one, only that node's, and none that came from no member named.
-    fn answered_by(&self, member: Option<&[u8]>) -> bool {
-        #[cfg(feature = "addressed-gets")]
-        {
-            self.answerer.is_none_or(|node| {
-                member.is_some_and(|member| crate::peer_target::names_node(node.as_slice(), member))
-            })
-        }
-        #[cfg(not(feature = "addressed-gets"))]
-        {
-            let _ = (self, member);
-            true
-        }
-    }
-
-    /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
-    /// tokens.
-    pub fn is_query(&self) -> bool {
-        self.is_of(GetKind::Query)
-    }
-
-    /// Whether it is a get of `kind`: a Response answers a query's row, an alive token a
-    /// snapshot's. A build with no liveliness get begins queries alone.
-    pub fn is_of(&self, kind: GetKind) -> bool {
-        // No entity id is 0, so a snapshot's row holds a nonzero id.
-        #[cfg(feature = "liveliness-get")]
-        {
-            (self.interest != 0) == (kind == GetKind::Snapshot)
-        }
-        #[cfg(not(feature = "liveliness-get"))]
-        {
-            kind == GetKind::Query
-        }
-    }
-
-    /// The key a reply must intersect, `None` when any key is taken.
-    pub fn gate(&self) -> Option<&str> {
-        self.gate.as_ref().map(KeyBacking::as_str)
-    }
-
-    /// Whether `reply` is one of this get's to hand its callback: an Err always, a Put or a Del
-    /// on a key the gate intersects.
-    pub fn admits(&self, reply: &crate::reply_sink::ReplyRef<'_>) -> bool {
-        crate::reply_acceptance::admits_reply(self.gate(), reply)
-    }
-
-    /// How its replies are consolidated.
-    pub fn mode(&self) -> crate::query_mode::ConsolidationMode {
-        self.mode
-    }
-
-    /// The faces its legs are owed a Final by.
-    pub fn owed(&self) -> &L {
-        &self.owed
-    }
-
-    /// When a standing get ends unanswered, in the driver's clock; `u64::MAX` for never.
-    pub fn deadline(&self) -> u64 {
-        self.until
-    }
-
-    /// Whether it still takes replies, or how it ended.
-    pub fn end(&self) -> GetEnd {
-        self.end
-    }
-
-    /// How its caller is told that its deadline ended it.
-    pub fn deadline_told(&self) -> crate::reply_sink::DeadlineTold {
-        self.told
-    }
-
-    /// Its callback.
-    pub fn callback(&self) -> &Cb {
-        &self.callback
-    }
-
-    /// Its callback, the row let go of.
-    pub fn into_callback(self) -> Cb {
-        self.callback
     }
 }
 
@@ -3015,7 +2863,7 @@ pub type WriteFilters<P> =
 pub type Matching<F> = MatchingRow<<F as RowCallbacks>::Matching>;
 /// A pending get's row of a build's tables.
 pub type PendingGet<F, P> =
-    PendingGetRow<<P as Storage>::Key, ReplyCallback<F>, <F as RowCallbacks>::GetLegs>;
+    GetRow<<P as Storage>::Key, ReplyCallback<F>, <F as RowCallbacks>::GetLegs>;
 /// What a pending get's row of a build's tables keeps of its callback: the callback and the latch
 /// its calls are counted on.
 pub type ReplyCallback<F> = Latched<<F as RowCallbacks>::Reply, <F as RowCallbacks>::Latch>;
@@ -4098,7 +3946,7 @@ pub enum LegSettle<'m> {
 pub enum LegEnded {
     /// Other legs still owe their Final.
     Owed,
-    /// That was the last leg: the get ended answered ([`GetEnd::Answered`]).
+    /// That was the last leg: the get ended answered ([`GetFate::Answered`]).
     Over,
 }
 
@@ -4176,6 +4024,8 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     told: crate::reply_sink::DeadlineTold,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<crate::reply_sink::ReplyArrival>,
 }
 
 impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
@@ -4184,22 +4034,32 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
         self.begun
     }
 
-    /// The get begun, `callback` written into its row where the row stays, and the gets' due time
-    /// lowered to its deadline: what was begun, and the row as it lies.
-    pub fn fill(self, callback: F::Reply) -> (GetBegun, &'a PendingGet<F, P>) {
-        let (_, row) = self.vacant.insert(PendingGetRow {
+    /// The get to be filled, its replies' stacks completed by `arrival` as each is admitted.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
+        Self { arrival, ..self }
+    }
+
+    /// The get begun, `callback` written into its row where the row stays, its replies handed with
+    /// their timestamps when `expose`, and the gets' due time lowered to its deadline: what was
+    /// begun, and the row as it lies.
+    pub fn fill(self, callback: F::Reply, expose: bool) -> (GetBegun, &'a PendingGet<F, P>) {
+        let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.mode,
             owed: Default::default(),
             until: self.until,
-            end: GetEnd::Standing,
+            fate: get_row::FateCell::standing(),
             told: self.told,
+            expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChain::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: self.arrival,
             callback: Latched::new(callback),
         });
         lower_due(self.get_due, self.until);
@@ -7306,7 +7166,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
         match self.reserve_get(ask) {
-            Ok(slot) => Ok(slot.fill(callback).0),
+            // The tables' own get hands nothing itself, so no timestamp is shown to it.
+            Ok(slot) => Ok(slot.fill(callback, false).0),
             Err(why) => Err(Refused::new(why, callback)),
         }
     }
@@ -7366,6 +7227,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
             #[cfg(feature = "liveliness-get")]
             interest,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: None,
         })
     }
 
@@ -7394,7 +7257,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn awaits_answer(&self, request: RequestId, at: usize) -> bool {
         use crate::get_legs::LegColumn;
         self.pending_get(request).is_some_and(|(_, row)| {
-            row.is_query() && row.end == GetEnd::Standing && row.owed.owes(at)
+            row.is_query() && row.fate() == GetFate::Standing && row.owed.owes(at)
         })
     }
 
@@ -7424,7 +7287,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         answers: Answering<'_>,
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
-    ) -> ReplyAdmitted<RowCall<ReplyCallback<F>>> {
+    ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         self.admit_reply_of(handle, answers, at, None, reply)
     }
 
@@ -7440,7 +7303,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
-    ) -> ReplyAdmitted<RowCall<ReplyCallback<F>>> {
+    ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         self.admit_reply_of(handle, answers, at, member, reply)
     }
 
@@ -7452,7 +7315,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
-    ) -> ReplyAdmitted<RowCall<ReplyCallback<F>>> {
+    ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         use crate::get_legs::LegColumn;
         let answers = match answers {
             Answering::Reply(keys) => {
@@ -7474,7 +7337,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return ReplyAdmitted::Dropped;
         };
         if !row.is_of(answers)
-            || row.end != GetEnd::Standing
+            || row.fate() != GetFate::Standing
             || !row.owed.owes(at)
             || !row.admits(reply)
             || !row.answered_by(member)
@@ -7489,9 +7352,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         );
         match consolidated {
             crate::reply_hold::Consolidated::Forwarded
-            | crate::reply_hold::Consolidated::Refused(_) => {
-                ReplyAdmitted::Passed(row.callback.begin())
-            }
+            | crate::reply_hold::Consolidated::Refused(_) => ReplyAdmitted::Passed(row.begin()),
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,
         }
@@ -7501,16 +7362,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// what the call is made with once they are let go, `None` when no live row is named. What an
     /// ended get held and its timeout are handed to its callback by such calls before it is
     /// retired. See [`Self::begin_entity`].
-    pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<ReplyCallback<F>>> {
+    pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<PendingGet<F, P>>> {
         Self::begin_on(self.kept_pending_get(handle)?)
     }
 
     /// [`Self::begin_reply`] on the get's row `row`, found already.
-    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<ReplyCallback<F>>> {
+    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<PendingGet<F, P>>> {
         const {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        row.callback.begin()
+        row.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended
@@ -7603,7 +7464,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         use crate::get_legs::LegColumn;
         let ending = self.ending;
         let row = self.kept_pending_get_mut(handle)?;
-        let stands = row.end == GetEnd::Standing;
+        let stands = row.fate() == GetFate::Standing;
         let reads_end = match settle {
             // A loss takes the face's bit whatever the get's end, so the face that takes the place
             // next is owed nothing of it.
@@ -7633,7 +7494,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
         }
-        row.end = GetEnd::Answered;
+        row.give_fate(GetFate::Answered);
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         Some(LegEnded::Over)
@@ -7704,7 +7565,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "addressed-gets")]
     pub fn admit_answers_only_of(&mut self, handle: PendingGetHandle, node: SessionZid) -> bool {
         match self.kept_pending_get_mut(handle) {
-            Some(row) if row.end == GetEnd::Standing => {
+            Some(row) if row.fate() == GetFate::Standing => {
                 row.answerer = Some(node);
                 true
             }
@@ -7789,10 +7650,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
-        if row.end != GetEnd::Standing {
+        if row.fate() != GetFate::Standing {
             return false;
         }
-        row.end = GetEnd::TimedOut;
+        row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         true
@@ -7849,7 +7710,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut any = false;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.end == GetEnd::Standing || row.until != from {
+            if row.fate() == GetFate::Standing || row.until != from {
                 continue;
             }
             if let Some(row) = self.kept_pending_get_mut(handle) {
@@ -7885,7 +7746,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.get_due = 0;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.end != GetEnd::Standing {
+            if row.fate() != GetFate::Standing {
                 continue;
             }
             let deadline = row.until;

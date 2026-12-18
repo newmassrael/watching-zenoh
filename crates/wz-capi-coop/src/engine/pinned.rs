@@ -325,14 +325,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "query")]
         let mut walk = match walk {
             Walk::Reply(reply, call) => {
-                self.deliveries.hand(|| call.row().hand(reply));
+                self.deliveries.hand(|| call.hand(reply));
                 // A get retired while this call ran is let go of as its last call ends.
                 self.get_call_ended(call.end());
                 return 0;
             }
             Walk::Ended(ended) => {
-                if let Some(row) = ended.row() {
-                    self.deliveries.hand(|| ended.hand_to(row));
+                if ended.hands_through() {
+                    self.deliveries.hand(|| ended.hand());
                 }
                 // The row in hand is dropped here, with no lock held, and a call ends by the one
                 // end of a get's calls.

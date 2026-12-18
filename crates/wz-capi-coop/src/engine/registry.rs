@@ -495,7 +495,7 @@ fn arrived_stack_in<Abi: EngineCallbacks>(
     // A reply that carries no stack names no row to look at.
     reply.ts_stack?;
     let (_, row) = tables.pending_get(reply.rid)?;
-    row.callback().shown.arrival()?.arrived(reply)
+    row.arrival()?.arrived(reply)
 }
 
 /// The face a peer's Response came by, looked up once for the reply's whole hand

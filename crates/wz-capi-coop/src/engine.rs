@@ -107,7 +107,7 @@ use wz_session_core::round::RowReleases;
     all(feature = "open-plan", feature = "entity-change")
 ))]
 use wz_session_core::row_callback::ListenerKind;
-use wz_session_core::row_callback::{EntityCallback, Finish, Latched, Listener, RowCallback};
+use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallback};
 // Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
 // other threads.
 #[cfg(all(feature = "push", not(any(wz_send_lock, wz_one_link))))]
@@ -633,10 +633,10 @@ use {
 mod column;
 #[cfg(feature = "query")]
 mod get;
-/// A get's row of the tables and the calls begun on it ([`get::ReplyRow`]). A build that asks no
-/// query keeps no pending get, so it names none.
+/// A get's callback in its row of the tables and the calls begun on that row ([`get::GetSink`]). A
+/// build that asks no query keeps no pending get, so it names none.
 #[cfg(feature = "query")]
-pub(crate) use get::{EndedBy, EndedGet, GetCall, GetShown, ReplyRow};
+pub(crate) use get::{EndedBy, EndedGet, GetCall, ReplySink};
 #[cfg(feature = "query")]
 use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
@@ -647,7 +647,7 @@ use {
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        EndsGets, GetEnd, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
+        EndsGets, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
     wz_session_core::slot_map::Removal,
 };
@@ -6384,7 +6384,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type LivelinessSubscriber = core::convert::Infallible;
     type Matching = ListenerRow<Abi::Matching>;
     #[cfg(feature = "query")]
-    type Reply = ReplyRow<Abi>;
+    type Reply = ReplySink<Abi>;
     #[cfg(not(feature = "query"))]
     type Reply = ();
     // Every row's calls are counted on the latch of the engine's thread form.
@@ -6895,7 +6895,7 @@ pub(crate) type GetLatched<Abi> = wz_session_core::session_tables::ReplyCallback
 /// The record a get's row of the session's tables kept, the row let go of: what is dropped with
 /// no lock held.
 #[cfg(feature = "query")]
-fn get_callback<Abi: EngineCallbacks>(row: CoopGet<Abi>) -> ReplyRow<Abi> {
+fn get_callback<Abi: EngineCallbacks>(row: CoopGet<Abi>) -> ReplySink<Abi> {
     row.into_callback().into_callback()
 }
 
@@ -6989,16 +6989,18 @@ type TakenEntity<Abi> = (
     Option<Joined>,
 );
 
-/// The end the get a walk of `ender` ends is told, by how it stood as the walk found it (`end`).
+/// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
+/// (`EndsGets::stops`). A refused get's callback was told its refusal already, which no later end
+/// replaces (`PortReply::refuse`), so it is told the end its answer gave it.
 #[cfg(feature = "query")]
-fn outcome_of(ender: GetsEnder, end: GetEnd) -> wz_capi_port::GetOutcome {
-    match (ender, end) {
-        (GetsEnder::Ended(_), GetEnd::TimedOut) => wz_capi_port::GetOutcome::TimedOut,
-        (GetsEnder::Ended(_), GetEnd::Answered | GetEnd::Standing) => {
+fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
+    match fate {
+        GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
+        GetFate::Closed => wz_capi_port::GetOutcome::Closed,
+        GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
+        GetFate::Standing | GetFate::Answered | GetFate::Refused => {
             wz_capi_port::GetOutcome::Answered
         }
-        (GetsEnder::Close, _) => wz_capi_port::GetOutcome::Closed,
-        (GetsEnder::Owner(_) | GetsEnder::One(_), _) => wz_capi_port::GetOutcome::Cancelled,
     }
 }
 
@@ -7049,23 +7051,26 @@ impl EndingGets {
 
 #[cfg(feature = "query")]
 impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
-    fn picks(&self, row: &ReplyRow<Abi>) -> bool {
+    fn picks(&self, row: &ReplySink<Abi>) -> bool {
         match self.ender {
             GetsEnder::Owner(owner) => row.owned_by(owner),
             GetsEnder::Close | GetsEnder::One(_) | GetsEnder::Ended(_) => true,
         }
     }
 
-    fn mark(&mut self, row: &GetLatched<Abi>, end: GetEnd) {
-        let outcome = outcome_of(self.ender, end);
-        if let GetsEnder::Ended(_) = self.ender {
-            row.end_as(outcome);
-        } else {
-            if self.joins {
-                self.joined = join_latch(row.join());
-            }
-            row.cancel_as(outcome);
+    fn stops(&self) -> Option<GetFate> {
+        match self.ender {
+            GetsEnder::Ended(_) => None,
+            GetsEnder::Close => Some(GetFate::Closed),
+            GetsEnder::Owner(_) | GetsEnder::One(_) => Some(GetFate::Cancelled),
         }
+    }
+
+    fn mark(&mut self, row: &GetLatched<Abi>, fate: GetFate) {
+        if self.joins && !matches!(self.ender, GetsEnder::Ended(_)) {
+            self.joined = join_latch(row.join());
+        }
+        row.end_as(outcome_of(fate));
     }
 }
 
@@ -9243,8 +9248,9 @@ fn sleep_idle(us: u64) {
 /// after it, and an undeclared row is let go of by whoever sees its last call end. One record for
 /// every kind, which is the callback it keeps (`S`) and what that callback is shown beside what it
 /// is handed (`A`): a subscriber's ([`SubscriberRow`]), a queryable's, a liveliness subscriber's,
-/// a get's. What it keeps of the ABI's key (`K`) is a [`KeyAnchor`] for a declared entity and
-/// nothing for a get, which the program names by no key of its own.
+/// a matching listener's. What it keeps of the ABI's key (`K`) is a [`KeyAnchor`] for a declared
+/// entity and nothing for a matching listener, which keeps no key of its own. A get's row keeps its
+/// callback as a column of its own (`get::GetSink`).
 pub(crate) struct RowRecord<S, A = (), K = KeyAnchor> {
     /// What the ABI's key kept alive (an object of the ABI's), let go of with the row, with no
     /// lock of the session held: the declarations the key and the retraction name are the tables'
@@ -9254,9 +9260,8 @@ pub(crate) struct RowRecord<S, A = (), K = KeyAnchor> {
     /// session's arena and never move one.
     sink: S,
     /// What the callback is shown beside what it is handed: for a subscriber's, whether it sees
-    /// each sample's timestamp (`entity-timestamp-opt-in`); for a get's, that and how it ended
-    /// (`get::GetShown`); nothing for the other kinds. A field of the row and not of the
-    /// callback's, so the row is laid out as one record.
+    /// each sample's timestamp (`entity-timestamp-opt-in`); nothing for the other kinds. A field of
+    /// the row and not of the callback's, so the row is laid out as one record.
     shown: A,
 }
 
@@ -9408,7 +9413,9 @@ pub(crate) enum CallEnd {
 /// The row lies where the call began (the tables never move a row) and keeps its slot until its
 /// last call ended, which this one is not yet; a call ends with no lock held.
 #[inline]
-unsafe fn finish<Cb>(call: wz_session_core::row_callback::RowCall<Latched<Cb, Latch>>) -> CallEnd {
+unsafe fn finish<Row: wz_session_core::row_callback::LatchedRow<Latch = Latch>>(
+    call: wz_session_core::row_callback::RowCall<Row>,
+) -> CallEnd {
     let at = call.place();
     // SAFETY: the caller's.
     match unsafe { call.finish() } {
@@ -9432,7 +9439,7 @@ impl<M: MatchingCallback> ListenerRow<M> {
 
 /// What a row's callback is shown, told as the row is retired, where it still lies: the tables
 /// move a retired row out of its slot to let it go, so what the shown part is listed by where it
-/// lies is taken off that list here (a get's token link, `get::GetShown`). Nothing, for the rest.
+/// lies is taken off that list here. Nothing, for the rest.
 pub(crate) trait RowShown {
     /// The row is retired where it lies, under the session's lock, and leaves its slot after.
     #[inline]
@@ -10842,14 +10849,14 @@ fn refuses(outcome: &Result<usize, Declined>) -> bool {
 
 /// Refuse the get `get` names under the hold of the session whose application half is `app`:
 /// the call that asked it answers an error, so its callback hands nothing and is told it was
-/// refused, whatever end a delivery that retires its row notes after (`get::ReplyRow::refuse`).
+/// refused, whatever end a delivery that retires its row notes after (`get::refuse`).
 /// Called in the hold that decides the error, before any delivery can retire the row.
 #[cfg(feature = "query")]
 fn refuse_get_in<Abi: EngineCallbacks>(app: &App<Abi>, get: PendingGetHandle) {
     if let Some((_, row)) =
         tables(app).pending_get(wz_session_core::session_tables::request_of(get))
     {
-        row.callback().refuse();
+        get::refuse::<Abi>(row);
     }
 }
 
@@ -18045,7 +18052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = self.lock();
         tables(&core.0.app)
             .kept_pending_gets()
-            .is_some_and(|gets| gets.iter().any(|(_, row)| row.end() != GetEnd::Standing))
+            .is_some_and(|gets| gets.iter().any(|(_, row)| row.fate() != GetFate::Standing))
     }
 
     /// How often the session's links ended a run of Pushes by a later record of its own frame:
@@ -19675,7 +19682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // `"{}:{} Didn't receive DeclareFinal for interest {:?}:{}: Timeout({:#?})!",`). In a
             // session whose interests are bound no other get is told silently of its deadline.
             #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
-            if let (true, GetEnd::TimedOut, DeadlineTold::Silent, Some(bound)) = (
+            if let (true, GetFate::TimedOut, DeadlineTold::Silent, Some(bound)) = (
                 ended_walk,
                 taken.end,
                 taken.told,
@@ -19693,8 +19700,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _owed = ended_walk.then(|| self.deliveries.owe());
             // The row's key is the key arena's, let go of under the session's lock: only its
             // callback leaves it.
-            let (by, after_calls) = match taken.removal.map(get_callback::<Abi>) {
-                Removal::Taken(row) => (EndedBy::Row(row), false),
+            let (by, after_calls) = match taken.removal {
+                Removal::Taken(row) => (EndedBy::row(row), false),
                 Removal::AfterCalls => (
                     taken
                         .call
@@ -20947,21 +20954,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(by) = by.take() else {
                     return Err(Err(Declined::Closed));
                 };
-                #[cfg(feature = "advanced")]
-                let shown = GetShown::new(expose).holding(hold);
-                #[cfg(not(feature = "advanced"))]
-                let shown = GetShown::new(expose);
-                #[cfg(feature = "pubsub-ts-stack")]
-                let shown = shown.arriving(by.arrival);
-                // The callback written once, into the row where it stays.
-                let (_, kept) = slot.fill(ReplyRow::<Abi>::for_get(
+                let sink = get::GetSink::new(
                     by.callback,
-                    shown.linked(by.token.is_some()),
-                ));
+                    by.token.is_some(),
+                    #[cfg(feature = "advanced")]
+                    hold,
+                );
+                #[cfg(feature = "pubsub-ts-stack")]
+                let slot = slot.arriving(by.arrival);
+                // The callback written once, into the row where it stays.
+                let (_, kept) = slot.fill(sink, expose);
                 core.engine.ledger.owe_leg_due(due);
                 // The engine took the get: its callback, let go of with no end noted from here, is
                 // told closed.
-                kept.callback().sink.accept();
+                kept.callback().reply().accept();
                 if let Some(token) = by.token {
                     // Registered where the row lies, before any leg is asked, as zenoh-pico
                     // registers a query's cancellation on its pending query before it sends the
@@ -20969,7 +20975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // `ret = _z_pending_query_register_cancellation(pq, opt_cancellation_token, session);`),
                     // naming this engine and the row: from here the token's cancel ends the get,
                     // whenever it comes (`Self::cancel_get`).
-                    let link = kept.callback().shown.link();
+                    let link = kept.callback().link();
                     let key = FanKey::of_row(get.to_word());
                     // SAFETY: the link lies in the row in the session's arena, which never moves a
                     // standing row, and stays there until the row is retired, which takes it off

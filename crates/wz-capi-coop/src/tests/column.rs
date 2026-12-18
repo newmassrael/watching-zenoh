@@ -241,7 +241,7 @@ unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64) {
 /// A get the column owns holds its place: the subscriber's row undeclared first, as the host's
 /// teardown does, while the get still stands, the place stays; the get's end, made by the
 /// cancellation after, finds it standing; and the place goes with the get. Turned red by a get row
-/// that holds no column (`GetShown::holding` given none): the row's drop, its last hold, lets the
+/// that holds no column (`GetSink::new` given none): the row's drop, its last hold, lets the
 /// place go at the undeclaration, before the get's end.
 #[cfg(feature = "query")]
 #[test]
