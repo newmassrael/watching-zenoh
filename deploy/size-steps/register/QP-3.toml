@@ -1,0 +1,9 @@
+title = "a kept query one copy, its marshal written over its block by the dispatch's constructor"
+design = "docs/size/steps/query-path.md"
+section = "6"
+status = "not-started"
+families = ["doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [400, 700]
+deletes = ["write_deferred_copy", "clone_query_marshal"]
