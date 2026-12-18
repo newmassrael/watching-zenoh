@@ -2618,7 +2618,7 @@ def profile_door_findings(decl: dict, row: dict, path: pathlib.Path, scratch: pa
     linked = ship_image.link(packager, library, named, None, scratch)
 
     def build_of(plan: dict) -> tuple[list[str], dict[str, str]]:
-        return wz_config.cargo_args_of(plan["features"]).split(), plan["env"]
+        return wz_config.cargo_args_of(plan["features"]).split() + plan["patches"], plan["env"]
 
     said = {"pico_windows_package.py": (build_of(windows), windows["profile_file"]),
             "wz_package.py": (artifact_build(decl, row, profile),

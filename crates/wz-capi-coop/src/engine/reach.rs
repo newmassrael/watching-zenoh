@@ -508,7 +508,7 @@ impl<E> ReachEngine<E> {
     }
 
     /// [`Self::close`] of a session whose entities' generations do not matter to the test.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn clear(&self) {
         self.close(Some(0));
     }

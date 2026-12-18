@@ -1,0 +1,10 @@
+title = "the lends of a group's row's send part one body over an enum of what each lends it for"
+design = "docs/size/steps/group-one-face.md"
+section = "2.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["*"]
+owner = "group-one"
+# The five copies of LendTx::new::call, 729 B over one body in api at 3123ff3d5f; the three reads
+# of the session through the place one read.
+estimate = [300, 700]
