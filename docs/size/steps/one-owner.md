@@ -75,6 +75,10 @@ one replacement judged when the entity has one owner.
 
 ### 3.1 How a body is given an entity
 
+These rules and those of 3.6 are code in `scripts/lib/entity_image_gate.py`, the one classifier of
+a body, which the image gate holds every reading to; the tables of this section were read by hand
+before it and differ from its figures where a name pattern differs.
+
 A row of a report is given to the first entity of this list whose pattern finds its name (wz: the
 name without generic arguments, with its source module; zenoh-pico: the function and its file),
 after the codec area (the wire, its own rows) and the row-storage modules (`slot_map`,

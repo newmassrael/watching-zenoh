@@ -1,0 +1,482 @@
+# The shipped image entity by entity and axis by axis, held by scripts/lib/entity_image_gate.py
+# (its module doc). Each row's target is zenoh-pico's figure of the entity or the axis in that case at
+# the row's pin, by the gate's classifier; `layers` is the most layers that may hold the entity (its
+# count may fall, never rise). The rows are the ones the gate prints for a case it has no row of,
+# copied as printed: pico-api-coop-nostd and pico-peer-coop from the readings of main c09be78b47,
+# pico-client-coop-nostd from the reading of f677b8280c (no reading of main's client was made).
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "advanced"
+pin = "6a881c21dad1"
+target = 24400
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "admin"
+pin = "6a881c21dad1"
+target = 13575
+layers = 3
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "scout"
+pin = "6a881c21dad1"
+target = 3199
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "connectivity"
+pin = "6a881c21dad1"
+target = 9147
+layers = 4
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "interest"
+pin = "6a881c21dad1"
+target = 7656
+layers = 4
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "decl"
+pin = "6a881c21dad1"
+target = 16649
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "token"
+pin = "6a881c21dad1"
+target = 3460
+layers = 3
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "query"
+pin = "6a881c21dad1"
+target = 15824
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "publisher"
+pin = "6a881c21dad1"
+target = 9304
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "subscriber"
+pin = "6a881c21dad1"
+target = 11707
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "keyexpr"
+pin = "6a881c21dad1"
+target = 12054
+layers = 4
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "value"
+pin = "6a881c21dad1"
+target = 14118
+layers = 3
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "group"
+pin = "6a881c21dad1"
+target = 7352
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "link"
+pin = "6a881c21dad1"
+target = 23211
+layers = 5
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "session"
+pin = "6a881c21dad1"
+target = 6921
+layers = 6
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "codec"
+pin = "6a881c21dad1"
+target = 32742
+layers = 1
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "containers"
+pin = "6a881c21dad1"
+target = 41718
+layers = 1
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "language"
+pin = "6a881c21dad1"
+target = 318
+layers = 1
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "other"
+pin = "6a881c21dad1"
+target = 14435
+layers = 1
+
+[[axis]]
+case = "pico-api-coop-nostd"
+axis = 1
+pin = "6a881c21dad1"
+target = 91567
+target_count = 0
+
+[[axis]]
+case = "pico-api-coop-nostd"
+axis = 2
+pin = "6a881c21dad1"
+target = 10488
+target_count = 84
+
+[[axis]]
+case = "pico-api-coop-nostd"
+axis = 3
+pin = "6a881c21dad1"
+target = 39745
+target_count = 737
+
+[[axis]]
+case = "pico-api-coop-nostd"
+axis = 4
+pin = "6a881c21dad1"
+target = 41410
+target_count = 36
+
+[[axis]]
+case = "pico-api-coop-nostd"
+axis = 5
+pin = "6a881c21dad1"
+target = 0
+target_count = 0
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "scout"
+pin = "6a881c21dad1"
+target = 329
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "connectivity"
+pin = "6a881c21dad1"
+target = 520
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "interest"
+pin = "6a881c21dad1"
+target = 5535
+layers = 3
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "decl"
+pin = "6a881c21dad1"
+target = 7325
+layers = 4
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "token"
+pin = "6a881c21dad1"
+target = 695
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "query"
+pin = "6a881c21dad1"
+target = 3567
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "publisher"
+pin = "6a881c21dad1"
+target = 4618
+layers = 5
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "subscriber"
+pin = "6a881c21dad1"
+target = 8306
+layers = 4
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "keyexpr"
+pin = "6a881c21dad1"
+target = 11925
+layers = 3
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "value"
+pin = "6a881c21dad1"
+target = 13701
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "group"
+pin = "6a881c21dad1"
+target = 157
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "link"
+pin = "6a881c21dad1"
+target = 15628
+layers = 5
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "session"
+pin = "6a881c21dad1"
+target = 5859
+layers = 6
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "codec"
+pin = "6a881c21dad1"
+target = 31574
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "containers"
+pin = "6a881c21dad1"
+target = 30448
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "language"
+pin = "6a881c21dad1"
+target = 297
+layers = 1
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "other"
+pin = "6a881c21dad1"
+target = 9744
+layers = 1
+
+[[axis]]
+case = "pico-client-coop-nostd"
+axis = 1
+pin = "6a881c21dad1"
+target = 32590
+target_count = 0
+
+[[axis]]
+case = "pico-client-coop-nostd"
+axis = 2
+pin = "6a881c21dad1"
+target = 4649
+target_count = 41
+
+[[axis]]
+case = "pico-client-coop-nostd"
+axis = 3
+pin = "6a881c21dad1"
+target = 12041
+target_count = 429
+
+[[axis]]
+case = "pico-client-coop-nostd"
+axis = 4
+pin = "6a881c21dad1"
+target = 39718
+target_count = 35
+
+[[axis]]
+case = "pico-client-coop-nostd"
+axis = 5
+pin = "6a881c21dad1"
+target = 0
+target_count = 0
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "scout"
+pin = "6a881c21dad1"
+target = 3199
+layers = 5
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "connectivity"
+pin = "6a881c21dad1"
+target = 520
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "interest"
+pin = "6a881c21dad1"
+target = 5535
+layers = 3
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "decl"
+pin = "6a881c21dad1"
+target = 7325
+layers = 5
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "token"
+pin = "6a881c21dad1"
+target = 695
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "query"
+pin = "6a881c21dad1"
+target = 3591
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "publisher"
+pin = "6a881c21dad1"
+target = 4618
+layers = 5
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "subscriber"
+pin = "6a881c21dad1"
+target = 8306
+layers = 4
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "keyexpr"
+pin = "6a881c21dad1"
+target = 11925
+layers = 3
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "value"
+pin = "6a881c21dad1"
+target = 13768
+layers = 3
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "group"
+pin = "6a881c21dad1"
+target = 157
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "link"
+pin = "6a881c21dad1"
+target = 18888
+layers = 5
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "session"
+pin = "6a881c21dad1"
+target = 6216
+layers = 6
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "codec"
+pin = "6a881c21dad1"
+target = 31684
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "containers"
+pin = "6a881c21dad1"
+target = 31792
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "language"
+pin = "6a881c21dad1"
+target = 297
+layers = 1
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "other"
+pin = "6a881c21dad1"
+target = 10027
+layers = 1
+
+[[axis]]
+case = "pico-peer-coop"
+axis = 1
+pin = "6a881c21dad1"
+target = 35945
+target_count = 0
+
+[[axis]]
+case = "pico-peer-coop"
+axis = 2
+pin = "6a881c21dad1"
+target = 7367
+target_count = 52
+
+[[axis]]
+case = "pico-peer-coop"
+axis = 3
+pin = "6a881c21dad1"
+target = 12554
+target_count = 435
+
+[[axis]]
+case = "pico-peer-coop"
+axis = 4
+pin = "6a881c21dad1"
+target = 39828
+target_count = 35
+
+[[axis]]
+case = "pico-peer-coop"
+axis = 5
+pin = "6a881c21dad1"
+target = 0
+target_count = 0
