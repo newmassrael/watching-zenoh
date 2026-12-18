@@ -9092,6 +9092,23 @@
       "carry_forward_bullets": [
         "The 78 old-named folders are left for the owner to remove."
       ]
+    },
+    "Round 6268": {
+      "decision_summary": "Defect fix: wz_config --selftest was red on main at three cases; one came from the group chain, two from yesterday's profile and key-demand rows.",
+      "changes_bullets": [
+        "The env vector states a policy no capability carries.",
+        "host-dtls holds tls-material-at-link off as zenoh-pico does; the over-read graph expects key-declaration-demand."
+      ],
+      "verification_bullets": [
+        "wz_config --selftest 1019/1019 arms pass; --check rc0; 14 static gates rc0.",
+        "Kind: defect fix; config tooling and one profile line. The wz-verify prose and facade gates were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
