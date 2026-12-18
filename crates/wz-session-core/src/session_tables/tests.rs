@@ -16206,3 +16206,66 @@ fn a_canon_form_not_kept_is_refused_as_its_key() {
         RegisterError::TableFull
     );
 }
+
+/// A querier's facts give back what every get of it asks, each field from its own bits, the
+/// encoding's packed id beside them, and an encoding the word cannot hold is refused. Turned red
+/// by a field `FilterFacts::query_into` reads from another's bits, by one `query_word` leaves
+/// out, or by `query_word` keeping a packed id past `ENCODING_BITS`.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_queriers_facts_give_back_what_its_gets_ask() {
+    use crate::query_mode::QueryTarget;
+    use crate::query_parts::QueryAsk;
+
+    let mut stated = QueryAsk::PLAIN;
+    stated.parts.target = Some(QueryTarget::AllComplete);
+    stated.parts.consolidation = Some(ConsolidationMode::Monotonic);
+    stated.parts.anyke = true;
+    stated.parts.qos = crate::sample::QosLevel::from_parts(
+        crate::qos::Priority::RealTime,
+        crate::qos::CongestionControl::Drop,
+        true,
+    );
+    stated.allowed_destination = Locality::Remote;
+    let facts = FilterFacts::zero();
+    let word = FilterFacts::query_word(&stated, Some(9)).expect("a packed id the word holds");
+    facts.keep_query(word, 1_234);
+    let mut asked = QueryAsk::PLAIN;
+    facts.query_into(&mut asked);
+    assert_eq!(asked.parts.target, Some(QueryTarget::AllComplete));
+    assert_eq!(
+        asked.parts.consolidation,
+        Some(ConsolidationMode::Monotonic)
+    );
+    assert!(asked.parts.anyke);
+    assert_eq!(asked.parts.qos, stated.parts.qos);
+    assert_eq!(asked.allowed_destination, Locality::Remote);
+    assert_eq!(asked.parts.timeout_ms, 1_234);
+    assert_eq!(facts.encoding(), Some(9));
+
+    // CONTROL: a querier that names nothing gives back nothing named, whatever its gets held.
+    let mut plain = QueryAsk::PLAIN;
+    plain.parts.target = None;
+    plain.parts.consolidation = None;
+    plain.parts.anyke = false;
+    facts.keep_query(
+        FilterFacts::query_word(&plain, None).expect("no encoding"),
+        7,
+    );
+    facts.query_into(&mut asked);
+    assert_eq!(
+        (
+            asked.parts.target,
+            asked.parts.consolidation,
+            asked.parts.anyke
+        ),
+        (None, None, false)
+    );
+    assert_eq!(asked.parts.timeout_ms, 7);
+    assert_eq!(facts.encoding(), None);
+    assert_eq!(
+        FilterFacts::query_word(&plain, Some(1 << FilterFacts::ENCODING_BITS)),
+        None,
+        "a packed id past the word's bits"
+    );
+}

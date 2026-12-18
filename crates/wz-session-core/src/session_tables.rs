@@ -1572,6 +1572,23 @@ impl core::fmt::Debug for KeyLoan {
     }
 }
 
+/// The columns a feature of this build adds to a write filter's row, or to a part of it, a bit
+/// each: a reading of the row's bytes taken in one form of the build is held against a build of
+/// that form alone.
+pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
+    feature = "carries-local-subscriber",
+    feature = "carries-local-queryable"
+)) as u16
+    | (cfg!(feature = "filter-room") as u16) << 1
+    | (cfg!(feature = "filter-listeners") as u16) << 2
+    | (cfg!(feature = "publish-statements") as u16) << 3
+    | (cfg!(feature = "alloc") as u16) << 4
+    | (cfg!(feature = "codec-push") as u16) << 5
+    | (cfg!(feature = "key-matching-listener") as u16) << 6
+    | (cfg!(feature = "declaration-aggregation") as u16) << 7
+    | (cfg!(feature = "link-sets") as u16) << 8
+    | (cfg!(feature = "storage-profile") as u16) << 9;
+
 /// How many words a write filter's row keeps of its entity's facts for the ABI that declared it
 /// ([`FilterFacts`]).
 pub const FILTER_FACTS_WORDS: usize = 1;
@@ -1586,7 +1603,8 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// The word's layout is the core's below bit [`Self::KIND_AT`]: the entity's QoS and destination
 /// ([`QosLevels`], which the row reads its plain way off), whether it was declared with an
 /// encoding ([`Self::HAS_ENCODING`]) and that encoding's packed id. The bits from
-/// [`Self::KIND_AT`] up are the declaring ABI's, of its entity's kind.
+/// [`Self::KIND_AT`] up are of its entity's kind: a querier's are the core's, the shape every get
+/// of it asks (`FilterFacts::query_word`), and a publisher's are its declaring ABI's.
 // `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
@@ -1594,6 +1612,11 @@ pub struct FilterFacts {
     /// Stored whole and read with no lock of the session: a write reads it before it takes any,
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
+    /// The timeout every get of a querier is asked with, written as it is declared; zero for every
+    /// other entity. It lies where the word leaves the facts' last bytes to their alignment on a
+    /// 64-bit target.
+    #[cfg(feature = "storage-profile")]
+    timeout_ms: AtomicU32,
 }
 
 impl FilterFacts {
@@ -1633,6 +1656,8 @@ impl FilterFacts {
         Self {
             words: core::cell::UnsafeCell::new([entity as usize]),
             word: AtomicU32::new(word),
+            #[cfg(feature = "storage-profile")]
+            timeout_ms: AtomicU32::new(0),
         }
     }
 
@@ -1647,6 +1672,104 @@ impl FilterFacts {
         let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
         (word & Self::HAS_ENCODING != 0)
             .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
+    }
+
+    /// Where a querier's word keeps the target its gets name: none, all or all complete.
+    #[cfg(feature = "storage-profile")]
+    const TARGET_AT: u32 = Self::KIND_AT;
+
+    /// Where a querier's word keeps the consolidation its gets name: none named, none, monotonic
+    /// or latest.
+    #[cfg(feature = "storage-profile")]
+    const CONSOLIDATION_AT: u32 = Self::KIND_AT + 2;
+
+    /// The querier's bit that says its gets accept replies on any key.
+    #[cfg(feature = "storage-profile")]
+    const ANYKE: u32 = 1 << (Self::KIND_AT + 4);
+
+    /// The word that keeps what every get of a querier asks, as `query` states it: its QoS and
+    /// destination, its target, the consolidation it names, whether it accepts replies on any key,
+    /// and the packed id of the encoding it was declared with (`encoding`). `None` for an
+    /// encoding whose packed id the word cannot hold. Its timeout is kept beside the word
+    /// ([`Self::keep_query`]).
+    #[cfg(feature = "storage-profile")]
+    pub fn query_word(
+        query: &crate::query_parts::QueryAsk<'_>,
+        encoding: Option<u32>,
+    ) -> Option<u32> {
+        use crate::query_mode::{ConsolidationMode, QueryTarget};
+        let encoding = match encoding {
+            None => 0,
+            Some(id) if id < 1 << Self::ENCODING_BITS => {
+                Self::HAS_ENCODING | id << Self::ENCODING_AT
+            }
+            Some(_) => return None,
+        };
+        let qos = query.parts.qos;
+        let levels = QosLevels {
+            congestion_control: qos.congestion(),
+            priority: qos.priority(),
+            is_express: qos.is_express(),
+            reliability: crate::reliability::Reliability::Reliable,
+            destination: query.allowed_destination,
+        };
+        let target: u32 = match query.parts.target {
+            None => 0,
+            Some(QueryTarget::All) => 1,
+            Some(QueryTarget::AllComplete) => 2,
+        };
+        let consolidation: u32 = match query.parts.consolidation {
+            None => 0,
+            Some(ConsolidationMode::None) => 1,
+            Some(ConsolidationMode::Monotonic) => 2,
+            Some(ConsolidationMode::Latest) => 3,
+        };
+        Some(
+            levels.to_bits()
+                | encoding
+                | target << Self::TARGET_AT
+                | consolidation << Self::CONSOLIDATION_AT
+                | if query.parts.anyke { Self::ANYKE } else { 0 },
+        )
+    }
+
+    /// Keep what every get of a querier asks: `word` ([`Self::query_word`]) and its timeout,
+    /// `timeout_ms`. Written once as the querier is declared, before its handle is answered.
+    #[cfg(feature = "storage-profile")]
+    pub fn keep_query(&self, word: u32, timeout_ms: u32) {
+        self.word.store(word, core::sync::atomic::Ordering::Relaxed);
+        self.timeout_ms
+            .store(timeout_ms, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Write into `query` what every get of the querier these facts are of asks, as
+    /// [`Self::keep_query`] kept it: its QoS, destination, target, the consolidation it names,
+    /// whether it accepts replies on any key and its timeout. The encoding is read apart
+    /// ([`Self::encoding`]), as its schema lies in the row.
+    #[cfg(feature = "storage-profile")]
+    pub fn query_into(&self, query: &mut crate::query_parts::QueryAsk<'_>) {
+        use crate::query_mode::{ConsolidationMode, QueryTarget};
+        let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
+        let levels = QosLevels::of_bits(word);
+        query.parts.qos = crate::sample::QosLevel::from_parts(
+            levels.priority,
+            levels.congestion_control,
+            levels.is_express,
+        );
+        query.allowed_destination = levels.destination;
+        query.parts.target = match word >> Self::TARGET_AT & 0b11 {
+            1 => Some(QueryTarget::All),
+            2 => Some(QueryTarget::AllComplete),
+            _ => None,
+        };
+        query.parts.consolidation = match word >> Self::CONSOLIDATION_AT & 0b11 {
+            1 => Some(ConsolidationMode::None),
+            2 => Some(ConsolidationMode::Monotonic),
+            3 => Some(ConsolidationMode::Latest),
+            _ => None,
+        };
+        query.parts.anyke = word & Self::ANYKE != 0;
+        query.parts.timeout_ms = self.timeout_ms.load(core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Keep `levels` in the word, its other bits as they are.

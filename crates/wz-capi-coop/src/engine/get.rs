@@ -239,6 +239,44 @@ const _: () = assert!(
     "a get's one row takes more bytes than the records of the get it folds"
 );
 
+/// A reading of a write filter's row in one form of the build: the pointer's bits, the row's
+/// feature columns ([`filter_row_form`]) and the row's bytes.
+pub type FilterRowReading = (u32, u16, usize);
+
+/// The feature columns of a write filter's row in this build: the session's tables' own, and
+/// whether the tables take their memory on use, which sizes the row's key.
+const fn filter_row_form() -> u16 {
+    wz_session_core::session_tables::WRITE_FILTER_ROW_FEATURES << 1 | cfg!(wz_on_use) as u16
+}
+
+/// Whether a write filter's row takes no more bytes than `before` read of it in this build's
+/// form, so a querier's facts folded into the row grow no RAM. A form `before` holds no reading
+/// of is not judged.
+pub const fn filter_row_fits(before: &[FilterRowReading]) -> bool {
+    let bytes = size_of::<
+        wz_session_core::session_tables::WriteFilterRow<<crate::RowPolicy as Storage>::Key>,
+    >();
+    let mut rest = before;
+    while let [(bits, form, was), after @ ..] = rest {
+        if *bits == usize::BITS && *form == filter_row_form() && bytes > *was {
+            return false;
+        }
+        rest = after;
+    }
+    true
+}
+
+/// The row of a write filter as the fold's steps hold it, read by `bx -- cargo check` of
+/// `-p wz-capi-coop --features query` on x86_64, of `--no-default-features --features query
+/// --target thumbv7em-none-eabihf`, and of `-p wz-capi-pico`: 160, 112 and 152 bytes. The
+/// finished fold is judged at the merge-base d06ef06537's 152, 104 and 144.
+const FILTER_ROW_HELD: [FilterRowReading; 3] = [(64, 1248, 160), (32, 1056, 112), (64, 1121, 152)];
+
+const _: () = assert!(
+    filter_row_fits(&FILTER_ROW_HELD),
+    "a write filter's row takes more bytes than the fold's steps hold it to"
+);
+
 #[cfg(test)]
 mod tests {
     // The rows and their latch are `no_std`, so are their tests: a build without `std` runs them.
