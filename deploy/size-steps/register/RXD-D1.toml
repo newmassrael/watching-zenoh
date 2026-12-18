@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "rx-deliver-1218"
+# A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [80, 200]
 # Deletes no body whole: the copies of Counter::finish past the first that each arm of
 # call_pinned inlines (346 B of row_callback.rs and atomic lines in it on the api image).

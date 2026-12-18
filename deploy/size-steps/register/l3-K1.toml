@@ -4,7 +4,9 @@ section = "3"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-readturn"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # K1 and K2 of the design's section 3; K3 is estimated after K2 is measured.
 estimate = [600, 1100]
 deletes = ["KeptWaits::own", "KeptWaits::owns", "KeptWaits::owns_turned", "KeptWaits::wrote_owns", "kept::names", "kept::owned_alone", "kept::Mark", "OnKept::owns", "direct::ReadyRun", "direct::QUIET_RUN"]

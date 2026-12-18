@@ -4,6 +4,8 @@ section = "5"
 status = "not-started"
 families = ["scouting", "rest"]
 cases = ["pico-api-coop-nostd"]
-owner = "unowned"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [800, 1500]
 deletes = ["scout_port::open", "scout_port::drain", "ScoutMembers::open_asker"]

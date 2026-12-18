@@ -4,4 +4,6 @@ section = "3"
 status = "not-started"
 families = ["scouting", "interfaces"]
 cases = ["*"]
-owner = "unowned"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"

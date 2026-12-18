@@ -4,7 +4,9 @@ section = "4.2"
 status = "not-started"
 families = ["text"]
 cases = ["*"]
-owner = "ws-text-scout-1216"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # The door's rewrite of an endpoint into a copy the driver reads again, now that the driver
 # walks pairs by endpoint-pair-rule. Receipt fe06a832cf: kept_text 958 nostd / 877 pdef /
 # 403 api, engine_text 64, keep_piece 65, EndpointView::link_config 483 api.

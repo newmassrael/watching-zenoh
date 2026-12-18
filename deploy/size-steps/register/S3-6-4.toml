@@ -4,7 +4,9 @@ section = "8"
 status = "not-started"
 families = ["transport"]
 cases = ["*"]
-owner = "perf-tx"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 800]
 deletes = ["batch_link", "BatchSteps"]
 after = ["S3-6-1b"]

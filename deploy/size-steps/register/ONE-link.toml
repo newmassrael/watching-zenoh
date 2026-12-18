@@ -5,11 +5,8 @@ status = "not-started"
 families = ["peers", "transport", "read-turn", "links", "lease"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
-# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
-# body estimated as zenoh-pico's share of the same job:
-#   api: 34,078 deleted, 11,180 new
-#   client: 11,492 deleted, 5,114 new
-#   peer: 22,169 deleted, 7,639 new
-# The spike of section 6.3 measures the new body before the row's next step.
-estimate = [6378, 22898]
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [3782, 32390]
 deletes = ["DirectFace", "DirectRows", "RowSession", "RowRead", "RowSite", "FaceRecord", "PlacedWire", "FaceWire", "FacePlace", "FaceUp", "FaceRow", "TransportState", "LinkPlace::link", "SessionLinks::begin_initiator_for", "SessionState::look", "Session::accept_links", "Session::open_links", "Session::begin_handshake", "Session::seat_wait", "Session::pump", "Session::engine_of", "StreamFlow::receive", "SessionLinkActions::dispatch_network_message_in"]

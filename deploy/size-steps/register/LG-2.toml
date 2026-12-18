@@ -4,7 +4,9 @@ section = "6"
 status = "not-started"
 families = ["matching"]
 cases = ["pico-peer-coop", "pico-client-coop-nostd", "pico-api-coop-nostd"]
-owner = "driver-links"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [295, 400]
 deletes = ["Session::read_matching", "WriteFilterRow::verdict"]
 after = ["LG-1"]

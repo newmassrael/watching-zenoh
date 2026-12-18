@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["read-turn", "peers", "transport", "lease", "multicast"]
 cases = ["*"]
-owner = "ol6a-1218"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # A place: 13 modules of the session core counted in transport, where zenoh-pico counts the same
 # work; no body is deleted and no image moves. Their own frames at 45543c07c9: client 3,183,
 # peer 3,877, api 6,295 (section 4, "OL-6a read again"); the library code inlined under them

@@ -6,7 +6,9 @@ branch = "l3-decl-c"
 change = "Icd0407d13938894ae2c45ce76824cdd46a434516"
 families = ["declare", "matching"]
 cases = ["*"]
-owner = "decl-table-1218"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [500, 1500]
 deletes = ["Session::declare_matching"]
 # Moved 2026-12-18 to the declaration's replacement (docs/size/steps/one-declaration-table.md),

@@ -4,7 +4,9 @@ section = "3"
 status = "not-started"
 families = ["read-turn", "peers", "lease", "rest"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd"]
-owner = "l3-readturn-1215"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # session_turn and walk_dues (3,340 and 456 B, peer) went to RD-1, which owns the session's own turn.
 # The look, the wait, the accept and the close's drain are l3-W1's, l3-W2's, PF-4's and close-P1's
 # (the design's section 1); Session::walk stays as the face row's step, inlined into row_turn.

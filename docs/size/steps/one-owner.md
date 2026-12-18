@@ -1,7 +1,7 @@
 # One owner of each entity: the three layers collapsed (replacement ONE)
 
 Status: design, 2026-12-18, lane `one-owner-1218`. Kind: **structural replacement ONE, step 0 of
-its steps (the design tip)**. Nothing here was built or measured by this lane; every byte is read
+its steps (the design tip)**; the five axes of section 3.6 assign every byte of the over. Nothing here was built or measured by this lane; every byte is read
 from the explain reports named in section 1, and every estimate is marked as one.
 
 The owner's charge is that every structural step so far was a small win and the gap never closed.
@@ -336,6 +336,72 @@ a wire difference is one policy, a fork feature is a Kconfig switch off by defau
 seam stays: the face's life and the link session are generated charts, and `WW-E` makes them one
 chart; this replacement changes who holds the chart's state, not that it is generated.
 
+### 3.6 The five axes: every byte of the over, body by body
+
+One owner of each entity's state is needed and is not enough: the over is also the drive, the door,
+the wire and the refusals. Every row of the three reports (wz and zenoh-pico alike) is given one of
+five axes, or "not assigned", by these rules, first match:
+
+1. the areas `language`, `heap`, `keyexpr` and the bytes no owner placed: not assigned;
+2. the `codec` area: axis 4;
+3. the `doors` area: axis 1 where the body keeps an entity's record (an entity handle, a
+   declaration, the session's place and pico-side state, the open and the close), axis 3 otherwise;
+4. a body that builds a second form of a value (`SendParts`, `SampleParts`, `GetMoved`,
+   `QueryMarshal`, `SampleMarshal`, `ChainWriter`, a keep-copy, the bytes chain): axis 3;
+5. a body of the read's turn, its waits or its deadlines (`row_turn`, `look`, `walk`, `pump`,
+   `seat_wait`, `session_turn`, `TransportTimers`, a task, the keep-alive): axis 2;
+6. a body that admits, refuses or undoes (`admit`, `refus`, `undo`, `untell`, `give_back`)
+   in a family of entities: axis 5;
+7. by the register's family (`deploy/size_register.toml`, the same patterns the size view
+   uses, so the cells are the register's): `read-turn`, `tasks`, `lease` axis 2;
+   `publish-tx`, `inbound`, `payload` axis 4; the entity families (`declare`, `matching`,
+   `multicast`, `peers`, `open-close`, `transport`, `links`, `query`, `interest-replay`,
+   `liveliness`, `connectivity`, `scouting`, `advanced`, `admin`, `sieve`) axis 1; any other
+   family not assigned.
+
+A body whose rows lie in two areas can give each area's rows its own axis. zenoh-pico has no
+body of axis 5 of its own: its checks are lines inside the owner's body (`_z_register_*`,
+`_z_declare_*`), so its bytes of that work count in axis 1 and axis 5's target is 0 beside them.
+The rules read names, so a body can sit one axis off; the sums are the reports' to the byte.
+
+| axis (wz / zenoh-pico / over) | api | client | peer |
+|---|---|---|---|
+| 1. one owner of each entity's state | 197,336 / 86,749 / +110,587 | 58,425 / 32,892 / +25,533 | 79,884 / 36,470 / +43,414 |
+| 2. one drive: a read loop per transport | 43,705 / 13,917 / +29,788 | 17,652 / 5,987 / +11,665 | 26,483 / 8,475 / +18,008 |
+| 3. the door a type mapping | 83,295 / 45,226 / +38,069 | 28,167 / 11,976 / +16,191 | 30,717 / 12,496 / +18,221 |
+| 4. the wire in place, one dispatch | 90,330 / 41,410 / +48,920 | 52,072 / 39,718 / +12,354 | 56,124 / 39,828 / +16,296 |
+| 5. one judgment, then an infallible record | 5,618 / 0 / +5,618 | 1,805 / 0 / +1,805 | 2,686 / 0 / +2,686 |
+| not assigned: heap | 6,594 / 1,521 / +5,073 | 3,098 / 1,521 / +1,577 | 3,259 / 1,521 / +1,738 |
+| not assigned: rest | 4,411 / 0 / +4,411 | 819 / 0 / +819 | 2,974 / 0 / +2,974 |
+| not assigned: text | 6,828 / 3,245 / +3,583 | 3,201 / 3,245 / -44 | 4,444 / 3,245 / +1,199 |
+| not assigned: platform | 3,924 / 2,095 / +1,829 | 3,423 / 1,231 / +2,192 | 3,700 / 1,231 / +2,469 |
+| not assigned: residue | 1,424 / 0 / +1,424 | 878 / 0 / +878 | 1,070 / 0 / +1,070 |
+| not assigned: (unclassified) | 782 / 0 / +782 | 311 / 0 / +311 | 311 / 0 / +311 |
+| not assigned: interfaces | 963 / 617 / +346 | 939 / 342 / +597 | 963 / 342 / +621 |
+| not assigned: keyexpr | 9,753 / 13,201 / -3,448 | 8,877 / 12,387 / -3,510 | 8,924 / 12,387 / -3,463 |
+| not assigned: language | 29,223 / 59,809 / -30,586 | 13,878 / 40,929 / -27,051 | 18,257 / 42,548 / -24,291 |
+| **sum** | over +216,396 | over +43,317 | over +81,253 |
+
+The five axes hold 232,982 / 67,548 / 98,625 of the over; what is not assigned is -16,586 / -24,231 / -17,372,
+and the two sum to the image's over, +216,396 / +43,317 / +81,253. The not-assigned rows are
+the structure this note does not yet name: the heap (+5,073 api: the arena's own bodies), the
+residue and the rest families (+5,835), the endpoints' text (+3,583), the platform (+1,829) and
+the interfaces (+346); the language and the key expressions are under zenoh-pico (-30,586 and
+-3,448 api: wz's core library against zenoh-pico's libc and string code, and the key matcher).
+
+The largest bodies of each axis (api, B; a body's rows in other areas or axes are not in its figure):
+
+- axis 1, wz: `Session::get_on` 5,918, `place_session` 5,528, `Session::declare_row` 5,043, `SessionTables::declare` 4,963, `Session::assemble` 4,765, `<SessionState as Telling>::read_row` 4,672; zenoh-pico: `ze_declare_advanced_subscriber` 3,158, `_z_multicast_handle_transport_message` 2,911, `ze_declare_advanced_publisher` 2,591, `_z_scout_inner` 1,930.
+- axis 2, wz: `SessionState::look` 5,140, `StreamFlow::receive` 4,004, `Session::seat_wait` 3,736, `<IpLinks as SessionLinks>::begin_initiator_for` 2,335, `Session::session_turn` 2,147, `Session::pump` 2,028; zenoh-pico: `_zp_unicast_read_task_fn` 1,502, `_z_client_reopen_task_fn` 892, `_zp_unicast_accept_task_fn` 757, `_zp_unicast_lease_task_fn` 673.
+- axis 3, wz: `order_get` 3,046, `walk_machine` 2,152, `ChainWriter::write_all` 1,815, `send_on_advanced` 1,726, `lend_runs` 1,549, `z_owned_query_t::keep_copy` 1,389; zenoh-pico: `__unsafe_ze_advanced_subscriber_handle_sample` 2,537, `_ze_admin_space_query_handler_impl` 1,668, `_ze_advanced_subscriber_liveliness_callback.part.0` 1,038, `_ze_admin_space_encode_link` 954.
+- axis 4, wz: `lend_view` 7,060, `Session::put_on_faces` 3,368, `Session::call_pinned` 3,035, `Session::hand_lent_push_held` 2,451, `read_control` 2,428, `SlotObserverOf::dispatch_declare_record` 2,378; zenoh-pico: `_z_transport_tx_send_n_msg` 1,328, `_z_n_msg_copy` 1,296, `_z_trigger_subscriptions_impl` 1,110, `_z_handle_network_message` 707.
+- axis 5, wz: `admit_to` 2,295, `SessionTables::admit_listener` 964, `<SessionState as LinkPlan>::port_refused` 763, `admit_key` 604, `<SessionState as Declarations>::undo` 421, `SessionTables::give_back` 288; zenoh-pico: none of its own.
+
+The lane `decl-ult-1218` read `Session::declare_row` by line: of its 3,492 client bytes about
+1,220 move a value from one layer's form to the next (axis 3 inside an axis 1 body) and 906 undo
+what was changed before the judgment (axis 5). A body-level table counts both in axis 1; the
+declaration's step deletes them with the body.
+
 ## 4. The structure: one owner of each entity
 
 The textbook rule (information expert; a single source of truth for each fact): each entity's
@@ -368,32 +434,61 @@ function of the owner, which builds its message, writes its row and calls its tr
 
 ### 5.1 Bytes, per entity and case
 
-The target of each entity is zenoh-pico's bytes of the same work in that case (1.0), plus only the
-itemized wz-only features the image turns on (0 in these images, section 3.5). Where wz is already
+The target of each entity is zenoh-pico's bytes of the same work in that case (1.0), plus the
+itemized wz-only features the image turns on, read line by line (section 3.5; on link, the
+subscriber and the query). Where wz is already
 under zenoh-pico it keeps its bytes. The bound by construction: the jobs wz already writes as one
 body over one table sit at 0.38 to 1.06 of zenoh-pico (`sessions-one-layer.md` section 1), and
 the token, the containers and the language rows here are under it.
 
 | entity | api now / target | client now / target | peer now / target |
 |---|---|---|---|
-| link | 90,619 / 29,730 | 44,796 / 19,935 | 67,380 / 23,219 |
+| link | 90,619 / 30,033 | 44,796 / 20,222 | 67,380 / 23,509 |
 | decl | 42,395 / 9,439 | 24,420 / 5,392 | 24,684 / 5,392 |
 | publisher | 33,357 / 5,466 | 16,525 / 4,394 | 17,609 / 4,394 |
 | group | 33,631 / 10,677 | 0 / 0 | 53 / 53 |
-| query | 33,085 / 14,753 | 305 / 305 | 285 / 285 |
+| query | 33,085 / 15,235 | 305 / 305 | 285 / 285 |
 | session | 27,015 / 11,678 | 11,917 / 7,751 | 15,024 / 8,173 |
 | interest | 15,570 / 7,085 | 3,802 / 3,802 | 4,236 / 4,236 |
-| subscriber | 10,291 / 4,817 | 6,316 / 4,436 | 7,732 / 4,436 |
+| subscriber | 10,291 / 5,041 | 6,316 / 4,633 | 7,732 / 4,633 |
 | keyexpr | 14,800 / 13,156 | 14,441 / 12,912 | 14,457 / 12,912 |
 | value | 25,654 / 17,801 | 18,186 / 17,172 | 20,499 / 17,336 |
 | scout | 8,417 / 3,158 | 95 / 95 | 8,400 / 3,158 |
 
-The ONE rows' own parts (section 6) delete, by linked bytes today, what this table states; each
-row's new body is estimated as zenoh-pico's share of the same job until its spike measures it
-(the owner's ruling of 2026-12-18: a step starts after its spike shows new minus deleted at most
-0 on every image).
+The ONE rows' own parts (section 5.2) are what the folded rows leave of each gap; each row's new
+body is estimated as zenoh-pico's share of the same job until its spike measures it (the owner's
+ruling of 2026-12-18: a step starts after its spike shows new minus deleted at most 0 on every
+image).
 
-### 5.2 RAM, per entity
+### 5.2 What covers the gap, entity by entity
+
+The gap is the entity's bytes now less its target (5.1: zenoh-pico's bytes, plus the wz-only
+features the image turns on, read line by line in 3.5: the router hook 303 / 287 / 290 on link,
+the sample verdict 224 / 197 / 197 on the subscriber, the owed answers 482 / 95 / 361 on the
+query). The folded rows are every live row of the entity (6.1), each counted at its own estimate
+in each case it names, low to high. What their low estimates leave is the ONE row's own part, and
+the row names the structure that deletes it. Bytes are api / client / peer.
+
+| entity | gap | folded rows (low to high) | the ONE row's own part | the structure that deletes it |
+|---|---|---|---|---|
+| link | 60,586 / 24,574 / 43,871 | 40 rows: 28,196..54,225 / 20,792..42,857 / 16,172..39,646 | `ONE-link` 32,390 / 3,782 / 27,699 | the rest of the four holders' bodies: `wz-session-core`'s face and link-session bodies, `wz-runtime-coop`'s faces, stream and dial bodies, the engine's direct-face and seat bodies (by crate, unclaimed: core 19,793 / 13,395 / 15,482, runtime 15,661 / 8,790 / 14,365, engine 18,597 / 3,650 / 10,046); each is the owner's one body at zenoh-pico's bytes or goes |
+| decl (and keyexpr) | 32,956 / 19,028 / 19,292 | 10 rows: 2,395..5,700 / 2,395..5,700 / 2,395..5,700 | `ONE-decl` 32,205 / 18,162 / 18,442 | the door's and the engine's records of the row and the core's admission and undo beside the one relation (unclaimed: core 16,189 / 10,375 / 10,117, engine 14,087 / 7,153 / 7,347, door 5,925 / 3,508 / 3,508), and the key's three holders (keyexpr's gap 1,644 / 1,529 / 1,545) |
+| publisher | 27,891 / 12,131 / 13,215 | 13 rows: 16,222..21,830 / 7,616..13,088 / 9,116..15,988 | `ONE-put` 11,669 / 4,515 / 4,099 | the door's call parts and the engine's decision of the put (unclaimed: core 3,756 / 2,814 / 2,236, door 3,080 / 2,380 / 2,384, engine 5,486 / 3,422 / 3,094) |
+| session | 15,337 / 4,166 / 6,851 | 8 rows: 4,480..14,225 / 530..4,975 / 4,480..14,225 | `ONE-session` 10,857 / 3,636 / 2,371 | the engine's `Session` fields beside the core's state and the door's place of the session (unclaimed: engine 12,314 / 4,579 / 5,588, door 7,117 / 3,109 / 4,835) |
+| group (and scout) | 22,954 / 0 / 0 | 13 rows: 25,500..34,345 / 6,300..7,842 / 6,300..7,842 | `ONE-group` 3,432 / 0 / 4,292 | covered by the folded rows; the row's own part is the scout's residual (the scout a read of the group's peer row: unclaimed door 943 / 0 / 938, core 1,040 / 0 / 1,036) |
+| query | 17,850 / 0 / 0 | 14 rows: 9,850..18,350 / 0..0 / 0..0 | `ONE-query` 8,000 / 0 / 0 | the door's order of a get and its copies of a query and the engine's get (unclaimed: engine 10,493, door 8,024, core 9,664) |
+| subscriber | 5,250 / 1,683 / 3,099 | 0 rows: 0..0 / 0..0 / 0..0 | `ONE-sub` 5,250 / 1,683 / 3,099 | the hand-out's three walks one walk of the relation (unclaimed: core 5,094 / 1,954 / 2,541, door 2,222 / 1,826 / 2,120, engine 561 / 1,249 / 1,303) |
+| interest | 8,485 / 0 / 0 | 1 rows: 0..0 / 0..0 / 0..0 | `ONE-interest` 8,485 / 0 / 0 | the engine's replay and told view beside the core's told column (unclaimed: engine 8,078, core 4,488) |
+
+Three entities are not ONE rows; their rows stay with their lanes, and what those leave is named
+for them: the codec (gap 15,035 / 626 / 2,922, 8 rows 5,600..16,630 / 4,600..9,500 / 1,200..4,700, left 9,435 / 0 / 1,722: the wire read and written in place, no second form of a message's facts), the value types of
+the door (gap 7,853 / 1,014 / 3,163, 5 rows 1,150..2,000 / 1,150..2,000 / 1,150..2,000, left 6,703 / 0 / 2,013: the bytes chain as zenoh-pico's slice and bytes, the door a type mapping) and advanced (gap 5,517 / 0 / 0, 3 rows, left 3,641 / 0 / 0: its cache and its sequence state rows of the entity it serves).
+
+A folded row's estimate counts what its own design read; two rows may read one body, so the
+folded columns can overcount (the group's do: 25,500 against a gap of 22,954). The ONE row's part
+is the floor of what the replacement deletes past them; its step's spike reads it.
+
+### 5.3 RAM, per entity
 
 Read from `docs/size/win-budget/heap.md` section 5 (2026-11-26, the arena's rows by
 `ArenaPlan::reserved`), which predates several landings; re-read by the arena's row report
@@ -413,32 +508,55 @@ copy in the same step.
 
 ## 6. The migration
 
+### 6.0 The steps by bytes, across the axes
+
+Each step takes one entity through every axis it has over, as one step: the link's drive and its
+owner are one step, not two. The order is the step's over in the three cases together. The axis
+columns are the api image's over by axis (1 / 2 / 3 / 4 / 5).
+
+| order | entity | carried by | axes | api by axis | over api / client / peer | sum |
+|---:|---|---|---|---|---|---:|
+| 1 | link | `ONE-link` | 1 + 2 (+5): the peer one row read by one loop | 25,250 / 29,070 / -197 / -48 / 901 | 54,976 / 22,370 / 39,546 | 116,892 |
+| 2 | decl | `ONE-decl` | 1 + 5 + 4: the relation's row, one judgment, its declaration written in place | 22,298 / -592 / 2,893 / 5,531 / 4,572 | 34,702 / 22,893 / 23,114 | 80,709 |
+| 3 | put | `ONE-put` | 4 (+3): the put written in place by one writer | 882 / 2,214 / 2,367 / 22,536 / 0 | 27,999 / 11,201 / 12,274 | 51,474 |
+| 4 | group | `ONE-group` | 1: a peer row of kind group; the scout its read | 25,356 / 329 / 1,832 / 819 / 0 | 28,336 / -398 / 5,063 | 33,001 |
+| 5 | session | `ONE-session` | 1: the core's state the one session | 14,269 / -2,665 / 1,947 / 1,849 / 0 | 15,400 / 5,614 / 8,215 | 29,229 |
+| 6 | value | the doors lane's rows (`BW-*`, `left-doors-small`) | 3: the bytes chain as zenoh-pico's slice and bytes | -1,110 / 503 / 11,614 / 99 / 0 | 11,106 / 7,112 / 7,889 | 26,107 |
+| 7 | codec | the codec rows (`AX-8`, `AX-9`, `C2W`, `C9-fin-*`, `codec-*`) | 4: the generated codec read and written in place | 0 / 0 / 0 / 15,035 / 0 | 15,035 / 626 / 2,922 | 18,583 |
+| 8 | query | `ONE-query` | 1 + 3: the pending get one row, the door's order and copies gone | 10,278 / 105 / 8,245 / 173 / 94 | 18,895 / -2,304 / -2,324 | 14,267 |
+| 9 | rest | not a step: the bodies the entity rule left in `other` and `containers` | spread; each is read by the step whose caller it serves | 1,763 / 582 / 1,796 / 594 / 0 | 4,735 / 2,311 / 2,245 | 9,291 |
+| 10 | sub | `ONE-sub` | 3 + 4: one walk, the sample handed as it lies | 470 / 164 / 1,901 / 2,259 / 0 | 4,794 / 1,560 / 2,684 | 9,038 |
+| 11 | adv | not yet a row: `left-advanced`, `OL-8h`, `WS-4` carry part | 1 + 3: the advanced cache and the admin space rows of the entity they serve | 3,854 / 78 / 5,652 / 73 / 51 | 9,708 / -1,927 / -1,927 | 5,854 |
+| 12 | interest | `ONE-interest` | 1: the told column one replay | 7,277 / 0 / 19 / 0 / 0 | 7,296 / -1,510 / -1,076 | 4,710 |
+| | not assigned | (3.6) | | | -16,586 / -24,231 / -17,372 | |
+| | **sum** | | | | 216,396 / 43,317 / 81,253 | |
+
 ### 6.1 The order: entity by entity, end to end
 
-The order is the entity's over zenoh-pico in the three cases (section 3.3), largest first; an
+The order is the step's over in the three cases across its axes (section 6.0), largest first; an
 entity is done when its owner is the only holder in every layer and the bodies its old holders
 needed are gone. No step leaves an old holder beside the new one at its completion.
 
-| order | row | entity | its own deletes, linked today (api / client / peer) | estimate (own part, before its spike) | the register rows it folds (they stay their lanes' and land as its steps) |
+| order | row | entity | its own deletes, linked today (api / client / peer) | its own part (5.2), before its spike | the register rows it folds (owner `one-owner-1218`; a stopped lane's branch is taken by cherry-pick) |
 |---:|---|---|---|---|---|
-| 1 | `ONE-link` | link | 34,078 / 11,492 / 22,169 | 6,378 to 22,898 | `LG-1`, `LR-6`, `OI-Z2`, `OK-3a`, `OL-3b`, `OL-6a`, `OL-8b`, `OL-8f`, `OL-8g`, `PR-1`, `PR-2`, `RD-1-P2`, `RD-1`, `RXD-F1`, `S3-6-3`, `S3-6-4`, `WP-1`, `WP-6`, `WP-7`, `WS-2b`, `WW-E`, `WW-ROW`, `l3-K1`, `l3-W1-L4`, `l3-W1-L5`, `l3-W1-L6`, `l3-W1-L7a`, `l3-W1-L7b`, `l3-W2-PW2`, `l3-W2-a1`, `l3-W2-a2A`, `l3-W2`, `left-platform`, `left-read`, `left-reread`, `left-text`, `lopen-1`, `lopen-2`, `ltx-T1`, `ltx-T2` |
-| 2 | `ONE-decl` | decl | 24,258 / 12,929 / 13,224 | 10,074 to 18,857 | `DT-5`, `DT-6`, `DT-7`, `DT-R`, `DT-U1`, `LG-2`, `OL-2a`, `OL-3e`, `left-matching`, `router-egress-one-form`, `g0l1` (its next step), the `decl-ult-1218` layer table's three proposals; `ONE-key`'s holders (keyexpr) and `KH-2` |
-| 3 | `ONE-put` | publisher | 9,708 / 6,850 / 4,431 | 3,325 to 8,117 | `OL-3a`, `OL-6b`, `OL-8d`, `OL-8d1`, `RXD-D1`, `S3-5b`, `S3-6-1b`, `TB-PUT-a3`, `TB-PUT-a4`, `TB-PUT`, `WP-4`, `ltx-S5r`, `ltx-T3` |
-| 4 | `ONE-session` | session | 12,414 / 5,468 / 8,302 | 1,912 to 7,048 | `OI-7`, `OI-8`, `OI-R2`, `PF-2`, `PF-4`, `cfg-L1`, `close-P1`, `irb-R2` |
-| 5 | `ONE-group` | group | 11,489 / 0 / 0 | 7,842 to 7,842 | `G0-L`, `G0-L2`, `G0-L3`, `G0-f`, `G0-g`, `G0-lt`, `G0-o`, `G0-r`, `G0-s1`, `G0-s1b`, `G0-s2`, `G0-s3`, `OL-6c` |
-| 6 | `ONE-query` | query | 22,105 / 0 / 0 | 12,248 to 12,248 | `AX-2b`, `AX-7`, `F5-1r`, `F5-2g`, `F5-2r`, `F5-2t`, `F5-4`, `F5-6`, `F5-7`, `F5-8`, `GO-3`, `S4-query`, `qa-Q5a`, `qa-Q5b` |
-| 7 | `ONE-sub` | subscriber | 6,508 / 4,451 / 5,141 | 1,325 to 3,462 |  |
-| 8 | `ONE-interest` | interest | 9,099 / 2,951 / 3,250 | 0 to 4,959 | `S4-liveliness` |
+| 1 | `ONE-link` | link | 34,078 / 11,492 / 22,169 | 3,782 to 32,390 | `LG-1`, `LR-6`, `OI-Z2`, `OK-3a`, `OL-3b`, `OL-6a`, `OL-8b`, `OL-8f`, `OL-8g`, `PR-1`, `PR-2`, `RD-1-P2`, `RD-1`, `RXD-F1`, `S3-6-3`, `S3-6-4`, `WP-1`, `WP-6`, `WP-7`, `WS-2b`, `WW-E`, `WW-ROW`, `l3-K1`, `l3-W1-L4`, `l3-W1-L5`, `l3-W1-L6`, `l3-W1-L7a`, `l3-W1-L7b`, `l3-W2-PW2`, `l3-W2-a1`, `l3-W2-a2A`, `l3-W2`, `left-platform`, `left-read`, `left-reread`, `left-text`, `lopen-1`, `lopen-2`, `ltx-T1`, `ltx-T2` |
+| 2 | `ONE-decl` | decl | 24,258 / 12,929 / 13,224 | 18,162 to 32,205 | `DT-5`, `DT-6`, `DT-7`, `DT-R`, `DT-U1`, `LG-2`, `OL-2a`, `OL-3e`, `left-matching`, `router-egress-one-form`, `g0l1` (its next step), the `decl-ult-1218` layer table's three proposals; the keyexpr's holders, `kx-M2` and `KH-2` |
+| 3 | `ONE-put` | publisher | 9,708 / 6,850 / 4,431 | 4,099 to 11,669 | `OL-3a`, `OL-6b`, `OL-8d`, `OL-8d1`, `RXD-D1`, `S3-5b`, `S3-6-1b`, `TB-PUT-a3`, `TB-PUT-a4`, `TB-PUT`, `WP-4`, `ltx-S5r`, `ltx-T3` |
+| 4 | `ONE-group` | group | 11,489 / 0 / 0 | 3,432 to 4,292 | `G0-L`, `G0-L2`, `G0-L3`, `G0-f`, `G0-g`, `G0-lt`, `G0-o`, `G0-r`, `G0-s1`, `G0-s1b`, `G0-s2`, `G0-s3`, `OL-6c` |
+| 5 | `ONE-session` | session | 12,414 / 5,468 / 8,302 | 2,371 to 10,857 | `OI-7`, `OI-8`, `OI-R2`, `PF-2`, `PF-4`, `cfg-L1`, `close-P1`, `irb-R2` |
+| 6 | `ONE-query` | query | 22,105 / 0 / 0 | 8,000 | `AX-2b`, `AX-7`, `F5-1r`, `F5-2g`, `F5-2r`, `F5-2t`, `F5-4`, `F5-6`, `F5-7`, `F5-8`, `GO-3`, `S4-query`, `qa-Q5a`, `qa-Q5b` |
+| 7 | `ONE-sub` | subscriber | 6,508 / 4,451 / 5,141 | 1,683 to 5,250 |  |
+| 8 | `ONE-interest` | interest | 9,099 / 2,951 / 3,250 | 8,485 | `S4-liveliness` |
 
 The codec (+18,583) is not an entity: it is the rule that the wire is read and written in place,
 carried by the codec lanes' rows (`AX-8`, `AX-9`, `C2W`, `C9-fin-b`, `C9-fin-c`, `codec-C8`, `codec-rx-C2`, `codec-tx-W`). The value
-types of the door (+12,030) are the doors lane's rows (`BW-2`, `BW-3`, `BW-4`, `KH-2`, `left-doors-small`, `BW-*` measured on
-`bw-land-1218`). Scout (+10,267) is a group's read (`WW-S`) and lands with `ONE-group`; its rows
-(`OL-8i`, `WP-8`, `WP-9`, `WS-3`, `WW-S`, `left-scouting`) stay theirs.
+types of the door (+12,030) are the doors lane's rows (`BW-2`, `BW-3`, `BW-4`, `left-doors-small`, `BW-*` measured on
+`bw-land-1218`). Scout (+10,267) is a read of the group's peer row (`WW-S`) and lands with `ONE-group`; its rows
+(`OL-8i`, `WP-8`, `WP-9`, `WS-3`, `WW-S`, `left-scouting`) are folded into it.
 
-The estimates are each row's own part only: the bodies no other live row names, so no byte is
-counted twice. The folded rows keep their own estimates and owners; when one of them lands it is
-a step of its entity's replacement, judged with it at the entity's completion.
+Each folded row lands as a step of its entity's replacement and is judged with it at the
+entity's completion; its own estimate stays in its row. The ONE row's own part is what the
+folded rows' low estimates leave of the gap (5.2).
 
 ### 6.2 What each row deletes
 

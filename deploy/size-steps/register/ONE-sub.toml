@@ -5,11 +5,8 @@ status = "not-started"
 families = ["inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
-# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
-# body estimated as zenoh-pico's share of the same job:
-#   api: 6,508 deleted, 3,046 new
-#   client: 4,451 deleted, 3,126 new
-#   peer: 5,141 deleted, 2,949 new
-# The spike of section 6.3 measures the new body before the row's next step.
-estimate = [1325, 3462]
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [1683, 5250]
 deletes = ["Session::hand_lent_push_held", "read_control_in_place", "SampleParts::write_kept", "SubscriberPlace::write_listener"]

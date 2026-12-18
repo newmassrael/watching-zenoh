@@ -5,11 +5,8 @@ status = "not-started"
 families = ["interest-replay"]
 cases = ["pico-api-coop-nostd"]
 owner = "one-owner-1218"
-# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
-# body estimated as zenoh-pico's share of the same job:
-#   api: 9,099 deleted, 4,140 new
-#   client: 2,951 deleted, 4,296 new
-#   peer: 3,250 deleted, 4,247 new
-# The spike of section 6.3 measures the new body before the row's next step.
-estimate = [0, 4959]
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [8485, 8485]
 deletes = ["Telling::read_row", "tell_rows", "send_change", "Replays::transfer", "retracted", "write_end"]

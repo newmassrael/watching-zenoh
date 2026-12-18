@@ -4,7 +4,9 @@ section = "2.4"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # The open's bodies of the cell, 12,582 B, to 5,630 or less against zenoh-pico's 4,510 (section
 # 2.4, body by body); the low end leaves the three switched bodies of section 5 where they are.
 estimate = [5200, 6950]

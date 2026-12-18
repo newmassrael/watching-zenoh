@@ -4,7 +4,9 @@ section = "7.3"
 status = "not-started"
 families = ["platform", "rest"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "own-kernel-1217"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 60]
 after = ["OK-1"]
 deletes = ["column::release", "ColumnHold::another", "ColumnHold::drop", "lodge::own_hold", "lodge::own_hold_if_standing", "lodge::own_let_go", "lodge::own_keep", "lodge::own_release_place", "direct::release_kernel"]

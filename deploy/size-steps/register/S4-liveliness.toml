@@ -4,5 +4,7 @@ section = "6"
 status = "not-started"
 families = ["liveliness"]
 cases = ["pico-api-coop-nostd"]
-owner = "s4-layerwalk"
+# A step of ONE-interest (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 after = ["irb-R1"]
