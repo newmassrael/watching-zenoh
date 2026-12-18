@@ -194,7 +194,7 @@ mod tests {
         let mut configs = std::vec![(dialling, 1, 0)];
         if cfg!(feature = "peer") {
             let mut listening = crate::config::ConfigState::default();
-            let at = "tcp/127.0.0.1:0";
+            let at = "tcp/127.0.0.1:7447";
             assert_eq!(listening.insert(crate::Z_CONFIG_LISTEN_KEY, at), Z_OK);
             configs.push((listening, 0, 1));
         }

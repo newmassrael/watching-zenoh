@@ -467,6 +467,10 @@ path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
 
 [[document]]
+path = "docs/size/steps/peer-as-pico.md"
+about = "the peer step rebuilt as zenoh-pico's bodies: the 24 bodies against wz's 207"
+
+[[document]]
 path = "docs/size/steps/peer-one-form.md"
 about = "The peer and the client in one form: one body for each duty, the client a table of one face"
 

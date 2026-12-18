@@ -90,6 +90,9 @@ pub(crate) struct ScoutAnswer {
     /// What a Scout is read into: a datagram of any length UDP carries, as upstream reads one.
     buffer: Vec<u8>,
     counts: ScoutAnswerCounts,
+    /// The addresses the session's own scouting asks by, whose Scouts are passed over
+    /// ([`sent_by_own`]).
+    own: Vec<SocketAddr>,
 }
 
 impl ScoutAnswer {
@@ -142,6 +145,7 @@ impl ScoutAnswer {
             armed: false,
             buffer: vec![0; crate::scout::DATAGRAM_BYTES],
             counts: ScoutAnswerCounts::default(),
+            own: Vec::new(),
         })
     }
 
@@ -162,6 +166,13 @@ impl ScoutAnswer {
     /// What the answering counted.
     pub(crate) fn counts(&self) -> ScoutAnswerCounts {
         self.counts
+    }
+
+    /// Pass over every Scout from `askers` from now on, in place of those passed over before: the
+    /// addresses the session's own scouting asks by.
+    pub(crate) fn pass_over(&mut self, askers: &[SocketAddr]) {
+        self.own.clear();
+        self.own.extend_from_slice(askers);
     }
 
     /// Answer every datagram queued on the group, once the answering began and `wait` found the
@@ -194,6 +205,10 @@ impl ScoutAnswer {
                 continue;
             }
             let from = got.from;
+            if sent_by_own(&self.own, &self.sources, from) {
+                self.counts.ignored = self.counts.ignored.saturating_add(1);
+                continue;
+            }
             if let Some(make) = identity.take() {
                 made = make();
             }
@@ -222,6 +237,20 @@ impl ScoutAnswer {
             }
         }
     }
+}
+
+/// Whether a datagram from `from` is a Scout of the session's own scouting, which asks by the
+/// sockets bound to `askers`: from one of them by its address and port or, for one bound to the
+/// wildcard, by its port from an address the group is answered on (`sources`), which is where
+/// such a socket's Scout leaves from. zenoh's node passes over what its own sockets sent
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if local_addrs.contains(&peer) {`), as its
+/// autoconnect's Scout names no zid to tell it by.
+fn sent_by_own(askers: &[SocketAddr], sources: &[IpAddr], from: SocketAddr) -> bool {
+    askers.iter().any(|asker| {
+        asker.port() == from.port()
+            && (asker.ip() == from.ip()
+                || (asker.ip().is_unspecified() && sources.contains(&from.ip())))
+    })
 }
 
 /// Who the session is to a node that scouts: its role `whatami`, its zid `zid` in its wire
@@ -302,6 +331,35 @@ mod tests {
         )
         .expect("a zid a Hello carries");
         assert_eq!(found.locators(), ["tcp/127.0.0.1:7447"]);
+    }
+
+    /// A Scout from a socket the session's own scouting asks by is its own: by the socket's address
+    /// and port, or by its port from an address the group is answered on where the socket is
+    /// bound to the wildcard. CONTROL: the same port from another address, another port from the
+    /// same address, and any datagram while the session asks by nothing, are another node's.
+    /// Turned red by a datagram passed over for its port alone, or an own Scout answered.
+    #[test]
+    fn a_scout_from_an_asker_of_the_session_is_its_own() {
+        let on = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+        let other = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8));
+        let bound = SocketAddr::new(on, 40_001);
+        let wildcard = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 40_002);
+        let askers = [bound, wildcard];
+        let sources = [on];
+        assert!(sent_by_own(&askers, &sources, bound));
+        assert!(sent_by_own(&askers, &sources, SocketAddr::new(on, 40_002)));
+        assert!(!sent_by_own(
+            &askers,
+            &sources,
+            SocketAddr::new(other, 40_001)
+        ));
+        assert!(!sent_by_own(
+            &askers,
+            &sources,
+            SocketAddr::new(other, 40_002)
+        ));
+        assert!(!sent_by_own(&askers, &sources, SocketAddr::new(on, 40_003)));
+        assert!(!sent_by_own(&[], &sources, bound));
     }
 
     /// A session with no port is found and names nowhere to dial, as upstream's Hello of a node

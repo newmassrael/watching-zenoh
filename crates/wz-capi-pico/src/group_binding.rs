@@ -17,9 +17,9 @@ use core::mem::size_of;
 use core::net::{IpAddr, SocketAddr};
 
 use wz_session_core::address_text::read_ip_addr;
-use wz_session_core::endpoint::read_endpoint;
-use wz_session_core::group_locator::{parse_group_locator, GroupLocatorError, IFACE_KEY};
-use wz_session_core::locator_grammar::config_value;
+use wz_session_core::group_locator::{
+    parse_group_locator, read_udp_endpoint, GroupLocatorError, PairRule,
+};
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
@@ -130,7 +130,7 @@ fn refusal_code(refused: GroupLocatorError) -> ZResult {
         GroupLocatorError::TooLong
             | GroupLocatorError::NotAGroup
             | GroupLocatorError::BadValue(_)
-            | GroupLocatorError::MetadataNotKept
+            | GroupLocatorError::Malformed
     );
     if invalid {
         Z_EINVAL
@@ -142,11 +142,14 @@ fn refusal_code(refused: GroupLocatorError) -> ZResult {
 /// The binding `locator` states, read as the session reads it, its `interface` pointing into
 /// `locator`. A group of a kind other than UDP has no address to bind: `ZEXT_ERR_UNSUPPORTED`.
 fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
-    let read = parse_group_locator(locator).map_err(refusal_code)?;
+    let rule = PairRule::OF_THE_BUILD;
+    let read = parse_group_locator(locator, rule).map_err(refusal_code)?;
     let group = read.udp().ok_or(ZEXT_ERR_UNSUPPORTED)?;
-    // The reader keeps a copy of `iface=`; the span's own text is what the program is pointed at.
-    let iface =
-        config_value(read_endpoint(locator).config, IFACE_KEY).filter(|iface| !iface.is_empty());
+    // The group keeps a copy of the endpoint; the program is pointed at `locator`'s own text,
+    // which the one reader takes the interface of again.
+    let iface = read_udp_endpoint(locator, rule)
+        .ok()
+        .and_then(|udp| udp.iface());
     let receive = iface
         .and_then(|iface| read_ip_addr(iface.as_bytes()))
         .map_or(zext_link_address_t::NONE, |ip| {
@@ -288,7 +291,7 @@ mod tests {
     fn bind_is_the_sending_address_where_the_build_reads_it() {
         let locator = c"udp/239.7.7.7:7447#iface=lan7;bind=192.0.2.9:40000";
         let (code, binding) = read(locator);
-        match parse_group_locator(locator.to_str().unwrap()) {
+        match parse_group_locator(locator.to_str().unwrap(), PairRule::OF_THE_BUILD) {
             Ok(_) => {
                 assert_eq!(code, Z_OK);
                 assert_eq!(
@@ -316,7 +319,6 @@ mod tests {
         untouched(c"tcp/192.0.2.1:7447", Z_EINVAL);
         untouched(c"udp/192.0.2.1:7447", Z_EINVAL);
         untouched(c"udp/239.7.7.7:7447#join=192.0.2.1", Z_EINVAL);
-        untouched(c"udp/239.7.7.7:7447?rel=1", Z_EINVAL);
         untouched(c"udp/239.7.7.7:\xff", Z_EINVAL);
         let mut out = read(c"udp/239.7.7.7:7447").1;
         // SAFETY: each pointer is null, or live and whole.

@@ -3357,7 +3357,11 @@ mod tests {
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn group_of(endpoint: &str) -> wz_session_core::group_locator::GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// Links of an atomic kind lent a table of group buffers of their kind's flag hand each group

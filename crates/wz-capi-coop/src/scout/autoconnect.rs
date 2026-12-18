@@ -105,6 +105,12 @@ impl Connecting {
                         loopback: sockets.loopback,
                     },
                     &mut buffer,
+                    |askers| {
+                        #[cfg(feature = "scout-answer")]
+                        engine.answer_none_from(askers);
+                        #[cfg(not(feature = "scout-answer"))]
+                        let _ = askers;
+                    },
                     |hello| {
                         let dials = EngineDials {
                             engine: &engine,
@@ -117,6 +123,9 @@ impl Connecting {
                     },
                     &stop_now,
                 );
+                // The sockets it asked by are closed: a Scout from their addresses is another's.
+                #[cfg(feature = "scout-answer")]
+                engine.answer_none_from(&[]);
             })
         })?;
         Ok(Self {

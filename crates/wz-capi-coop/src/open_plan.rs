@@ -17,7 +17,7 @@ use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal}
 #[cfg(feature = "interceptors")]
 use wz_open_plan::policy_statement::PolicyStatement;
 use wz_open_plan::session_defaults::SessionDefaults;
-use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseBudget, PhasePolicy};
+use wz_open_plan::startup_phase::{endpoint_policy, PhaseBudget, PhasePolicy};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::retry_period::RetryPolicy;
@@ -624,7 +624,7 @@ fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
 /// names, presented on the links the session dials and asked of the peers of those it takes, and
 /// no peer key admitted, as upstream reads no set of known keys from its document and so refuses
 /// every initiator and admits every responder; `None` for a statement of no identity. An identity
-/// rsa does not decode is refused as security rather than opened unauthenticated: the reader
+/// rsa does not decode is refused as material rather than opened unauthenticated: the reader
 /// checks it by rsa's own rules, so this is never met while the two agree.
 #[cfg(feature = "auth-pubkey")]
 fn pubkey_of(statement: &AuthStatement) -> Result<Option<crate::SessionPubKey>, OpenRefusal> {
@@ -638,7 +638,7 @@ fn pubkey_of(statement: &AuthStatement) -> Result<Option<crate::SessionPubKey>, 
     // The reader checked the key by rsa's own rules (`wz_open_plan::pubkey_identity`, whose tests
     // pin the two verdicts equal).
     let key = RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
-        .map_err(|_| OpenRefusal::Security)?;
+        .map_err(|_| OpenRefusal::SecurityMaterial)?;
     Ok(Some(crate::SessionPubKey::new(
         key,
         PubKeyLookup::gated(Vec::new()),
@@ -737,9 +737,11 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
 }
 
 /// The failure policy and the retry schedules every endpoint of a phase runs under: the phase's
-/// own, with each endpoint's `#exit_on_failure` and `#retry_period_*` tails on top, as zenoh
-/// resolves them per endpoint (`commons/zenoh-config/src/connection_retry.rs` @
-/// `pub fn get_retry_config(`).
+/// own, with each endpoint's `#exit_on_failure` on top, as zenoh resolves it per endpoint
+/// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`). An endpoint's
+/// `#retry_period_*` is its link's own, read by the link from the text it is handed
+/// (`LinkSettings::with_endpoint_config`) over these schedules, so endpoints that state
+/// different waits share a phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct EndpointsPhase {
     policy: PhasePolicy,
@@ -750,8 +752,8 @@ struct EndpointsPhase {
 impl EndpointsPhase {
     /// The phase of `endpoints` over the phase's `policy`, `schedule` and `redial`, each
     /// endpoint's `#exit_on_failure` read where `reads_exit` says. This engine runs one policy
-    /// and one schedule for every endpoint of a phase, so endpoints whose tails make them differ
-    /// are refused by their key rather than run under the phase's.
+    /// for every endpoint of a phase, so endpoints whose tails make it differ are refused by their
+    /// key rather than run under the phase's.
     fn of(
         policy: PhasePolicy,
         schedule: RetryPolicy,
@@ -759,24 +761,20 @@ impl EndpointsPhase {
         endpoints: &[String],
         reads_exit: bool,
     ) -> Result<Self, OpenRefusal> {
-        let mut each = endpoints.iter().map(|endpoint| Self {
-            policy: if reads_exit {
+        let mut each = endpoints.iter().map(|endpoint| {
+            if reads_exit {
                 endpoint_policy(policy, endpoint)
             } else {
                 policy
-            },
-            schedule: endpoint_schedule(schedule, endpoint),
-            redial: redial.map(|redial| endpoint_schedule(redial, endpoint)),
+            }
         });
-        let Some(first) = each.next() else {
-            return Ok(Self {
-                policy,
+        let first = each.next().unwrap_or(policy);
+        if each.all(|other| other == first) {
+            Ok(Self {
+                policy: first,
                 schedule,
                 redial,
-            });
-        };
-        if each.all(|other| other == first) {
-            Ok(first)
+            })
         } else {
             Err(OpenRefusal::EndpointTailsDiffer)
         }
@@ -1219,9 +1217,10 @@ mod tests {
         assert!(tailed.config.persistence.connect_required);
     }
 
-    /// Endpoints whose tails give them different failure policies, or different retry schedules,
-    /// are refused by their key, as are listen endpoints that do. Turned red by a factory that
-    /// runs them all under the first one's, or the phase's.
+    /// Endpoints whose tails give them different failure policies are refused by their key, as
+    /// are listen endpoints that do; endpoints whose retry waits differ open, each link reading
+    /// its own from the text it is handed. Turned red by a factory that runs them all under the
+    /// first one's, or the phase's, or refuses waits each link reads itself.
     #[cfg(feature = "listen")]
     #[test]
     fn endpoints_whose_tails_differ_are_refused() {
@@ -1262,7 +1261,7 @@ mod tests {
                 ],
                 &[]
             ),
-            differ
+            None
         );
         assert_eq!(
             refused(
@@ -1277,28 +1276,35 @@ mod tests {
         );
     }
 
-    /// The retry tail every endpoint states is the pace of the connect: each endpoint's
-    /// `#retry_period_init_ms` laid over the document's schedule. Turned red by a pace read from
-    /// the phase's schedule alone.
+    /// The retry tail an endpoint states is its link's, handed to the engine in its text, and
+    /// leaves the connect's pace the document's: the link lays it over that pace
+    /// (`PaceRule::of_endpoint`), as zenoh lays it over `connect/retry`. Turned red by a tail
+    /// read into the phase's pace, or cut from the text the link reads it from.
     #[test]
-    fn the_retry_tail_every_endpoint_states_is_the_connects_pace() {
-        let open = opened(
-            r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#,
-            Some("client"),
-            &["tcp/127.0.0.1:7447#retry_period_init_ms=250"],
+    fn the_retry_tail_an_endpoint_states_is_its_links_over_the_connects_pace() {
+        let document = r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#;
+        let tailed = "tcp/127.0.0.1:7447#retry_period_init_ms=250";
+        let open = opened(document, Some("client"), &[tailed]);
+        let plain = opened(document, Some("client"), ROUTER);
+        assert_eq!(
+            open.config.persistence.connect_pace,
+            plain.config.persistence.connect_pace
         );
-        let plain = plan(
-            r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#,
-            Some("client"),
-            ROUTER,
-        )
-        .expect("a document this engine reads");
-        let layered = RetryPolicy {
-            period_init_ms: 250,
-            ..plain.dial.schedule
-        };
-        assert_ne!(plain.dial.schedule, layered, "CONTROL: the tail moves it");
-        assert_eq!(open.config.persistence.connect_pace, PaceRule::of(layered));
+        assert_eq!(open.config.endpoints, [tailed]);
+        let link =
+            wz_session_core::link_settings::LinkSettings::default().with_endpoint_config(tailed);
+        let pace = open.config.persistence.connect_pace.of_endpoint(&link);
+        assert_ne!(pace, open.config.persistence.connect_pace, "the link's own");
+        assert_eq!(
+            pace,
+            PaceRule::of(RetryPolicy {
+                period_init_ms: 250,
+                ..plan(document, Some("client"), ROUTER)
+                    .expect("a document this engine reads")
+                    .dial
+                    .schedule
+            })
+        );
     }
 
     /// A client's connect reads no endpoint's `#exit_on_failure`, as zenoh's single-link connect
@@ -1327,7 +1333,7 @@ mod tests {
         let tailed = opened(
             client,
             Some("client"),
-            &["tcp/127.0.0.1:7447#so_rcvbuf=65536;retry_period_init_ms=250"],
+            &["tcp/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true"],
         );
         assert_eq!(
             tailed.config.endpoints,
@@ -1368,7 +1374,7 @@ mod tests {
             PlannedOpen::of(plan, choices()).map(|open| open.config.listen)
         };
         assert_eq!(
-            listened("tcp/127.0.0.1:0#so_sndbuf=4096;retry_period_init_ms=250"),
+            listened("tcp/127.0.0.1:0#so_sndbuf=4096;exit_on_failure=true"),
             Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")]),
             "CONTROL"
         );
@@ -1722,7 +1728,8 @@ mod tests {
     /// A re-dial schedule whose first period is 0, which zenoh dials again with no wait every
     /// round whatever its factor, waits the smallest wait the engine counts, 1 ms, held there
     /// round after round; the open's own retries wait 0 under that rule as under the schedule's.
-    /// A first period of 0 in an endpoint's tail is read so too. The CONTROL is a first period
+    /// A first period of 0 in an endpoint's tail is its link's, which holds it so too
+    /// (`wz_session_core::link_life`), and leaves the session's as they are. The CONTROL is a first period
     /// above 0, the first wait as stated, grown by the schedule. Turned red by a first period of
     /// 0 read as no re-dial (`redial_wait`), or by rounds that grow from the raised wait
     /// (`redial_pace` answering the schedule's rule).
@@ -1743,8 +1750,12 @@ mod tests {
             r#"{ mode: "client" }"#,
             &["tcp/127.0.0.1:7447#retry_period_init_ms=0"],
         );
-        assert_eq!(tail.redial_ms, Some(NonZeroU64::MIN));
-        assert_eq!(tail.persistence.connect_pace, held);
+        let plain = stated(r#"{ mode: "client" }"#, ROUTER);
+        assert_eq!(
+            (tail.redial_ms, tail.persistence.connect_pace),
+            (plain.redial_ms, plain.persistence.connect_pace),
+            "the tail is its link's"
+        );
         let control = stated(
             r#"{ mode: "client",
                  connect: { retry: { period_init_ms: 250, period_max_ms: 4000, period_increase_factor: 2 } } }"#,

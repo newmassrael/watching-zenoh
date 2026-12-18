@@ -143,6 +143,61 @@ fn a_client_with_a_connect_budget_waits_for_a_late_listener() {
     }
 }
 
+/// A client with a budget walks its endpoints in order and retries the first one it does not
+/// reach alone until the budget is spent, as zenoh-c's client connect does: the endpoint after it,
+/// which a listener serves, is never dialled, and the open fails with the network error once the
+/// budget is spent (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `.peers_connector_retry(peers_to_retry, false)`).
+///
+/// # Control
+///
+/// The same two endpoints with the served one first, which opens.
+#[test]
+fn a_client_with_a_budget_holds_its_first_endpoint_until_the_budget_is_spent() {
+    let live = free_port();
+    // SAFETY: fresh config and session.
+    let (rc, listen) = unsafe { open_with(&[("listen/endpoints", endpoint(live))]) };
+    assert_eq!(rc, Z_OK, "the listener must bind");
+    let dead = free_port();
+    let client = |first: u16, second: u16| {
+        vec![
+            ("mode", String::from("\"client\"")),
+            (
+                "connect/endpoints",
+                format!("[\"tcp/127.0.0.1:{first}\", \"tcp/127.0.0.1:{second}\"]"),
+            ),
+            ("connect/timeout_ms", String::from("600")),
+            (
+                "connect/retry",
+                String::from("{period_init_ms: 100, period_max_ms: 200}"),
+            ),
+        ]
+    };
+    let started = Instant::now();
+    // SAFETY: fresh config and session.
+    let (rc, session) = unsafe { open_with(&client(dead, live)) };
+    let waited = started.elapsed();
+    // SAFETY: a gravestone drops as a no-op, a live session closes.
+    unsafe { close_session(session) };
+    assert_eq!(
+        rc, Z_ENETWORK,
+        "the served endpoint after the one held opened the session"
+    );
+    assert!(
+        waited >= Duration::from_millis(500),
+        "the open failed after {waited:?}, before its budget was spent"
+    );
+
+    // SAFETY: fresh config and session.
+    let (rc, session) = unsafe { open_with(&client(live, dead)) };
+    // SAFETY: a gravestone drops as a no-op, a live session closes.
+    unsafe {
+        close_session(session);
+        close_session(listen);
+    }
+    assert_eq!(rc, Z_OK, "CONTROL: the served endpoint first opens");
+}
+
 /// How long the control watches a port after its open has returned, for a
 /// second attempt. Longer than upstream's default retry period (one second), so a
 /// client that retried at all would have been seen by then.

@@ -12,8 +12,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::net::SocketAddr;
 
-use wz_open_plan::open_plan::{TlsFileUnread, TlsUnread};
-use wz_platform::tls_material::CapiTlsConfig;
+use wz_open_plan::open_plan::{EndpointMaterial, TlsFileUnread, TlsUnread};
+use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, TlsRole};
 
 /// The scheme of a listener the secure links carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,45 +125,38 @@ impl fmt::Display for MaterialRefused {
 impl std::error::Error for MaterialRefused {}
 
 /// The material a session's secure links are made of: `stated`, the plan's, where the plan
-/// `listen`s on a secure listener of a scheme in `carried`; and without the listener's half
-/// where it states none, which upstream reads only as it makes such a listener, so a session that
-/// states half a listener's material and listens on no secure port opens, as upstream's does. A
-/// stated listener whose half lacks what upstream's server reads, or whose file the open left
-/// `unread`, is refused at the first such listener ([`MaterialRefused::Listener`]). A file of
-/// the dial's half left unread leaves the dial unmade ([`Material::dials`]); a certificate or
-/// roots file that holds nothing is the PEM of no certificate, as upstream reads an empty file,
-/// which a dial takes for the public authorities alone unless the session refuses such roots
+/// `listen`s on a secure listener of a scheme in `carried` that states no material of its own
+/// (`own`, which [`endpoint_tls`] judges); and without the listener's half where it states none,
+/// which upstream reads only as it makes such a listener, so a session that states half a
+/// listener's material and listens on no secure port opens, as upstream's does. A stated listener
+/// whose half lacks what upstream's server reads, or whose file the open left `unread`, is refused
+/// at the first such listener ([`MaterialRefused::Listener`]). A file of the dial's half left
+/// unread leaves the dial unmade ([`Material::dials`]); a certificate or roots file that holds
+/// nothing is the PEM of no certificate, as upstream reads an empty file, which a dial takes for
+/// the public authorities alone unless the session refuses such roots
 /// (`CapiTlsConfig::refuse_empty_roots`, the `tls-empty-roots-refused` policy).
 pub fn material_of<'a>(
     stated: &'a CapiTlsConfig,
     unread: &TlsUnread,
     listen: &[String],
+    own: &[EndpointMaterial],
     carried: &[Secure],
 ) -> Result<Material<'a>, MaterialRefused> {
-    let mutual = stated.require_client_auth;
-    let empty = Some(TlsFileUnread::Empty);
-    let roots_read = match &unread.root_ca_certificate {
-        None => true,
-        Some(TlsFileUnread::Empty) => !stated.refuse_empty_roots,
-        Some(TlsFileUnread::Failed(_)) => false,
-    };
-    let dials = roots_read
-        && !(mutual
-            && (unread.connect_certificate.is_some() || unread.connect_private_key.is_some()));
-    let read_empty = |pem: &Option<Vec<u8>>, kept: &Option<TlsFileUnread>| {
-        if *kept == empty {
-            Some(Vec::new())
-        } else {
-            pem.clone()
-        }
-    };
-    let Some((secure, address)) = listen.iter().find_map(|at| secure_listener(at, carried)) else {
+    let dials = dials_of(stated, unread);
+    let Some((secure, address)) = listen
+        .iter()
+        .enumerate()
+        .filter(|(row, _)| {
+            !own.iter()
+                .any(|stated| stated.role == TlsRole::Listen && stated.row == *row)
+        })
+        .find_map(|(_, at)| secure_listener(at, carried))
+    else {
         return Ok(Material {
             tls: Cow::Owned(CapiTlsConfig {
                 listen_cert_pem: None,
                 listen_key_pem: None,
-                root_ca_pem: read_empty(&stated.root_ca_pem, &unread.root_ca_certificate),
-                ..stated.clone()
+                ..with_empty_files(stated, unread)
             }),
             dials,
             listener: None,
@@ -173,12 +166,9 @@ pub fn material_of<'a>(
     if let Some(why) = listen_half_refused(stated, unread) {
         return Err(MaterialRefused::Listener { secure, addr, why });
     }
+    let empty = Some(TlsFileUnread::Empty);
     let tls = if unread.listen_certificate == empty || unread.root_ca_certificate == empty {
-        Cow::Owned(CapiTlsConfig {
-            listen_cert_pem: read_empty(&stated.listen_cert_pem, &unread.listen_certificate),
-            root_ca_pem: read_empty(&stated.root_ca_pem, &unread.root_ca_certificate),
-            ..stated.clone()
-        })
+        Cow::Owned(with_empty_files(stated, unread))
     } else {
         Cow::Borrowed(stated)
     };
@@ -187,6 +177,81 @@ pub fn material_of<'a>(
         dials,
         listener: Some((secure, addr)),
     })
+}
+
+/// Whether a dial may be made of `stated`, whose files the open left `unread`: not where its
+/// roots file could not be read, or holds nothing and `stated` refuses such roots, nor under mutual
+/// TLS where a file of its own pair could not be read ([`Material::dials`]).
+fn dials_of(stated: &CapiTlsConfig, unread: &TlsUnread) -> bool {
+    let roots_read = match &unread.root_ca_certificate {
+        None => true,
+        Some(TlsFileUnread::Empty) => !stated.refuse_empty_roots,
+        Some(TlsFileUnread::Failed(_)) => false,
+    };
+    roots_read
+        && !(stated.require_client_auth
+            && (unread.connect_certificate.is_some() || unread.connect_private_key.is_some()))
+}
+
+/// `stated`, whose roots and listener's chain are the PEM of no certificate where their file the
+/// open left `unread` holds nothing, as upstream reads an empty file.
+fn with_empty_files(stated: &CapiTlsConfig, unread: &TlsUnread) -> CapiTlsConfig {
+    let empty = Some(TlsFileUnread::Empty);
+    let read_empty = |pem: &Option<Vec<u8>>, kept: &Option<TlsFileUnread>| {
+        if *kept == empty {
+            Some(Vec::new())
+        } else {
+            pem.clone()
+        }
+    };
+    CapiTlsConfig {
+        listen_cert_pem: read_empty(&stated.listen_cert_pem, &unread.listen_certificate),
+        root_ca_pem: read_empty(&stated.root_ca_pem, &unread.root_ca_certificate),
+        ..stated.clone()
+    }
+}
+
+/// The material of each endpoint of the plan's `connect` and `listen` that stated its own
+/// (`own`, the plan's `endpoint_tls`), by the text and the row the engine is handed it with
+/// (`crate::endpoint_tails::engine_text`). Read at the link (`at_link`), a dial whose files could
+/// not be read is left unmade ([`EndpointTls::dials`]), and a secure listener of a scheme in
+/// `carried` whose half cannot be made refuses the open in upstream's words, as the session's
+/// does ([`material_of`]); otherwise every file was read at the open and the material is whole.
+pub fn endpoint_tls(
+    connect: &[String],
+    listen: &[String],
+    own: &[EndpointMaterial],
+    at_link: bool,
+    carried: &[Secure],
+) -> Result<Vec<EndpointTls>, MaterialRefused> {
+    let mut made = Vec::with_capacity(own.len());
+    for material in own {
+        let stated = match material.role {
+            TlsRole::Dial => connect.get(material.row),
+            TlsRole::Listen => listen.get(material.row),
+        };
+        // A row of the plan's own lists always holds its endpoint.
+        let Some(stated) = stated else {
+            continue;
+        };
+        if at_link && material.role == TlsRole::Listen {
+            if let Some((secure, address)) = secure_listener(stated, carried) {
+                let addr = resolved(secure, address)?;
+                if let Some(why) = listen_half_refused(&material.tls, &material.unread) {
+                    return Err(MaterialRefused::Listener { secure, addr, why });
+                }
+            }
+        }
+        made.push(EndpointTls {
+            endpoint: crate::endpoint_tails::engine_text(stated).into_owned(),
+            row: material.row,
+            role: material.role,
+            tls: with_empty_files(&material.tls, &material.unread),
+            dials: dials_of(&material.tls, &material.unread),
+            handshake_timeout_ms: material.handshake_timeout_ms,
+        });
+    }
+    Ok(made)
 }
 
 /// The address upstream names a `secure` listener at `address` by: the first the host resolves it
@@ -375,7 +440,7 @@ mod tests {
             ..CapiTlsConfig::default()
         };
         let made = |tls: &CapiTlsConfig, unread: &TlsUnread| {
-            let made = material_of(tls, unread, &[], BOTH).expect("no listener to refuse");
+            let made = material_of(tls, unread, &[], &[], BOTH).expect("no listener to refuse");
             (made.dials, made.tls.root_ca_pem.clone())
         };
         assert!(
@@ -413,7 +478,7 @@ mod tests {
             ..CapiTlsConfig::default()
         };
         let read = TlsUnread::default();
-        let none = material_of(&half, &read, &[], BOTH).expect("CONTROL: no listener");
+        let none = material_of(&half, &read, &[], &[], BOTH).expect("CONTROL: no listener");
         assert_eq!(
             none.tls.listen_cert_pem, None,
             "CONTROL: the half is dropped"
@@ -424,19 +489,95 @@ mod tests {
             "tls/127.0.0.1:7447".to_owned(),
         ];
         assert!(
-            material_of(&half, &read, &tls, &[Secure::Quic]).is_ok(),
+            material_of(&half, &read, &tls, &[], &[Secure::Quic]).is_ok(),
             "a scheme the build does not carry"
         );
-        let refused = material_of(&half, &read, &tls, BOTH).expect_err("no key");
+        let refused = material_of(&half, &read, &tls, &[], BOTH).expect_err("no key");
         assert_eq!(
             refused.to_string(),
             "Cannot create a new TLS listener on 127.0.0.1:7447. Missing TLS private key."
         );
         let quic = ["quic/127.0.0.1:7447".to_owned()];
-        let refused = material_of(&half, &read, &quic, BOTH).expect_err("no key");
+        let refused = material_of(&half, &read, &quic, &[], BOTH).expect_err("no key");
         assert_eq!(
             refused.to_string(),
             "Cannot create a new QUIC listener on 127.0.0.1:7447: Missing TLS private key."
         );
+    }
+    /// An endpoint's own material is handed by the text and the row the engine is handed it with;
+    /// read at the link, a dial whose roots file could not be read is left unmade, and a secure
+    /// listener of its own whose half cannot be made refuses the open in upstream's words, while
+    /// the session's half is judged at none of those listeners. Turned red by an endpoint handed
+    /// by its stated text, a row of the other role, a dial made of roots that could not be read,
+    /// or a listener of its own judged by the session's half.
+    #[test]
+    fn an_endpoints_own_material_is_handed_by_the_engines_text_and_judged_alone() {
+        let own = |role, row, tls: CapiTlsConfig, unread: TlsUnread| EndpointMaterial {
+            role,
+            row,
+            tls,
+            unread,
+            handshake_timeout_ms: Some(500),
+        };
+        let connect = [
+            "tcp/127.0.0.1:7446".to_owned(),
+            "tls/127.0.0.1:7447#root_ca_certificate_file=x;so_sndbuf=4096".to_owned(),
+        ];
+        let listen =
+            ["tls/127.0.0.1:7448#listen_certificate_file=c;listen_private_key_file=k".to_owned()];
+        let whole_listener = CapiTlsConfig {
+            listen_cert_pem: Some(b"PEM".to_vec()),
+            listen_key_pem: Some(b"KEY".to_vec()),
+            ..CapiTlsConfig::default()
+        };
+        let failed_roots = TlsUnread {
+            root_ca_certificate: Some(TlsFileUnread::Failed(String::from("gone"))),
+            ..TlsUnread::default()
+        };
+        let stated = [
+            own(TlsRole::Dial, 1, CapiTlsConfig::default(), failed_roots),
+            own(TlsRole::Listen, 0, whole_listener, TlsUnread::default()),
+        ];
+        let made =
+            endpoint_tls(&connect, &listen, &stated, true, BOTH).expect("the listener is whole");
+        let [dial, listener] = made.as_slice() else {
+            panic!("one of each role: {made:?}");
+        };
+        assert_eq!(
+            (dial.role, dial.row, dial.endpoint.as_str()),
+            (TlsRole::Dial, 1, "tls/127.0.0.1:7447#so_sndbuf=4096")
+        );
+        assert!(!dial.dials, "roots that could not be read");
+        assert_eq!(
+            (listener.role, listener.row, listener.endpoint.as_str()),
+            (TlsRole::Listen, 0, "tls/127.0.0.1:7448")
+        );
+        assert!(listener.dials);
+        assert_eq!(listener.handshake_timeout_ms, Some(500));
+
+        let half = CapiTlsConfig {
+            listen_cert_pem: Some(b"PEM".to_vec()),
+            ..CapiTlsConfig::default()
+        };
+        let read = TlsUnread::default();
+        assert!(
+            material_of(&half, &read, &listen, &stated, BOTH)
+                .expect("no listener of the session's")
+                .listener
+                .is_none(),
+            "a listener of its own is not the session's"
+        );
+        assert!(
+            material_of(&half, &read, &listen, &[], BOTH).is_err(),
+            "CONTROL: the session's own listener"
+        );
+        let halved = [own(TlsRole::Listen, 0, half, TlsUnread::default())];
+        let refused = endpoint_tls(&connect, &listen, &halved, true, BOTH).expect_err("no key");
+        assert_eq!(
+            refused.to_string(),
+            "Cannot create a new TLS listener on 127.0.0.1:7448. Missing TLS private key."
+        );
+        // Read at the open, the material is the channel's to judge where it is made.
+        assert!(endpoint_tls(&connect, &listen, &halved, false, BOTH).is_ok());
     }
 }

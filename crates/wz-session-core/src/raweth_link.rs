@@ -145,6 +145,9 @@ pub enum RawEthError {
     TooLong,
     /// A MAC that is not six colon-separated hex octets.
     MalformedMac,
+    /// A config that holds no `=` where zenoh-pico's rule looked for a key, which its reading
+    /// refuses (`crate::locator_grammar::LinkConfigRead::malformed`).
+    MalformedConfig,
 }
 
 impl core::fmt::Display for RawEthError {
@@ -171,6 +174,7 @@ impl core::fmt::Display for RawEthError {
                 )
             }
             RawEthError::MalformedMac => write!(f, "MAC is not six colon-separated hex octets"),
+            RawEthError::MalformedConfig => write!(f, "raweth config holds a pair with no '='"),
         }
     }
 }
@@ -477,7 +481,8 @@ pub struct RethLocator {
     /// `whitelist=` — the source MACs a frame is admitted from; empty (admit all) when absent
     /// or invalid.
     pub whitelist: MacWhitelist,
-    /// The endpoint as written, of which the interface name and each mapping entry's key are spans.
+    /// The endpoint as written up to the last pair its reading took, of which the interface name
+    /// and each mapping entry's key are spans.
     text: heapless::String<RETH_ENDPOINT_LEN>,
     /// Where `iface=`'s value lies in `text`; `None` for an endpoint that names no interface.
     iface: Option<(u16, u16)>,
@@ -486,7 +491,7 @@ pub struct RethLocator {
 }
 
 impl RethLocator {
-    /// The endpoint the group was read from, as written.
+    /// The endpoint the group was read from, as written up to the last pair its reading took.
     pub fn endpoint(&self) -> &str {
         &self.text
     }
@@ -692,16 +697,21 @@ impl RethRoutes {
 /// `keyexpr#mac#[vlan]`) and `whitelist` (a `,` list of MACs). pico is lenient past the scheme
 /// and so is this: an address that is not a MAC is [`DEFAULT_SMAC`], an ethertype at or below
 /// `0x600` on the wire is [`DEFAULT_ETHTYPE`], a mapping with one malformed entry is the default
-/// one, a whitelist with one malformed MAC is none, and a key it does not know is ignored. Only
-/// a locator that is not `reth/`, and one longer than [`RETH_ENDPOINT_LEN`], are refused.
-pub fn parse_reth_locator(locator: &str) -> Result<RethLocator, RawEthError> {
+/// one, a whitelist with one malformed MAC is none. The config is read by the one reader of a
+/// link's span (`crate::locator_grammar::read_link_config`) with pico's raweth keys by `rule`,
+/// the preset's: under zenoh-pico's a key it does not know ends the reading and a rest with no `=`
+/// is refused ([`RawEthError::MalformedConfig`]); under zenoh's it is passed over. The endpoint
+/// kept is the text up to the last pair read, held to [`RETH_ENDPOINT_LEN`]: a locator that is
+/// not `reth/`, and one whose kept text is longer, are refused.
+pub fn parse_reth_locator(
+    locator: &str,
+    rule: crate::locator_grammar::PairRule,
+) -> Result<RethLocator, RawEthError> {
+    use crate::locator_grammar::{read_link_config, LinkKey, LinkKeys};
     let rest = locator
         .strip_prefix(RAWETH_SCHEMA)
         .and_then(|r| r.strip_prefix('/'))
         .ok_or(RawEthError::NotRawEth)?;
-    if locator.len() > RETH_ENDPOINT_LEN {
-        return Err(RawEthError::TooLong);
-    }
     let (locator_part, config) = match rest.split_once('#') {
         Some((l, c)) => (l, c),
         None => (rest, ""),
@@ -709,13 +719,20 @@ pub fn parse_reth_locator(locator: &str) -> Result<RethLocator, RawEthError> {
     let address = locator_part
         .split_once('?')
         .map_or(locator_part, |(a, _)| a);
-    let value_of = |wanted: &str| {
-        config
-            .split(';')
-            .filter_map(|pair| pair.split_once('='))
-            .find(|(key, _)| *key == wanted)
-            .map(|(_, value)| value)
-    };
+    let keys = LinkKeys::NONE
+        .with(LinkKey::Iface)
+        .with(LinkKey::Ethtype)
+        .with(LinkKey::Mapping)
+        .with(LinkKey::Whitelist);
+    let read = read_link_config(config, keys, rule);
+    if read.malformed {
+        return Err(RawEthError::MalformedConfig);
+    }
+    let locator = crate::locator_grammar::read_extent(locator, config, read.taken);
+    if locator.len() > RETH_ENDPOINT_LEN {
+        return Err(RawEthError::TooLong);
+    }
+    let value_of = |key: LinkKey| read.words.get(key);
     let smac = if valid_mac(address) {
         parse_mac(address).unwrap_or(DEFAULT_SMAC)
     } else {
@@ -725,15 +742,15 @@ pub fn parse_reth_locator(locator: &str) -> Result<RethLocator, RawEthError> {
     // not fit is the length check above missing a case, refused by the same name.
     let mut text = heapless::String::new();
     text.push_str(locator).map_err(|()| RawEthError::TooLong)?;
-    let iface = value_of("iface")
+    let iface = value_of(LinkKey::Iface)
         .map(|iface| span_in(locator, iface).ok_or(RawEthError::TooLong))
         .transpose()?;
-    let ethtype = value_of("ethtype")
+    let ethtype = value_of(LinkKey::Ethtype)
         .map(strtol_hex)
         .filter(|ethtype| (*ethtype as u16).to_be() > 0x600)
         .map_or(DEFAULT_ETHTYPE, |ethtype| ethtype as u16);
     let mut routes = heapless::Vec::new();
-    if let Some(list) = value_of("mapping") {
+    if let Some(list) = value_of(LinkKey::Mapping) {
         if !read_routes(list, locator, &mut routes)? {
             routes.clear();
         }
@@ -747,7 +764,7 @@ pub fn parse_reth_locator(locator: &str) -> Result<RethLocator, RawEthError> {
             })
             .map_err(|_| RawEthError::TooLong)?;
     }
-    let whitelist = value_of("whitelist")
+    let whitelist = value_of(LinkKey::Whitelist)
         .map(whitelist_entries)
         .transpose()?
         .flatten()
@@ -898,6 +915,11 @@ mod tests {
     use alloc::vec::Vec;
 
     const A: [u8; MAC_LEN] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+
+    /// `locator` read as zenoh-pico reads it.
+    fn reth(locator: &str) -> Result<RethLocator, RawEthError> {
+        parse_reth_locator(locator, crate::locator_grammar::PairRule::PICO)
+    }
     const B: [u8; MAC_LEN] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
 
     /// A member's address reads back as its MAC's `reth/` locator, the MAC as `parse_mac` reads
@@ -1039,11 +1061,40 @@ mod tests {
         assert_eq!(list.len(), 1);
     }
 
+    /// By zenoh-pico's rule a key its raweth link does not know ends the reading of the config
+    /// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), the endpoint kept
+    /// up to the last pair read and its bound judged on that, and a rest with no `=` is refused;
+    /// by zenoh's the key is passed over. Turned red by a pair read past the key the reading
+    /// stopped at, or a bound judged on the text as written.
+    #[test]
+    fn by_picos_rule_a_reth_endpoint_is_read_up_to_a_key_its_link_does_not_know() {
+        use crate::locator_grammar::PairRule;
+        let text = "reth/01:02:03:04:05:06#ethtype=1234;x=1;whitelist=11:12:13:14:15:16";
+        let pico = reth(text).expect("a reth endpoint");
+        assert_eq!(pico.ethtype, 0x1234);
+        assert!(pico.whitelist.is_empty(), "read past the unknown key");
+        assert_eq!(pico.endpoint(), "reth/01:02:03:04:05:06#ethtype=1234");
+        let zenoh = parse_reth_locator(text, PairRule::ZENOH).expect("a reth endpoint");
+        assert!(zenoh.whitelist.accepts(&B) && !zenoh.whitelist.accepts(&A));
+        assert_eq!(zenoh.endpoint(), text);
+        assert_eq!(
+            reth("reth/01:02:03:04:05:06#ethtype"),
+            Err(RawEthError::MalformedConfig)
+        );
+        let tail = "x".repeat(RETH_ENDPOINT_LEN);
+        let long = alloc::format!("reth/01:02:03:04:05:06#iface=eth0;x={tail}");
+        assert_eq!(reth(&long).map(|read| read.interface().len()), Ok(4));
+        assert_eq!(
+            parse_reth_locator(&long, PairRule::ZENOH).map(|_| ()),
+            Err(RawEthError::TooLong)
+        );
+    }
+
     /// An endpoint names the link's OWN MAC, and everything it does not name, or names in a form
     /// pico refuses, is pico's default (`_z_f_link_open_raweth`).
     #[test]
     fn a_reth_endpoint_carries_the_defaults_it_does_not_name() {
-        let l = parse_reth_locator("reth/01:02:03:04:05:06").unwrap();
+        let l = reth("reth/01:02:03:04:05:06").unwrap();
         assert_eq!(l.smac, A, "the address is the source MAC");
         assert_eq!(l.interface(), DEFAULT_INTERFACE);
         assert_eq!(l.ethtype, DEFAULT_ETHTYPE);
@@ -1053,7 +1104,7 @@ mod tests {
         );
         assert!(l.whitelist.is_empty());
 
-        let l = parse_reth_locator(
+        let l = reth(
             "reth/01:02:03:04:05:06#iface=eth0;ethtype=1234;\
              mapping=demo/a#11:12:13:14:15:16#,demo/b/**#01:02:03:04:05:06#0102;\
              whitelist=11:12:13:14:15:16",
@@ -1085,14 +1136,9 @@ mod tests {
         );
         assert_eq!(l.mapping_for(None).dmac, B);
 
-        assert_eq!(
-            parse_reth_locator("tcp/1.2.3.4:7447"),
-            Err(RawEthError::NotRawEth)
-        );
-        let lenient = parse_reth_locator(
-            "reth/aa:bb#ethtype=0500;mapping=demo#11:12:13:14:15:16;whitelist=zz",
-        )
-        .unwrap();
+        assert_eq!(reth("tcp/1.2.3.4:7447"), Err(RawEthError::NotRawEth));
+        let lenient =
+            reth("reth/aa:bb#ethtype=0500;mapping=demo#11:12:13:14:15:16;whitelist=zz").unwrap();
         assert_eq!(lenient.smac, DEFAULT_SMAC, "an address that is not a MAC");
         assert_eq!(
             lenient.ethtype, DEFAULT_ETHTYPE,
@@ -1103,10 +1149,9 @@ mod tests {
             [RawEthMapping::default_entry()],
             "an entry without its second `#`"
         );
-        let rolled_back = parse_reth_locator(
-            "reth/01:02:03:04:05:06#iface=eth0;mapping=demo/a#11:12:13:14:15:16#,bad",
-        )
-        .unwrap();
+        let rolled_back =
+            reth("reth/01:02:03:04:05:06#iface=eth0;mapping=demo/a#11:12:13:14:15:16#,bad")
+                .unwrap();
         assert_eq!(
             rolled_back.mapping().collect::<Vec<_>>(),
             [RawEthMapping::default_entry()],
@@ -1127,7 +1172,7 @@ mod tests {
     #[test]
     fn the_endpoint_is_held_as_written_and_its_names_are_views_of_it() {
         let endpoint = "reth/02:AA:BB:CC:DD:EE#iface=eth1;mapping=demo/a#11:12:13:14:15:16#,demo/b/**#01:02:03:04:05:06#0102";
-        let read = parse_reth_locator(endpoint).unwrap();
+        let read = reth(endpoint).unwrap();
         assert_eq!(read.endpoint(), endpoint, "the endpoint as written");
         assert_eq!(read.smac, [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
         assert_eq!(read.interface(), "eth1");
@@ -1137,11 +1182,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["demo/a", "demo/b/**"]
         );
-        let absent = parse_reth_locator("reth/02:aa:bb:cc:dd:ee").unwrap();
+        let absent = reth("reth/02:aa:bb:cc:dd:ee").unwrap();
         assert_eq!(absent.endpoint(), "reth/02:aa:bb:cc:dd:ee");
         assert_eq!(absent.interface(), DEFAULT_INTERFACE);
         assert_eq!(absent.mapping_at(0).keyexpr, "");
-        let empty = parse_reth_locator("reth/02:aa:bb:cc:dd:ee#iface=").unwrap();
+        let empty = reth("reth/02:aa:bb:cc:dd:ee#iface=").unwrap();
         assert_eq!(
             empty.interface(),
             "",
@@ -1154,15 +1199,16 @@ mod tests {
     #[test]
     fn an_endpoint_past_the_bound_is_refused_by_it() {
         let fill = |len: usize| {
-            let mut text = String::from("reth/01:02:03:04:05:06#x=");
+            // A key the link reads, so a reading of either rule reads the whole text.
+            let mut text = String::from("reth/01:02:03:04:05:06#iface=");
             while text.len() < len {
                 text.push('e');
             }
             text
         };
-        assert!(parse_reth_locator(&fill(RETH_ENDPOINT_LEN)).is_ok());
+        assert!(reth(&fill(RETH_ENDPOINT_LEN)).is_ok());
         assert_eq!(
-            parse_reth_locator(&fill(RETH_ENDPOINT_LEN + 1)),
+            reth(&fill(RETH_ENDPOINT_LEN + 1)),
             Err(RawEthError::TooLong)
         );
 
@@ -1192,7 +1238,7 @@ mod tests {
             iface.push('e');
         }
         assert_eq!(
-            parse_reth_locator(&iface).unwrap().interface().len(),
+            reth(&iface).unwrap().interface().len(),
             RETH_ENDPOINT_LEN - "reth/#iface=".len()
         );
 
@@ -1201,7 +1247,7 @@ mod tests {
             key.push('k');
         }
         key.push_str("#11:12:13:14:15:16#");
-        let read = parse_reth_locator(&key).unwrap();
+        let read = reth(&key).unwrap();
         assert_eq!(
             read.mapping_at(0).keyexpr.len(),
             RETH_ENDPOINT_LEN - "reth/#mapping=".len() - SHORTEST_MAPPING_ENTRY
@@ -1209,14 +1255,11 @@ mod tests {
         assert_eq!(read.mapping_at(0).dmac, B);
 
         let entries = filled("reth/#mapping=", "#11:12:13:14:15:16#", ",");
-        assert_eq!(
-            parse_reth_locator(&entries).unwrap().mapping_len(),
-            RETH_MAPPING_CAPACITY
-        );
+        assert_eq!(reth(&entries).unwrap().mapping_len(), RETH_MAPPING_CAPACITY);
 
         let macs = filled("reth/#whitelist=", "11:12:13:14:15:16", ",");
         assert_eq!(
-            parse_reth_locator(&macs).unwrap().whitelist.len(),
+            reth(&macs).unwrap().whitelist.len(),
             RETH_WHITELIST_CAPACITY
         );
     }
@@ -1254,7 +1297,7 @@ mod tests {
     /// a budget that takes off the narrow header when an entry is tagged.
     #[test]
     fn a_link_sends_by_its_entries_and_admits_by_its_whitelist() {
-        let l = parse_reth_locator(
+        let l = reth(
             "reth/01:02:03:04:05:06#ethtype=1234;\
              mapping=a#11:12:13:14:15:16#,b#01:02:03:04:05:06#0005;\
              whitelist=11:12:13:14:15:16",
@@ -1269,7 +1312,7 @@ mod tests {
             usize::from(l.frame_budget()),
             MAX_ETH_FRAME_SIZE - ETH_VLAN_HEADER_LEN
         );
-        let untagged = parse_reth_locator("reth/01:02:03:04:05:06").unwrap();
+        let untagged = reth("reth/01:02:03:04:05:06").unwrap();
         assert_eq!(
             usize::from(untagged.frame_budget()),
             MAX_ETH_FRAME_SIZE - ETH_HEADER_LEN
@@ -1303,7 +1346,7 @@ mod tests {
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     #[test]
     fn a_datagram_goes_by_the_entry_its_message_key_meets() {
-        let l = parse_reth_locator(
+        let l = reth(
             "reth/01:02:03:04:05:06#mapping=demo/a#11:12:13:14:15:16#,demo/b/**#01:02:03:04:05:06#",
         )
         .unwrap();
@@ -1319,7 +1362,7 @@ mod tests {
         assert_eq!(routes.route(&l, &put("demo/a")), 0);
         assert_eq!(routes.route(&l, &put("other")), 0, "a key no entry meets");
         assert_eq!(routes.route(&l, &[0x00]), 0, "a datagram that is no frame");
-        let one = parse_reth_locator("reth/01:02:03:04:05:06").unwrap();
+        let one = reth("reth/01:02:03:04:05:06").unwrap();
         assert_eq!(routes.route(&one, &put("demo/b/x")), 0);
     }
 
@@ -1338,7 +1381,7 @@ mod tests {
     ))]
     #[test]
     fn the_fragments_of_a_message_go_by_the_entry_its_key_meets() {
-        let l = parse_reth_locator(
+        let l = reth(
             "reth/01:02:03:04:05:06#mapping=demo/a#11:12:13:14:15:16#,demo/b/**#01:02:03:04:05:06#",
         )
         .unwrap();

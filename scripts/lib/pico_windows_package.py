@@ -736,7 +736,9 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # endpoint) and `serialize-quota` (a quota the process's runtime limits state, through
 # `zext_runtime_limits_apply_document`; it exports nothing) are such, and so is `tx-expiry-run`, held as a door since before the release carried
 # a behaviour, whose run only the `tx-expiry-keeps-session` policy asks for; their rows state no
-# budget until the owner approves one. A behaviour is wz's own behaviour of
+# budget until the owner approves one. `group-port-kept` is such a door too: its table of ports acts
+# only where a group's endpoint names port 0 and the group is joined again, and the release carries
+# it with `multicast-beside-unicast`, which implies it. A behaviour is wz's own behaviour of
 # every session, carried in the release and off, as zenoh-pico's session behaves, until a session's
 # policy of the same name turns it on at run time (owner, 2026-12-03: the release DLL carries every
 # capability and the session's document or policies turn each behaviour on;
@@ -758,7 +760,8 @@ RELEASE_DOORS = (
     "declarations-synced-event", "device-requires",
     "e2e-cell-expect", "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision",
     "encoding-parts",
-    "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "instance-key",
+    "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "group-port-kept",
+    "instance-key",
     "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts",
     "link-history-gate", "link-peer", "link-report", "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
@@ -778,7 +781,8 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "prepared-group-puts",
+    "listen-in-background", "multicast-loopback", "multicast-send-hold", "outbound-key-canon",
+    "prepared-group-puts",
     "push-runs", "query-replies-with-final",
     "reader-never-waits", "reassembly-router", "rest-puts", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",

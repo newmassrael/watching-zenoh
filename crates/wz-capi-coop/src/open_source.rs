@@ -2,15 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What an open reads its session's config from: the config, which counts the endpoints the
-//! session dials and listens on, and their texts where the ABI keeps them, each read as the ABI's
-//! form says and written once into the row the open lent for it in the session's arena
+//! session dials and listens on, and their texts where the ABI keeps them, each written once, as
+//! far as the driver's one reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`),
+//! into the row the open lent for it in the session's arena
 //! (`wz_runtime_coop::faces::EndpointTexts`), before anything is dialled or bound.
 //!
 //! A host hands the open a config that holds the texts (`CoopConfig`, whose lists are
 //! `Vec<String>`): the open counts them and reads them as written ([`OpenSource`]). An ABI that
 //! keeps the texts in a form of its own hands an input of its own: its config counts them and
 //! holds none (`CoopConfig<Counted>`, a type that has no texts to hold), and its
-//! [`OpenEndpoints`] name where it keeps them and how one is read, so no text is a value of the
+//! [`OpenEndpoints`] name where it keeps them, so no text is a value of the
 //! heap at the open either. Either way the one body that writes the rows is the engine's, and the
 //! rows are the one place the session reads an endpoint from once it is open.
 
@@ -18,7 +19,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
-use wz_session_core::locator_directory::LocatorText;
 
 use crate::arena::ArenaRefused;
 use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
@@ -100,16 +100,6 @@ impl EndpointList for Counted {
     }
 }
 
-/// How an ABI reads one of its endpoints' texts into the text the session dials or listens on:
-/// the answer is `endpoint` itself, or a text the reading made in `kept`, a row of the open's
-/// stack. A text the reading refuses is answered as written, for the open to refuse by name.
-pub type EndpointReading = for<'t> fn(&'t str, &'t mut LocatorText) -> &'t str;
-
-/// The reading of a text that is the session's as written: a host's.
-pub fn as_written<'t>(endpoint: &'t str, _kept: &'t mut LocatorText) -> &'t str {
-    endpoint
-}
-
 /// The texts of one list of an open's endpoints where the ABI keeps them: those it holds as
 /// views, then those it holds as strings, read in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,8 +126,8 @@ impl<'a> EndpointTextList<'a> {
     }
 }
 
-/// The texts of a session's endpoints where the ABI keeps them, and how one is read: the
-/// endpoints to dial, in the order the session dials them, then those to listen on. A value of no
+/// The texts of a session's endpoints where the ABI keeps them: the endpoints to dial, in the
+/// order the session dials them, then those to listen on. A value of no
 /// type of the ABI's, so the open writes the rows in one body for every ABI.
 #[derive(Clone, Copy)]
 pub struct OpenEndpoints<'a> {
@@ -145,8 +135,6 @@ pub struct OpenEndpoints<'a> {
     pub dial: EndpointTextList<'a>,
     /// The endpoints to listen on.
     pub listen: EndpointTextList<'a>,
-    /// How each text is read into the one the session dials or listens on.
-    pub reading: EndpointReading,
 }
 
 impl OpenEndpoints<'static> {
@@ -154,7 +142,6 @@ impl OpenEndpoints<'static> {
     pub const NONE: Self = Self {
         dial: EndpointTextList::NONE,
         listen: EndpointTextList::NONE,
-        reading: as_written,
     };
 }
 
@@ -167,6 +154,7 @@ impl OpenEndpoints<'_> {
     pub(crate) fn write_into(
         &self,
         rows: &mut EndpointTexts<crate::StatePolicy>,
+        #[cfg(feature = "link-settings")] batch: u16,
     ) -> Result<(), OpenError> {
         let lists = [
             (EndpointRole::Dial, self.dial),
@@ -174,7 +162,14 @@ impl OpenEndpoints<'_> {
         ];
         for (role, list) in lists {
             for (row, endpoint) in list.texts().enumerate() {
-                write_text(rows, role, row, self.reading, endpoint)?;
+                write_text(
+                    rows,
+                    role,
+                    row,
+                    endpoint,
+                    #[cfg(feature = "link-settings")]
+                    batch,
+                )?;
             }
         }
         Ok(())
@@ -186,30 +181,84 @@ impl OpenEndpoints<'_> {
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen.texts() {
-            let mut kept = LocatorText::new();
-            read((self.reading)(endpoint, &mut kept));
+            // A text past a row's room has no row: the open refuses it when it writes the rows.
+            if let Some(text) = row_text(endpoint) {
+                read(text.as_str());
+            }
         }
     }
 }
 
-/// Read `endpoint`, the config's in row `row` of the list of `role`, as `reading` reads it and
-/// write it into the next row of `role` in `rows`, or answer why it has no row (`unwritten`).
-/// Out of line: the walks over the two roles' lists, each over the texts held as views and those
-/// held as strings, are each a call of this one body, and the reading's row lies in its frame
-/// alone.
+/// Write `endpoint`, the config's in row `row` of the list of `role`, as far as the driver's one
+/// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`), into the next row of
+/// `role` in `rows`, or answer why it has no row (`unwritten`): a text whose form the reading
+/// refuses is written whole, for the open to refuse by name. Out of line: the walks over the two
+/// roles' lists, each over the texts held as views and those held as strings, are each a call of
+/// this one body.
 #[inline(never)]
 fn write_text(
     rows: &mut EndpointTexts<crate::StatePolicy>,
     role: EndpointRole,
     row: usize,
-    reading: EndpointReading,
     endpoint: &str,
+    #[cfg(feature = "link-settings")] batch: u16,
 ) -> Result<(), OpenError> {
-    let mut kept = LocatorText::new();
-    let text = reading(endpoint, &mut kept);
+    let kept = row_text(endpoint).ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
+    let text = kept.as_str();
+    // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
+    // that is no batch, or a word its key does not take, is a value of the text its reader
+    // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
+    #[cfg(feature = "link-settings")]
+    if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(text, batch).is_err() {
+        let bad = Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress);
+        return Err(refused(role, row, bad));
+    }
     rows.write(role, text)
         .map_err(|why| unwritten(why, role, row))?;
     Ok(())
+}
+
+/// The text of an endpoint its row holds ([`row_text`]).
+// Held on the one frame that writes the row and dropped there, never in a collection: a boxed
+// variant would take the heap for what that frame holds anyway.
+#[allow(clippy::large_enum_variant)]
+enum RowText<'a> {
+    /// The endpoint's text as far as its reading reads, or whole.
+    Read(&'a str),
+    /// The `dtls/` locator a `tls/` endpoint of the `dtls` transport is kept as, which is no
+    /// slice of the endpoint's text.
+    #[cfg(feature = "link-dtls")]
+    Dtls(wz_session_core::locator_directory::LocatorText),
+}
+
+impl RowText<'_> {
+    /// The text.
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Read(text) => text,
+            #[cfg(feature = "link-dtls")]
+            Self::Dtls(text) => text.as_str(),
+        }
+    }
+}
+
+/// The text of `endpoint` its row holds: as far as the driver's one reading of it reads
+/// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, and
+/// for a `tls/` endpoint whose transport is `dtls` the `dtls/` locator of its address, the text
+/// the link is kept by and its material found by (`wz_platform::tls_material`). `None` for a
+/// `dtls/` locator past a locator's room, which is past a row's too.
+fn row_text(endpoint: &str) -> Option<RowText<'_>> {
+    #[cfg(feature = "link-dtls")]
+    if let Some(address) = wz_runtime_coop::locator_text::dtls_address_of_tls(endpoint) {
+        use wz_session_core::bounded::push_text;
+        let mut kept = wz_session_core::locator_directory::LocatorText::new();
+        push_text(&mut kept, "dtls/").ok()?;
+        push_text(&mut kept, address).ok()?;
+        return Some(RowText::Dtls(kept));
+    }
+    Some(RowText::Read(
+        wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint),
+    ))
 }
 
 /// The open's refusal of the endpoint in row `row` of the list of `role` that has no row of the
@@ -219,17 +268,20 @@ fn write_text(
 /// for, where they are taken at the first text, as the memory that had none to give.
 fn unwritten(why: EndpointTextRefused, role: EndpointRole, row: usize) -> OpenError {
     match why {
-        EndpointTextRefused::TooLong { .. } => {
-            let refusal = EndpointRefusal::new(role.at(row), Refusal::TextTooLong);
-            match role {
-                EndpointRole::Listen => OpenError::Listen(refusal),
-                EndpointRole::Dial => OpenError::Unreachable(refusal),
-            }
-        }
+        EndpointTextRefused::TooLong { .. } => refused(role, row, Refusal::TextTooLong),
         EndpointTextRefused::Full => OpenError::Arena(ArenaRefused::TooLarge),
         EndpointTextRefused::NoMemory { bytes } => {
             OpenError::Arena(ArenaRefused::NoMemory { bytes })
         }
+    }
+}
+
+/// The open's refusal of the endpoint in row `row` of the list of `role`, for `why`.
+fn refused(role: EndpointRole, row: usize, why: Refusal) -> OpenError {
+    let refusal = EndpointRefusal::new(role.at(row), why);
+    match role {
+        EndpointRole::Listen => OpenError::Listen(refusal),
+        EndpointRole::Dial => OpenError::Unreachable(refusal),
     }
 }
 
@@ -271,7 +323,6 @@ impl<F: FnOnce() -> CoopConfig> OpenSource for F {
                     views: &[],
                     strings: &listen,
                 },
-                reading: as_written,
             },
             // A host's maker of a config states no link apart from the session's.
             #[cfg(feature = "link-settings")]
@@ -282,7 +333,7 @@ impl<F: FnOnce() -> CoopConfig> OpenSource for F {
 
 #[cfg(test)]
 mod tests {
-    use super::{as_written, EndpointRole, EndpointTextList, OpenEndpoints};
+    use super::{EndpointRole, EndpointTextList, OpenEndpoints};
     use crate::arena::ArenaRefused;
     use crate::engine::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     #[cfg(not(wz_on_use))]
@@ -295,7 +346,6 @@ mod tests {
     #[cfg(not(wz_on_use))]
     use wz_session_core::bounded::Arena;
     use wz_session_core::caps::MAX_LOCATOR_LEN;
-    use wz_session_core::locator_directory::LocatorText;
 
     /// The rows of a session lent `dials` rows to dial and `listens` to listen on, in a test's
     /// own memory, none written.
@@ -324,16 +374,7 @@ mod tests {
         EndpointTexts::counted(dials, listens)
     }
 
-    /// A reading that keeps a text up to its first `#`, made in `kept`: an ABI's form.
-    fn up_to_hash<'t>(endpoint: &'t str, kept: &'t mut LocatorText) -> &'t str {
-        let bare = endpoint.split('#').next().unwrap_or(endpoint);
-        match wz_session_core::bounded::push_text(kept, bare) {
-            Ok(()) => kept.as_str(),
-            Err(_) => endpoint,
-        }
-    }
-
-    /// Endpoints whose texts are `dial` and `listen`, read as written.
+    /// Endpoints whose texts are `dial` and `listen`.
     fn written<'a>(dial: &'a [&'a str], listen: &'a [&'a str]) -> OpenEndpoints<'a> {
         OpenEndpoints {
             dial: EndpointTextList {
@@ -344,7 +385,6 @@ mod tests {
                 views: listen,
                 strings: &[],
             },
-            reading: as_written,
         }
     }
 
@@ -366,27 +406,75 @@ mod tests {
                 views: &["tcp/0.0.0.0:7448"],
                 strings: &[],
             },
-            reading: as_written,
         };
         let mut rows = session_rows(3, 1);
-        assert_eq!(endpoints.write_into(&mut rows), Ok(()));
+        assert_eq!(
+            endpoints.write_into(
+                &mut rows,
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
+            Ok(())
+        );
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447");
         assert_eq!(rows.text(EndpointRole::Dial, 2), "tcp/10.0.0.3:7447");
         assert_eq!(rows.text(EndpointRole::Listen, 0), "tcp/0.0.0.0:7448");
     }
 
-    /// Each text is written as the input's reading reads it. Turned red by the text written as
-    /// the ABI holds it.
+    /// Each text is written as far as the driver's one reading of it reads, by the build's rule: up
+    /// to the key zenoh-pico's `tcp/` link does not know, or whole by zenoh's; a text whose form
+    /// the reading refuses is written whole. Turned red by the text written as the ABI holds it
+    /// under zenoh-pico's rule, or a refused text cut.
     #[test]
-    fn each_text_is_written_as_the_reading_reads_it() {
-        let endpoints = OpenEndpoints {
-            reading: up_to_hash,
-            ..written(&["tcp/10.0.0.1:7447#iface=lo"], &[])
+    fn each_text_is_written_as_far_as_its_reading_reads() {
+        use wz_session_core::locator_grammar::{PairRule, UnknownKey};
+        let dial = ["tcp/10.0.0.1:7447#iface=lo", "tcp/10.0.0.2:7447#tout"];
+        let endpoints = written(&dial, &[]);
+        let mut rows = session_rows(2, 0);
+        assert_eq!(
+            endpoints.write_into(
+                &mut rows,
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
+            Ok(())
+        );
+        let kept = match PairRule::OF_THE_BUILD.unknown {
+            UnknownKey::Stop => "tcp/10.0.0.1:7447",
+            UnknownKey::PassOver => "tcp/10.0.0.1:7447#iface=lo",
         };
-        let mut rows = session_rows(1, 0);
-        assert_eq!(endpoints.write_into(&mut rows), Ok(()));
-        assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
+        assert_eq!(rows.text(EndpointRole::Dial, 0), kept);
+        assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447#tout");
+    }
+
+    /// A `tls/` endpoint whose transport is `dtls` is written as the `dtls/` locator of its
+    /// address, to dial and to listen on, and one whose transport is `tls` as its reading reads it.
+    /// Turned red by the `tls/` text written whole, which a `dtls/` link's key is not found by.
+    #[cfg(feature = "link-dtls")]
+    #[test]
+    fn a_tls_endpoint_of_the_dtls_transport_is_written_as_its_dtls_locator() {
+        const KEY: &str = "psk=000102030405060708090a0b0c0d0e0f;psk_identity=n";
+        let dtls = format!("tls/127.0.0.1:7448#{KEY};transport=dtls");
+        let stream = format!("tls/127.0.0.1:7447#{KEY};transport=tls");
+        let listen = format!("tls/0.0.0.0:7449#transport=dtls;{KEY}");
+        let (dial, listen) = ([dtls.as_str(), stream.as_str()], [listen.as_str()]);
+        let endpoints = written(&dial, &listen);
+        let mut rows = session_rows(2, 1);
+        assert_eq!(
+            endpoints.write_into(
+                &mut rows,
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
+            Ok(())
+        );
+        assert_eq!(rows.text(EndpointRole::Dial, 0), "dtls/127.0.0.1:7448");
+        assert_eq!(
+            rows.text(EndpointRole::Dial, 1),
+            wz_runtime_coop::locator_text::endpoint_extent(&stream).unwrap_or(&stream)
+        );
+        assert_eq!(rows.text(EndpointRole::Listen, 0), "dtls/0.0.0.0:7449");
     }
 
     /// The texts to listen on are handed out as the open writes them into their rows: the views
@@ -395,6 +483,7 @@ mod tests {
     #[test]
     fn the_texts_to_listen_on_are_read_as_they_are_written() {
         use alloc::vec::Vec;
+        use wz_session_core::locator_grammar::{PairRule, UnknownKey};
 
         let found = [String::from("udp/0.0.0.0:7449#iface=lo")];
         let endpoints = OpenEndpoints {
@@ -406,11 +495,15 @@ mod tests {
                 views: &["tcp/0.0.0.0:7448#iface=lo"],
                 strings: &found,
             },
-            reading: up_to_hash,
         };
         let mut read = Vec::new();
         endpoints.read_listens(&mut |text| read.push(String::from(text)));
-        assert_eq!(read, ["tcp/0.0.0.0:7448", "udp/0.0.0.0:7449"]);
+        // A `tcp/` link reads no interface, which zenoh-pico's rule ends its text at.
+        let tcp = match PairRule::OF_THE_BUILD.unknown {
+            UnknownKey::Stop => "tcp/0.0.0.0:7448",
+            UnknownKey::PassOver => "tcp/0.0.0.0:7448#iface=lo",
+        };
+        assert_eq!(read, [tcp, "udp/0.0.0.0:7449#iface=lo"]);
         let mut none = 0;
         OpenEndpoints::NONE.read_listens(&mut |_| none += 1);
         assert_eq!(none, 0, "endpoints that name none hand nothing");
@@ -420,7 +513,14 @@ mod tests {
     #[test]
     fn no_endpoint_writes_nothing() {
         let mut rows = session_rows(1, 1);
-        assert_eq!(OpenEndpoints::NONE.write_into(&mut rows), Ok(()));
+        assert_eq!(
+            OpenEndpoints::NONE.write_into(
+                &mut rows,
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
+            Ok(())
+        );
         assert_eq!(rows.text(EndpointRole::Dial, 0), "");
         assert_eq!(rows.text(EndpointRole::Listen, 0), "");
     }
@@ -433,14 +533,22 @@ mod tests {
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
         let dial = [long.as_str()];
         assert_eq!(
-            written(&dial, &[]).write_into(&mut session_rows(1, 1)),
+            written(&dial, &[]).write_into(
+                &mut session_rows(1, 1),
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
             Err(OpenError::Unreachable(EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::TextTooLong
             )))
         );
         assert_eq!(
-            written(&[], &dial).write_into(&mut session_rows(1, 1)),
+            written(&[], &dial).write_into(
+                &mut session_rows(1, 1),
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
             Err(OpenError::Listen(EndpointRefusal::new(
                 EndpointAt::Listen(0),
                 Refusal::TextTooLong
@@ -462,10 +570,13 @@ mod tests {
                 strings: &strings,
             },
             listen: EndpointTextList::NONE,
-            reading: as_written,
         };
         assert_eq!(
-            endpoints.write_into(&mut session_rows(2, 1)),
+            endpoints.write_into(
+                &mut session_rows(2, 1),
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
             Err(OpenError::Unreachable(EndpointRefusal::new(
                 EndpointAt::Dial(1),
                 Refusal::TextTooLong
@@ -474,7 +585,11 @@ mod tests {
         let dial = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"];
         let listen = ["tcp/0.0.0.0:7447", long.as_str()];
         assert_eq!(
-            written(&dial, &listen).write_into(&mut session_rows(2, 2)),
+            written(&dial, &listen).write_into(
+                &mut session_rows(2, 2),
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
             Err(OpenError::Listen(EndpointRefusal::new(
                 EndpointAt::Listen(1),
                 Refusal::TextTooLong
@@ -489,7 +604,11 @@ mod tests {
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
         let dial = [long.as_str(), "tcp/10.0.0.1:7447"];
         let mut rows = session_rows(2, 1);
-        let refused = written(&dial, &["tcp/0.0.0.0:7447"]).write_into(&mut rows);
+        let refused = written(&dial, &["tcp/0.0.0.0:7447"]).write_into(
+            &mut rows,
+            #[cfg(feature = "link-settings")]
+            u16::MAX,
+        );
         assert!(matches!(refused, Err(OpenError::Unreachable(_))));
         assert_eq!(rows.text(EndpointRole::Dial, 0), "");
         assert_eq!(rows.text(EndpointRole::Listen, 0), "");
@@ -500,10 +619,65 @@ mod tests {
     #[test]
     fn a_text_past_the_last_row_is_refused_as_too_large() {
         let mut rows = session_rows(1, 0);
-        let refused =
-            written(&["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"], &[]).write_into(&mut rows);
+        let refused = written(&["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"], &[]).write_into(
+            &mut rows,
+            #[cfg(feature = "link-settings")]
+            u16::MAX,
+        );
         assert_eq!(refused, Err(OpenError::Arena(ArenaRefused::TooLarge)));
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
+    }
+
+    /// A text whose config states a batch past the session's, 0, one that is no number, or a
+    /// batching word other than `off` is refused by its role and its row as a value its reader
+    /// refuses, before any row is written; the session's batch itself, `batching=off`, and
+    /// neither, are written. Turned red by a text written with a batch its links were not lent the
+    /// bytes of, a batching word left unjudged, or a refusal named by another row.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_text_stating_a_batch_past_the_sessions_is_refused_by_its_row() {
+        use wz_session_core::transport_refusal::DialRefused;
+        let bad = Refusal::Locator(DialRefused::BadAddress);
+        let mut rows = session_rows(2, 1);
+        let fits = written(
+            &[
+                "tcp/10.0.0.1:7447#batch_size=2048",
+                "tcp/10.0.0.2:7447#batching=off",
+            ],
+            &["tcp/0.0.0.0:7447#batch_size=1"],
+        );
+        assert_eq!(fits.write_into(&mut rows, 2048), Ok(()));
+        for (dial, listen, at) in [
+            (
+                &["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447#batch_size=2049"][..],
+                &[][..],
+                EndpointAt::Dial(1),
+            ),
+            (
+                &["tcp/10.0.0.1:7447#batch_size=0"][..],
+                &[][..],
+                EndpointAt::Dial(0),
+            ),
+            (
+                &[][..],
+                &["tcp/0.0.0.0:7447#batch_size=2k"][..],
+                EndpointAt::Listen(0),
+            ),
+            (
+                &["tcp/10.0.0.1:7447#batching=on"][..],
+                &[][..],
+                EndpointAt::Dial(0),
+            ),
+        ] {
+            let refusal = EndpointRefusal::new(at, bad);
+            let expected = if matches!(at, EndpointAt::Listen(_)) {
+                OpenError::Listen(refusal)
+            } else {
+                OpenError::Unreachable(refusal)
+            };
+            let refused = written(dial, listen).write_into(&mut session_rows(2, 1), 2048);
+            assert_eq!(refused, Err(expected), "{dial:?} {listen:?}");
+        }
     }
 
     /// A `dtls/` endpoint is counted with the `udp/` ones a listen binds a datagram port for,

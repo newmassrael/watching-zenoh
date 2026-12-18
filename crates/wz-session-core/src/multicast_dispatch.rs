@@ -52,14 +52,18 @@
 //! clock: each live peer carries `last_seen_ms`, refreshed on every inbound
 //! message; [`MulticastDispatcher::sweep`] drives `peer.lost` into only the
 //! peers whose hold window has elapsed (a recycled slot is `Free` and
-//! cannot see a stale lease). R311ks — the window is PER PEER: each peer
-//! is held for the lease ITS OWN JOIN advertised (zenoh-pico stores
-//! `entry->_lease = msg->_lease`, multicast/rx.c:393/456, and logs the
-//! eviction against it, lease.c:124), capped by the local
-//! [`MulticastConfig::lease_ms`] bound — the deadline-model equivalent of
-//! pico's received-flag sweep, whose group-min cadence bounds every
-//! peer's hold regardless of what it advertised (without the cap one
-//! absurd advertisement would pin a bounded pool slot forever). Mirrors
+//! cannot see a stale lease). Under `after-last-receipt` the window is PER
+//! PEER: each peer is held for the lease ITS OWN JOIN advertised, as zenoh's
+//! transport times each member it adds
+//! (`io/zenoh-transport/src/multicast/transport.rs` @
+//! `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`),
+//! capped by the local [`MulticastConfig::lease_ms`] bound (without the cap
+//! one absurd advertisement would pin a bounded pool slot forever). Under
+//! `once-a-lease` the members are judged together, at the least lease of
+//! the group, by whether each was heard since the judgment before, as
+//! zenoh-pico's lease task judges them
+//! (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+//! `return !peer->common._received;`). Mirrors
 //! the reassembly Router's deadline split: value = wire advertisement +
 //! local cap, transition = statechart, clock = runtime.
 //!

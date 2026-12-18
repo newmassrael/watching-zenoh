@@ -5271,10 +5271,11 @@ mod udp_multicast_config_tests {
     /// each in its field, and a group named by no endpoint states none of them.
     #[test]
     fn a_group_endpoints_keys_reach_the_socket_config() {
-        use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+        use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 
         let Ok(GroupLocator::Udp(group)) = parse_group_locator(
             "udp/239.255.91.32:0#iface=lo;ttl=4;join=239.255.91.33;bind=127.0.0.1:0;dscp=0x28",
+            PairRule::OF_THE_BUILD,
         ) else {
             panic!("a udp group endpoint");
         };

@@ -1171,11 +1171,13 @@ unheld-token-retraction = [
 config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read, and an `#iface=` that is an address, a scouting locator's among
-# them, which zenoh-pico compares with the interfaces' names. Off, each of the three is refused by
-# name when the group's endpoint is read, a group's sockets keep the host's hop limit and carry no
-# traffic class, and an address names no interface.
+# them, which zenoh-pico compares with the interfaces' names. Off, a group's endpoint is read as
+# zenoh-pico's link reads it, which stops at the first of the three (`group_locator::udp_link`),
+# a group's sockets keep the host's hop limit and carry no traffic class, and an address names no
+# interface.
 multicast-locator-keys = [
     "wz-capi-coop?/multicast-locator-keys",
+    "wz-session-core/multicast-locator-keys",
 ]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does

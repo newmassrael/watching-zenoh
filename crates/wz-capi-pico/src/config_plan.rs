@@ -356,7 +356,7 @@ mod tests {
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
     fn a_plan_states_the_block_an_open_asks_and_leaves_the_config() {
-        let cfg = listening("tcp/127.0.0.1:0");
+        let cfg = listening("tcp/127.0.0.1:7447");
         let config = loaned(&cfg);
         let (code, plan) = asked(&config);
         assert_eq!(code, Z_OK);

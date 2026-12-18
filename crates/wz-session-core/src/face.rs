@@ -757,10 +757,11 @@ impl LinkTexts {
         let mut read = (*row, Self::none());
         let (copy, texts) = &mut read;
         if row.ends != RowEnds::None {
-            // Written from `row`, whose handles name `from`'s texts.
+            // Written from `row`, whose handles name `from`'s texts, by one body for both ends,
+            // so the locator's writer is linked into this reader once.
             let [src, dst] = &mut texts.ends;
-            row.write_src(from, src);
-            row.write_dst(from, dst);
+            write_end(row, false, from, src);
+            write_end(row, true, from, dst);
             copy.ends = WRITTEN_ENDS;
         }
         if let Some(group) = &mut copy.group {
@@ -799,6 +800,14 @@ impl LinkTexts {
         hold_in(self.group.insert(GroupRowText::new()), endpoint);
         EndpointId(0)
     }
+}
+
+/// The locator of `row`'s peer's end (`peer`) or of its own, written into `out` from `from`'s
+/// texts: the one body [`LinkTexts::read`] writes both ends by. Out of line, so the end is asked
+/// at run time here, where the row's own writers, inlined, ask it at their call.
+#[inline(never)]
+fn write_end<T: RowTexts + ?Sized>(row: &FaceLinkRow, peer: bool, from: &T, out: &mut RowText) {
+    row.write_end(peer, from, out);
 }
 
 /// A group's endpoint held in place, its socket keys included, as a reader is handed it: up to
@@ -979,32 +988,44 @@ impl FaceLinkRow {
 
     /// Write the locator of this end of the row's link into `out`, its texts read from `texts`:
     /// nothing for a row with no ends ([`RowEnds::None`]).
+    #[inline]
     pub fn write_src<T: RowTexts + ?Sized, W: TextOut + ?Sized>(&self, texts: &T, out: &mut W) {
-        match self.ends {
-            RowEnds::None => {}
-            RowEnds::Lent { kind, src, .. } => {
-                crate::link::write_locator(kind, src.lent(texts), out);
-            }
-            RowEnds::Member { .. } => {
-                if let Some(endpoint) = self.group_endpoint(texts) {
-                    out.push_str(group_locator(endpoint));
-                }
-            }
-            RowEnds::Written { src, .. } => out.push_str(texts.text(src)),
-        }
+        self.write_end(false, texts, out);
     }
 
     /// Write the locator of the peer's end of the row's link into `out`, its texts read from
     /// `texts`: a group member's as the kind of the group's members names it (a raweth group's by
     /// its MAC); nothing for a row with no ends.
+    #[inline]
     pub fn write_dst<T: RowTexts + ?Sized, W: TextOut + ?Sized>(&self, texts: &T, out: &mut W) {
+        self.write_end(true, texts, out);
+    }
+
+    /// Write the locator of the peer's end (`peer`) or of this one into `out`, its texts read
+    /// from `texts`: this end of a group member's row is the group's locator, the peer's the
+    /// member's as the kind of the group's members names it.
+    #[inline]
+    fn write_end<T: RowTexts + ?Sized, W: TextOut + ?Sized>(
+        &self,
+        peer: bool,
+        texts: &T,
+        out: &mut W,
+    ) {
         match self.ends {
             RowEnds::None => {}
-            RowEnds::Lent { kind, dst, .. } => {
-                crate::link::write_locator(kind, dst.lent(texts), out);
+            RowEnds::Lent { kind, src, dst } => {
+                let end = if peer { dst } else { src };
+                crate::link::write_locator(kind, end.lent(texts), out);
             }
-            RowEnds::Member { at } => member_end(at, self.group_endpoint(texts), out),
-            RowEnds::Written { dst, .. } => out.push_str(texts.text(dst)),
+            RowEnds::Member { at } => {
+                let endpoint = self.group_endpoint(texts);
+                if peer {
+                    member_end(at, endpoint, out);
+                } else if let Some(endpoint) = endpoint {
+                    out.push_str(group_locator(endpoint));
+                }
+            }
+            RowEnds::Written { src, dst } => out.push_str(texts.text(if peer { dst } else { src })),
         }
     }
 
