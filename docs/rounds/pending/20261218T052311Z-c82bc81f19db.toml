@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Docs: map the sessions area rest cell by body and owner (sessions-rest-map.md): 17,288 is a stale reading; under main family patterns the cell is 3,362/721/849 against 0; misfiled bodies named; largest unowned work is faces tell and listener (connectivity 5,339 api against pico 100).
+'''
+changes = '''
+docs/size/steps/sessions-rest-map.md; size_register [[document]] row; README view. Stacked on 4762b1f38a (item 2813).
+'''
+verification = '''
+Docs only. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane).
+'''
+carry = '''
+family pattern moves and two one-body-two-rows cases, by the same lane.
+'''
