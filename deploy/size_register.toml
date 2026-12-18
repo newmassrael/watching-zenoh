@@ -359,7 +359,7 @@ reason = "codec-rx-C2, with walk_chain_with"
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
 cases = ["*"]
 owner = "group-one"
-reason = "G0-lt, the group-one lane's step, a row it writes after its capability declaration branch"
+steps = ["G0-lt"]
 
 [[generic]]
 function = "wz_capi_pico::keyexpr::canonized_then"
