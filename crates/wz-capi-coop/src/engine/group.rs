@@ -4676,10 +4676,9 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
     }
 }
 
-/// A write filter's ask of each group's members' declarations, its texts borrowed: its key's
-/// declaration and rest are read off the key's wire form against the key
-/// ([`WireKey::names_in`]). Its row keeps no part of it, so only the declaration tells it
-/// ([`Delta::Filter`]).
+/// A write filter's ask of each group's members' declarations, its texts borrowed from the
+/// filter's row, which keeps the id and the name the groups are asked by ([`Delta::Filter`]).
+#[cfg(test)]
 pub(super) type FilterAsk<'a> = wz_session_control::FilterAsk<&'a str>;
 
 pub(super) use wz_session_control::Asked;

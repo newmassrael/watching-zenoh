@@ -709,30 +709,20 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// ([`fails_whole`]), a refusal a write finds after it fails it too, which the write reports
     /// to the caller (`Session::planned_whole`): a plan's, after the lock, and one of a change a
     /// link had no room for.
-    fn announce_whole(
-        &mut self,
-        declared: DeclaredRow,
-        ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool;
+    fn announce_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
     /// Owe every face the declaration `declared` names, written by the one writer of what a face
     /// is owed ([`Self::tell_owed`]), and tell each group the declaration's links reach, in the
-    /// group's own words (`GroupFace::tell`), with `ask`, what the declaration asks the groups
-    /// that its row keeps no part of: the tables stored it before any link is told of it. A
-    /// destination's refusal is that destination's, and the declaration stands at every other one,
+    /// group's own words (`GroupFace::tell`), as its row says it, a write filter's ask of the
+    /// groups among it: the tables stored it before any link is told of it. A destination's
+    /// refusal is that destination's, and the declaration stands at every other one,
     /// as zenoh-pico's peer sends a declaration to each of its peers and reads no peer's refusal
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); only where the session is a client,
     /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]),
     /// which its caller takes back ([`Self::announce_whole`]). Call it once for each
     /// declaration.
-    fn announce(
-        &mut self,
-        declared: DeclaredRow,
-        ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    );
+    fn announce(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Every face may be owed the declaration `declared` names, written by the one writer of what
     /// a face is owed ([`Self::tell_owed`]).
@@ -740,12 +730,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn owe_declared(&mut self, declared: DeclaredRow);
 
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
-    fn tell_groups_declared(
-        &self,
-        declared: DeclaredRow,
-        ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    );
+    fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
     /// up its links admit, which the one writer of what a face is owed writes it to. Refused for a
@@ -1010,16 +995,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
-    fn announce_whole(
-        &mut self,
-        declared: DeclaredRow,
-        ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool {
+    fn announce_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         if self.tell_faces_whole(declared, legs) {
             return true;
         }
-        self.tell_groups_declared(declared, ask, legs);
+        self.tell_groups_declared(declared, legs);
         false
     }
 
@@ -1060,22 +1040,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else if self.tell_faces_whole(declared, legs) {
             return true;
         }
-        self.tell_groups_declared(declared, None, legs);
+        self.tell_groups_declared(declared, legs);
         false
     }
 
-    fn announce(
-        &mut self,
-        declared: DeclaredRow,
-        ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) {
+    fn announce(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         // A refusal is the refusing face's miss alone.
         #[cfg(wz_told_at_once)]
         let _ = at_once::declared(self, declared, legs);
         #[cfg(not(wz_told_at_once))]
         self.owe_declared(declared);
-        self.tell_groups_declared(declared, ask, legs);
+        self.tell_groups_declared(declared, legs);
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1088,23 +1063,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::tables_mut(&mut self.app).owe_declared(declared);
     }
 
-    fn tell_groups_declared(
-        &self,
-        declared: DeclaredRow,
-        ask: GroupAsk<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) {
+    fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
             let tables = super::tables(&self.app);
-            if let Some(delta) = declared_value(tables, declared, ask) {
+            if let Some(delta) = tables.declared_as::<Delta<'_>>(declared) {
                 // An entity declared on a set is told to the groups its links admit alone.
                 let links = tables.links_of(declared);
                 self.tell_groups(&delta, links, legs);
             }
         }
         #[cfg(not(feature = "group"))]
-        let _ = (declared, ask, legs);
+        let _ = (declared, legs);
     }
 
     fn reannounce(
@@ -1663,16 +1633,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// What a declaration asks the groups beside what its row tells them: a write filter's ask of
-/// their members' declarations, which only its declaration names the id and the key form of
-/// (`group::FilterAsk`). `None` for every other declaration.
-#[cfg(feature = "group")]
-pub(super) type GroupAsk<'a> = Option<super::group::FilterAsk<'a>>;
-
-/// A build that joins no group asks none.
-#[cfg(not(feature = "group"))]
-pub(super) type GroupAsk<'a> = Option<&'a core::convert::Infallible>;
-
 /// Whether a declaration some destination `refused` failed whole in a session that is `whatami`:
 /// only in a client's, whose one link is every destination it has, as zenoh-pico's client takes
 /// back what it registered and answers the program with the refusal of its one transport
@@ -1831,35 +1791,6 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 .is_ok()
         }
     }
-}
-
-/// The declaration `declared` names, read off its row in `tables`, with `ask`, what its declaration
-/// asks the groups beside it: `None` for a row that names none, and for a write filter that asks
-/// neither the links nor the groups. A row is read as the faces are told it, by the tables' one
-/// reader of a declaration (`SessionTables::declared_as`); only a write filter's ask of the groups
-/// is read here, which no face is told. Read by the groups' tells; an Interest's answer reads the
-/// tables' walk itself (`SessionTables::next_declared`).
-#[cfg(any(feature = "group", all(test, not(wz_on_use))))]
-pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
-    tables: &'t super::CoopTables<Abi>,
-    declared: DeclaredRow,
-    ask: GroupAsk<'t>,
-) -> Option<Delta<'t>> {
-    // A write filter is told the groups as the Interest it holds with its ask of them where its
-    // declaration asks them; one that holds and asks neither has nothing to send.
-    #[cfg(feature = "group")]
-    if declared.table == DeclaredTable::Interests {
-        let row =
-            tables.write_filter(wz_session_core::slot_map::Handle::from_bits(declared.row)?)?;
-        let links = row.interest();
-        return (links.is_some() || ask.is_some()).then_some(Delta::Filter {
-            links: links.map(Into::into),
-            groups: ask,
-        });
-    }
-    #[cfg(not(feature = "group"))]
-    let _ = ask;
-    tables.declared_as(declared)
 }
 
 /// The kind of entity the rows of `table` hold, as the session's one send of an entity's
@@ -4529,8 +4460,8 @@ mod tests {
     /// A subscriber's row is read into the one declaration value every link's send writes, under
     /// the id and kind its table names; the same handle named as a row of another table reads as
     /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
-    /// it stands. Turned red by an arm of `declared_value` that reads another table's row, drops
-    /// the row's id or kind, or reads a row the tables hold no more.
+    /// it stands. Turned red by an arm of `SessionTables::declared_as` that reads another table's
+    /// row, drops the row's id or kind, or reads a row the tables hold no more.
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
@@ -4555,7 +4486,7 @@ mod tests {
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
             let row = DeclaredRow::of(declared.handle);
-            match declared_value(tables, row, None) {
+            match tables.declared_as::<Delta<'_>>(row) {
                 Some(Delta::Entity {
                     kind: DeclaredKind::Subscriber,
                     id,
@@ -4569,14 +4500,14 @@ mod tests {
                 row: row.row,
             };
             assert!(
-                declared_value(tables, elsewhere, None).is_none(),
+                tables.declared_as::<Delta<'_>>(elsewhere).is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
             let undeclared = tables.undeclare(row, true);
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(
-                declared_value(tables, row, None).is_none(),
+                tables.declared_as::<Delta<'_>>(row).is_none(),
                 "a row the tables hold no more names no declaration"
             );
         });
@@ -4592,8 +4523,8 @@ mod tests {
     }
 
     /// A liveliness subscriber's row is a row of the subscribers' one table: read through a word
-    /// of either table it is its Interest, with its history. Turned red by `declared_value` reading
-    /// the row as a subscriber's declaration.
+    /// of either table it is its Interest, with its history. Turned red by
+    /// `SessionTables::declared_as` reading the row as a subscriber's declaration.
     #[cfg(all(feature = "liveliness", not(wz_on_use)))]
     #[test]
     fn a_liveliness_subscribers_row_is_told_as_its_interest() {
@@ -4620,7 +4551,7 @@ mod tests {
                 DeclaredTable::LivelinessSubscribers,
                 DeclaredTable::Subscribers,
             ] {
-                match declared_value(tables, DeclaredRow { table, row: bits }, None) {
+                match tables.declared_as::<Delta<'_>>(DeclaredRow { table, row: bits }) {
                     Some(Delta::Ask { id, history, .. }) => {
                         assert_eq!(id, live.id, "the row's own id is told");
                         assert!(history, "with the history it asked for");

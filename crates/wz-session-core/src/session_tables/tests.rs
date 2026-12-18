@@ -12075,6 +12075,53 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
 }
 
+/// A write filter's row keeps its ABI's word beside the facts, zero at the put, reached from the
+/// facts' address the row answers, each row's its own.
+///
+/// # Control
+///
+/// A word not zeroed at the put reds `zero`; a word reached from the facts' address that is not
+/// the row's reds `beside`; one row's word moved by another's store reds `apart`.
+#[test]
+fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
+    use core::sync::atomic::Ordering;
+    let mut tables = of_build::<Calls>();
+    let filter = || EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        count_peers: true,
+        ask: None,
+        schema: None,
+    };
+    let one = tables
+        .declare_entity("demo/one", KeyForm::default(), filter())
+        .unwrap();
+    let two = tables
+        .declare_entity("demo/two", KeyForm::default(), filter())
+        .unwrap();
+    let (one, two): (WriteFilterHandle, WriteFilterHandle) =
+        (one.row.handle().unwrap(), two.row.handle().unwrap());
+    let rows = tables.write_filters();
+    let (one, two) = (rows.get(one).unwrap(), rows.get(two).unwrap());
+    // SAFETY: the facts' address is the rows', which stand for this test.
+    let (at_one, at_two) = unsafe {
+        (
+            FilterFacts::word_beside(one.facts()),
+            FilterFacts::word_beside(two.facts()),
+        )
+    };
+    assert_eq!(at_one.load(Ordering::Relaxed), 0, "zero");
+    assert_eq!(at_two.load(Ordering::Relaxed), 0, "zero");
+    at_one.store(0x5150_a0a0, Ordering::Relaxed);
+    assert_eq!(
+        one.facts.word().load(Ordering::Relaxed),
+        0x5150_a0a0,
+        "beside"
+    );
+    assert_eq!(at_two.load(Ordering::Relaxed), 0, "apart");
+    assert_eq!(two.facts.word().load(Ordering::Relaxed), 0, "apart");
+}
+
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
 /// while the row stands whatever is asked after, and none before it is asked; a filter the tables
 /// do not hold is refused.
@@ -15737,9 +15784,11 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 /// A write filter whose rule asks while some peer is a router asks the faces its Interest only
 /// where one is, the router read for that rule alone; whatever its rule, each group is asked by
 /// the name the declaration answers, which an entity of another kind is not answered, nor any
-/// filter under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
-/// are, the router read for a rule that does not ask it, or a name answered where none is asked
-/// (`Asking::asks`, `SessionTables::declare`).
+/// filter under `write-filter-scope = off`, and its row keeps that name and the id it spent for
+/// the groups' ask whether the faces are asked or not. Turned red by a filter that asks whatever
+/// its peers are, the router read for a rule that does not ask it, a name answered where none is
+/// asked (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the
+/// faces are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
 #[test]
 fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
     use crate::link_restriction::RowLinks;
@@ -15777,15 +15826,22 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 "a write filter keeps no listener's facts"
             );
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
-            let faces = tables
-                .write_filters()
-                .get(handle)
-                .unwrap()
-                .interest()
-                .is_some();
+            let row = tables.write_filters().get(handle).unwrap();
+            let faces = row.interest().is_some();
             let groups = made
                 .interest
                 .map(|name| (name.mapping_id, name.suffix.map(KeyText::as_str)));
+            let kept = row.group_ask();
+            assert_eq!(
+                kept.map(|ask| (ask.mapping_id, ask.suffix)),
+                groups,
+                "{key}: the row keeps the name its groups are asked by"
+            );
+            assert_eq!(
+                kept.map(|ask| ask.id),
+                groups.map(|_| made.entity.id),
+                "{key}: by the id the filter spent"
+            );
             (faces, groups)
         };
     let whole = |key| Some((0, Some(key)));

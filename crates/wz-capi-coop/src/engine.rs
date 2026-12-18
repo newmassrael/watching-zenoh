@@ -12201,7 +12201,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// Ask `group`, through `push`, for the tokens of each of the session's liveliness subscribers
-    /// whose links reach it, each read off its row as a link is told it (`replay::declared_value`)
+    /// whose links reach it, each read off its row as a link is told it (`SessionTables::declared_as`)
     /// and told in the group's own words (`GroupFace::tell`): what a join again owes the group. A
     /// subscriber limited to a set asks the groups whose slots it names alone.
     #[cfg(all(feature = "group", feature = "liveliness"))]
@@ -12558,7 +12558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         for (handle, _) in
             rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
         {
-            if let Some(ask) = replay::declared_value(tables, DeclaredRow::of(handle), None) {
+            if let Some(ask) = tables.declared_as::<replay::Delta<'_>>(DeclaredRow::of(handle)) {
                 group.tell(push, &ask);
             }
         }
@@ -13371,7 +13371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .declare_aggregate_filter(aggregate, InterestName::whole(aggregate))
                 .map_err(Declined::from)?,
         };
-        if self.announce_whole(declared.row, None, legs) {
+        if self.announce_whole(declared.row, legs) {
             let _ = self.undo(declared.row, false, false, legs);
             return Err(Declined::ExceedsCapacity);
         }
@@ -13416,7 +13416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
         // Where the tables keep what each face was told, every face is owed the ask from here on.
         tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
-        self.announce(DeclaredRow::of(handle), None, legs);
+        self.announce(DeclaredRow::of(handle), legs);
     }
 
     #[cfg(feature = "liveliness")]
@@ -19861,12 +19861,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if matches!(&entity, RowAsk::Listener(place) if place.is_none()) {
             return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
         }
-        // The plane a write filter counts, which each group is asked of.
-        #[cfg(feature = "group")]
-        let plane = match &entity {
-            RowAsk::WriteFilter { plane, .. } => Some(*plane),
-            RowAsk::Listener(_) => None,
-        };
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
@@ -20006,28 +20000,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // so is each group the session joined. A token is held before it is announced (its
                 // row, which a peer's and a group member's Interest are answered from), so a member
                 // that asks right after it hears the announcement finds it held.
-                // A write filter asks each group for its members' declarations by the id it spent,
-                // as the tokio engine's group is asked (`asks_for_filters`), by the name the tables
-                // answer, whether the faces are asked or not ([`Made::interest`]).
-                #[cfg(feature = "group")]
-                let ask = plane
-                    .zip(made.interest)
-                    .map(|(plane, name)| group::FilterAsk {
-                        id: u64::from(declared.id),
-                        plane,
-                        keyexpr: ask.key(),
-                        names: (
-                            name.mapping_id,
-                            name.suffix.map(wz_session_core::wire_key::KeyText::as_str),
-                        ),
-                    });
-                #[cfg(not(feature = "group"))]
-                let ask = None;
                 // The key's declarations the step made or moved to the wire go first, in the order
                 // the step made them, then the entity.
                 let told = core.tell_keys(&made.told, legs);
                 let failed = if told < made.told.rows.len()
-                    || (!interest && core.announce_whole(row, ask, legs))
+                    || (!interest && core.announce_whole(row, legs))
                 {
                     // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                     // client takes back a subscription its one transport refused and answers the
@@ -22058,9 +22035,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // by each face as it is declared, so the places after it stay where the faces count
             // them; then a listener on a key asks its own Interest of each link from its row, and
             // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), None, legs);
+            core.announce(DeclaredRow::of(watching.handle), legs);
             if let Some(opened) = watching.interest {
-                core.announce(DeclaredRow::of(opened.handle), None, legs);
+                core.announce(DeclaredRow::of(opened.handle), legs);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
@@ -24112,7 +24089,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // Told as a key step tells a declaration again (`Replays::announce_key`).
                     ToldChange::Again => {
                         core.tell_faces_again(declared, legs);
-                        core.tell_groups_declared(declared, None, legs);
+                        core.tell_groups_declared(declared, legs);
                     }
                     ToldChange::Withdrawn(facts) => {
                         let gone = retraction_of(declared.table, changed.id, Some(&facts));
