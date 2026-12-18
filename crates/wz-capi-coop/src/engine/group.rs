@@ -454,7 +454,7 @@ type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX
 #[cfg(all(target_pointer_width = "32", target_os = "none"))]
 const _: () = {
     use core::mem::size_of;
-    assert!(size_of::<JoinFacts>() == 56, "a join's facts");
+    assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
     assert!(size_of::<MemberPlace>() == 5_736, "a group's member table");
     assert!(size_of::<MemberRejoin>() == 56, "a group's member buffers");
@@ -515,7 +515,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             "link cell",
             core::mem::size_of::<FaceLinkCell<super::GroupOf<L>>>(),
         ),
-        ("join facts", core::mem::size_of::<JoinFacts>()),
+        ("join facts", core::mem::size_of::<Option<JoinFacts>>()),
         ("row cells", core::mem::size_of::<RowCells>()),
         ("member table", core::mem::size_of::<MemberPlace>()),
         ("member buffers", core::mem::size_of::<MemberRejoin>()),
@@ -1044,14 +1044,12 @@ impl<T: MulticastReplyEnqueue> MulticastReplyEnqueue for InRow<T> {
 pub(super) struct GroupRow<K: ?Sized + DynSink, C: ClockSource, G> {
     core: core::cell::UnsafeCell<core::mem::MaybeUninit<GroupCore<K, C, G>>>,
     link: core::cell::UnsafeCell<core::mem::MaybeUninit<FaceLinkCell<G>>>,
-    /// What the current join is, written with its transmit state, which holds nothing to drop.
-    facts: core::cell::UnsafeCell<core::mem::MaybeUninit<JoinFacts>>,
+    /// What the current join is, written with its transmit state, which holds nothing to drop:
+    /// `None` before a join placed them. The one mark of what the row holds: the transport and the
+    /// transmit state are whole values while it is `Some` (`Self::holds`), and neither is before.
+    facts: core::cell::UnsafeCell<Option<JoinFacts>>,
     /// Dropped after the transmit state and the transport (`Drop`), which a step reads it beside.
     cells: core::cell::UnsafeCell<RowCells>,
-    /// Whether a join placed its transport.
-    linked: Cell<bool>,
-    /// Whether a join placed its transmit state and its facts.
-    joined: Cell<bool>,
 }
 
 /// What a join of the group is, written once in the group's row as the join places its transmit
@@ -1100,10 +1098,8 @@ where
         Self {
             core: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
             link: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-            facts: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+            facts: core::cell::UnsafeCell::new(None),
             cells: core::cell::UnsafeCell::new(RowCells::new()),
-            linked: Cell::new(false),
-            joined: Cell::new(false),
         }
     }
 
@@ -1115,7 +1111,8 @@ where
     /// state of what `hold` held, written where the row keeps it once the state before is let go
     /// of, so it is built in its place and not copied there. `None` when `hold` held no driver:
     /// the transport is closed, which lets go of what it holds of the stack's, and the transmit
-    /// state, the facts and the cells of the join before stay.
+    /// state, the facts and the cells of the join before stay; with no join before, which nothing
+    /// reaches the transport by, the transport goes then too.
     ///
     /// The transport of the join before goes first, while its transmit state stays: that join's
     /// session ended and its transport was closed (`GroupFace::take_outcome`), and a transmit state
@@ -1135,27 +1132,31 @@ where
     ) -> Option<FaceLink<G>> {
         let link_at = self.link.get().cast::<FaceLinkCell<G>>();
         let core_at = self.core.get().cast::<GroupCore<K, C, G>>();
-        let facts_at = self.facts.get().cast::<JoinFacts>();
+        let facts_at = self.facts.get();
         let cells_at = self.cells.get();
-        // SAFETY: each place holds a whole value while its flag says so, and the cells always,
-        // which no reference reaches now (the caller's contract): each is dropped once and written
-        // whole, and the handles are made of places that hold whole values and do not move while
-        // they are used.
+        // SAFETY: the transport and the transmit state hold whole values while the facts are
+        // `Some`, and the cells always, which no reference reaches now (the caller's contract):
+        // each is dropped once and written whole, and the handles are made of places that hold
+        // whole values and do not move while they are used.
         unsafe {
-            if self.linked.replace(true) {
+            let held_before = (*facts_at).is_some();
+            if held_before {
                 core::ptr::drop_in_place(link_at);
             }
             link_at.write(GroupLinkCell::new(transport));
             let mut link = GroupLink::at(core::ptr::NonNull::new_unchecked(link_at));
             let Some(held) = hold(link) else {
                 link.close();
+                if !held_before {
+                    core::ptr::drop_in_place(link_at);
+                }
                 return None;
             };
-            if self.joined.replace(true) {
+            if (*facts_at).take().is_some() {
                 core::ptr::drop_in_place(core_at);
             }
             core_at.write(make(held));
-            facts_at.write(facts);
+            *facts_at = Some(facts);
             (*cells_at).renew();
             Some(link)
         }
@@ -1164,10 +1165,7 @@ where
     /// The handle of the transport of the row's current join, which its session opens and the
     /// row's send part sends on.
     fn link(&self) -> FaceLink<G> {
-        debug_assert!(
-            self.linked.get(),
-            "read only once a join placed its transport"
-        );
+        debug_assert!(self.holds(), "read only once a join placed its transport");
         // SAFETY: the cell holds a whole transport from the first join's placing on, which comes
         // before every reader of it (`Self::core`), and lies in the row, which does not move.
         unsafe { GroupLink::at(core::ptr::NonNull::new_unchecked(self.link.get().cast())) }
@@ -1176,12 +1174,19 @@ where
     /// The parameters the row's current join runs on, which a join again runs on too; `None`
     /// before the group's first join placed its transmit state, which holds them.
     fn params(&self) -> Option<&MulticastParams> {
-        self.joined.get().then(|| self.core().params())
+        self.holds().then(|| self.core().params())
     }
 }
 
 // Under bounds a holder of the row's handle reads it by in its drop: the cells name no transport.
 impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
+    /// Whether a join placed its transport, transmit state and facts, which the row holds from then.
+    fn holds(&self) -> bool {
+        // SAFETY: the facts are written only by a join's placing, which no reference made through
+        // the row is live across (`Self::place`).
+        unsafe { (*self.facts.get()).is_some() }
+    }
+
     /// The cells of the row's current join, those of a join that has not begun before the first.
     fn cells(&self) -> &RowCells {
         // SAFETY: the cells lie whole in the row, written only by a join's placing, which no
@@ -1193,7 +1198,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
     /// (its face, the read slot that steps its session, the row's send part), each made once the
     /// group's first join placed its transmit state, which no join after it takes out of the row.
     fn core(&self) -> &GroupCore<K, C, G> {
-        debug_assert!(self.joined.get(), "read only once a join placed its state");
+        debug_assert!(self.holds(), "read only once a join placed its state");
         // SAFETY: the place holds a whole value from the first join's placing on, which comes
         // before every reader of it, written only by a join's placing, which no reference made
         // through the row is live across (`Self::place`).
@@ -1202,9 +1207,10 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
 
     /// What the row's current join is, read as [`Self::core`] is.
     fn facts(&self) -> &JoinFacts {
-        debug_assert!(self.joined.get(), "read only once a join placed its facts");
-        // SAFETY: as `Self::core`'s: the facts are written with the transmit state.
-        unsafe { (*self.facts.get()).assume_init_ref() }
+        debug_assert!(self.holds(), "read only once a join placed its facts");
+        // SAFETY: as `Self::core`'s: the facts are written with the transmit state, `Some` from
+        // the first join's placing on.
+        unsafe { (*self.facts.get()).as_ref().unwrap_unchecked() }
     }
 }
 
@@ -1212,12 +1218,11 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
 // a field dropped after this body.
 impl<K: ?Sized + DynSink, C: ClockSource, G> Drop for GroupRow<K, C, G> {
     fn drop(&mut self) {
-        // SAFETY: each place holds a whole value while its flag says so, dropped once.
+        // SAFETY: the transport and the transmit state hold whole values while the facts are
+        // `Some` (`Self::place`), each dropped once.
         unsafe {
-            if self.joined.replace(false) {
+            if self.facts.get_mut().take().is_some() {
                 self.core.get_mut().assume_init_drop();
-            }
-            if self.linked.replace(false) {
                 self.link.get_mut().assume_init_drop();
             }
         }
@@ -7371,6 +7376,54 @@ mod place_tests {
             ["first transport", "second closed"],
             "only the transport went: the refused join's own closed"
         );
+    }
+
+    /// A first join refused at its driver's hold, with no join before it, closes its transport and
+    /// lets it go at once, as nothing reaches it, and the row holds no join: nothing to run again
+    /// on, and a join placed after it is the row's first, let go of with the row. Turned red by a
+    /// row that keeps the refused transport with nothing marking it (`GroupRow::place` leaving it
+    /// where no join was held before), which the row's drop then never lets go of, or one that
+    /// reads the refused join as held (`GroupRow::holds`).
+    #[test]
+    fn a_first_join_refused_lets_its_transport_go_and_the_row_holds_nothing() {
+        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
+        let noted = |gone, closed| Noted {
+            log: Rc::clone(&log),
+            gone,
+            closed,
+        };
+        let row = GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>::vacant();
+        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
+        // reference made through one is live across a placement.
+        let refused = unsafe {
+            row.place(
+                noted("first transport", "first closed"),
+                test_facts(),
+                |_link| None,
+                made,
+            )
+        };
+        assert!(refused.is_none(), "the hold refused the join");
+        assert_eq!(
+            *log.borrow(),
+            ["first closed", "first transport"],
+            "closed, then let go of"
+        );
+        assert!(row.params().is_none(), "the row holds no join");
+        // SAFETY: as above.
+        unsafe {
+            row.place(
+                noted("second transport", ""),
+                test_facts(),
+                joined_over(noted("second pace", "")),
+                made,
+            )
+        }
+        .expect("the heap takes the driver");
+        assert!(row.params().is_some(), "CONTROL: the join placed is held");
+        log.borrow_mut().clear();
+        drop(row);
+        assert_eq!(*log.borrow(), ["second transport"]);
     }
 
     /// A join again runs on the parameters the join before it ran on, which the row keeps with
