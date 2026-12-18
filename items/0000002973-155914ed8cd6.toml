@@ -6,3 +6,15 @@ commit = "8847407b8a62dde3877d6e3cc35d1324e771fdcb"
 base = "d1c92aa486335d8de841451a9b63d5928551d131"
 machine = "mf977c53d872e"
 at = 1797622579
+
+[return]
+reason = "derive-failed"
+detail = "the derive actions wz-config-write abi-file file-round size-view regen-codegen crossimpl-links: abi-file failed (exit 1)"
+report = "m4ebcafa55b94:0000002973-155914ed8cd6/attempt-1.log"
+at = 1797623026
+
+[[return.actions]]
+name = "abi-file"
+state = "fail"
+exit = 1
+tail = ["wz-config: wrote configs/zenoh-c_defconfig", "wz-config: wrote configs/zenoh_defconfig", "wz-config: wrote deploy/zephyr-admin-node/Kconfig.axes", "wz-config: wrote deploy/zephyr-admin-node/wz_axes.cmake", "wz-config: wrote deploy/zephyr-admin-node/Kconfig.policies", "action `wz-config-write` exited with exit status: 1; nothing was applied"]
