@@ -1578,9 +1578,6 @@
     }
   ],
   "duplicates": [
-    {"kind": "fields", "types": ["wz-capi-pico::get::QueryStated", "wz-session-core::query_parts::QueryParts"]},
-    {"kind": "fields", "types": ["wz-capi-pico::get::QueryStated", "wz-session-mcu::app_layer::GetRequest"]},
-    {"kind": "fields", "types": ["wz-capi-pico::get::QueryStated", "wz-session-mcu::get_mailbox::Row"]},
     {"kind": "fields", "types": ["wz-runtime-coop::owned_session::GatedActions", "wz-session-core::session_slot::SessionSlots"]},
     {"kind": "fields", "types": ["wz-runtime-tokio::session::queryable::OwnedQueryEvent", "wz-session-core::reply_hold::HeldReply"]},
     {"kind": "fields", "types": ["wz-session-core::session_slot::SlotCell", "wz-session-mcu::slot_group::GroupState"]},
