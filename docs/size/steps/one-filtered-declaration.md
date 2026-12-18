@@ -4,7 +4,8 @@ The publisher's and the querier's declaration, read against zenoh-pico's `z_decl
 `_z_declare_publisher` and `_z_write_filter_create`: what the door does after the engine has
 declared the entity, and where it goes. This is the engine's half of D5 in
 `docs/c-abi-migration/doors-l4.md` section 12.3 ("one declaration"); the door's half is the doors
-lane's step of `left-doors-small`. Owner: decl-table-1218.
+lane's step of `left-doors-small`. Owner: doors-struct-1218, both halves (the engine's lane, decl-table-1218,
+is no longer live).
 
 ## 1. The cell
 
@@ -81,11 +82,13 @@ other engines run, through the trait's calls.
 
 ## 5. Steps
 
-| step | what | deletes | estimate (client) |
+| step | what | deletes | estimate (nostd) |
 |---|---|---|---:|
 | FD-1 | the engine keeps the id and the plain way, answers the loan (this note, section 4) | nothing yet: the door still writes them | -300 to 0 |
-| D5 door (`left-doors-small`) | the door asks once and writes the loan and the handle | `write_filter::declare_filtered`'s loan, facts and refusal; `PlainPublisher::declare`'s `keep_plain`; the door's calls of `filter_key_loan`, `filter_facts`, `keep_write_filter_plain` | 1,400 to 2,200 with FD-1 |
-| FD-2 | the id and the plain way written as the row is made, under `declare_row`'s take | FD-1's second take; `SessionApi::filter_facts` and `keep_write_filter_plain` where no caller is left | 100 to 400 |
+| DS-5 | the door asks once and writes the loan and the handle | `write_filter::declare_filtered`'s loan, facts and refusal; `PlainPublisher::declare`'s `keep_plain`; the door's calls of `filter_key_loan`, `filter_facts`, `keep_write_filter_plain` | measured, section 7 |
+| FD-2 | the id, the plain way and the loan written as the row is made, under `declare_row`'s take (section 7.3) | FD-1's second take of the session in `Session::declare_filtered`, its undeclaration on refusal | 400 to 600 |
+| D1-a | the declarations' keys canonized where the tables keep them (`docs/c-abi-migration/doors-l4.md` 12.6) | `canonized_then` of `declare_publisher_into`, `declare_querier_into`, `declare_advanced_publisher` | 100 to 200 (api 600 to 950) |
+| DS-6 | the plain way read off the declared levels, not a put's options laid over a bare put | `PublisherQos::plain_way`'s `put_options`, `apply` and `plain_put_params` round | 100 to 200 |
 
 FD-1 grows the images alone; it is a step of a structural replacement and is judged with the
 door's step on top (owner 2026-12-17).
@@ -94,14 +97,89 @@ door's step on top (owner 2026-12-17).
 
 The finished replacement is read on the same three cases and the api image:
 
+- every image at or under its merge-base once DS-6 is on (section 7.3), the declare family
+  smaller in each case;
 - the publisher's declaration bodies (section 1's rows, `declare_row` apart) at or under
-  2,000 B client and peer and 2,300 B api, against zenoh-pico's 1,442 and 1,586;
+  3,150 B nostd, against zenoh-pico's 1,442; the 2,000 B the rest asks for lies in the door's own
+  declaration body, D5's next reading (section 7.3);
 - no door calls `filter_key_loan`, `filter_facts` or `keep_write_filter_plain` at a
   declaration; one declaration takes the session at most twice (FD-1) and once after FD-2;
 - the tests held by name: `a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row`
   (coop), `a_filtered_entity_whose_record_keeps_no_key_is_refused` (the port's body,
-  `wz-ext-pubsub` with `advanced-subscriber,engine-host`), and the door's refusal test the
-  doors lane writes;
+  `wz-ext-pubsub` with `advanced-subscriber,engine-host`), and the door's
+  `a_publisher_states_its_plain_way_unless_addressed_to_a_node` (DS-5);
 - no RAM grows: the request gains one `Option<PlainPutParams>` on the stack, the answer one word.
 
-Measured: FD-1 on `dd17322b33` is read by the coordinator; the deltas go into `FD-1`'s row.
+Measured: section 7; the deltas are in the rows of `FD-1` and `DS-5`.
+
+## 7. Measured, and the path to the finished replacement
+
+### 7.1 The two steps against their merge-base
+
+Measured by the coordinator against `7f65f0d6148f`, the merge-base of both (bytes of the image,
+RAM 0 in each):
+
+| step | nostd | pdef | api |
+|---|---:|---:|---:|
+| FD-1 `dd17322b33` | +832 | +928 | +976 |
+| FD-1 and DS-5 `067faf3d1b` | -64 | +320 | +464 |
+| DS-5's share | -896 | -608 | -512 |
+
+The bodies that moved, read off the receipts' symbol tables (base, FD-1, FD-1 and DS-5):
+
+| body | nostd | pdef | api |
+|---|---|---|---|
+| `Session::declare_filtered` | 686, 1,250, 1,250 | 669, 1,323, 1,323 | 706, 1,417, 1,417 |
+| `PutHead::new` (apart) | -, 243, 243 | -, 243, 243 | -, 243, 243 |
+| `Session::keep_write_filter_plain` | 536, 536, - | 553, 553, - | 572, 572, - |
+| `Session::filter_key_loan` | 101, 101, - | 116, 116, - | 129, 129, - |
+| `Session::filter_facts` | 101, 101, - | 116, 116, - | 129, 129, 129 |
+| `write_filter::declare_filtered` (door) | inlined | 632, 642, 507 | 632, 642, 507 |
+| `PlainPublisher::declare` | 1,289, 1,293, 1,167 | 894, 894, 944 | 894, 894, 944 |
+| `canonized_then` of `declare_querier_into` | - | 251, 251, 529 | 251, 251, 529 |
+
+### 7.2 What the growth is
+
+- `Session::declare_filtered` is not a new body: the base has it (686 nostd, 706 api), and FD-1
+  grows that one body by 564, 654 and 711. The growth is the second take FD-1 added after
+  `declare_row`'s: the session taken again (`live`), the row found again by its handle
+  (`row_of`, `write_filter`), the facts written, `SessionTables::keep_write_filter_plain` inlined
+  with its own lookup of the row (`kept_write_filters`), `republish`, and on no row or no key the
+  filter undeclared and the entity refused. No old path is left beside it once DS-5 is on: the
+  door's three calls and their bodies (`keep_write_filter_plain`, `filter_key_loan`, and
+  `filter_facts` in the smaller images) are gone; `filter_facts` stays in api for the doors that
+  read an entity's id, which are readers, not declarations.
+- `PutHead::new` was inlined into `Session::keep_write_filter_plain`, its one caller (the 536 B
+  carried it). FD-1 inlines `SessionTables::keep_write_filter_plain` into a second body, so the
+  head's maker had two callers and was set apart; with DS-5 it has one again and stays apart, the
+  inliner's choice in a caller of 1,250 B, which the receipts do not explain (they hold sizes, not
+  code). It is one body in the finished structure either way: the plain way's head is made once per
+  declaration.
+- So the move saved only the door's calls: what the three engine bodies did is done again in
+  `declare_filtered`, under a take of its own. nostd: +564 +243 against -536 -101 -101 -122.
+- api and pdef grow besides by `canonized_then` of the querier's declaration (+278): the closure is
+  compiled twice in that generic, once on the caller's text and once on its canon form, so a byte
+  its inlined callees gain is counted twice. Which callee gained it is not read (no code in the
+  receipts). D1-a deletes that generic from every declaration.
+
+### 7.3 Where the finished replacement wins
+
+FD-2 writes what FD-1 writes, under the take that makes the row: `RowAsk::WriteFilter` carries the
+plain way, the tables write the facts word and the plain way where they put the filter's row, and
+`Made` names the loan's words. What it deletes is the whole of section 7.2's growth but the writes
+themselves: the second take, the two lookups of the row, the undeclaration on refusal (a row the
+tables made under the take stands, and its key is the key the tables wrote; the port's own body,
+which other engines run, keeps its refusal).
+
+| after | nostd | api | how it is read |
+|---|---:|---:|---|
+| FD-1 and DS-5 (measured) | -64 | +464 | section 7.1 |
+| FD-2 | -460 to -660 | -140 to +60 | `declare_filtered` back to its base and the writes in `SessionTables::declare`, 50 to 150 |
+| D1-a | -560 to -860 | -740 to -890 | `canonized_then` of the declarations deleted (nostd 227, api 1,101 with DS-5), their closures once in the caller |
+| DS-6 | -660 to -1,060 | -840 to -1,090 | the plain way off the levels, no `PublishOptions` made at a declaration |
+
+RAM: the request and `RowAsk::WriteFilter` carry one `Option<PlainPutParams>` on the stack, the
+answer one word; no row, table or arena grows. The finished replacement is judged at DS-6; the
+publisher's declaration bodies (section 1's rows) are then 2,750 to 3,150 B nostd against
+zenoh-pico's 1,442, the rest being the door's own declaration body (`z_declare_publisher` 753 B,
+`door::declare_entity` 861 B), which is D5's next reading, not this replacement's.
