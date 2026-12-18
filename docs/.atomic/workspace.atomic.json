@@ -11200,6 +11200,96 @@
       "carry_forward_bullets": [
         "Size verdict of the step by the coordinator; the client services and link_polls count tests are the least sure; steps 2 and 3 fold into the one-owner design."
       ]
+    },
+    "Round 6408": {
+      "decision_summary": "Structural replacement S3-6 step 4 part 1 with a defect fix: the face writing paths compile only where a face writes (wz_face_writes), the up wires list is one cfg, and filter_scope compiles only where something reaches.",
+      "changes_bullets": [
+        "wz-capi-coop build.rs, engine.rs, engine/direct.rs, filter_scope.rs: cfgs wz_face_writes, wz_walks_up_wires, wz_reaches; a listener that writes nothing compiles again."
+      ],
+      "verification_bullets": [
+        "check rc 0 in five feature forms (two were red before the fix); clippy -D warnings rc 0 in three forms; named tests ran=3 passed in two forms; 17 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size verdict and put opcount-pair by the coordinator; the rest of S3-6 folds into the one-owner design."
+      ]
+    },
+    "Round 6409": {
+      "decision_summary": "Defect fix: the pico preset arena sum test derives the read waits row by the plan contract (a wait per face, per port, per group, plus the dial link and the wake), as the plan already lays it.",
+      "changes_bullets": [
+        "wz-capi-coop tests/arena.rs read waits branch and its doc; no code or image change."
+      ],
+      "verification_bullets": [
+        "The test red before (ran=1, 13 != 2), 1 passed after with --features listen; clippy --features listen --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6410": {
+      "decision_summary": "BW-2 to BW-4: the zenoh-pico ABI byte doors let a table, a chain and a payload, slice and string go through one body each; measured on the branch api -1,104, nostd -1,072, pdef -1,120, RAM 0.",
+      "changes_bullets": [
+        "wz-capi-pico byte doors; BW-2, BW-3, BW-4 rows and pending records; merge of main."
+      ],
+      "verification_bullets": [
+        "Merged tip: cargo check wz-capi-pico rc 0, clippy --all-targets -D warnings rc 0, four named tests ran=4 passed; size_register_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The doors second form folds into the one-owner design."
+      ]
+    },
+    "Round 6411": {
+      "decision_summary": "Structural replacement ONE (one owner per entity state): each step deletes an entity state holder from every layer it leaves; order link, decl, put, session, group, query, sub, interest.",
+      "changes_bullets": [
+        "docs/size/steps/one-owner.md; register rows ONE-link, ONE-decl, ONE-put, ONE-session, ONE-group, ONE-query, ONE-sub, ONE-interest; size_register document entry."
+      ],
+      "verification_bullets": [
+        "Docs only; size_register_gate ok; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ONE-link-1 spike on the client nostd image next; the folded rows are judged at each entity completion."
+      ]
+    },
+    "Round 6412": {
+      "decision_summary": "Defect fix: a closed session liveliness get, token and liveliness subscriber answer Z_ESESSION_CLOSED, as zenoh-pico answers _Z_ERR_SESSION_CLOSED from _z_session_mutex_lock_if_open on each path.",
+      "changes_bullets": [
+        "wz-capi-c liveliness.rs: three doors answer Closed by its code; tests restored and added. Stacked on GO-3."
+      ],
+      "verification_bullets": [
+        "New test red first (ran=1, -128 != -8), then green; lib ran=3 and it ran=1 pass; clippy -p wz-capi-c --all-targets -D warnings rc 0; six static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6413": {
+      "decision_summary": "Defect fix: z_keyexpr_is_canon answers the status the zenoh-pico canon walk stops at, and a null owned error reply lends an empty error; where zenoh-pico itself departs from upstream zenoh 1.10.2 (a one-byte chunk, a literal chunk after **), wz follows upstream.",
+      "changes_bullets": [
+        "wz-session-core canon_status and CanonStop; wz-capi-port three canon result kinds; wz-capi-pico is_canon body, status table and constants, lent_reply lend of an empty error. Deleted: not_canon_status, the two objectless CHECK arms of key_from, the per-door null checks of z_reply_err_loan and _loan_mut."
+      ],
+      "verification_bullets": [
+        "Each new test red first (ran=1), then green: capi-pico 6, session-core 1, capi-port 1; clippy --all-targets -D warnings rc 0 on wz-capi-pico, wz-session-core, wz-capi-port, wz-switchboard-codegen; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
