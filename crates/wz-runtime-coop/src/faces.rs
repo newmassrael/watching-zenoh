@@ -8886,7 +8886,10 @@ mod tests {
     fn a_place_no_change_of_which_is_asked_inside_a_hold_makes_each_at_once() {
         let (aborted, ended, sent) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
         let site = FaceSite::<crate::sync::Confined<UnnestedOwner>, ApartParts>::empty();
-        assert_eq!(core::mem::size_of_val(&site.next), 0, "no word kept");
+        assert!(
+            !<crate::sync::UnnestedFlag as wz_host_sync::NotedRawMutex>::KEEPS,
+            "no note kept"
+        );
         assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
         {
             let mut send = site.hold_send().expect("a free place is held");
