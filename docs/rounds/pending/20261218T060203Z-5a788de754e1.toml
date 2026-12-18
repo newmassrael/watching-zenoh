@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design note open-close section 10, what is left: the cell (L) api 14,266 against 3,414, this replacement's share 11,044 / 5,736 / 7,594 against pico 2,336 / 1,716 / 1,913; new steps OI-7 (heap cells into the image arena), OI-8 (one scan in WireZid::trimmed), OI-9 (one mark for PeriodicJobs::close); late pending records for the OI steps already on main.
+'''
+changes = '''
+docs/size/steps/open-close-one-image.md section 10; register OI-1 folded, OI-Z2 families, OI-7..OI-9 rows; pending OI-1a..OI-6.
+'''
+verification = '''
+Docs and register only; 16 static gates rc 0 (lane); size_register_gate --check rc 0 (coordinator).
+'''
+carry = '''
+M1/M2 line readings of assemble and Session::close; OI-7..9 spikes.
+'''
