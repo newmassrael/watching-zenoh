@@ -41,7 +41,8 @@
 //!   table that is to keep it), the ONE- row of the size register that moves it there and that
 //!   row's lane, its `seeds` (the types that are its state), its `identity` (the ids that name
 //!   one of it, each `Copy`) and its `holders`.
-//! - `duplicates`: the groups of types that keep one state twice, found with no seed.
+//! - `duplicates`: the groups of types that keep one state twice, one of them a holder of an
+//!   entity, found with no seed of the others.
 //!
 //! The holders are read from the type graph of every crate in an image (the layers of
 //! `deploy/crate_layers.toml` but `test` and `tool`), each path resolved as rustc resolves it
@@ -66,7 +67,8 @@
 //! group. A duplicate is a group of types of one name in two crates or more, or a pair of types of
 //! two crates whose fields hold at least two of the same types of the workspace, half or more of
 //! all either holds (a type more than fifty types hold is the workspace's vocabulary, not
-//! counted). `--list entities` prints what the stage finds, a line for each holder and group.
+//! counted), of which one holds an entity's state: a name or a set of fields two crates share is
+//! evidence of a state kept twice only beside a type known to keep one. `--list entities` prints what the stage finds, a line for each holder and group.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1178,6 +1180,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
         .collect();
     let holdings = graph.holdings(&stores);
     let mut out = Entities::default();
+    let mut holding: BTreeSet<DefId> = BTreeSet::new();
     for entity in &register.entities {
         let at = format!("entity {}:", entity.id);
         let seeds = types_named(
@@ -1208,10 +1211,14 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                 graph.defs[*id].key()
             ));
         }
-        let holders: BTreeMap<String, (String, String)> = graph
+        let found: BTreeMap<DefId, String> = graph
             .holders(&holdings, &seeds)
             .into_iter()
             .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
+            .collect();
+        holding.extend(found.keys());
+        let holders: BTreeMap<String, (String, String)> = found
+            .into_iter()
             .map(|(id, why)| {
                 let def = &graph.defs[id];
                 (def.key(), (why, format!("{}:{}", def.file, def.line)))
@@ -1249,10 +1256,16 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
     }
     let mut computed: BTreeSet<(String, Vec<String>)> = BTreeSet::new();
     for group in graph.same_names(&in_image) {
+        if !group.iter().any(|id| holding.contains(id)) {
+            continue;
+        }
         let keys: BTreeSet<String> = group.iter().map(|&id| graph.defs[id].key()).collect();
         computed.insert(("name".to_string(), keys.into_iter().collect()));
     }
     for (a, b, _) in graph.shared_holdings(&holdings, &in_image, SHARED_LEAST, VOCABULARY) {
+        if !holding.contains(&a) && !holding.contains(&b) {
+            continue;
+        }
         computed.insert((
             "fields".to_string(),
             vec![graph.defs[a].key(), graph.defs[b].key()],

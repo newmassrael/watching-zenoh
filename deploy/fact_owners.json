@@ -1166,7 +1166,11 @@
         "wz-session-core::peer_rx::PeerRx",
         "wz-session-core::link_life::UnicastLink",
         "wz-session-core::face_rejoin::FaceRejoin",
-        "wz-runtime-coop::stream_link::StreamFlow"
+        "wz-session-core::face_table::FaceUp",
+        "wz-runtime-coop::stream_link::StreamFlow",
+        "wz-runtime-coop::session_drive::LinkSession",
+        "wz-capi-coop::engine::FaceUp",
+        "wz-capi-coop::engine::direct::LinkRx"
       ],
       "identity": [
         "wz-session-core::session_tables::FaceId",
@@ -1313,7 +1317,6 @@
         "wz-capi-coop::scout::scouted::Scouted",
         "wz-capi-pico::scout::HelloState",
         "wz-capi-pico::scout::KeptHello",
-        "wz-capi-pico::scout::OwnedHello",
         "wz-capi-c::scout::HelloState"
       ],
       "identity": [],
