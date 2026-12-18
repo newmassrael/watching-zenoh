@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (gate): the landing preflight asked size_register_gate --unfiled only of steps, so an item adding a docs/size file with no [[document]] row landed and turned main red twice on 12-18 (link-set-life.md, peer-as-pico.md). --unfiled now also refuses a file the item adds under docs/size that HEAD's register names as no document.
+'''
+changes = '''
+scripts/lib/size_register_gate.py: Git.added (diff-filter A of the range), stray_documents shared by unfiled() and the on-disk check, three selftest cases.
+'''
+verification = '''
+size_register_gate --selftest rc 0; 14 static gates rc 0. The preflight range is merge-base(main, head)..head, so a file main added and the item merged is in the base and is not blamed.
+'''
+carry = '''
+none
+'''
