@@ -9141,6 +9141,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6271": {
+      "decision_summary": "Bind idle_wait stack_left_us mutable only under the port-timer cfg that changes it; the dtls,fragment-pacing,udp-listen form failed check -D warnings on main with an unused mut.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/faces/wait.rs: stack_left_us taken immutable, rebound mut only under cfg(quic | dtls+udp-listen+listen, !session-slot)."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-runtime-coop -D warnings rc=0 in three forms: dtls,fragment-pacing,udp-listen (the red form); dtls,udp-listen,listen (the form that changes the value); default. Lint fix, no test added."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
