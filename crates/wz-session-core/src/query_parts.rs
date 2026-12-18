@@ -103,6 +103,37 @@ impl<'a> QueryParts<'a> {
     }
 }
 
+/// Whom a get is asked for: what an end of one owner's gets finds them by, compared whole and
+/// never read through. An owner's place, by its address while the place stands
+/// ([`Self::of_place`]), or an entity, by the id of its write filter ([`Self::of_filter`]), as
+/// zenoh-pico ends a querier's pending queries by the querier's id
+/// (`vendor/zenoh-pico/src/session/query.c` @
+/// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`):
+/// a filter's id is not handed to a later filter while its gets can stand, as the address of a
+/// place given back can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetsOwner(Owner);
+
+/// What a [`GetsOwner`] names, each whole on every target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Place(usize),
+    Filter(u32),
+}
+
+impl GetsOwner {
+    /// The owner that is the place at `place`, named by its address: a reference or a pointer
+    /// to the place, which the name never reads.
+    pub fn of_place<T: ?Sized>(place: *const T) -> Self {
+        Self(Owner::Place(place.cast::<u8>() as usize))
+    }
+
+    /// The owner that is the entity whose write filter is `filter`, named by the filter's id.
+    pub const fn of_filter(filter: u32) -> Self {
+        Self(Owner::Filter(filter))
+    }
+}
+
 /// One query as the engine that asks it reads it: what the peers are told
 /// ([`QueryParts`]) and what the session reads of it itself, every slot borrowed from whoever
 /// asks, for the call. A value with nothing to let go of, which the door that asks writes once
@@ -137,6 +168,9 @@ pub struct QueryAsk<'a> {
     /// What the node records on the timestamp stack of each reply as it arrives.
     #[cfg(feature = "pubsub-ts-stack")]
     pub reply_arrival: Option<&'a crate::reply_sink::ReplyArrival>,
+    /// Whom the get is asked for, which an end of that owner's gets finds it by; `None` for a
+    /// get of no owner.
+    pub owner: Option<GetsOwner>,
 }
 
 // The door's frame holds one for the call with no glue to run at its returns.
@@ -160,6 +194,7 @@ impl<'a> QueryAsk<'a> {
         own_ts_stack: None,
         #[cfg(feature = "pubsub-ts-stack")]
         reply_arrival: None,
+        owner: None,
     };
 
     /// This query with `payload` as its value, under the encoding it states.
@@ -419,6 +454,33 @@ mod tests {
     use super::*;
     use crate::metadata::QueryMetadata;
     use crate::sample::EncodingHint;
+
+    /// An owner's name is the place or the filter it was made of, whole: two names are equal only
+    /// when both are, a place and a filter of the same number never, and a place's address keeps
+    /// its top bit. A plain query is asked for no owner. Turned red by a name that folds the two
+    /// kinds into one word or drops a bit, or a plain query that names an owner.
+    #[test]
+    fn an_owners_name_is_its_place_or_its_filter_whole() {
+        assert_eq!(GetsOwner::of_filter(3), GetsOwner::of_filter(3));
+        assert_ne!(GetsOwner::of_filter(3), GetsOwner::of_filter(4));
+        assert_ne!(
+            GetsOwner::of_place(3usize as *const u8),
+            GetsOwner::of_filter(3),
+            "a place and a filter of the same number"
+        );
+        let top = 1usize << (usize::BITS - 1);
+        assert_ne!(
+            GetsOwner::of_place((top | 0x10) as *const u8),
+            GetsOwner::of_place(0x10usize as *const u8),
+            "an address with its top bit"
+        );
+        let place = 7u32;
+        assert_eq!(
+            GetsOwner::of_place(&place),
+            GetsOwner::of_place(core::ptr::from_ref(&place).cast::<u8>())
+        );
+        assert_eq!(QueryAsk::PLAIN.owner, None, "a plain query has no owner");
+    }
 
     /// Metadata read into parts and back is the metadata it was, slot for slot, apart from an
     /// unstated QoS, which the parts state as the default the wire leaves out.

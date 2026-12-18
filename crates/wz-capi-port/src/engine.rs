@@ -982,7 +982,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
-    /// End every get `owner` asked ([`crate::ReplyCallback::of_owner`]) that is still in flight, as
+    /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
     /// runs, as an undeclaration does; without, a call that runs ends them as it ends, for an owner

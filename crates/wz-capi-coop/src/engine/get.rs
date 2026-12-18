@@ -74,12 +74,6 @@ impl<R: PortReply> GetSink<R> {
     pub(crate) fn end_as(&self, end: GetOutcome) {
         self.reply.note_end(end);
     }
-
-    /// Whether the get was asked for `owner` ([`PortReply::owner`]): what a cancellation of
-    /// that owner's gets retires.
-    pub(crate) fn owned_by(&self, owner: wz_capi_port::GetsOwner) -> bool {
-        self.reply.owner() == Some(owner)
-    }
 }
 
 // A get's callback is called where its row lies; its link leaves its token's list as the row is

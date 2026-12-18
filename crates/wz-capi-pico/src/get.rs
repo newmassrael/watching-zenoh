@@ -1560,6 +1560,8 @@ pub(crate) unsafe fn order_get(
         )
     } else {
         write_query(&mut query, &stated, parameters);
+        // A querier's get is asked for the querier, whose undeclaration ends it by its row.
+        query.owner = owner;
         lend_value(
             &mut query,
             &payload,
@@ -1600,10 +1602,6 @@ pub(crate) unsafe fn order_get(
     // (`crate::callbacks::PicoReply::told`), the door telling nothing of it after.
     #[cfg(feature = "get-options")]
     let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
-    let callback = match owner {
-        Some(owner) => callback.asked_for(owner),
-        None => callback,
-    };
     let order = wz_capi_port::GetOrder {
         keyexpr,
         canon,

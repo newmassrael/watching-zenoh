@@ -7013,65 +7013,19 @@ fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
 #[derive(Clone, Copy)]
 enum EndedGets {}
 
-/// Who ends a walk of the session's gets (`Session::retire_gets_by`), which says the gets it
-/// picks, the end each is told and the hold the walk is made under.
-#[cfg(feature = "query")]
-#[derive(Clone, Copy)]
-enum GetsEnder {
-    /// The cancellation of the gets one owner asked: each told it was cancelled, on a session that
-    /// stands or one a step ended, and none once the close let go of the session, which ended them.
-    Owner(wz_capi_port::GetsOwner),
-    /// The session's close, after it let go of the session: every get, each told it was closed.
-    Close,
-    /// The cancellation of one get, as its token's: told it was cancelled, on a session that stands
-    /// or one a step ended, and none once the close let go of the session.
-    One(PendingGetHandle),
-    /// The hand-out of the gets one hold of the calling thread ended, by their answer or their
-    /// deadline: each handed what it held, then its timeout, and told how it ended, on a session
-    /// that stands or one a step ended.
-    Ended(EndedGets),
-}
-
-/// A walk's ender as the tables' step reads it ([`EndsGets`]): who ends, whether its caller waits
-/// for a call of a get it retires, and the latch such a wait reads, the last retirement's.
+/// A walk's ender as the tables' step reads it ([`EndsGets`]): whether its caller waits for a
+/// call of a get it retires, and the latch such a wait reads, the last retirement's. The gets it
+/// ends, and the stop each is marked with, are the walk's `GetsPicked`.
 #[cfg(feature = "query")]
 struct EndingGets {
-    ender: GetsEnder,
     joins: bool,
     joined: Option<Joined>,
 }
 
 #[cfg(feature = "query")]
-impl EndingGets {
-    /// The gets its walk ends.
-    fn picked(&self) -> GetsPicked {
-        match self.ender {
-            GetsEnder::Ended(claim) => GetsPicked::Claim(claim),
-            GetsEnder::One(get) => GetsPicked::One(get),
-            GetsEnder::Owner(_) | GetsEnder::Close => GetsPicked::Each,
-        }
-    }
-}
-
-#[cfg(feature = "query")]
 impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
-    fn picks(&self, row: &ReplySink<Abi>) -> bool {
-        match self.ender {
-            GetsEnder::Owner(owner) => row.owned_by(owner),
-            GetsEnder::Close | GetsEnder::One(_) | GetsEnder::Ended(_) => true,
-        }
-    }
-
-    fn stops(&self) -> Option<GetFate> {
-        match self.ender {
-            GetsEnder::Ended(_) => None,
-            GetsEnder::Close => Some(GetFate::Closed),
-            GetsEnder::Owner(_) | GetsEnder::One(_) => Some(GetFate::Cancelled),
-        }
-    }
-
     fn mark(&mut self, row: &GetLatched<Abi>, fate: GetFate) {
-        if self.joins && !matches!(self.ender, GetsEnder::Ended(_)) {
+        if self.joins {
             self.joined = join_latch(row.join());
         }
         row.end_as(outcome_of(fate));
@@ -18920,7 +18874,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_ended_gets(&self, ended: EndedGets) {
         self.deliveries
-            .within(|_| self.retire_gets_by(GetsEnder::Ended(ended), false));
+            .within(|_| self.retire_gets_by(GetsPicked::Claim(ended), false));
     }
 
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): a read of
@@ -19616,11 +19570,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     #[inline(always)]
     fn cancel_get(&self, get: PendingGetHandle) {
-        self.retire_gets_by(GetsEnder::One(get), self.joins());
+        self.retire_gets_by(GetsPicked::One(get), self.joins());
     }
 
-    /// End the gets `ender` picks, one get a take of the session (`SessionTables::take_get`): each
-    /// marked with `ender`'s end and retired under the hold that takes it; then, with no lock held,
+    /// End the gets `picked` names, one get a take of the session (`SessionTables::take_get`): each
+    /// marked with the end `picked` stops it with, or how it ended, and retired under the hold that takes it; then, with no lock held,
     /// a get its answer or its deadline ended is handed what it held back, unless the session's
     /// policy lets that go at its deadline, then its timeout where its deadline ended it, from its
     /// row in hand, and the row dropped; a get a call of which runs is waited for where `joins` (as
@@ -19640,27 +19594,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // owner's cancellation and the close end their gets through this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn retire_gets_by(&self, ender: GetsEnder, joins: bool) {
+    fn retire_gets_by(&self, picked: GetsPicked, joins: bool) {
         const {
             assert!(
                 <crate::RowPolicy as wz_session_core::bounded::Storage>::ROWS_STAY_APART,
                 "a held reply is read where it lies with the session's lock let go: its row lies apart from the tables"
             );
         }
-        let ended_walk = matches!(ender, GetsEnder::Ended(_));
+        let ended_walk = matches!(picked, GetsPicked::Claim(_));
+        // A hand-out tells each get how it ended and waits for none of its calls.
         let mut ending = EndingGets {
-            ender,
-            joins,
+            joins: joins && !ended_walk,
             joined: None,
         };
-        let picked = ending.picked();
         let mut cursor = 0;
         // What the last get handed held, given back under the next hold the walk takes.
         let mut lent = None;
         loop {
-            let mut core = match ender {
-                GetsEnder::Close => self.lock_called(),
-                GetsEnder::Owner(_) | GetsEnder::One(_) | GetsEnder::Ended(_) => {
+            let mut core = match picked {
+                GetsPicked::Each => self.lock_called(),
+                GetsPicked::Owner(_) | GetsPicked::One(_) | GetsPicked::Claim(_) => {
                     match self.unreleased() {
                         Some(core) => core,
                         None => break,
@@ -20950,6 +20903,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(feature = "pubsub-ts-stack")]
                 let slot = slot.arriving(by.arrival);
+                // Whom a query was asked for is its row's, which an end of that owner's gets picks
+                // it by; a snapshot is asked for no owner.
+                let slot = slot.asked_for(asked_for.query.and_then(|query| query.owner));
                 // The callback written once, into the row where it stays.
                 let (_, kept) = slot.fill(sink, expose);
                 core.engine.ledger.owe_leg_due(due);
@@ -24805,7 +24761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
         // for the callbacks in flight; from inside a delivery by the call that ends last.
         #[cfg(feature = "query")]
-        self.retire_gets_by(GetsEnder::Close, joins);
+        self.retire_gets_by(GetsPicked::Each, joins);
         self.let_go_of_rows();
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
@@ -25217,7 +25173,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // left to its call's end is let go of by the session's walk of its tables.
     #[cfg(feature = "query")]
     pub(crate) fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        self.retire_gets_by(GetsEnder::Owner(owner), wait && self.joins());
+        self.retire_gets_by(GetsPicked::Owner(owner), wait && self.joins());
         // A get of the owner its deadline or its answer retired before the walk, whose last call
         // or drop still runs on another thread, is out of the tables: waited for as owed.
         if wait {

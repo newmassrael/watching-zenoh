@@ -1264,6 +1264,7 @@ impl<'a> QueryOptionsOf<'a> {
             own_ts_stack: self.ts_stack.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
             reply_arrival: self.reply_arrival.as_ref(),
+            owner: None,
         }
     }
 

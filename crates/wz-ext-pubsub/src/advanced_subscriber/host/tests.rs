@@ -716,7 +716,7 @@ impl wz_capi_port::SessionApi for Script {
             return Err(Refusal::TableFull);
         }
         let keyexpr = order.keyexpr;
-        let owner = callback.owner();
+        let owner = query.owner;
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
         let callback = match self.column_at(callback.owned_context().map(|at| at as usize)) {
@@ -3000,7 +3000,6 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<wz_capi_port::PortEngine>>,
             part,
-            wz_capi_port::GetsOwner::of_place(part),
             super::Finish::History.tag(),
             super::end_get::<Arc<wz_capi_port::PortEngine>>,
         )

@@ -4026,6 +4026,7 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     interest: crate::wire_id::InterestId,
     #[cfg(feature = "pubsub-ts-stack")]
     arrival: Option<crate::reply_sink::ReplyArrival>,
+    owner: Option<crate::query_parts::GetsOwner>,
 }
 
 impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
@@ -4038,6 +4039,12 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
     #[cfg(feature = "pubsub-ts-stack")]
     pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
         Self { arrival, ..self }
+    }
+
+    /// The get to be filled, asked for `owner`, which an end of that owner's gets picks it by
+    /// ([`GetsPicked::Owner`]).
+    pub fn asked_for(self, owner: Option<crate::query_parts::GetsOwner>) -> Self {
+        Self { owner, ..self }
     }
 
     /// The get begun, `callback` written into its row where the row stays, its replies handed with
@@ -4060,6 +4067,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: self.arrival,
+            owner: self.owner,
             callback: Latched::new(callback),
         });
         lower_due(self.get_due, self.until);
@@ -7229,6 +7237,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             interest,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
+            owner: None,
         })
     }
 

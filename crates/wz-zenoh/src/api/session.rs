@@ -3264,7 +3264,8 @@ mod tokio_engine {
                 .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
         let (own, on_reply) = wz_capi_core::fan_undo::owned_get(
             token_fan.as_deref(),
-            reply_callback(callback, consolidation).asked_for(owner),
+            Some(owner),
+            reply_callback(callback, consolidation),
         );
         let on_reply = wz_capi_core::fan_undo::holding_fan(token_fan.clone(), on_reply);
         // A reply of an instrumented query is completed as the node hands it to the session, on

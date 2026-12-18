@@ -14,6 +14,7 @@ use super::{request_of, GetKind, PendingGetHandle};
 use crate::atomic::{AtomicU8, Ordering};
 use crate::bounded::KeyBacking;
 use crate::query_mode::ConsolidationMode;
+use crate::query_parts::GetsOwner;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 
@@ -109,7 +110,7 @@ impl FateCell {
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
 /// it ends unanswered, how it stands, how its caller is told of its deadline, whether a reply is
-/// handed with its timestamp, and the callback. The request id its legs carry is its handle's
+/// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry is its handle's
 /// ([`super::request_of`]), so the row keeps none.
 pub struct GetRow<Key, Cb, L> {
     /// `None` for a get that takes a reply on any key (zenoh-pico's `_anyke`).
@@ -138,6 +139,9 @@ pub struct GetRow<Key, Cb, L> {
     /// consolidation that may hold it, when the get's options state it.
     #[cfg(feature = "pubsub-ts-stack")]
     pub(super) arrival: Option<crate::reply_sink::ReplyArrival>,
+    /// Whom the get was asked for, which an end of that owner's gets picks it by
+    /// ([`super::GetsPicked::Owner`]); `None` for a get of no owner.
+    pub(super) owner: Option<GetsOwner>,
     pub(super) callback: Cb,
 }
 
@@ -151,6 +155,7 @@ impl<Key: fmt::Debug, Cb: fmt::Debug, L: fmt::Debug> fmt::Debug for GetRow<Key, 
             .field("fate", &self.fate.get())
             .field("told", &self.told)
             .field("expose", &self.expose)
+            .field("owner", &self.owner)
             .field("callback", &self.callback)
             .finish_non_exhaustive()
     }
@@ -186,6 +191,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
+            owner: None,
             callback,
         }
     }
@@ -206,6 +212,16 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     #[cfg(feature = "pubsub-ts-stack")]
     pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
         Self { arrival, ..self }
+    }
+
+    /// The row as a get asked for `owner`, which an end of that owner's gets picks it by.
+    pub fn asked_for(self, owner: Option<GetsOwner>) -> Self {
+        Self { owner, ..self }
+    }
+
+    /// Whom the get was asked for; `None` for a get of no owner.
+    pub fn owner(&self) -> Option<GetsOwner> {
+        self.owner
     }
 
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by

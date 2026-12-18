@@ -1750,6 +1750,8 @@ fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameter
             ..QueryParts::PLAIN
         }
         .composed(),
+        // The subscriber's part owns each of its gets, which its teardown ends by it.
+        owner: Some(wz_capi_port::GetsOwner::of_place(shared.place())),
         ..QueryAsk::PLAIN
     }
 }
@@ -1757,8 +1759,9 @@ fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameter
 /// Issue one get of `query` on `keyexpr`, feeding each reply to the machine and running `finish`
 /// when the get is over. MUST be called with the state lock released.
 ///
-/// The get's callback names the subscriber's part, its owner, which the engine holds for the get
-/// its column owns, and carries `finish` as its tag ([`Finish::tag`]): the engine keeps both in its row of the get and hands the tag back at the
+/// The get's callback is called with the subscriber's part, which the engine holds for the get
+/// its column owns, and carries `finish` as its tag ([`Finish::tag`]); the query names the part
+/// as the get's owner ([`asked`]): the engine keeps both in its row of the get and hands the tag back at the
 /// get's end, within the call for a get it refused or that reached nobody, so the subscriber keeps
 /// no record of the get and the teardown finds it by the subscriber
 /// ([`wz_capi_port::SessionApi::cancel_gets_of`]).
@@ -1775,15 +1778,8 @@ fn issue_get<E: SubscriberHost>(
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
-    let callback = unsafe {
-        ReplyOf::<E>::of_owner(
-            on_reply::<E>,
-            part,
-            wz_capi_port::GetsOwner::of_place(part),
-            finish.tag(),
-            end_get::<E>,
-        )
-    };
+    let callback =
+        unsafe { ReplyOf::<E>::of_owner(on_reply::<E>, part, finish.tag(), end_get::<E>) };
     let _ = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
