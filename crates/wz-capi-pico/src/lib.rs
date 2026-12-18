@@ -656,7 +656,7 @@ mod last_timestamp;
 // library too reads it by one path; that library compiles the same file for itself. Named where a
 // door that borrows the program's memory is built.
 #[cfg(any(
-    feature = "advanced",
+    feature = "advanced-lent-storage",
     feature = "memory-provider",
     feature = "object-pool-region",
     feature = "placed-channels",
