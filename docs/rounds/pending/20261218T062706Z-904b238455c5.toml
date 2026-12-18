@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the peer on-use size case (pico-peer-coop-on-use, added by 2817 to capability_cost_gate only) is in deploy/size_ledger.json with every row unfilled, in pico_host_ceiling.json and inline_copies.json; size_ledger_gate refuses a ledger case list that differs from the cost gate cases marked ledger=True.
+'''
+changes = '''
+deploy/size_ledger.json, pico_host_ceiling.json, inline_copies.json; capability_cost_gate Case.ledger; size_ledger_gate rule_findings with three selftest cases.
+'''
+verification = '''
+Lane: size_ledger_gate --selftest 257/257, capability_cost_gate --selftest 261/261, 14 static gates rc 0.
+'''
+carry = '''
+first reading of the case by --measure (coordinator); C1cs red on the unfilled rows until then.
+'''
