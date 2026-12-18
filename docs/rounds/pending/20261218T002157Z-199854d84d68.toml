@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the on-use client's lease rows are reached by WW-E, the same lease and keep-alive judge the client's rows already name.
+'''
+changes = '''
+- WW-E.toml cases gain pico-client-coop-nostd-on-use, with the reason in one comment line.
+'''
+verification = '''
+- size_register_gate --check rc0 (was rc1 on main); static gates rc0.
+- Kind: defect fix, register only, image bytes 0.
+'''
+carry = '''
+- None.
+'''
