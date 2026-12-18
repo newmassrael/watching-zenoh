@@ -603,6 +603,12 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         Some(unsafe { &mut *place.as_ptr() })
     }
 
+    /// The store of the groups' range, which reaches a group's whole row where its places are the
+    /// rows' locked parts (`crate::peer_row::RowPlaces::row`).
+    pub fn group_store(&self) -> &G {
+        &self.groups
+    }
+
     /// The value the `group`th place of the groups' range holds.
     pub fn group(&self, group: usize) -> Option<&GPl> {
         self.kind(self.ranges().group_place(group)?)?;

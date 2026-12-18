@@ -1010,6 +1010,12 @@ mod tests {
         );
         assert_eq!(table.kind(2), Some(FaceKind::Group));
         assert_eq!(table.group(0).map(|p| p.id), Some(21));
+        let row = table.group_store().row(0);
+        assert_eq!(
+            row,
+            Some(NonNull::from(&groups[0])),
+            "a group's row is reached by its store"
+        );
         assert_eq!(
             table
                 .held_groups()
