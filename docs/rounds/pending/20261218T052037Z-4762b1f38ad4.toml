@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (register red on main 4ef2afe75a): row pico-client-coop-nostd-on-use/transport/interest-replay lost 574 B with no step after WP-5 and S2-R1 were withdrawn. Accepted at the coordinator's delegated size verdict: the family interest-replay is won by wz (on-use client 3,721 against pico 5,824); the transport share is replay and Interest send that wz places in transport and pico in sessions. client (574) and peer (708) accepted on the same ground; api not accepted (RXD-P1 and the group lane reach it).
+'''
+changes = '''
+deploy/size_register.toml accept rows with their reason and numbers; docs/size/README.md view.
+'''
+verification = '''
+size_register_gate --check rc 0 on the tip (FAIL on origin/main 4ef2afe75a); prose_dep_graph, reason_citation, row_table gates rc 0.
+'''
+carry = '''
+api transport 1,268 and driver 208 of interest-replay to be read again when RXD-P1 lands.
+'''
