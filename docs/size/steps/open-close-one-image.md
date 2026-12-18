@@ -1487,14 +1487,16 @@ to four cells of the heap, each by its own path (section 10.4, part 1):
 
 | cell | taken by | given back by | api, in `assemble` **L** | other images |
 |---|---|---|---:|---|
-| the entropy source's counted cell | `SessionEntropy::try_held_by` (`try_locked` where reads lead), a `CellRc` of `HeapCells` | the last handle's drop | 28 | **M** |
-| the read's wait room | `WaitRoom::reserved`, a `Vec<LinkWait>` of `wz_heap::take_block` | the room's drop, the `Vec`'s | 118 (the layout, the take, the refusal) | **M** |
+| the entropy source's counted cell | `SessionEntropy::try_held_by` (`try_locked` where reads lead), a `CellRc` of `HeapCells` | the last handle's drop | 25 | client 19, peer 24 |
+| the read's wait room | `WaitRoom::reserved`, a `Vec<LinkWait>` of `wz_heap::take_block` | the room's drop, the `Vec`'s | 118 (the layout, the take, the refusal) | client 103, peer 105 |
 | the claim room (`wz_leaders`) | `ClaimRoom::reserved` | its drop | 0 (not in the api) | **M** |
 | the link admission's rows (`link-admission`) | `admission_rows` | the admission's drop | 0 (not in the api) | **M** |
 
-Their gives lie in the drop chain at the open's last brace (162 in the api, shared with the
-inputs' drops) and in the session's drop; neither is read by line yet (**M**: the explain of
-`assemble`, `let_go_state` and the engine's drop glue in the four images). None of the four
+Read by line at OI-10's tip (f440d10fa5; `assemble` 5,091 in the api, 2,747 in the client,
+3,832 in the peer). The gives: `let_go_state` drops one `Vec` of the state through
+`drop_part` (`alloc::raw_vec`, api 31, client 24, peer 24), read as the wait room's until the spike's
+measure says otherwise; the entropy
+cell's give lies in its handle's drop, not read by line in these three. None of the four
 has a body of its own in the api or the pdef image at the merge base (by their symbols): each is
 inlined at its taker and its giver.
 
@@ -1514,8 +1516,16 @@ Deletes, in every image that has the cell: the four heap takes, their refusals a
 `OpenError`, and their gives. Two cells stay the heap's (section 10.4): the ports' book and the
 links' hold.
 
-**5. The new shape, measured.** One spike before the steps: the wait room as a span of the image,
-the largest of the four in the api, read against its merge-base in the four images (**M**).
+**5. The new shape, measured.** One spike before the steps (OI-7a): the wait room as a span of
+the image, the largest of the four in the api. The plan lays the read's waits out as one row of
+its arena by its shape (`PlanShape::read_waits`, which counts the scouting socket of a build
+that answers Scouts whatever its config asks, so a region admits a config that does), the
+region's lend makes the room over that span (`PlaceRows::wait_room_from`), and the room holds
+`WaitRows`, rows it does not own, in place of a `Vec`: no take, no refusal, no give. An open
+whose tables take their memory on use keeps its rows in a `wz_heap::Block` the reader holds
+beside the room. The rows move from the heap to the image, (2 + groups' rows + faces + ports)
+entries of a `LinkWait` each on the arena's 16-byte span; their bytes against the merge base:
+**M**.
 
 **6. The completion proof.** Starts only when, in every image, (b) the new path less (a) the
 bodies deleted is at most 0, and RAM does not grow (the cells leave the heap for the image, so the

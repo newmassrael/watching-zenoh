@@ -1,0 +1,13 @@
+title = "the read's wait room laid out as a span of the image"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.9"
+status = "branch"
+branch = "oi7-1218"
+change = "I6785305c3954a98ea7e906de999688329b9a1d0f"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate: the wait room's take and refusal in assemble (118) and its give in
+# let_go_state (31), less the room made over the plan's span.
+estimate = [80, 150]
+deletes = ["WaitRoom::reserved (heap take, its layout and refusal)", "read_wait_room", "SessionPlan::wait_room", "the room's Vec give at the close"]
