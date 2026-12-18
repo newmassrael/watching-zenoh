@@ -3228,9 +3228,8 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// As [`read_moved_bytes`].
-// The doors that keep what they are moved (a reply, a get's value) take it; the rest read it where
-// it lies.
-#[cfg(any(feature = "query", feature = "queryable"))]
+// A get keeps the value it is moved past the call; the other doors read it where it lies.
+#[cfg(feature = "query")]
 // Out of line: each door that keeps what it is moved inlined the read and the copy to the heap.
 #[inline(never)]
 pub(crate) unsafe fn take_moved_bytes(
@@ -3293,7 +3292,7 @@ impl MovedBytes {
 
     /// The payload as a holder that keeps it past the call to send it holds it, in one piece
     /// ([`Self::joined_for_send`], [`SentBytes::kept`]).
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(feature = "query")]
     pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
         self.joined_for_send()?.kept()
     }
@@ -3302,7 +3301,7 @@ impl MovedBytes {
 impl SentBytes {
     /// The payload as a holder that keeps it past the call holds it: the caller's, handed over as
     /// it is; a borrow's, a copy, which can be refused for want of room.
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(feature = "query")]
     pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
         let moved = core::mem::ManuallyDrop::new(self);
         match &*moved {
@@ -3517,9 +3516,15 @@ impl SendParts {
         parts
     }
 
+    /// The moved encoding, read where it lies for as long as these parts are; none where the options
+    /// moved in none.
+    pub(crate) fn encoding(&self) -> Option<EncodingRef<'_>> {
+        self.encoding.as_ref().map(OwnedEncoding::view)
+    }
+
     /// The moved attachment in one piece, as a write sends it; none where the options moved in
     /// none. Refused for want of room for its join, the attachment let go of all the same.
-    fn sent_attachment(&self) -> Result<Option<&[u8]>, NoRoom> {
+    pub(crate) fn sent_attachment(&self) -> Result<Option<&[u8]>, NoRoom> {
         match &*self.attachment {
             Ok(attachment) => Ok(attachment.as_deref().map(|flat| &**flat)),
             Err(no_room) => Err(*no_room),
@@ -3533,7 +3538,7 @@ impl SendParts {
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.sent_attachment().ok().flatten();
-        let encoding = self.encoding.as_ref().map(OwnedEncoding::view);
+        let encoding = self.encoding();
         let carried = attachment.is_some()
             || encoding.is_some()
             || self.timestamp.is_some()
@@ -3557,23 +3562,6 @@ impl SendParts {
             levels.apply(opts);
         }
         carried
-    }
-}
-
-/// What a reply keeps of its parts past the call, which a write only borrows for the call.
-#[cfg(feature = "queryable")]
-impl SendParts {
-    /// The moved attachment as the reply keeps it ([`MovedBytes::kept`]); nothing is left to let
-    /// go with the parts.
-    pub(crate) fn take_attachment(&mut self) -> Result<Option<Flat>, NoRoom> {
-        core::mem::replace(&mut *self.attachment, Ok(None))?
-            .map(SentBytes::kept)
-            .transpose()
-    }
-
-    /// The moved encoding, handed over.
-    pub(crate) fn take_encoding(&mut self) -> Option<OwnedEncoding> {
-        self.encoding.take()
     }
 }
 
@@ -4557,7 +4545,7 @@ mod put_options_tests {
             assert!(matches!(joined, Moved::Lent(_)), "a borrow stays one");
             assert_eq!(joined.as_ptr(), lent_bytes.as_ptr(), "not copied");
 
-            #[cfg(any(feature = "query", feature = "queryable"))]
+            #[cfg(feature = "query")]
             {
                 let mut moved = chain();
                 let kept = read_moved_bytes(&mut moved)

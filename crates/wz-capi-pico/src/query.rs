@@ -81,49 +81,6 @@ pub use crate::lent_query::*;
 // options below carry them for layout only.
 use crate::qos::{z_congestion_control_t, z_priority_t};
 
-/// R311y562 — the value metadata a staged reply carries, in the wz hint types
-/// the [`ReplyOut`](wz_session_core::query_sink::ReplyOut) seam takes.
-///
-/// Read off the caller's options struct at `z_query_reply` / `z_query_reply_del`
-/// time, because the options are BORROWED for the duration of that call only:
-/// the `z_timestamp_t*` and `z_source_info_t*` a C program passes routinely
-/// point at its own stack. Projecting to owned hints at read time keeps them
-/// whatever the responder does with the reply after the call.
-#[derive(Default)]
-struct ReplyMetaOwned {
-    /// The encoding the options moved in, sent from where it lies for as long as the reply is.
-    encoding: Option<crate::encoding::OwnedEncoding>,
-    timestamp: Option<wz_session_core::sample::TimestampHint>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The `is_express` its options carried, `false` when there were none. pico
-    /// builds every reply's QoS from THIS flag and the query's own congestion
-    /// control and priority (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`),
-    /// so it replaces the query's express bit rather than inheriting it.
-    express: bool,
-}
-
-impl ReplyMetaOwned {
-    /// Borrow the owned hints back into the seam's borrowed view, with the QoS
-    /// pico gives the reply: the query's `query_qos` and this reply's express bit.
-    fn view<'a>(
-        &'a self,
-        attachment: Option<&'a [u8]>,
-        query_qos: wz_session_core::sample::QosLevel,
-    ) -> ReplyMeta<'a> {
-        ReplyMeta::new()
-            .with_encoding(
-                self.encoding
-                    .as_ref()
-                    .map(crate::encoding::OwnedEncoding::view),
-            )
-            .with_timestamp(self.timestamp.as_ref())
-            .with_source_info(self.source_info.as_ref())
-            .with_attachment(attachment)
-            .with_qos(Some(query_qos.with_express(self.express)))
-    }
-}
-
 /// The door a reply came by: zenoh-pico sends a Put and a Del through one body with the kind
 /// beside the payload (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_reply(`)
 /// and an Err through its own, with the encoding the options carried
@@ -136,21 +93,6 @@ enum ReplyKind {
     Del,
     /// `z_query_reply_err`.
     Err,
-}
-
-/// One reply the C callback asked for, on its way to the query's engine by the query's row: the
-/// call's, while the callback runs, or the keep's, for a query kept past it ([`QueryMarshal::reply`]).
-/// The key a sample is sent under is judged by the doors' one body ([`send_reply`]) and handed
-/// beside it, read where the caller holds it for the one call.
-struct PendingReply {
-    kind: ReplyKind,
-    /// The value of a Put or an Err; empty for a Del.
-    payload: crate::bytes::Flat,
-    /// A Put's attachment; none for a Del, whose body encodes none, or an Err.
-    attachment: Option<crate::bytes::Flat>,
-    /// What the options carried: a Put's or an Err's encoding, a sample's timestamp, source
-    /// identity and express bit.
-    meta: ReplyMetaOwned,
 }
 
 /// The route a query is answered and kept by: the row its engine names it by, the call's while
@@ -205,41 +147,46 @@ impl Route {
     }
 }
 
-/// ONE reply as the answer the engine writes ([`QueryAnswer`]), a sample under `keyexpr`; an Err
-/// names no key, the responder sends it under the query's own, with only its encoding read of
-/// its metadata. Every reply is handed to the engine as this value ([`Route::reply`]), whichever
-/// route it takes, so no two answer differently.
+/// The one reply a door of `kind` was moved, as the answer the engine writes ([`QueryAnswer`]), read
+/// where it lies: a sample under `keyexpr` with `payload`, `attachment` and what the door's
+/// options carried (`parts`); an Err names no key, the responder sends it under the query's own,
+/// with only its encoding read of the options. Every reply is handed to the engine as this value
+/// ([`Route::reply`]), whichever route it takes, so no two answer differently.
 ///
-/// `query_qos` is the QoS of the query being answered: a reply takes its
-/// congestion control and priority from it and its express bit from its own
-/// options ([`ReplyMetaOwned::express`]).
-fn answer_of<'a>(
+/// `query_qos` is the QoS of the query being answered: a reply takes its congestion control and
+/// priority from it and its express bit from its own options, which replaces the query's, as
+/// zenoh-pico builds every reply's QoS (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
+fn door_answer<'a>(
+    kind: ReplyKind,
     keyexpr: &'a str,
-    reply: &'a PendingReply,
+    payload: &'a [u8],
+    attachment: Option<&'a [u8]>,
+    parts: &'a SendParts,
     query_qos: wz_session_core::sample::QosLevel,
 ) -> QueryAnswer<'a> {
-    if reply.kind == ReplyKind::Err {
+    let encoding = parts.encoding();
+    if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
         // `ErrParts::new` takes the content-type prefix and packs it itself, so the packed word
         // would be shifted twice and put a different content type on the wire. The zenoh-c ABI's
         // Err arm does the same projection.
-        let (id, schema) = match reply
-            .meta
-            .encoding
-            .as_ref()
-            .map(crate::encoding::OwnedEncoding::view)
-        {
+        let (id, schema) = match encoding {
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        return ErrParts::new(id, schema, &reply.payload).into();
+        return ErrParts::new(id, schema, payload).into();
     }
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
-    // in one place with the kind beside it. A Del's attachment is none: its door took and dropped
-    // the caller's ([`send_reply`]).
-    let meta = reply.meta.view(reply.attachment.as_deref(), query_qos);
-    if reply.kind == ReplyKind::Put {
-        AnswerParts::keyed_meta(keyexpr, &reply.payload, meta).into()
+    // in one place with the kind beside it.
+    let meta = ReplyMeta::new()
+        .with_encoding(encoding)
+        .with_timestamp(parts.timestamp.as_ref())
+        .with_source_info(parts.source_info.as_ref())
+        .with_attachment(attachment)
+        .with_qos(Some(query_qos.with_express(parts.is_express)));
+    if kind == ReplyKind::Put {
+        AnswerParts::keyed_meta(keyexpr, payload, meta).into()
     } else {
         AnswerParts::keyed_del_meta(keyexpr, meta).into()
     }
@@ -704,11 +651,11 @@ impl QueryMarshal {
     /// ([`Self::route`]). A marshal that has none, built outside a dispatch, has no route to
     /// answer, and a row the engine runs no call of on this thread (a loaned query answered from
     /// another thread) is refused the same way ([`reply_code`]).
-    fn reply(&self, keyexpr: &str, reply: &PendingReply) -> ZResult {
+    fn reply(&self, answer: &QueryAnswer<'_>) -> ZResult {
         let Some(route) = self.route() else {
             return crate::result::Z_ERR_GENERIC;
         };
-        reply_code(route.reply(self.key_text(), &answer_of(keyexpr, reply, self.qos)))
+        reply_code(route.reply(self.key_text(), answer))
     }
 }
 
@@ -1688,59 +1635,18 @@ pub unsafe extern "C" fn z_query_reply_err(
     )
 }
 
-/// The reply of `kind` a door was moved: its payload and what its options moved in, each consumed
-/// whatever this answers (pico's "z_move consumes on all paths"), read with the options' stamps
-/// and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]). Refused for a Put or
-/// an Err with no payload, and for one moved out of a callback's sample with no room for its copy.
-/// Out of line: the options' parts lie in this frame, given back before the reply is sent.
-///
-/// # Safety
-/// As [`send_reply`]'s, of `payload`, `options` and `facts`.
-#[inline(never)]
-unsafe fn take_reply(
-    kind: ReplyKind,
-    payload: *mut z_moved_bytes_t,
-    options: *const c_void,
-    facts: &'static SendFacts,
-) -> Result<PendingReply, ZResult> {
-    let payload = crate::pubsub::take_moved_bytes(payload);
-    let mut parts = SendParts::of(options, facts);
-    // A Del's attachment is let go with the parts: its body carries none.
-    let attachment = if kind == ReplyKind::Put {
-        parts.take_attachment()
-    } else {
-        Ok(None)
-    };
-    // A payload or an attachment moved out of a callback's sample is copied; with no room for
-    // the copy the reply is refused, every moved argument consumed all the same.
-    let payload = match payload {
-        Ok(Some(payload)) => payload,
-        Ok(None) if kind == ReplyKind::Del => crate::bytes::Flat::default(),
-        Ok(None) => return Err(Z_ERR_NULL),
-        Err(no_room) => return Err(no_room.code()),
-    };
-    let attachment = attachment.map_err(|no_room| no_room.code())?;
-    Ok(PendingReply {
-        kind,
-        payload,
-        attachment,
-        meta: ReplyMetaOwned {
-            encoding: parts.take_encoding(),
-            timestamp: parts.timestamp.take(),
-            source_info: parts.source_info.take(),
-            express: parts.is_express,
-        },
-    })
-}
-
 /// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`,
-/// over the reply's `kind`: what the door was moved is consumed first ([`take_reply`]); then the
-/// query the reply answers, refused on a closed session, the key a sample names judged in canon
-/// form and against the query's, and the reply handed to the query's responder. An Err names no
-/// key (`keyexpr` is not read) and goes out under the query's own. A Del carries no attachment,
-/// as a Del body encodes
-/// none (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `has_attachment`): the caller's is
-/// taken and dropped, as pico's is. Out of line so that no door holds a copy of it.
+/// over the reply's `kind`: what the door was moved is consumed first, its payload and what its
+/// options moved in, read with the options' stamps and express bit through the door's row of
+/// [`SendFacts`] ([`SendParts::of`]), so every refusal after has spent them (pico's "z_move
+/// consumes on all paths"); a Put or an Err with no payload, and one of more than one piece with
+/// no room for its join, are refused. Then the query the reply answers, refused on a
+/// closed session, the key a sample names judged in canon form and against the query's, and the
+/// reply written once as the answer the engine reads ([`door_answer`]) and handed to the
+/// query's responder. An Err names no key (`keyexpr` is not read) and goes out under the
+/// query's own. A Del carries no attachment, as a Del body encodes none
+/// (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `has_attachment`): the caller's is let go
+/// with the options' parts, as pico's is. Out of line so that no door holds a copy of it.
 ///
 /// # Safety
 /// `query` is null or a query this crate handed to a callback, or a copy of one, used by its
@@ -1756,9 +1662,25 @@ unsafe fn send_reply(
     facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
-        let reply = match take_reply(kind, payload, options, facts) {
-            Ok(reply) => reply,
-            Err(code) => return code,
+        let payload = crate::pubsub::read_moved_bytes(payload)
+            .map(crate::pubsub::MovedBytes::joined_for_send)
+            .transpose();
+        let parts = SendParts::of(options, facts);
+        // A payload or an attachment of more than one piece is joined as it is sent; with no room
+        // for the join the reply is refused, every moved argument consumed all the same.
+        let payload = match &payload {
+            Ok(Some(payload)) => &***payload,
+            Ok(None) if kind == ReplyKind::Del => &[][..],
+            Ok(None) => return Z_ERR_NULL,
+            Err(no_room) => return no_room.code(),
+        };
+        let attachment = if kind == ReplyKind::Put {
+            match parts.sent_attachment() {
+                Ok(attachment) => attachment,
+                Err(no_room) => return no_room.code(),
+            }
+        } else {
+            None
         };
         let Some(marshal) = query_marshal(query) else {
             return Z_EINVAL;
@@ -1768,19 +1690,25 @@ unsafe fn send_reply(
         if marshal.session_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
-        let query_key = marshal.key_text();
-        if kind == ReplyKind::Err {
-            return marshal.reply(query_key, &reply);
-        }
         // A reply's key not in canon form is refused as every door refuses one, before it is
-        // judged against the query.
-        let key = match marshal.reply_key(keyexpr) {
-            Ok(key) => key,
-            Err(code) => return code,
+        // judged against the query; whether the key is one the query accepts is the session's
+        // responder's to say, in the dialect the pico ABI opens its sessions in ([`reply_code`]).
+        let key = if kind == ReplyKind::Err {
+            None
+        } else {
+            match marshal.reply_key(keyexpr) {
+                Ok(key) => Some(key),
+                Err(code) => return code,
+            }
         };
-        // Whether the key is one the query accepts is the session's responder's to say, in the
-        // dialect the pico ABI opens its sessions in ([`reply_code`]).
-        marshal.reply(key.as_str(), &reply)
+        marshal.reply(&door_answer(
+            kind,
+            key.map_or("", CanonKey::as_str),
+            payload,
+            attachment,
+            &parts,
+            marshal.qos,
+        ))
     })
 }
 
@@ -1974,10 +1902,15 @@ mod tests {
         }
     }
 
-    /// A [`ReplyOut`] that records the QoS each staged reply was given.
+    /// A staged sample's payload, none for a Del, and its attachment, each copied out.
+    type SentSample = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+    /// A [`ReplyOut`] that records the QoS, the payload and the attachment each staged sample was
+    /// given.
     #[derive(Default)]
     struct QosTap {
         seen: Vec<Option<wz_session_core::sample::QosLevel>>,
+        sent: Vec<SentSample>,
     }
 
     impl ReplyOut for QosTap {
@@ -1989,6 +1922,12 @@ mod tests {
             if parts.key.is_some() {
                 self.seen.push(parts.qos);
             }
+            let payload = match parts.body {
+                wz_session_core::query_sink::PartsBody::Put(run) => Some(run.to_vec()),
+                _ => None,
+            };
+            self.sent
+                .push((payload, parts.attachment.map(|run| run.to_vec())));
             Ok(())
         }
         fn send_err(
@@ -2004,44 +1943,37 @@ mod tests {
         }
     }
 
-    /// A reply's QoS is the query's congestion control and priority with the
-    /// express bit of the reply's OWN options, and the options' bit REPLACES the
-    /// query's: a reply made with default options is not express even when the
-    /// query was (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_n_qos_create(is_express,`). Both reply forms, both directions of the
-    /// bit.
+    /// A reply's QoS is the query's congestion control and priority with the express bit of the
+    /// reply's OWN options as its door reads them through its row, and the options' bit REPLACES
+    /// the query's: a reply made with default options, or with none, is not express even when the
+    /// query was (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_qos_create(is_express,`). Both
+    /// sample forms, both directions of the bit. Turned red by an answer that keeps the query's
+    /// express bit, a row that reads no `is_express` or reads it at another offset.
     #[test]
     fn a_reply_takes_the_express_bit_of_its_options_and_the_rest_of_the_queries_qos() {
         use wz_session_core::qos::{CongestionControl, Priority};
         use wz_session_core::sample::QosLevel;
         let query_qos = QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, false);
-        let put = |express| PendingReply {
-            kind: ReplyKind::Put,
-            payload: crate::bytes::Flat::of(crate::bytes::ByteBuf::copy_of(&[1u8]).expect("room"))
-                .expect("one piece"),
-            attachment: None,
-            meta: ReplyMetaOwned {
-                express,
-                ..ReplyMetaOwned::default()
-            },
-        };
-        let del = |express| PendingReply {
-            kind: ReplyKind::Del,
-            payload: crate::bytes::Flat::default(),
-            attachment: None,
-            meta: ReplyMetaOwned {
-                express,
-                ..ReplyMetaOwned::default()
-            },
-        };
         let mut tap = QosTap::default();
-        for (reply, qos) in [
-            (put(true), query_qos),
-            (del(true), query_qos),
-            (put(false), query_qos.with_express(true)),
-            (del(false), query_qos.with_express(true)),
-        ] {
-            assert_eq!(answer_of("a/b", &reply, qos).write_to(&mut tap), Ok(()));
+        // SAFETY: each options struct is a live local holding nothing moved.
+        unsafe {
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+            z_query_reply_del_options_default(&mut del);
+            for (express, qos) in [(true, query_qos), (false, query_qos.with_express(true))] {
+                put.is_express = express;
+                del.is_express = express;
+                let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+                let answer = door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, qos);
+                assert_eq!(answer.write_to(&mut tap), Ok(()));
+                let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
+                let answer = door_answer(ReplyKind::Del, "a/b", &[], None, &parts, qos);
+                assert_eq!(answer.write_to(&mut tap), Ok(()));
+            }
+            let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
+            let answer = door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, query_qos);
+            assert_eq!(answer.write_to(&mut tap), Ok(()));
         }
         let expressed = query_qos.with_express(true);
         assert_eq!(
@@ -2050,75 +1982,10 @@ mod tests {
                 Some(expressed),
                 Some(expressed),
                 Some(query_qos),
+                Some(query_qos),
                 Some(query_qos)
             ],
             "the express bit is the options', over the query's priority and congestion control"
-        );
-    }
-
-    /// The C entry points READ `is_express`: the same three replies, taken as `z_query_reply` and
-    /// `z_query_reply_del` take them, through their rows of the options' facts, from real options
-    /// structs (and one with none), reach the responder with the QoS pico gives them. The test
-    /// above holds the flush; this one holds the reading that feeds it. Turned red by a door row
-    /// that reads no `is_express`, or reads it at another offset.
-    #[test]
-    fn the_reply_entry_points_read_is_express_from_their_options() {
-        let mut tap = QosTap::default();
-        // SAFETY: options and payloads of this frame, each moved once.
-        unsafe {
-            let mut payload = core::mem::zeroed();
-            assert_eq!(
-                crate::bytes::z_bytes_copy_from_str(&mut payload, c"p".as_ptr()),
-                Z_OK
-            );
-            let mut put: z_query_reply_options_t = core::mem::zeroed();
-            z_query_reply_options_default(&mut put);
-            put.is_express = true;
-            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
-            z_query_reply_del_options_default(&mut del);
-            del.is_express = true;
-            let mut plain = core::mem::zeroed();
-            assert_eq!(
-                crate::bytes::z_bytes_copy_from_str(&mut plain, c"q".as_ptr()),
-                Z_OK
-            );
-            let taken = [
-                take_reply(
-                    ReplyKind::Put,
-                    crate::bytes::z_bytes_move(&mut payload),
-                    core::ptr::from_ref(&put).cast(),
-                    &REPLY_SEND,
-                ),
-                take_reply(
-                    ReplyKind::Del,
-                    core::ptr::null_mut(),
-                    core::ptr::from_ref(&del).cast(),
-                    &REPLY_DEL_SEND,
-                ),
-                // And one made with NO options at all.
-                take_reply(
-                    ReplyKind::Put,
-                    crate::bytes::z_bytes_move(&mut plain),
-                    core::ptr::null(),
-                    &REPLY_SEND,
-                ),
-            ];
-            for reply in taken {
-                let reply = reply.unwrap_or_else(|code| panic!("taken, not refused {code}"));
-                let answer =
-                    answer_of("demo/q", &reply, wz_session_core::sample::QosLevel::DEFAULT);
-                assert_eq!(answer.write_to(&mut tap), Ok(()));
-            }
-        }
-        let plain = wz_session_core::sample::QosLevel::DEFAULT;
-        assert_eq!(
-            tap.seen,
-            vec![
-                Some(plain.with_express(true)),
-                Some(plain.with_express(true)),
-                Some(plain)
-            ],
-            "a reply made with is_express set is express, and one made with no options is not"
         );
     }
 
@@ -2178,12 +2045,12 @@ mod tests {
         }
     }
 
-    /// A Put reply moved a payload and an attachment of more than one piece keeps each joined in
-    /// one piece, as the session sends it and an answer reads it, and spends the caller's; a Del's
-    /// attachment, which its body encodes none of, is let go. Turned red by a reply that keeps a
-    /// chain or sends its first piece alone.
+    /// A Put reply moved a payload and an attachment of more than one piece is answered with each
+    /// joined in one piece, as the session sends it, and spends the caller's. Turned red by an
+    /// answer that sends the first piece alone or reads the attachment from elsewhere than the
+    /// options' parts.
     #[test]
-    fn a_reply_moved_a_chain_keeps_it_joined() {
+    fn a_reply_moved_a_chain_is_answered_joined() {
         let chain = || {
             let mut chain =
                 crate::bytes::ChainWriter::of(crate::bytes::ByteBuf::copy_of(b"ab").expect("room"));
@@ -2196,41 +2063,30 @@ mod tests {
             assert_eq!(stored, Z_OK);
             owned
         };
+        let mut tap = QosTap::default();
         // SAFETY: each options struct is a live local; the values moved into it live in this frame.
         unsafe {
             let (mut payload, mut attachment) = (chain(), chain());
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);
             put.attachment = crate::bytes::z_bytes_move(&mut attachment);
-            let reply = take_reply(
-                ReplyKind::Put,
-                crate::bytes::z_bytes_move(&mut payload),
-                core::ptr::from_ref(&put).cast(),
-                &REPLY_SEND,
-            )
-            .unwrap_or_else(|code| panic!("a reply with room is kept, not {code}"));
-            assert_eq!(
-                (reply.payload.as_buf().pieces(), &*reply.payload),
-                (1, &b"abcd"[..])
-            );
-            assert_eq!(reply.attachment.as_deref(), Some(&b"abcd"[..]));
+            let moved = crate::pubsub::read_moved_bytes(crate::bytes::z_bytes_move(&mut payload))
+                .expect("a payload is moved")
+                .joined_for_send()
+                .expect("room for the join");
+            let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            let sent = parts.sent_attachment().expect("room for the join");
+            let qos = wz_session_core::sample::QosLevel::DEFAULT;
+            let answer = door_answer(ReplyKind::Put, "a/b", &moved, sent, &parts, qos);
+            assert_eq!(answer.write_to(&mut tap), Ok(()));
             assert!(!crate::bytes::z_internal_bytes_check(&payload));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
-
-            let mut attachment = chain();
-            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
-            z_query_reply_del_options_default(&mut del);
-            del.attachment = crate::bytes::z_bytes_move(&mut attachment);
-            let reply = take_reply(
-                ReplyKind::Del,
-                core::ptr::null_mut(),
-                core::ptr::from_ref(&del).cast(),
-                &REPLY_DEL_SEND,
-            )
-            .unwrap_or_else(|code| panic!("a Del is kept, not {code}"));
-            assert!(reply.payload.is_empty() && reply.attachment.is_none());
-            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
         }
+        assert_eq!(
+            tap.sent,
+            vec![(Some(b"abcd".to_vec()), Some(b"abcd".to_vec()))],
+            "the payload and the attachment each in one piece"
+        );
     }
 
     /// Each reply door's row reads its own options struct: values written into each field by name
@@ -2290,10 +2146,9 @@ mod tests {
             {
                 put.source_info = &mut info;
             }
-            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-            let kept = parts.take_attachment().ok().flatten();
-            assert_eq!(kept.as_deref(), Some(&b"put"[..]));
-            assert!(parts.take_encoding().is_some(), "the Put reply's encoding");
+            let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            assert_eq!(parts.sent_attachment().ok().flatten(), Some(&b"put"[..]));
+            assert!(parts.encoding().is_some(), "the Put reply's encoding");
             assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(11));
             assert!(parts.is_express);
             assert!(parts.levels.is_none(), "a reply's levels are the query's");
@@ -2314,25 +2169,21 @@ mod tests {
             {
                 del.source_info = &mut info;
             }
-            let mut parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
-            assert!(
-                parts.take_encoding().is_none(),
-                "a Del reply has no encoding"
-            );
+            let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
+            assert!(parts.encoding().is_none(), "a Del reply has no encoding");
             assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(22));
             assert!(parts.is_express);
             #[cfg(feature = "unstable-api")]
             assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x22));
-            let kept = parts.take_attachment().ok().flatten();
-            assert_eq!(kept.as_deref(), Some(&b"del"[..]));
+            assert_eq!(parts.sent_attachment().ok().flatten(), Some(&b"del"[..]));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
 
             let mut coding = encoding();
             let mut err: z_query_reply_err_options_t = core::mem::zeroed();
             z_query_reply_err_options_default(&mut err);
             err.encoding = z_encoding_move(&mut coding).cast();
-            let mut parts = SendParts::of(core::ptr::from_ref(&err).cast(), &REPLY_ERR_SEND);
-            assert!(parts.take_encoding().is_some(), "the Err reply's encoding");
+            let parts = SendParts::of(core::ptr::from_ref(&err).cast(), &REPLY_ERR_SEND);
+            assert!(parts.encoding().is_some(), "the Err reply's encoding");
             assert!(parts.timestamp.is_none() && parts.source_info.is_none());
             assert!(!parts.is_express);
             assert!(!crate::encoding::z_internal_encoding_check(&coding));
@@ -2392,10 +2243,10 @@ mod tests {
 
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);
-            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-            assert!(parts.take_encoding().is_none() && parts.timestamp.is_none());
+            let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            assert!(parts.encoding().is_none() && parts.timestamp.is_none());
             assert!(parts.source_info.is_none() && !parts.is_express && parts.levels.is_none());
-            assert!(matches!(parts.take_attachment(), Ok(None)));
+            assert!(matches!(parts.sent_attachment(), Ok(None)));
         }
     }
 
