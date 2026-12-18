@@ -252,3 +252,58 @@ resolves are three paths, not one repeated, and the find that is repeated is the
 - The jobs are read by name; a body doing two works is counted in the one its name says (`call_pinned`
   under DELIVER holds 554 B of GET's work).
 - The peer and client images and the four-image verdict of any hypothesis above are not read.
+
+## 6. The owners by live lane, 2026-12-18 13:05
+
+Section 3 named owners by the register. This section names them by the lanes that are alive (a
+worktree or a commit within the last hours), asked by the coordinating session after OL-2d was
+withdrawn. The jobs and their bytes are section 2's, unchanged: every one of the 693 bodies is in
+one job (the 22 rows add up to 153,760 against 50,259, over by 103,501), read off the same line
+table (`40e52bfc6e`). The lanes are named by the coordinating session's keys where it gave one: GQ
+`perf-tx`, D5 the doors' half (`doors-struct-1218`), `one-drive`, G0 the multicast group
+(`group-one`), OC `session-open`, and `codec-rx` and `codec-tx`, whose work lies in the codec area
+and touches the sessions area only where a record kind is handed over (REMOTE, READ).
+
+| job | wz over | wz | zenoh-pico (same job) | live lane (its branch) | state |
+|---|---:|---:|---:|---|---|
+| DECL | 11,974 | 20,351 | 8,377 | `decl-table-1218` DT (`dt6-code-1218`); D5 (`doors-d5-1218`, a filtered entity's facts in its declaration) | owned |
+| OPEN | 10,784 | 13,894 | 3,110 | OC (`oc-1218`) | owned |
+| GROUP | 7,974 | 7,974 | 0 (about 11,867 elsewhere) | G0 (`g0o-w2`); `one-drive` (a group's row by the face's one look) | owned |
+| CONN | 7,866 | 8,862 | 996 (4,789 in the doors area) | `rx-deliver-1218`: RXD-C1 landed; by whole bodies about 1,650 over and no cause left (`conn-one-reader.md` section 6) | read, closed |
+| TEXT | 7,164 | 7,164 | 0 (about 6,267 elsewhere) | `ws-text-scout-1216` WS-2 (`ws2c-land-1218`) | owned |
+| GET | 7,085 | 15,345 | 8,260 | GQ (`get-one-1218`); `sz-get` F5 | owned |
+| PUT | 6,699 | 7,180 | 481 | `perf-tx-struct-1215` (`put-one-1218`); doors TB-PUT | owned |
+| REST | 5,816 | 5,883 | 67 | none: `ws-conn-1216` (OL-8j, OL-4b, OL-5) has no worktree, last commit 19 hours ago | **no owner** |
+| DELIVER | 5,344 | 8,586 | 3,242 | `rx-deliver-1218`: read, no replacement (the sample's path over by 1,502, the rest the other jobs' arms and attribution; `deliver-one-hand-out.md`), RXD-D1 deferred | read, closed |
+| READ | 5,242 | 6,560 | 1,318 | `l3-readturn` (`l3-wait-mut`, `l3-lease-pace`); `one-drive` (`one-drive-1218`) | owned |
+| REPLY | 5,157 | 8,336 | 3,179 | GQ-6; `sz-get` F5-6; the doors' query (`door-query-1218`) | owned |
+| SEND | 4,961 | 4,961 | 0 (about 5,816 elsewhere) | GQ's OL-8d1 (`ol8d1-s4`); `put-one-1218` | owned |
+| REMOTE | 3,330 | 5,374 | 2,044 | `rx-deliver-1218` RXD-R1 (api -1,840 with its switches, to land); `codec-rx` (`codec-rx-c3`, every record kind by one body) | owned |
+| DUES | 3,094 | 3,094 | 0 (about 870 elsewhere) | none in practice: `lease-one` (LO-1 to LO-4, not started) has its worktree on G0's branch; `link-slots` WW-E last moved 11 hours ago | **no owner** |
+| ADV | 2,387 | 3,379 | 992 | D5's ADV-1, ADV-2; `ws-adv-1216` | owned |
+| SCOUT | 1,865 | 4,272 | 2,407 | `preset-scout` (`preset-scout-ship-1217`, 24 hours) | weak |
+| KEYS | 1,841 | 3,883 | 2,042 | D5's KH; DT; `kxsize` | owned |
+| FILTER | 1,631 | 4,520 | 2,889 | D5 (`d5-engine-1218`); DT-5 | owned |
+| REPLAY | 1,623 | 7,778 | 6,155 | none: WP-5 (`l3-sessions-1215`) and S2-R1 (`size-request-sendchange-1215`) have no live branch | **no owner** |
+| FACES | 1,414 | 4,169 | 2,755 | `link-slots` WW-ROW (`ww-row-r6-spike`); `sz-get-1215` PR-1 | owned |
+| LIVE | 674 | 1,518 | 844 | none | no owner (small) |
+| ADMIN | -424 | 677 | 1,101 | - | under |
+
+The three largest jobs with no live owner, the next design targets:
+
+1. **REST, over by 5,816**: 124 small bodies of no job (`Session::walk_column` 342,
+   `ptr::drop_in_place` 221, `byte_run::ChainRun::of` 192 ...). Its rows (OL-8j "REST to its bound",
+   OL-4b fields not cells, OL-5 rows proven by their handle) are a dead lane's. A design reads the
+   bodies by what they do first: a small body is often a job's own piece the map could not name.
+2. **DUES, over by 3,094**: the session's periodic work and its tickers (`Session::session_turn`
+   1,467, `Timing::left_dues` 335, `Session::stop_ticker` 326) against zenoh-pico's lease and
+   keep-alive tasks, which it does in the transport area (about 870 by name, 2,042 by line over the
+   image with its multicast tasks).
+3. **REPLAY, over by 1,623**: interests and declarations told again (`replay::at_once::tell_rows`
+   1,244, `Replays::tell_groups_declared` 1,110, `GroupNotes::answer_owed` 1,100) against
+   zenoh-pico's `src/session/interest.c`. Next after it: SCOUT (1,865, a lane 24 hours quiet) and
+   LIVE (674, never owned).
+
+CONN and DELIVER were read and closed by this lane: each is over in the area by more than its job
+is over by whole bodies, zenoh-pico's share lying in other areas, and neither holds a cause of the
+replacement kind. They are not targets.
