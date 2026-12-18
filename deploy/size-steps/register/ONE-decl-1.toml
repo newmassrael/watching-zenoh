@@ -1,0 +1,17 @@
+title = "one entry of every declaration, its first landing: judged whole, then written once"
+design = "docs/size/steps/one-decl-entry.md"
+section = "4"
+status = "branch"
+branch = "one-decl-fold-1218"
+change = "Idcd23b3f9b51e816543c00f639f3f122383ef792"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-ult-1218"
+# Step 1 of ONE-decl: every kind declared by one judgment and one write, one key owner, one
+# order made once and the key written by one body (D1). Measured before D1 (B, nostd / pdef /
+# api / ship): 2d66e92e66 against its merge-base 1614b4bb20, +6,688 / +6,368 / +7,176 / +5,952,
+# RAM 0, the declaration's share of nostd +4,993 (note 1); the probe of the declaration's
+# callees out of line, -1,140 / -910 / -1,239 (note 2), the same marks on the merge-base
+# 3a0dd0cf41 +732 / +796 / +668 (note 5). Judged with the replacement, at ONE-decl.
+estimate = [-4993, 0]
+deletes = ["Session::order_of", "SessionTables::declare_keyexpr_on"]
