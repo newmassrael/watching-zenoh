@@ -6,12 +6,14 @@
 //! Every end of gets (the hand-out of the gets a hold ended, the cancel of one get, an owner's
 //! cancel of its gets, the close) takes them out of the gets' table here, one under each hold it
 //! takes, its ender picking the get as a filter of the table: marked as the ender says, retired,
-//! its row handed back by value where no call of it runs, with what it held back lent whole and
-//! the reply its deadline owes. The engine makes the calls once it let the session go, so no
+//! its row let go of where no call of it runs and its callback handed back, with what it held back
+//! lent whole and the reply its deadline owes. The engine makes the calls once it let the session go, so no
 //! callback runs under the session's lock and no part of a get's end is read outside its row.
 
+use super::GetsOwner;
 use super::{
-    EndedGets, GetFate, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks, SessionTables,
+    EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
+    SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::HeldRepliesAtDeadline;
@@ -19,18 +21,9 @@ use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::RowCall;
 use crate::slot_map::Removal;
 
-/// Who ends gets: which it ends where its take names none itself ([`GetsPicked::Each`]), and what
-/// it marks each with. One value for every take of one end, so each reads its ender as data and
-/// calls nothing through a pointer.
+/// Who ends gets: what it marks each it takes with. One value for every take of one end, so each
+/// reads its ender as data and calls nothing through a pointer.
 pub trait EndsGets<F: RowCallbacks> {
-    /// Whether a get handing its replies to `callback` is one this ender ends.
-    fn picks(&self, callback: &F::Reply) -> bool;
-
-    /// The fate this ender stops each get it takes with, written to the get's row before its mark
-    /// ([`Self::mark`]), so no call of it made after hands anything: a cancel's or the close's.
-    /// `None` for an ender that hands out how the get ended, whose row keeps its end.
-    fn stops(&self) -> Option<GetFate>;
-
     /// Mark a get as `fate` says, under the hold that retires it and before it leaves, so that no
     /// call of it made after reads it unmarked: the stop this ender wrote, or how the get ended.
     fn mark(&mut self, callback: &ReplyCallback<F>, fate: GetFate);
@@ -44,14 +37,30 @@ pub enum GetsPicked {
     Claim(EndedGets),
     /// The one get a cancel names, standing or ended, read with no walk of the table.
     One(PendingGetHandle),
-    /// Every get, standing or ended, its ender picks ([`EndsGets::picks`]): one owner's, or each one.
+    /// Every get asked for one owner, standing or ended, read off its row
+    /// ([`super::GetRow::owner`]).
+    Owner(GetsOwner),
+    /// Every get, standing or ended: the close's.
     Each,
+}
+
+impl GetsPicked {
+    /// The fate an end of these gets stops each it takes with, written to the get's row before
+    /// its mark, so no call of it made after hands anything: a cancel's (of one get, or of one
+    /// owner's) or the close's. `None` for the hand-out of a claim, whose rows keep how each ended.
+    pub const fn stops(self) -> Option<GetFate> {
+        match self {
+            Self::Claim(_) => None,
+            Self::One(_) | Self::Owner(_) => Some(GetFate::Cancelled),
+            Self::Each => Some(GetFate::Closed),
+        }
+    }
 }
 
 /// A get taken out of the gets' table ([`SessionTables::take_get`]), for its caller to hand out
 /// once it let the tables go.
-// Not stored: returned once a take and matched at once by its caller, on its stack; boxing the row
-// would take the heap once a get, which the engine's tables never do.
+// Not stored: returned once a take and matched at once by its caller, on its stack. It keeps no
+// row: a row let go of leaves its callback alone, so nothing of a get is kept outside its table.
 pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// The get.
     pub handle: PendingGetHandle,
@@ -60,9 +69,12 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub end: GetFate,
     /// How its caller is told of its deadline.
     pub told: DeadlineTold,
-    /// How its row left: handed back by value where no call of it ran, else let go of by the call
-    /// that ends last ([`SessionTables::release_get`]).
-    pub removal: Removal<PendingGet<F, P>>,
+    /// The callback of a row let go of as it was taken, no call of it running, for its caller to
+    /// hand what the get is owed through and drop with no lock held; `None` where a call of it
+    /// runs, whose last end lets the row go ([`SessionTables::release_get`]).
+    pub callback: Option<ReplyCallback<F>>,
+    /// Whether a reply is handed with its timestamp, read off the row as it was taken.
+    pub expose: bool,
     /// The reply its deadline owes it, after what it held: only of a get of a claim that its
     /// deadline ended and that is told by reply.
     pub timeout: Option<ReplyRef<'static>>,
@@ -96,11 +108,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at_deadline: HeldRepliesAtDeadline,
         ender: &mut impl EndsGets<F>,
     ) -> Option<TakenGet<F, P>> {
-        let (handle, end) = self.next_to_end(picked, cursor, ender)?;
+        let (handle, end) = self.next_to_end(picked, cursor)?;
         let claim = matches!(picked, GetsPicked::Claim(_));
         let row = self.kept_pending_get_mut(handle)?;
         // A stop is written before anything is lent or begun, so no call made after it hands.
-        let end = match ender.stops() {
+        let end = match picked.stops() {
             Some(stop) => {
                 row.give_fate(stop);
                 stop
@@ -108,6 +120,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             None => end,
         };
         let told = row.told;
+        let expose = row.expose;
         let running = row.callback.running();
         let timeout = if claim {
             row.timeout_reply(handle)
@@ -136,14 +149,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             None
         };
-        let removal = self.retire_marked(handle, &mut |callback| ender.mark(callback, end))?;
+        // The row is let go of here, under the hold, its key the key arena's: only its callback
+        // leaves the table, to be handed through and dropped once the session is let go.
+        let callback =
+            match self.retire_marked(handle, &mut |callback| ender.mark(callback, end))? {
+                Removal::Taken(GetRow { callback, .. }) => Some(callback),
+                Removal::AfterCalls => None,
+            };
         let mut next = *cursor;
-        let more = self.next_to_end(picked, &mut next, ender).is_some();
+        let more = self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {
             handle,
             end,
             told,
-            removal,
+            callback,
+            expose,
             timeout,
             #[cfg(feature = "storage-profile")]
             held,
@@ -154,16 +174,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next get at or after `cursor` that `picked` names, and how it stands, the cursor moved
     /// past it: the one get a cancel names, once; else the next ended get of a claim, still to be
-    /// handed out, or the next `ender` picks, standing or ended. Reads from cursor `0` to `None` find
-    /// each such get once, and a get retired on the way is not found again; a read of a claim of one
-    /// get reads no row past it.
+    /// handed out, or the next get of the owner it names, or the next get, standing or ended. Reads
+    /// from cursor `0` to `None` find each such get once, and a get retired on the way is not
+    /// found again; a read of a claim of one get reads no row past it.
     // Out of line: a take finds its get and the next by this one read of the table.
     #[inline(never)]
     pub(super) fn next_to_end(
         &self,
         picked: GetsPicked,
         cursor: &mut usize,
-        ender: &impl EndsGets<F>,
     ) -> Option<(PendingGetHandle, GetFate)> {
         if let GetsPicked::One(get) = picked {
             return (core::mem::replace(cursor, 1) == 0).then_some((get, GetFate::Standing));
@@ -179,7 +198,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     }
                     claimed
                 }
-                GetsPicked::One(_) | GetsPicked::Each => ender.picks(&row.callback),
+                GetsPicked::Owner(owner) => row.owner == Some(owner),
+                GetsPicked::One(_) | GetsPicked::Each => true,
             };
             if ends {
                 return Some((handle, row.fate()));

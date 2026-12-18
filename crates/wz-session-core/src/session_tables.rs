@@ -80,13 +80,15 @@ use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, Key
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
-use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
+use crate::policy::{
+    ConsolidationTie, DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy,
+};
 use crate::policy_binding::{Bound, PolicyValue};
-use crate::publish_options::QosLevels;
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
 };
+use crate::qos::QosLevels;
 #[cfg(all(
     feature = "alloc",
     feature = "declare-queryable",
@@ -1843,6 +1845,23 @@ impl core::fmt::Debug for KeyLoan {
     }
 }
 
+/// The columns a feature of this build adds to a write filter's row, or to a part of it, a bit
+/// each: a reading of the row's bytes taken in one form of the build is held against a build of
+/// that form alone.
+pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
+    feature = "carries-local-subscriber",
+    feature = "carries-local-queryable"
+)) as u16
+    | (cfg!(feature = "filter-room") as u16) << 1
+    | (cfg!(feature = "filter-listeners") as u16) << 2
+    | (cfg!(feature = "publish-statements") as u16) << 3
+    | (cfg!(feature = "alloc") as u16) << 4
+    | (cfg!(feature = "codec-push") as u16) << 5
+    | (cfg!(feature = "key-matching-listener") as u16) << 6
+    | (cfg!(feature = "declaration-aggregation") as u16) << 7
+    | (cfg!(feature = "link-sets") as u16) << 8
+    | (cfg!(feature = "storage-profile") as u16) << 9;
+
 /// How many words a write filter's row keeps of its entity's facts for the ABI that declared it
 /// ([`FilterFacts`]).
 pub const FILTER_FACTS_WORDS: usize = 1;
@@ -1857,15 +1876,29 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// The word's layout is the core's below bit [`Self::KIND_AT`]: the entity's QoS and destination
 /// ([`QosLevels`], which the row reads its plain way off), whether it was declared with an
 /// encoding ([`Self::HAS_ENCODING`]) and that encoding's packed id. The bits from
-/// [`Self::KIND_AT`] up are the declaring ABI's, of its entity's kind.
+/// [`Self::KIND_AT`] up are of its entity's kind: a querier's are the core's, the shape every get
+/// of it asks (`FilterFacts::query_word`), and a publisher's are its declaring ABI's.
 // `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
-    words: core::cell::UnsafeCell<[u32; FILTER_FACTS_WORDS]>,
+    /// Atomic so the facts are shared between the threads that write through the entity with no
+    /// promise of their own; each is laid out as the `u32` the ABI reads it as.
+    words: [AtomicU32; FILTER_FACTS_WORDS],
     /// Stored whole and read with no lock of the session: a write reads it before it takes any,
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
+    /// The timeout every get of a querier is asked with, written as it is declared; zero for every
+    /// other entity. Its four bytes are the ones the entity's id gave back as a 32-bit word.
+    #[cfg(feature = "storage-profile")]
+    timeout_ms: AtomicU32,
 }
+
+// The ABI reads the words through `FilterFacts::words` as plain words.
+const _: () = assert!(
+    core::mem::size_of::<[AtomicU32; FILTER_FACTS_WORDS]>()
+        == core::mem::size_of::<[u32; FILTER_FACTS_WORDS]>()
+        && core::mem::align_of::<AtomicU32>() == core::mem::align_of::<u32>()
+);
 
 impl FilterFacts {
     /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
@@ -1886,11 +1919,26 @@ impl FilterFacts {
         Self::of(0, 0)
     }
 
+    /// The word of an entity that writes with `levels`, declared with the encoding of packed id
+    /// `encoding` (`None` for none), the declaring ABI's bits clear: what the ABI stores
+    /// ([`Self::word`]). `None` for a packed id past the [`Self::ENCODING_BITS`] the word keeps it
+    /// in, which no encoding of a 16-bit id and its schema's mark is.
+    pub fn word_of(levels: QosLevels, encoding: Option<u32>) -> Option<u32> {
+        let encoding = match encoding {
+            Some(packed_id) if packed_id >> Self::ENCODING_BITS != 0 => return None,
+            Some(packed_id) => packed_id << Self::ENCODING_AT | Self::HAS_ENCODING,
+            None => 0,
+        };
+        Some(levels.to_bits() | encoding)
+    }
+
     /// The facts of the entity numbered `entity`, its word `word`.
     const fn of(entity: EntityId, word: u32) -> Self {
         Self {
-            words: core::cell::UnsafeCell::new([entity]),
+            words: [AtomicU32::new(entity)],
             word: AtomicU32::new(word),
+            #[cfg(feature = "storage-profile")]
+            timeout_ms: AtomicU32::new(0),
         }
     }
 
@@ -1907,7 +1955,137 @@ impl FilterFacts {
             .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
     }
 
+    /// The options a write of kind `kind` of the entity is sent the general way with, as the word
+    /// keeps them: its QoS and destination ([`QosLevels::apply`]) and, for a put, the encoding it
+    /// was declared with and that encoding's schema, which `schema` reads only for a packed id that
+    /// says it has one. What an engine sends a write that brings nothing of its own by where it is
+    /// not plain on the node, and what a door's own options start from. A build that carries no
+    /// encoding in a publish (`pubsub-encoding`) sends none.
+    // Out of line: every door and every engine that sends a write of the facts reads them by it.
+    #[cfg(feature = "alloc")]
+    #[inline(never)]
+    pub fn options<'s>(
+        &self,
+        kind: crate::sample::SampleKind,
+        schema: impl FnOnce() -> Option<&'s [u8]>,
+    ) -> crate::publish_options::PublishOptions<'s> {
+        let mut opts = crate::publish_options::PublishOptions::put().with_kind(kind);
+        self.levels().apply(&mut opts);
+        #[cfg(feature = "pubsub-encoding")]
+        if let Some(packed_id) = self
+            .encoding()
+            .filter(|_| kind == crate::sample::SampleKind::Put)
+        {
+            // The packed id's low bit says the encoding has a schema
+            // (`crate::sample::EncodingHint::packed_id`).
+            let schema = if packed_id & 1 == 1 { schema() } else { None };
+            opts.set_encoding_ref(crate::sample::EncodingRef { packed_id, schema });
+        }
+        #[cfg(not(feature = "pubsub-encoding"))]
+        let _ = schema;
+        opts
+    }
+
+    /// Where a querier's word keeps the target its gets name: none, all or all complete.
+    #[cfg(feature = "storage-profile")]
+    const TARGET_AT: u32 = Self::KIND_AT;
+
+    /// Where a querier's word keeps the consolidation its gets name: none named, none, monotonic
+    /// or latest.
+    #[cfg(feature = "storage-profile")]
+    const CONSOLIDATION_AT: u32 = Self::KIND_AT + 2;
+
+    /// The querier's bit that says its gets accept replies on any key.
+    #[cfg(feature = "storage-profile")]
+    const ANYKE: u32 = 1 << (Self::KIND_AT + 4);
+
+    /// The word that keeps what every get of a querier asks, as `query` states it: its QoS and
+    /// destination, its target, the consolidation it names, whether it accepts replies on any key,
+    /// and the packed id of the encoding it was declared with (`encoding`). `None` for an
+    /// encoding whose packed id the word cannot hold. Its timeout is kept beside the word
+    /// ([`Self::keep_query`]).
+    #[cfg(feature = "storage-profile")]
+    pub fn query_word(
+        query: &crate::query_parts::QueryAsk<'_>,
+        encoding: Option<u32>,
+    ) -> Option<u32> {
+        use crate::query_mode::{ConsolidationMode, QueryTarget};
+        let encoding = match encoding {
+            None => 0,
+            Some(id) if id < 1 << Self::ENCODING_BITS => {
+                Self::HAS_ENCODING | id << Self::ENCODING_AT
+            }
+            Some(_) => return None,
+        };
+        let qos = query.parts.qos;
+        let levels = QosLevels {
+            congestion_control: qos.congestion(),
+            priority: qos.priority(),
+            is_express: qos.is_express(),
+            reliability: crate::reliability::Reliability::Reliable,
+            destination: query.allowed_destination,
+        };
+        let target: u32 = match query.parts.target {
+            None => 0,
+            Some(QueryTarget::All) => 1,
+            Some(QueryTarget::AllComplete) => 2,
+        };
+        let consolidation: u32 = match query.parts.consolidation {
+            None => 0,
+            Some(ConsolidationMode::None) => 1,
+            Some(ConsolidationMode::Monotonic) => 2,
+            Some(ConsolidationMode::Latest) => 3,
+        };
+        Some(
+            levels.to_bits()
+                | encoding
+                | target << Self::TARGET_AT
+                | consolidation << Self::CONSOLIDATION_AT
+                | if query.parts.anyke { Self::ANYKE } else { 0 },
+        )
+    }
+
+    /// Keep what every get of a querier asks: `word` ([`Self::query_word`]) and its timeout,
+    /// `timeout_ms`. Written once as the querier is declared, before its handle is answered.
+    #[cfg(feature = "storage-profile")]
+    pub fn keep_query(&self, word: u32, timeout_ms: u32) {
+        self.word.store(word, core::sync::atomic::Ordering::Relaxed);
+        self.timeout_ms
+            .store(timeout_ms, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Write into `query` what every get of the querier these facts are of asks, as
+    /// [`Self::keep_query`] kept it: its QoS, destination, target, the consolidation it names,
+    /// whether it accepts replies on any key and its timeout. The encoding is read apart
+    /// ([`Self::encoding`]), as its schema lies in the row.
+    #[cfg(feature = "storage-profile")]
+    pub fn query_into(&self, query: &mut crate::query_parts::QueryAsk<'_>) {
+        use crate::query_mode::{ConsolidationMode, QueryTarget};
+        let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
+        let levels = QosLevels::of_bits(word);
+        query.parts.qos = crate::sample::QosLevel::from_parts(
+            levels.priority,
+            levels.congestion_control,
+            levels.is_express,
+        );
+        query.allowed_destination = levels.destination;
+        query.parts.target = match word >> Self::TARGET_AT & 0b11 {
+            1 => Some(QueryTarget::All),
+            2 => Some(QueryTarget::AllComplete),
+            _ => None,
+        };
+        query.parts.consolidation = match word >> Self::CONSOLIDATION_AT & 0b11 {
+            1 => Some(ConsolidationMode::None),
+            2 => Some(ConsolidationMode::Monotonic),
+            3 => Some(ConsolidationMode::Latest),
+            _ => None,
+        };
+        query.parts.anyke = word & Self::ANYKE != 0;
+        query.parts.timeout_ms = self.timeout_ms.load(core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Keep `levels` in the word, its other bits as they are.
+    #[cfg(feature = "alloc")]
     fn keep_levels(&self, levels: QosLevels) {
         let bits = levels.to_bits();
         // The closure always answers a word, so the update cannot fail.
@@ -1920,8 +2098,8 @@ impl FilterFacts {
 
     /// The words, where they lie.
     pub fn words(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
-        // SAFETY: an `UnsafeCell`'s pointer is never null.
-        unsafe { core::ptr::NonNull::new_unchecked(self.words.get()) }
+        // Each atomic word is laid out as a `u32` and mutable through a shared borrow.
+        core::ptr::NonNull::from(&self.words).cast()
     }
 
     /// The ABI's word of what every write of the entity is sent with, zero until the ABI stores
@@ -1933,10 +2111,7 @@ impl FilterFacts {
     /// The id of the entity the facts are of, written as the entity is declared and never after;
     /// zero for a filter declared apart from an entity.
     pub fn entity(&self) -> EntityId {
-        // SAFETY: the id word is written only as the entity is declared, before any handle to it
-        // is answered, and read whole here.
-        let [entity] = unsafe { self.words.get().read() };
-        entity
+        self.words[0].load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
@@ -3928,7 +4103,7 @@ impl<F: RowCallbacks> TakenRow<F> {
             Listener::Aggregate => Self::Aggregate,
             // What the close left of a row it kept calls nothing, as a token.
             #[cfg(feature = "carries-zenoh-session-rules")]
-            Listener::Closed(_) => Self::Token,
+            Listener::Closed => Self::Token,
         }
     }
 }
@@ -4402,6 +4577,7 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     interest: crate::wire_id::InterestId,
     #[cfg(feature = "pubsub-ts-stack")]
     arrival: Option<crate::reply_sink::ReplyArrival>,
+    owner: Option<GetsOwner>,
 }
 
 impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
@@ -4414,6 +4590,12 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
     #[cfg(feature = "pubsub-ts-stack")]
     pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
         Self { arrival, ..self }
+    }
+
+    /// The get to be filled, asked for `owner`, which an end of that owner's gets picks it by
+    /// ([`GetsPicked::Owner`]).
+    pub fn asked_for(self, owner: Option<GetsOwner>) -> Self {
+        Self { owner, ..self }
     }
 
     /// The get begun, `callback` written into its row where the row stays, its replies handed with
@@ -4436,6 +4618,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: self.arrival,
+            owner: self.owner,
             callback: Latched::new(callback),
         });
         lower_due(self.get_due, self.until);
@@ -4476,6 +4659,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     keyexpr_rules: KeyexprRules,
     /// What the session's policies rule of its own declarations ([`Self::rule`]).
     declare_rules: own_key::DeclareRules,
+    /// `consolidation-tie` as the session's policy holds it ([`Self::rule`]): which reply of a key
+    /// its gets keep of a tie. In no byte where the build's domain is one value.
+    consolidation_tie: Bound<ConsolidationTie, { ConsolidationTie::HELD }>,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
@@ -4961,6 +5147,8 @@ struct KeyexprPlace<'a, P: Storage> {
 impl<P: Storage> KeyexprPlace<'_, P> {
     /// Write the declaration's row with its first hold, its id spent: what it is declared as, and
     /// where its count lies, which an entity's row written with it names it by.
+    // Out of line: the program's key, an entity's own key and a key declared on links write it.
+    #[inline(never)]
     fn put(self) -> (KeyexprDeclared, FoundDeclaration) {
         let Self {
             vacant,
@@ -5631,6 +5819,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
+            // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
+            // until the open rules the tables.
+            consolidation_tie: Bound::or_build_default(
+                ConsolidationTie::First,
+                ConsolidationTie::First as usize,
+            ),
             subscriber_epoch: 0,
             declared_epoch: 0,
             filter_moves: crate::declare::remote::FilterMoves::default(),
@@ -6100,6 +6294,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Hold the declaration `found`, numbered `id`, once more, as a judgement found it
     /// ([`KeyJudged::Again`]): revived from `Retired` with its first hold where `revive`, which
     /// the peers hold still under its id, else one more hold, for which the judgement found room.
+    // Out of line: the same three declarations of a key hold one again by it.
+    #[inline(never)]
     fn hold_again(&mut self, found: FoundDeclaration, id: ExprId, revive: bool) -> KeyexprDeclared {
         let handle = found.handle;
         if revive {
@@ -6150,12 +6346,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Rule the session's declarations by its policies, `policy`, at its open, before anything is
-    /// declared: their life on the wire ([`KeyexprStage`]) and what each declaration of the
-    /// session's own is asked and refused ([`SessionTables::declare`]). The tables read each
-    /// policy as `policy` holds it, a copy of no other form.
+    /// declared: their life on the wire ([`KeyexprStage`]), what each declaration of the
+    /// session's own is asked and refused ([`SessionTables::declare`]), and which reply of a key
+    /// its gets keep of a tie ([`Self::admit_reply`]). The tables read each policy as `policy`
+    /// holds it, a copy of no other form.
     pub fn rule(&mut self, policy: &SessionPolicy) {
         self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
         self.declare_rules = own_key::DeclareRules::of(policy);
+        self.consolidation_tie = Bound::inside(policy.consolidation_tie());
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -6780,19 +6978,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The row the session's close kept ([`Going::Closed`]) whose entity's word is `word`, at the
-    /// word's whole generation, with what it keeps: retired, held in its slot, of a kind the close
-    /// keeps, named by its own kind's table.
+    /// word's whole generation, with what it keeps: retired, held in its slot, named by the table
+    /// of a kind the close keeps. Its callback is taken by the close, or by the last of its calls
+    /// that still ran at the close as that call ends.
     #[cfg(feature = "carries-zenoh-session-rules")]
     fn kept_row(&self, word: u64) -> Option<(DeclaredRow, &Subscriber<F, P>)> {
         let (row, generation) = DeclaredRow::in_word(word)?;
-        let kind = row.table.listener().filter(|kind| kept_at_close(*kind))?;
+        row.table.listener().filter(|kind| kept_at_close(*kind))?;
         let handle = SubscriberHandle::from_bits(row.row)?;
         let entities = self.subscribers();
         if entities.slots().retired_generation(handle.place()) != Some(generation) {
             return None;
         }
-        let found = entities.retired(handle)?;
-        (found.callback.kind() == kind).then_some((row, found))
+        entities.retired(handle).map(|found| (row, found))
     }
 
     /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
@@ -6983,8 +7181,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut table = self.subscribers.lend(entities);
         // A row a call of which runs is kept, retired, for the call that ends last to let go of;
         // a row the close keeps holds one pin more, given back at its handle's undeclaration.
-        let pins = u8::from(!idle) + u8::from(keeps);
-        if !(0..pins).all(|_| table.pin(handle).is_some()) {
+        if ![!idle, keeps]
+            .into_iter()
+            .filter(|pinned| *pinned)
+            .all(|_| table.pin(handle).is_some())
+        {
             // Refused, the row stands where it was read: it is told again, so no reader misses it.
             if let Some(row) = told {
                 self.published.written(handle.place(), row);
@@ -7975,6 +8176,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             interest,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
+            owner: None,
         })
     }
 
@@ -8076,6 +8278,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
+        let tie = self.consolidation_tie.get();
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
@@ -8092,6 +8295,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
+            tie,
             &mut self.held.lend(held).of(&mut row.held),
             reply,
             &mut |_| {},
@@ -9438,7 +9642,7 @@ pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
         <F::FilterPresence as Presence>::Table<FilterSlots<WriteFilterRow<<P as Storage>::Key>>>,
     pending_gets: <F::GetPresence as Presence>::Table<PendingGetSlots<PendingGet<F, P>>>,
     #[cfg(feature = "storage-profile")]
-    held: [core::mem::MaybeUninit<crate::reply_hold::HeldReply<P>>; caps::MAX_PENDING_REPLIES],
+    held: crate::reply_hold::HeldRows<P>,
 }
 
 // SAFETY: each table's rows are `SlotRows` (`ZeroEmpty`) or, of a kind not kept, no bytes
@@ -10617,7 +10821,7 @@ mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
-pub use get_row::{GetFate, GetRow};
+pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

@@ -11670,6 +11670,43 @@ zenoh-c = "on"
 zenoh-pico = "off"
 
 [[policy]]
+id = "repeated-current-interest"
+kind = "choice"
+kconfig = "WZ_POLICY_REPEATED_CURRENT_INTEREST"
+choices = ["answer-each", "answer-once"]
+default = "answer-each"
+upstream = "Answers each Interest a face sends as it handles it and keeps nothing of one that asks for the declarations held now alone, so each of two such Interests of one id that one frame carries is answered (`zenoh/src/net/routing/dispatcher/interests.rs` @ `pub(crate) fn interest(&self, msg: &mut Interest, send_declare: &mut SendDeclare) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives a second answer under the id, or does not, and which of
+# two Interests of one id in a frame is answered.
+wire = "visible"
+since = 2
+help = '''
+What a session answers when a peer asks again, under an id whose answer is
+not done, for the declarations held now. `answer-each`, as zenoh-pico and
+zenoh do, answers each Interest as it is read, with the declarations it
+reaches and its DeclareFinal. `answer-once` puts the answers of a frame's
+Interests off to the frame's end, so none of them is begun while the frame
+is read. One that asks what the answer not done under its id asks, from the
+same peer and under the same key, is not answered again; one that asks
+otherwise, or asks no current half, takes that answer's place, so of two
+Interests of one id and two keys in a frame the last is answered. What is
+put off is kept in the rows that keep a link's Interests while an answer is
+under way, and an Interest no row could keep is answered as it is read; a
+group keeps the one answer it keeps owed, so an Interest of another id in
+the frame first writes the answer put off before it. Decided when the
+session opens, and fixed for its life.
+'''
+
+[policy.original_default]
+# zenoh-pico answers the current half of each Interest a group's member sends as it handles the
+# message (`vendor/zenoh-pico/src/session/interest.c` @
+# `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`), and keeps nothing of its id.
+zenoh-pico = "answer-each"
+
+[[policy]]
 id = "lookup-after-loss"
 kind = "bool"
 kconfig = "WZ_POLICY_LOOKUP_AFTER_LOSS"
@@ -12427,6 +12464,43 @@ The library is built with one value, which no session or document chooses.
 zenoh-pico = "discard"
 zenoh-c = "deliver"
 zenoh = "deliver"
+
+[[policy]]
+id = "consolidation-tie"
+kind = "choice"
+kconfig = "WZ_POLICY_CONSOLIDATION_TIE"
+choices = ["first", "last"]
+default = "first"
+upstream = "Orders the replies of one key by their timestamps, time and then the source of the stamp, an unstamped reply below every stamped one, and keeps a reply at least as recent as the one it holds, so of two replies that tie the later is kept (`zenoh/src/api/session.rs` @ `>= reply.result.as_ref().unwrap().timestamp`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: which reply of a key a get hands its program changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+Which of two replies of one key a get that consolidates keeps when neither is
+newer. `first` reads a reply's time alone, an unstamped reply's as zero, and
+keeps the reply it holds unless the new one's time is later, as zenoh-pico
+does: of replies of one time, or of replies with no timestamp, the first to
+arrive is kept. `last` orders replies by time and then by the source of the
+stamp, an unstamped reply below every stamped one, and keeps a reply at least
+as recent as the one it holds, as zenoh does: of two replies that tie, the
+later is kept. The rule decides the reply a get that keeps the latest of each
+key hands, and the replies a monotonic get drops as stale. Each get keeps by
+the value its session's policy holds. The build decides which values a session
+may hold, its own value alone unless the build allows the other, and no
+document chooses it.
+'''
+
+[policy.original_default]
+# zenoh-pico drops a reply whose time is not later than the time of the reply it holds for the key
+# (`vendor/zenoh-pico/src/session/query.c` @
+# `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`), and a reply decoded with no
+# timestamp holds the null one, whose time is zero.
+zenoh-pico = "first"
+zenoh-c = "last"
+zenoh = "last"
 
 [[policy]]
 id = "held-payload-pieces"
@@ -13508,6 +13582,7 @@ dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"
 interest-answer = "off"
+repeated-current-interest = "answer-each"
 listen-in-background = "off"
 lookup-after-loss = "on"
 reconnect = "as-mode"
@@ -13637,6 +13712,7 @@ dial-address-reader = "on"
 handshake-sieve = "on"
 interest-future = "on"
 interest-answer = "on"
+repeated-current-interest = "answer-each"
 listen-in-background = "on"
 lookup-after-loss = "on"
 reconnect = "as-mode"

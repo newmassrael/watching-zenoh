@@ -8,5 +8,9 @@ owner = "one-owner-1218"
 # Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
 # (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
 # the owner's one body. The spike of note 6.3 measures the new body before the next step.
+# RAM: the querier's facts fold into its write filter's row, held at 160 / 112 / 152 bytes
+# (coop query x86_64, coop query thumbv7em, pico x86_64; FILTER_ROW_HELD in the coop get
+# module) while the fold's steps land; the finished fold is judged at the merge-base
+# d06ef06537's 152 / 104 / 144, the put and decl steps paying what their merges added.
 estimate = [8000, 8000]
 deletes = ["Session::get_on", "order_get", "Session::hand_reply", "send_reply", "Session::retire_gets_by", "Session::reply_query", "z_owned_query_t::keep_copy", "Session::run_peer_queryable", "SessionTables::take_get", "DirectSink::request", "SessionTables::settle_leg"]

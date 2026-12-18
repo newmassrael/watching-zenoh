@@ -423,6 +423,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_egress_qos");
     }
 
+    // Whether a session keeps the CURRENT half of a linked peer's Interest owed while the answer
+    // to an earlier Interest of the same peer is under way (`pubsub::OnceAnswer`): a build that
+    // carries an Interest's answer and keeps its FUTURE half on a subscriber's row. The condition of
+    // the owed row, of the read that keeps it and of every step that forgets it, stated once, so
+    // that a step of the read and its one caller cannot be compiled under two conditions.
+    println!("cargo:rustc-check-cfg=cfg(wz_owes_interest)");
+    if on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_DECLARE_SUBSCRIBER")
+        && on("CARGO_FEATURE_INTEREST_FUTURE")
+        && on("CARGO_FEATURE_DECLARE_UNDECLARE")
+        && on("CARGO_FEATURE_CARRIES_INTEREST_ANSWER")
+    {
+        println!("cargo:rustc-cfg=wz_owes_interest");
+    }
+
     // The table of key ids the build is made with (`static-key-ids`, `src/static_key_ids.rs`): the
     // one `WZ_STATIC_KEY_IDS` names, which `scripts/lib/wz_config.py --static-key-ids` writes, or
     // the table of no key where it names none, handed to the crate as `WZ_STATIC_KEY_TABLE`. A

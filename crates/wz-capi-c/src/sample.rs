@@ -1325,7 +1325,7 @@ impl SampleMarshal {
         // a built one aims at its own state; the state's text before the view is bound.
         // SAFETY: the view is this marshal's, live while it is.
         let key = unsafe { crate::keyexpr::keyexpr_str(&self.loaned_keyexpr) }
-            .unwrap_or(&self.keyexpr.keyexpr);
+            .unwrap_or_else(|| self.keyexpr.text());
         let attachment = match self.attachment.as_ref() {
             Some(state) => Some(BytesState::of(state.payload.kept()?)),
             None => None,

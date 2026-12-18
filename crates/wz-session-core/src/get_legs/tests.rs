@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{first_bit_from, FinalCount, LegColumn, LegOwes, OwedLegs};
+use super::{first_bit_from, FinalCount, LegColumn, LegNote, LegNotes, LegOwes, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
 /// clearing at the last, a group's loss ends its own count alone, and a group past the column's
@@ -174,4 +174,46 @@ fn the_first_bit_from_a_place_is_found_across_the_words() {
     assert_eq!(first_bit_from(&owed, 192), None, "past the words");
     assert_eq!(first_bit_from(&owed, usize::MAX), None);
     assert_eq!(first_bit_from(&[], 0), None);
+}
+
+/// The notes of an issue are folded into what the get owes once: of the planned legs, the row
+/// gives back each whose link did not take the request, whether passed over or refused, and each
+/// whose link's gate answered it at once; only a refused one is the get's refusal. Turned red by a
+/// fold that keeps a gate's answered leg owed (`LegNotes::given_back` reading `took` alone),
+/// which leaves the get waiting on a Final no peer sends, or that gives back a leg its link took.
+#[test]
+fn a_gets_notes_fold_once_into_what_it_owes() {
+    let mut planned = OwedLegs::<2, 0>::NONE;
+    for at in [1, 2, 3, 70] {
+        let _ = planned.owe(at, LegOwes::Final);
+    }
+    let mut notes = LegNotes::<2>::NONE;
+    // 1 took it; 2 took it and its gate answered; 3 ended under the send; 70 refused it.
+    notes.note(LegNote::Took, 1);
+    notes.note(LegNote::Took, 2);
+    notes.note(LegNote::Gone, 2);
+    notes.note(LegNote::Gone, 3);
+    notes.note(LegNote::Took, 200);
+    let back = notes.given_back(&planned);
+    assert!(!back.owes(1), "a leg its link took stays owed");
+    assert!(
+        back.owes(2) && back.owes(3) && back.owes(70),
+        "answered, passed over and refused legs are given back"
+    );
+    let refused = back.less(&notes.passed());
+    assert_eq!(refused.places_owing(), 1, "only the refusal is the get's");
+    assert!(refused.owes(70));
+    assert!(
+        notes.ended(3) && !notes.ended(2),
+        "a gate's answer is no end of the link"
+    );
+    assert!(
+        !notes.has(LegNote::Took, 200),
+        "a place past the table is noted nowhere"
+    );
+    assert_eq!(
+        LegNotes::<2>::NONE.given_back(&planned),
+        planned,
+        "CONTROL: an issue no link took gives every leg back"
+    );
 }

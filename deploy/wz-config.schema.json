@@ -868,6 +868,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "repeated-current-interest": {
+              "description": "What a session answers when a peer asks again, under an id whose answer is not done, for the declarations held now.",
+              "enum": [
+                "answer-each",
+                "answer-once"
+              ],
+              "default": "answer-each",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "lookup-after-loss": {
               "description": "What a client that states no endpoint and found its node by scouting does once it loses that node.",
               "enum": [

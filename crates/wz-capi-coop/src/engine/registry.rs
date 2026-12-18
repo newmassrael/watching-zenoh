@@ -168,6 +168,10 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
 #[cfg(feature = "query")]
 pub(super) type LinkLegs =
     wz_session_core::get_legs::OwedLegs<{ LEG_FACES.div_ceil(u64::BITS as usize) }, 0>;
+/// What one issue of a get noted of each face it sent the request to, as wide as [`LinkLegs`].
+#[cfg(feature = "query")]
+pub(super) type LinkNotes =
+    wz_session_core::get_legs::LegNotes<{ LEG_FACES.div_ceil(u64::BITS as usize) }>;
 /// See the form of a build that asks gets: a build that asks none keeps no column.
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
@@ -2428,7 +2432,71 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             sink.end_burst(burst);
         }
         let full = head.is_some() && set.peer.subscribers_mut().link_interests_full();
-        OwedAnswers { head, full }
+        OwedAnswers {
+            head,
+            full,
+            ..OwedAnswers::default()
+        }
+    }
+
+    /// A linked peer's Interest of face `face`, lent where its frame lies, read by a session that
+    /// answers an id once while its answer is owed (`repeated-current-interest`), nothing written:
+    /// its end and its FUTURE half taken as [`Self::step_link_answer`] takes them, and its CURRENT
+    /// half put off to the end of its frame, kept owed in the rows of the peer's side from the
+    /// entity id the session numbers next (`TableViewMut::owe_link_interest_once`). One that asks
+    /// what `owed`, the answer under way, asks leaves it going on, and any other of its id lets it
+    /// go. What the face owes after it, as that step says it, taken out of `owed`; `None`, `owed`
+    /// left where it is, where no row could keep it owed, for it to be answered as it is read; a
+    /// face the face table no longer holds owes nothing.
+    #[cfg(feature = "interest-answer")]
+    #[inline(never)]
+    pub(super) fn owe_link_interest_once(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        owed: &mut Option<super::replay::OwedAnswer>,
+        keeps: bool,
+    ) -> Option<super::replay::OwedAnswers> {
+        use super::replay::OwedAnswers;
+        use wz_session_core::pubsub::OnceRead;
+        let interest = record.interest()?;
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let Some(set) = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        ) else {
+            return Some(OwedAnswers::default());
+        };
+        let made_from = app.tables.next_entity_id();
+        let read = set.peer.subscribers_mut().owe_link_interest_once(
+            &mut app.tables,
+            interest,
+            record.sender(),
+            keeps,
+            made_from,
+            owed.as_ref().map(super::replay::OwedAnswer::asked),
+        );
+        let head = match read {
+            OnceRead::NoRoom => return None,
+            OnceRead::AsUnderWay => owed.take(),
+            OnceRead::Taken => owed.take().filter(|head| head.id() != interest.interest_id),
+        };
+        let full = head.is_some() && set.peer.subscribers_mut().link_interests_full();
+        let mut answers = OwedAnswers {
+            head,
+            full,
+            ..OwedAnswers::default()
+        };
+        answers.put_off.put_off();
+        Some(answers)
     }
 
     /// A linked client's Interest of face `face`, lent where its frame lies, which the session

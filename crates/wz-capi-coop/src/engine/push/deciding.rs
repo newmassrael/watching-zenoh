@@ -175,23 +175,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     given: Some(params),
                     ..
                 } => params,
-                PutBy::Plain { given: None, rides } => match way {
-                    Some(way) => {
-                        // The caller states how the put rides from the declaration the way was kept
-                        // from: a statement that disagrees would have judged its take by another way.
-                        debug_assert_eq!(
-                            core.engine
-                                .config
-                                .tx_queue
-                                .drops(rides.reliable, rides.congestion),
-                            core.engine.config.tx_queue.drops(
-                                way.reliable,
-                                way.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-                            ),
-                            "a bare put rides as the way its filter's row keeps"
-                        );
-                        way
-                    }
+                // The way is read off the levels the row's facts word keeps, which the put rides
+                // by: one reading of the entity's facts, which nothing judges twice.
+                PutBy::Plain { given: None, .. } => match way {
+                    Some(way) => way,
                     None => return PutGoes::Unsent(Answer::NotPlain),
                 },
             };

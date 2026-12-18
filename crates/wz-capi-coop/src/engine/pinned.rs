@@ -330,15 +330,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.get_call_ended(call.end());
                 return 0;
             }
-            Walk::Ended(ended) => {
-                if ended.hands_through() {
-                    self.deliveries.hand(|| ended.hand());
+            Walk::Ended(taken) => {
+                if get::hands_ended::<Abi>(taken) {
+                    self.deliveries.hand(|| get::hand_ended::<Abi>(taken));
                 }
-                // The row in hand is dropped here, with no lock held, and a call ends by the one
-                // end of a get's calls.
-                match core::mem::replace(&mut ended.by, EndedBy::Nothing) {
-                    EndedBy::Call(call) => self.get_call_ended(call.end()),
-                    by => drop(by),
+                // The callback its row left is dropped here, with no lock held, and a call ends by
+                // the one end of a get's calls.
+                drop(taken.callback.take());
+                if let Some(call) = taken.call.take() {
+                    self.get_call_ended(GetCall::<Abi>::new(call).end());
                 }
                 return 0;
             }
@@ -559,7 +559,7 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r, A
     Reply(&'w ReplyRef<'r>, GetCall<Abi>),
     /// A get an end of gets took out of the tables, handed what it held, then its timeout.
     #[cfg(feature = "query")]
-    Ended(&'w mut EndedGet<'r, Abi>),
+    Ended(&'w mut TakenGet<Abi>),
     /// No get's walk in a build without gets: the ABI names no call of one, and no value of it is
     /// ever made.
     #[cfg(not(feature = "query"))]

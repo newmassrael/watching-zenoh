@@ -18,9 +18,11 @@
 
 use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
+use wz_session_core::bounded::Storage;
 use wz_session_core::callbacks::GetCallback;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::row_callback::{RowCall, RowCallback};
+use wz_session_core::session_tables::RowCallbacks;
 
 use super::CoopGet;
 
@@ -71,12 +73,6 @@ impl<R: PortReply> GetSink<R> {
     pub(crate) fn end_as(&self, end: GetOutcome) {
         self.reply.note_end(end);
     }
-
-    /// Whether the get was asked for `owner` ([`PortReply::owner`]): what a cancellation of
-    /// that owner's gets retires.
-    pub(crate) fn owned_by(&self, owner: wz_capi_port::GetsOwner) -> bool {
-        self.reply.owner() == Some(owner)
-    }
 }
 
 // A get's callback is called where its row lies; its link leaves its token's list as the row is
@@ -99,10 +95,21 @@ impl<R> RowCallback for GetSink<R> {
 /// call begun on its row or the hand-out of its end. A call begun before an end by answer or by
 /// deadline still hands it, and the callback is dropped only once the last call ended.
 fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
-    if !row.fate().hands() {
-        return;
+    hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), reply);
+}
+
+/// Hand `reply` to `callback`, a get's, as its fate `fate` lets it, with its timestamp where the
+/// get shows it (`expose`): the one hand of a reply, whether its row lies where it is or was let
+/// go of as its end took it.
+fn hand_by<Abi: EngineCallbacks>(
+    callback: &super::GetLatched<Abi>,
+    fate: wz_session_core::session_tables::GetFate,
+    expose: bool,
+    reply: &ReplyRef<'_>,
+) {
+    if fate.hands() {
+        callback.reply.hand(reply, expose);
     }
-    row.callback().reply.hand(reply, row.exposes());
 }
 
 /// Refuse the get whose row is `row`, with the session held, in the hold that decides the call
@@ -149,66 +156,126 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
     }
 }
 
-/// A get an end of gets took out of the tables (`SessionTables::take_get`), as the end's walk of
-/// the one hand-out hands it once the session's lock is let go of (`Session::call_pinned`): what
-/// it held, lent whole, then its timeout, through its callback in hand or through the call begun
-/// on its row where one of it ran. Lies in the frame of the end that took it; the walk borrows it.
-pub(crate) struct EndedGet<'t, Abi: EngineCallbacks> {
-    /// What it held back, lent to this walk alone.
-    pub(crate) held: &'t wz_session_core::reply_hold::HeldLentChain<crate::RowPolicy>,
-    /// The reply its deadline owes it, after what it held.
-    pub(crate) timeout: Option<&'t ReplyRef<'static>>,
-    /// What it is handed through.
-    pub(crate) by: EndedBy<Abi>,
+/// A get an end of gets took out of the tables, as the end's walk of the one hand-out hands it once
+/// the session's lock is let go of (`Session::call_pinned`): what it held, lent whole, then its
+/// timeout, through its row in hand or through the call begun on its row where one of it ran.
+pub(crate) type TakenGet<Abi> =
+    wz_session_core::session_tables::TakenGet<super::CoopRows<Abi>, crate::RowPolicy>;
+
+/// Whether an ended get is handed through anything ([`hand_ended`]): the callback its row left
+/// where no call of it ran, or the call begun as it was taken; neither where the last call of it
+/// lets the row go.
+pub(crate) fn hands_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>) -> bool {
+    taken.callback.is_some() || taken.call.is_some()
 }
 
-/// What an ended get is handed through ([`EndedGet`]).
-pub(crate) enum EndedBy<Abi: EngineCallbacks> {
-    /// Its callback, taken out of its row by value where no call of it ran, with whether a reply
-    /// keeps its timestamp, `None` where the get was stopped and hands nothing: dropped once
-    /// handed, with no lock held.
-    Row(ReplySink<Abi>, Option<bool>),
-    /// The call begun on its row where one ran: ended once handed, and the call that ends last lets
-    /// the row go.
-    Call(GetCall<Abi>),
-    /// Nothing: a call of it runs and it has nothing to hand, so the last call lets its row go.
-    Nothing,
-}
-
-impl<Abi: EngineCallbacks> EndedBy<Abi> {
-    /// The callback of `row`, an ended get's row the tables handed back by value, and how the row
-    /// says to hand to it.
-    pub(crate) fn row(row: CoopGet<Abi>) -> Self {
-        let shows = row.fate().hands().then_some(row.exposes());
-        Self::Row(row.into_callback().into_callback(), shows)
+/// Hand `reply` to an ended get, through the callback its row left, as the fate it was taken with
+/// lets it, which no one writes after, or else through its row where a call begun as it was taken
+/// keeps it ([`hand`]).
+fn hand_taken<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, reply: &ReplyRef<'_>) {
+    match (&taken.callback, &taken.call) {
+        (Some(callback), _) => hand_by::<Abi>(callback, taken.end, taken.expose, reply),
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not; nothing writes a get's row after it is begun but its fate, which is atomic.
+        (None, Some(call)) => hand::<Abi>(unsafe { call.row() }, reply),
+        (None, None) => {}
     }
 }
 
-impl<Abi: EngineCallbacks> EndedGet<'_, Abi> {
-    /// Whether the get is handed through anything.
-    pub(crate) fn hands_through(&self) -> bool {
-        !matches!(self.by, EndedBy::Nothing)
+/// Hand an ended get what it held, then its timeout ([`hand_taken`]): nothing for a get its end
+/// stopped.
+pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>) {
+    if !hands_ended(taken) {
+        return;
     }
+    // SAFETY: the tables stand and keep their rows apart from themselves (`ROWS_STAY_APART`),
+    // and the rows of the chain are lent to this walk alone.
+    unsafe {
+        taken
+            .held
+            .each(|reply| hand_taken::<Abi>(taken, &reply.record()))
+    };
+    if let Some(reply) = &taken.timeout {
+        hand_taken::<Abi>(taken, reply);
+    }
+}
 
-    /// Hand the get what it held, then its timeout, through what it is handed through.
-    pub(crate) fn hand(&self) {
-        match &self.by {
-            EndedBy::Row(sink, Some(shows)) => self.each(|reply| sink.reply.hand(reply, *shows)),
-            EndedBy::Call(call) => self.each(|reply| call.hand(reply)),
-            EndedBy::Row(_, None) | EndedBy::Nothing => {}
+/// A reading of a get's row taken before its holders folded into it, in one form of the build: the
+/// pointer's bits, the row's feature columns ([`row_form`]) and the row's bytes less its legs and
+/// its key, whose widths the build's configuration sets.
+pub type GetRowReading = (u32, u8, usize);
+
+/// The feature columns of a get's row in this build: the session's tables' own and the column hold
+/// `advanced` adds to the callback's.
+const fn row_form() -> u8 {
+    wz_session_core::session_tables::GET_ROW_FEATURES | (cfg!(feature = "advanced") as u8) << 4
+}
+
+/// Whether a get's row for `Abi` takes no more bytes than `before` read of it in this build's form,
+/// so a get's RAM does not grow as its holders fold into one row. A form `before` holds no reading
+/// of is not judged.
+pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> bool {
+    let bytes = size_of::<CoopGet<Abi>>()
+        .saturating_sub(size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>())
+        .saturating_sub(size_of::<Option<<crate::RowPolicy as Storage>::Key>>());
+    let mut rest = before;
+    while let [(bits, form, was), after @ ..] = rest {
+        if *bits == usize::BITS && *form == row_form() && bytes > *was {
+            return false;
         }
+        rest = after;
     }
-
-    /// Each of what the get held, then its timeout, handed to `to`.
-    fn each(&self, mut to: impl FnMut(&ReplyRef<'_>)) {
-        // SAFETY: the tables stand and keep their rows apart from themselves (`ROWS_STAY_APART`),
-        // and the rows of the chain are lent to this walk alone.
-        unsafe { self.held.each(|reply| to(&reply.record())) };
-        if let Some(reply) = self.timeout {
-            to(reply);
-        }
-    }
+    true
 }
+
+/// The row of a get before the fold, read at 2075c50226 (its base on main) by
+/// `bx -- cargo check -p wz-capi-coop --features query` on x86_64 and with
+/// `--no-default-features --features query --target thumbv7em-none-eabihf`: 200 and 144 bytes, its
+/// legs 8 and 4, its key 16 and 12, with the column `storage-profile` adds: 176 and 128 bytes else.
+const BEFORE_FOLD: [GetRowReading; 2] = [(64, 0b10, 176), (32, 0b10, 128)];
+
+const _: () = assert!(
+    get_row_fits::<wz_capi_port::PortCallbacks>(&BEFORE_FOLD),
+    "a get's one row takes more bytes than the records of the get it folds"
+);
+
+/// A reading of a write filter's row in one form of the build: the pointer's bits, the row's
+/// feature columns ([`filter_row_form`]) and the row's bytes.
+pub type FilterRowReading = (u32, u16, usize);
+
+/// The feature columns of a write filter's row in this build: the session's tables' own, and
+/// whether the tables take their memory on use, which sizes the row's key.
+const fn filter_row_form() -> u16 {
+    wz_session_core::session_tables::WRITE_FILTER_ROW_FEATURES << 1 | cfg!(wz_on_use) as u16
+}
+
+/// Whether a write filter's row takes no more bytes than `before` read of it in this build's
+/// form, so a querier's facts folded into the row grow no RAM. A form `before` holds no reading
+/// of is not judged.
+pub const fn filter_row_fits(before: &[FilterRowReading]) -> bool {
+    let bytes = size_of::<
+        wz_session_core::session_tables::WriteFilterRow<<crate::RowPolicy as Storage>::Key>,
+    >();
+    let mut rest = before;
+    while let [(bits, form, was), after @ ..] = rest {
+        if *bits == usize::BITS && *form == filter_row_form() && bytes > *was {
+            return false;
+        }
+        rest = after;
+    }
+    true
+}
+
+/// The row of a write filter as the merge-base d06ef06537 held it, read by `bx -- cargo check` of
+/// `-p wz-capi-coop --features query` on x86_64, of `--no-default-features --features query
+/// --target thumbv7em-none-eabihf`, and of `-p wz-capi-pico`: 152, 104 and 144 bytes, which the
+/// finished fold holds with the querier's timeout in the row.
+const FILTER_ROW_HELD: [FilterRowReading; 3] = [(64, 1248, 152), (32, 1056, 104), (64, 1121, 144)];
+
+const _: () = assert!(
+    filter_row_fits(&FILTER_ROW_HELD),
+    "a write filter's row takes more bytes than the fold's steps hold it to"
+);
 
 #[cfg(test)]
 mod tests {
@@ -222,7 +289,7 @@ mod tests {
     use wz_session_core::row_callback::Latched;
     use wz_session_core::session_tables::{GetFate, GetRow};
 
-    use super::{refuse, EndedBy, GetCall, GetSink};
+    use super::{hand_ended, hands_ended, refuse, GetCall, GetSink, TakenGet};
     use crate::engine::{CallEnd, CoopGet};
 
     type Port = wz_capi_port::PortCallbacks;
@@ -332,23 +399,49 @@ mod tests {
         assert!(matches!(call.end(), CallEnd::LetGo(_)));
     }
 
-    /// An ended get's row the tables hand back by value is handed through its callback as the row
-    /// says: with its timestamps shown where the row shows them, and not at all where the get was
-    /// stopped. Turned red by `EndedBy::row` reading the fate or the showing wrong.
+    /// An ended get, taken with nothing left of it in the tables but its callback, as the end's
+    /// walk reads it.
+    fn taken(row: CoopGet<Port>) -> TakenGet<Port> {
+        TakenGet::<Port> {
+            handle: wz_session_core::session_tables::PendingGetHandle::from_bits(
+                core::num::NonZeroU32::MIN,
+            )
+            .expect("an index half that is not zero"),
+            end: row.fate(),
+            told: DeadlineTold::Reply,
+            expose: row.exposes(),
+            callback: Some(row.into_callback()),
+            timeout: Some(timeout_reply(7)),
+            held: wz_session_core::reply_hold::HeldLentChain::none(),
+            call: None,
+            more: false,
+        }
+    }
+
+    /// An ended get whose row the tables let go of is handed its timeout through the callback the
+    /// row left where its end hands, and nothing where its end stopped it; one taken with no
+    /// callback in hand and no call of it hands through nothing. Turned red by `hand_by` handing
+    /// without reading the fate it was taken with, or by `hands_ended` answering true for neither.
     #[test]
-    fn an_ended_gets_row_in_hand_hands_as_its_fate_and_showing_say() {
+    fn an_ended_get_in_hand_hands_as_its_fate_says() {
         let handed = Arc::new(AtomicUsize::new(0));
         let answered = counting(&handed);
         assert!(answered.give_fate(GetFate::Answered));
-        assert!(matches!(
-            EndedBy::<Port>::row(answered),
-            EndedBy::Row(_, Some(true))
-        ));
+        let answered = taken(answered);
+        assert!(hands_ended(&answered));
+        hand_ended(&answered);
+        assert_eq!(handed.load(Ordering::Relaxed), 1, "CONTROL: its timeout");
         let refused = counting(&handed);
         refuse::<Port>(&refused);
-        assert!(matches!(
-            EndedBy::<Port>::row(refused),
-            EndedBy::Row(_, None)
-        ));
+        let refused = taken(refused);
+        hand_ended(&refused);
+        assert_eq!(
+            handed.load(Ordering::Relaxed),
+            1,
+            "a refused get hands nothing"
+        );
+        let mut gone = taken(counting(&handed));
+        drop(gone.callback.take());
+        assert!(!hands_ended(&gone), "no callback in hand and no call");
     }
 }

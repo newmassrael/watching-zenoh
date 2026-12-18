@@ -30,11 +30,16 @@ pub(crate) struct LiveGets {
 }
 
 impl LiveGets {
-    /// `callback`, as the session's own get (no owner) is handed to its legs: counted here until it
-    /// is let go of, after its own drop ran, and ended by [`Self::end_all`]; an owner's as it is.
+    /// `callback`, as the session's own get (asked for no `owner`) is handed to its legs: counted
+    /// here until it is let go of, after its own drop ran, and ended by [`Self::end_all`]; an
+    /// owner's as it is.
     #[cfg(any(feature = "query", feature = "liveliness-get"))]
-    pub(crate) fn counted(self: &Arc<Self>, callback: ReplyCallback) -> ReplyCallback {
-        if callback.owner().is_some() {
+    pub(crate) fn counted(
+        self: &Arc<Self>,
+        owner: Option<wz_capi_port::GetsOwner>,
+        callback: ReplyCallback,
+    ) -> ReplyCallback {
+        if owner.is_some() {
             return callback;
         }
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) += 1;
@@ -148,16 +153,18 @@ mod tests {
         live.join();
         let over = Arc::new(AtomicBool::new(false));
         let ends = Ends(Arc::clone(&over));
-        let counted = live.counted(ReplyCallback::shared(move |_| {
-            let _ = &ends;
-        }));
+        let counted = live.counted(
+            None,
+            ReplyCallback::shared(move |_| {
+                let _ = &ends;
+            }),
+        );
         let owner = 7u8;
         // SAFETY: neither function reads the owner.
-        let owned = live.counted(unsafe {
+        let owned = live.counted(Some(wz_capi_port::GetsOwner::of_place(&owner)), unsafe {
             ReplyCallback::of_owner(
                 no_reply,
                 core::ptr::from_ref(&owner).cast_mut().cast(),
-                wz_capi_port::GetsOwner::of_place(&owner),
                 1,
                 no_end,
             )
@@ -202,10 +209,13 @@ mod tests {
         let live = Arc::new(LiveGets::default());
         let (ends, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (end, called) = (Ends(Arc::clone(&ends)), Arc::clone(&calls));
-        let leg = live.counted(ReplyCallback::shared(move |_| {
-            let _ = &end;
-            called.fetch_add(1, Ordering::SeqCst);
-        }));
+        let leg = live.counted(
+            None,
+            ReplyCallback::shared(move |_| {
+                let _ = &end;
+                called.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
         leg.call(&no_reply);
         assert_eq!(
             calls.load(Ordering::SeqCst),

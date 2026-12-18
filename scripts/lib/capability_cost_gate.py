@@ -60,7 +60,10 @@ A case may read its features from a registered profile (`Case.features_from`) wh
 builds a library from that profile: `pico-api-coop-nostd` is the Linux twin of the Windows
 like-for-like library (`pico_windows_package.LIKE_PROFILE`), built with the features that lane
 builds it with, resolved from the same profile when the case is built, so the two lanes hold one
-list and not two. It is built in the release client's form, which both cases take from one
+list and not two. The cases of an image's form (`form_case`) take their package, their image and
+their stated features or the profile they read from the form's row of deploy/image_forms.toml,
+which `wz_config.py --write` derives (`wz_config.image_forms_declared`), so no case holds a copy of
+them. The twin is built in the release client's form, which both cases take from one
 definition (`release_form`), so the twin and the client differ by their features and by the level
 of the image each stands for alone (`Case.image`, `capi_library_build.IMAGES`).
 
@@ -884,7 +887,29 @@ class Case:
     # refuses either list without the other), so a case added to be read by area reaches the ledger
     # in the commit that adds it, and its explain has a case to read.
     ledger: bool = False
+    # The form of deploy/image_forms.toml the case is built in (`form_case`), None for a case
+    # that states its own package and features.
+    form: str | None = None
     note: str = field(default="", compare=False)
+
+
+@functools.cache
+def image_forms() -> dict[str, dict]:
+    """The rows of deploy/image_forms.toml (`wz_config.IMAGE_FORMS`) by name, as the generator wrote
+    them; `wz_config.py --check` holds the file to the forms it derives."""
+    return wz_config.image_form_rows(wz_config.IMAGE_FORMS.read_text(encoding="utf-8"))
+
+
+def form_case(case_id: str, lib: str, shape: Callable[[str], Mapping[str, object]],
+              max_text: int | None, *, form: str | None = None, **fields) -> Case:
+    """A case built in the form `form` of deploy/image_forms.toml (`image_forms`; the case's own
+    name by default): its package, its stated features or the profile it reads them from, and the
+    `Case` fields `shape` (`nostd_form`, `release_form`) gives its image."""
+    row = image_forms()[form or case_id]
+    profile = row.get("profile")
+    stated = None if profile is not None or row["default_features"] else ",".join(row["features"])
+    return Case(case_id, row["package"], lib, stated, max_text, **shape(row["image"]),
+                features_from=profile, form=row["name"], **fields)
 
 
 # The extensions of `host-peer-all` zenoh-pico has no switch of whose cost is told apart from the
@@ -1361,8 +1386,7 @@ CASES: tuple[Case, ...] = (
     # states its arm, the one its zenoh-pico reference is built in (`Z_FEATURE_MULTI_THREAD` is on
     # exactly with `multi-thread`, deploy/wz-config.toml): a case that states neither is built over
     # the host's threaded locks, a contended path and a wait its reference has not.
-    Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so",
-         "os-host,link-udp,link-tcp,single-thread",
+    form_case("pico-client-coop-nostd", "libwz_capi_pico.so", release_form,
          # 2026-11-28 -- set from its reading at `ce63a0f7bd` (GNU ld 2.42), 237,978 against
          # zenoh-pico's 329,664, by `budget_for`. The 1,049,200 it carried was pico-client-coop's
          # budget of 2026-11-21, taken when the case was added as a ceiling the form sat under
@@ -1379,7 +1403,7 @@ CASES: tuple[Case, ...] = (
                  PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
-         exports=443, **NOSTD_RELEASE_FORM,
+         exports=443,
          ledger=True,
          note="Linked with its relative relocations packed, as pico-client-coop is, and so is "
               "its zenoh-pico reference: 1,590 relative relocations (38,160 bytes of "
@@ -1692,7 +1716,7 @@ CASES: tuple[Case, ...] = (
     # ruling of 2026-12-03), and none of wz's own doors or behaviours (the owner's
     # delegated ruling of 2026-11-28, docs/c-abi-migration/api-size.md section 4.1), so it is
     # zenoh-pico's preset bundle and its planes are held as pico-default's are.
-    Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
+    form_case("pico-api-coop-nostd", "libwz_capi_pico.so", release_form, 1_056_200,
          # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
          # as zenoh-pico's peer holds it, so no cookie MAC is linked.
          # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
@@ -1711,8 +1735,6 @@ CASES: tuple[Case, ...] = (
                  PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, TRANSFER,
                   PICO_ADV_ARMS),
-         **release_form(capi_library_build.WINDOWS_IMAGE),
-         features_from=pico_windows_package.LIKE_PROFILE,
          ledger=True,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
@@ -1724,15 +1746,14 @@ CASES: tuple[Case, ...] = (
     # session stands north of costs when it keeps its peer's Interests in key expressions and is told
     # a key expression only as they ask, zenoh's contract (deploy/wz-config.toml,
     # `key-declaration-demand`). zenoh-pico has no switch of it, so the row only refuses growth.
-    Case("pico-api-coop-nostd-key-interest", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+    form_case("pico-api-coop-nostd-key-interest", "libwz_capi_pico.so", release_form, None,
+              form="pico-api-coop-nostd",
          forbid=(THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE,
                  PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN,
                   TRANSFER, PICO_ADV_ARMS),
-         **release_form(capi_library_build.WINDOWS_IMAGE),
-         features_from=pico_windows_package.LIKE_PROFILE,
          features_over=("single-thread", "keyexpr-declare-on-interest"),
          features_off=("multi-thread",),
          ceiling_target=TARGET_RATCHET,
@@ -1784,7 +1805,7 @@ CASES: tuple[Case, ...] = (
     # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
     # like for like and is held to WIN as the client and peer cases are.
-    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None,
+    form_case("pico-default", "libwz_capi_pico.so", nostd_form,
          # 2026-12-08 -- set from its first reading at `ef3659c8ad` (GNU ld 2.42), 650,297 against
          # zenoh-pico's 506,925 as the same build, by `budget_for`.
          663_400,
@@ -1800,7 +1821,7 @@ CASES: tuple[Case, ...] = (
                  HANDSHAKE_SIEVE, *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
-         exports=612, **NOSTD_FORM,
+         exports=612,
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
               "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
               "first reading is a loss, 1.2828 times zenoh-pico's text, held as a ratchet under "
@@ -5252,6 +5273,22 @@ def cmd_selftest() -> int:
     expect("only a pico case reads its features from a profile, and it states none of its own",
            all(c.package == "wz-capi-pico" and c.features is None
                for c in CASES if c.features_from is not None))
+    # Red if a case of a form states its package, image or features itself, or the file's features
+    # of a profile's form are not the ones its case resolves from that profile.
+    formed = [c for c in CASES if c.form is not None]
+    forms = image_forms()
+    expect("each case of an image's form is built in that form's row: its package, its image, its "
+           "stated features or the profile it reads them from",
+           {"pico-client-coop-nostd", "pico-default", "pico-api-coop-nostd"} <= {c.form for c in formed}
+           and all(c.package == forms[c.form]["package"] and c.image == forms[c.form]["image"]
+                   and c.features_from == forms[c.form].get("profile")
+                   and (c.features is None) == (forms[c.form]["default_features"] or c.features_from is not None)
+                   and (c.features is None or c.features.split(",") == forms[c.form]["features"])
+                   for c in formed))
+    if wz_config.kconfiglib_module() is not None:
+        expect("a profile's form holds the features its case resolves from the profile",
+               all(feature_list(c) == ",".join(forms[c.form]["features"])
+                   for c in formed if c.features_from is not None and not (c.features_over or c.features_off)))
     over = Case("t", "p", "l", None, 1, features_from="x", features_over=("c", "a"),
                 features_off=("b",))
     refused = False
@@ -5268,7 +5305,7 @@ def cmd_selftest() -> int:
     key_interest = by_id["pico-api-coop-nostd-key-interest"]
     expect("the case of the key declarations a node is asked for is the twin on the "
            "single-threaded arm with the capability, built in the twin's form",
-           key_interest.features_from == twin.features_from
+           key_interest.features_from == twin.features_from and key_interest.form == twin.form
            and key_interest.features_over == ("single-thread", "keyexpr-declare-on-interest")
            and key_interest.features_off == ("multi-thread",)
            and (key_interest.package, key_interest.lib, key_interest.cargo_configs,

@@ -1042,63 +1042,11 @@ impl PlainPutParams {
     }
 }
 
-/// The QoS and the destination a declared entity sends every write with: what its declaration
-/// states in the fields every options struct of the C ABIs shares, as zenoh-pico's publisher
-/// keeps them (`vendor/zenoh-pico/include/zenoh-pico/net/publish.h` @ `_congestion_control`).
-/// Kept as the low [`Self::BITS`] bits of the facts word of the entity's write filter's row
-/// (`crate::session_tables::FilterFacts::word`), the one place they are kept: the row reads its
-/// plain way off them ([`Self::plain_params`]) and the entity's door lays them over a write
-/// ([`Self::apply`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QosLevels {
-    /// What a write does on a link with no room.
-    pub congestion_control: crate::qos::CongestionControl,
-    /// The priority it rides.
-    pub priority: Priority,
-    /// Whether it drains the open batch after it is sent.
-    pub is_express: bool,
-    /// The channel it rides.
-    pub reliability: Reliability,
-    /// Where it may go.
-    pub destination: Locality,
-}
+/// The levels a declared entity sends every write with live beside the other QoS types, where a
+/// build with no heap keeps them in its rows too.
+pub use crate::qos::QosLevels;
 
 impl QosLevels {
-    /// How many low bits of a word the levels take ([`Self::to_bits`]).
-    pub const BITS: u32 = 9;
-
-    /// The low bits of a word the levels take.
-    pub const MASK: u32 = (1 << Self::BITS) - 1;
-
-    /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
-    /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
-    /// (6) and the destination (7, 8).
-    pub fn to_bits(self) -> u32 {
-        u32::from(self.priority.wire_byte() & 0b111)
-            | u32::from(self.congestion_control.nodrop_flag()) << 3
-            | u32::from(self.congestion_control.block_first_flag()) << 4
-            | u32::from(self.is_express) << 5
-            | u32::from(self.reliability == Reliability::Reliable) << 6
-            | u32::from(self.destination as u8 & 0b11) << 7
-    }
-
-    /// The levels [`Self::to_bits`] wrote in the low bits of `bits`; the bits above are not read.
-    pub fn of_bits(bits: u32) -> Self {
-        let bit = |at: u32| bits >> at & 1 == 1;
-        Self {
-            congestion_control: crate::qos::CongestionControl::from_flags(bit(3), bit(4)),
-            // Three bits, the mask's: the cast keeps them all.
-            priority: Priority::from_wire((bits & 0b111) as u8),
-            is_express: bit(5),
-            reliability: Reliability::from_reliable_bool(bit(6)),
-            destination: match bits >> 7 & 0b11 {
-                1 => Locality::SessionLocal,
-                2 => Locality::Remote,
-                _ => Locality::Any,
-            },
-        }
-    }
-
     /// The levels a plain Put sent from `params` rides with: its priority, congestion control and
     /// express flag read off its QoS byte, and where it carries none its own priority and express
     /// flag and the default byte's congestion control.
@@ -1109,6 +1057,20 @@ impl QosLevels {
             is_express: params.qos.map_or(params.express, |qos| qos.is_express()),
             reliability: Reliability::from_reliable_bool(params.reliable),
             destination: params.destination,
+        }
+    }
+
+    /// The levels `opts` send a write with: the priority, congestion control and express flag of
+    /// their QoS byte, the default byte's where they carry none, their reliability and their
+    /// destination. What a door declaring an entity keeps of the options it was declared with.
+    pub fn of_options(opts: &PublishOptions<'_>) -> Self {
+        let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
+        Self {
+            congestion_control: qos.congestion(),
+            priority: qos.priority(),
+            is_express: qos.is_express(),
+            reliability: opts.reliability,
+            destination: opts.allowed_destination,
         }
     }
 
@@ -1125,16 +1087,6 @@ impl QosLevels {
                 self.is_express,
             )),
         )
-    }
-
-    /// These, of an entity addressed to one node: its writes reach none of the session's own
-    /// subscribers, so its destination is `Remote`. `None` for an entity declared for the
-    /// session's own subscribers alone, which no node is.
-    pub fn addressed(self) -> Option<Self> {
-        (self.destination != Locality::SessionLocal).then_some(Self {
-            destination: Locality::Remote,
-            ..self
-        })
     }
 
     /// Lay these over `opts`, where they lie: one body for every door that sends with them, out
@@ -1392,9 +1344,10 @@ mod plain_put_tests {
     use super::*;
 
     /// The levels a write is sent with are read back off the bits they are kept in and off the
-    /// plain facts they make, and a plain Put that carries no QoS byte rides its own priority and
-    /// express flag. Turned red by a `QosLevels::of_plain` that reads the priority or the express
-    /// flag apart from the QoS byte it carries, or by bits that lose a level.
+    /// plain facts they make and off the options they are laid over, and a plain Put that carries
+    /// no QoS byte rides its own priority and express flag. Turned red by a `QosLevels::of_plain`
+    /// or a `QosLevels::of_options` that reads a level apart from the QoS byte it carries, or by
+    /// bits that lose a level.
     #[test]
     fn qos_levels_read_back_off_their_bits_and_their_plain_facts() {
         let levels = QosLevels {
@@ -1406,6 +1359,23 @@ mod plain_put_tests {
         };
         assert_eq!(QosLevels::of_bits(levels.to_bits()), levels, "bits");
         assert_eq!(levels.to_bits() & !QosLevels::MASK, 0, "within the mask");
+        // Options carry the levels laid over them; without the QoS byte only the reliability and
+        // the destination are laid, and the default byte's levels are read.
+        let mut opts = PublishOptions::put();
+        levels.apply(&mut opts);
+        #[cfg(feature = "pubsub-qos")]
+        assert_eq!(QosLevels::of_options(&opts), levels, "options");
+        assert_eq!(
+            QosLevels::of_options(&PublishOptions::put()),
+            QosLevels {
+                congestion_control: QosLevel::DEFAULT.congestion(),
+                priority: QosLevel::DEFAULT.priority(),
+                is_express: QosLevel::DEFAULT.is_express(),
+                reliability: PublishOptions::put().reliability,
+                destination: PublishOptions::put().allowed_destination,
+            },
+            "options with no QoS byte"
+        );
         // Without the QoS byte on the wire only the reliability and the destination are sent.
         #[cfg(all(feature = "codec-push", feature = "pubsub-qos"))]
         assert_eq!(

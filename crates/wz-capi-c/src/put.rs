@@ -378,7 +378,7 @@ pub(crate) unsafe fn put_stated(
         // build before the owned family shipped. A payload that is a chunk of
         // shared memory goes out as its descriptor on either (R3059).
         // SAFETY: the caller's contract for the handle.
-        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };
+        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };
         // A large plain payload the session copies into its provider, so that a peer that
         // negotiated shared memory is sent its descriptor.
         #[cfg(all(
@@ -492,7 +492,7 @@ pub(crate) unsafe fn delete_stated(
         let publish = statement.apply(held.publication_options(keyexpr, publish));
         // The DEL half of the same aliasing choice — see `z_put`.
         // SAFETY: the caller's contract for the handle.
-        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };
+        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };
         match delete_outbound(held.engine_ref(), keyexpr, mapping, &publish) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),

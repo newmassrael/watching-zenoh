@@ -670,13 +670,11 @@ impl wz_capi_port::SessionApi for Script {
         &self,
         _filter: FilterId,
         _payload: &[u8],
-        write: FilteredWrite<'_>,
+        _write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        // The script keeps no write filter's key, and sends nothing, as its general publish does.
-        match write {
-            FilteredWrite::Options(_) => FilteredPut::Sent(Ok(0)),
-            FilteredWrite::Bare(_) => FilteredPut::NotPlain,
-        }
+        // The script keeps no write filter's key, and sends nothing, as its general publish does,
+        // which a bare write goes where it is not plain.
+        FilteredPut::Sent(Ok(0))
     }
 
     fn batch_all(&self, _step: BatchStep) -> usize {
@@ -697,7 +695,7 @@ impl wz_capi_port::SessionApi for Script {
             return Err(Refusal::TableFull);
         }
         let keyexpr = order.keyexpr;
-        let owner = callback.owner();
+        let owner = query.owner;
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
         let callback = match self.column_at(callback.owned_context().map(|at| at as usize)) {
@@ -2981,7 +2979,6 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<wz_capi_port::PortEngine>>,
             part,
-            wz_capi_port::GetsOwner::of_place(part),
             super::Finish::History.tag(),
             super::end_get::<Arc<wz_capi_port::PortEngine>>,
         )

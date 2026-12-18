@@ -1849,10 +1849,6 @@ pub(crate) trait PicoLevels: Sized {
     /// # Safety
     /// `options` must be null or a valid publisher-options struct.
     unsafe fn declared_by(options: *const z_publisher_options_t) -> (Self, Option<OwnedEncoding>);
-
-    /// How a write of these levels that brings nothing of its own rides on a full link: its
-    /// reliability and congestion control, which the engine judges whether it may be dropped by.
-    fn rides(self) -> wz_capi_port::BareWrite;
 }
 
 impl PicoLevels for QosLevels {
@@ -1903,13 +1899,6 @@ impl PicoLevels for QosLevels {
             unsafe { crate::encoding::take_moved_encoding(options.encoding) },
         )
     }
-
-    fn rides(self) -> wz_capi_port::BareWrite {
-        wz_capi_port::BareWrite {
-            reliable: self.reliability == Reliability::Reliable,
-            congestion: self.congestion_control,
-        }
-    }
 }
 
 /// What a publisher sends every write with, as its write filter's row keeps it in its facts:
@@ -1947,7 +1936,9 @@ const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// The bit that says the publisher takes no matching listener, as a change of its settings last
 /// left it (`crate::publisher_settings`); a publisher is declared without it.
 const NO_MATCHING: u32 = 1 << (u32::BITS - 5);
-/// How many bits the encoding's packed id is kept in, the core's.
+/// How many bits the encoding's packed id is kept in, the core's, which its tests reach the widest
+/// id by.
+#[cfg(test)]
 const ENCODING_BITS: u32 = FilterFacts::ENCODING_BITS;
 // The publisher's own bits lie where the core leaves the word to the entity's kind.
 const _: () = assert!(NO_MATCHING >> FilterFacts::KIND_AT == 1);
@@ -2019,12 +2010,7 @@ impl PublisherBits {
     /// `ENCODING_BITS` it is kept in (an encoding id is 16 bits and its schema's mark one more,
     /// so none a C program can make is).
     fn of(levels: QosLevels, encoding: Option<u32>) -> Option<Self> {
-        let encoding = match encoding {
-            Some(packed_id) if packed_id >> ENCODING_BITS != 0 => return None,
-            Some(packed_id) => packed_id << ENCODING_AT | HAS_ENCODING,
-            None => 0,
-        };
-        Some(Self(levels.to_bits() | encoding))
+        FilterFacts::word_of(levels, encoding).map(Self)
     }
 
     /// The QoS the publisher sends with.
@@ -2106,6 +2092,21 @@ impl PublisherBits {
     #[cfg(wz_publisher_record)]
     fn records(self) -> bool {
         self.0 & RECORDS != 0
+    }
+
+    /// Whether a write of the publisher that brings nothing of its own carries more than its
+    /// filter's row's facts give it (`FilterFacts::options`): what its record says, or the
+    /// session's time.
+    fn says_more(self) -> bool {
+        #[cfg(wz_publisher_record)]
+        if self.records() {
+            return true;
+        }
+        #[cfg(feature = "publisher-settings")]
+        if self.timestamps() {
+            return true;
+        }
+        false
     }
 
     /// The same bits, the publisher's session letting a publish state a retry where `admits`.
@@ -2384,11 +2385,28 @@ impl PlainPublisher {
             }
             None => None,
         };
-        // A bare write rides as the publisher was declared, which the engine reads before it takes
-        // anything: a write that may be dropped is not held behind a send that waits for room.
+        // A bare write is the row's facts, which the engine reads how it rides by before it takes
+        // anything, and sends the general way by where it is not plain on the node. One whose
+        // publisher carries more than those facts (its record, the session's time) is sent with
+        // all of it.
+        let general;
+        let _general_lending;
         let write = match opts.as_deref() {
             Some(opts) => FilteredWrite::Options(opts),
-            None => FilteredWrite::Bare(self.bits(engine).levels().rides()),
+            None => match self.facts(engine) {
+                Some(facts) if !PublisherBits(facts.word().load(Ordering::Relaxed)).says_more() => {
+                    FilteredWrite::Bare(facts)
+                }
+                _ => {
+                    let mut bare = put_options();
+                    _general_lending = match self.apply(engine, &mut bare) {
+                        Ok(lending) => lending,
+                        Err(code) => return code,
+                    };
+                    general = bare;
+                    FilteredWrite::Options(&general)
+                }
+            },
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -2403,23 +2421,9 @@ impl PlainPublisher {
             Z_OK
         };
         match filter.publish(engine, payload, write) {
-            FilteredPut::Suppressed => held_back(),
             FilteredPut::Sent(result) => sent(result),
-            // The filter let a bare put through and it is not plain on this node (no plain form
-            // kept, a subscriber of the session, a group or a link that rewrites keys): sent again
-            // the general way, with the options it was declared with.
-            FilteredPut::NotPlain => {
-                let mut bare = put_options();
-                let _lending = match self.apply(engine, &mut bare) {
-                    Ok(lending) => lending,
-                    Err(code) => return code,
-                };
-                match filter.publish(engine, payload, FilteredWrite::Options(&bare)) {
-                    FilteredPut::Sent(result) => sent(result),
-                    FilteredPut::Suppressed => held_back(),
-                    FilteredPut::NotPlain => Z_OK,
-                }
-            }
+            // A write of a filter's entity is never answered `NotPlain`.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => held_back(),
         }
     }
 

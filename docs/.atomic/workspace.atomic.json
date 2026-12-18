@@ -11565,6 +11565,257 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6432": {
+      "decision_summary": "Answer the C ABI's refusals as zenoh-pico does (owner rulings 12-18): a required NULL is refused with -127, an owned out-parameter refused is left null, a plain out-parameter refused is left untouched, an empty payload views at NULL, and a null buffer of some length is refused by every payload constructor. A reply tie keeps the first reply by default (zenoh-pico), the later one under the policy consolidation-tie=last (zenoh, zenoh-c), and the session's value reaches the hold.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/bytes.rs: null-source rows, refuse_owned, contiguous view, clone of no bytes",
+        "crates/wz-session-core: policy consolidation-tie, HoldRules carries the session's value to the hold",
+        "crates/wz-capi-core: the deadline policy test judged as the build holds it (main red since 12-15)"
+      ],
+      "verification_bullets": [
+        "size-verdict.sh: nostd -32, pdef -96, api -160, ship -32 flash; RAM +0 on all four",
+        "named tests of wz-capi-pico, wz-session-core (default, original-zenoh, ALLOWS_LAST) and wz-capi-core router-node pass; clippy per crate rc 0",
+        "test_sets.py --census-shards --write reproduces C1cn at 53"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "the new nondefault test legs run first in their lanes after this landing"
+      ]
+    },
+    "Round 6433": {
+      "decision_summary": "Defect fix (test timing): three woken tests slept 300 ms and assumed the other thread had reached its wait; under load the read arrived late, the put sent its own frame and the thread assertion went red. Each now waits until the state it assumes is read: the session's waiting readers, or the read's input polls.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: woken tests wait on state instead of sleeping; a cfg(test, wz_tx_coalesce) accessor Session::a_read_waits_on_the_wake."
+      ],
+      "verification_bullets": [
+        "Cause reproduced with an injected 400 ms read start: the old test failed on the reported assertion every run, the new one passed. The three tests by exact name in the group,app-transport form: ran 3 passed 3; clippy --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6434": {
+      "decision_summary": "Defect fix: the test accessor Session::a_read_waits_on_the_wake was built under all(test, wz_tx_coalesce), but its one caller, tests::group, builds only with group, app-transport and threads. The access-acl-multicast,router form turns wz_tx_coalesce on without app-transport, so the accessor alone was built and clippy -D warnings failed with dead_code. Its cfg is now the caller's predicate.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the accessor's cfg matches tests::group's."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-capi-coop --all-targets -D warnings rc 0 in the access-acl-multicast,router form and in the group,app-transport form; the three woken tests by exact name: ran 3 passed 3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6435": {
+      "decision_summary": "Defect fix (test): the held-publish-drop default moved to every-face (zenoh-pico's value, 99dc861e6f, 12-12), and the coop test sessions open at the build default. The listen test that expects a held face alone to drop the put, with another face taking it, therefore read HeldConduit. The behaviour change was intended; the test now names held-faces, the value it asserts, as its neighbours do.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests::listen: the session of a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans states held-publish-drop = held-faces."
+      ],
+      "verification_bullets": [
+        "In the listen,threads,query,queryable,shared-key-ids form: the test 1/1 (red on origin/main before); clippy --all-targets -D warnings rc 0; the other 434 tests of that form were green on the run that found it. Static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6436": {
+      "decision_summary": "Defect fix (landing derive inputs): the wz-config-write action resolves session profiles, but its inputs named neither configs/profiles nor the session-profile files a profile points at, so a landing copy that holds only the declared inputs could not resolve a profile. The action now takes configs/profiles/** and configs/session-profiles/**.",
+      "changes_bullets": [
+        "bx.toml: wz-config-write inputs."
+      ],
+      "verification_bullets": [
+        "A scratch copy holding only the action's declared inputs and the zenoh-pico submodule files: wz_config.py --write rc 1 with main's inputs (\"no registered profile\"), rc 0 with these, and its 22 derived files byte-equal to the tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No gate checks that a generator reads only its inputs and first-stage outputs; the landing's own derive is the check. Item 2973 returned on this."
+      ]
+    },
+    "Round 6437": {
+      "decision_summary": "Gate: the entity-holders gate counts an owner's places per shipped image form. The forms come from one derived table, deploy/image_forms.toml, written by wz_config from its declared literal rows and resolved profiles (pico client, pico default, pico api, the release DLL, zenoh default and zenoh coop); capability_cost_gate and size_image read the same table instead of their own copies. A Drop that frees a raw pointer field makes it holding; a policy's associated-type storage alternatives count as one place when each impl keeps the rows in one; a register \"carried\" list bounds which types may hold a value by value.",
+      "changes_bullets": [
+        "tools/wz-verify (wz-corpus cfg, shapes, syntax, type_graph; fact_owner_gate); scripts/lib/wz_config.py, capability_cost_gate.py, size_image.py; deploy/image_forms.toml (derived), deploy/fact_owners.json; bx.toml wz-config-write and size-ship inputs, land.merge.derived; .gitattributes. Resubmitted after item 2973 returned: wz-config-write also takes configs/session-profiles/**."
+      ],
+      "verification_bullets": [
+        "On the tip merged with origin/main: fact_owner_gate --check rc 0; prose_feature_gate rc 0; facade_forward_gate rc 0; upstream_citation_anchor_gate rc 0; derived_merge --check PASS; wz_config --check rc 0. Lane: fact_owner_gate tests 16 passed with --include-ignored, findings 0; wz_config selftest 1027/1027; capability_cost_gate selftest 263/263; size_image selftest ok; the 29 cost cases keep package, features and target; the DLL form resolves the same profile and 128 features. After the return: an inputs-only copy runs wz_config --write rc 0 with byte-equal outputs; wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size-ship action's first run is the first proof that its copy reads deploy/image_forms.toml. Entities stay RED until one holder remains; the session lane adds the CoopConfig carried row when it merges this."
+      ]
+    },
+    "Round 6438": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check ended in a stack overflow on the real tree as soon as the register named one carried row, because the walk of an impl's associated type that projects itself or another projection recursed with no mark. The carriers are now answered to a fixpoint on a work list and a field's shape is walked from a list, each alias once, so the depth no longer follows the tree's size and a cycle carries nothing.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: carriers computes what each impl associated type carries on a work list with askers edges; carried_in walks (holder, suffix, field) from an explicit list instead of recursing. New test a_projection_that_comes_back_to_itself_ends_and_carries_nothing (self projection, mutual projection, a chain that carries only its tail). Meaning of who is a carrier is unchanged."
+      ],
+      "verification_bullets": [
+        "On the tip (based on origin/main 3a0dd0cf41): fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests 4 passed; clippy wz-corpus --all-targets -D warnings rc 0; on a throwaway merge with a register carrying two rows, fact_owner_gate_lists_the_entities_of_this_repository --include-ignored passed in 22.9 s and over_this_repository ended in 31 s with no overflow."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A field that projects an impl associated alias whose body names a generic carrier (type Cfg = Head<Value>) is not marked as carrying by the old or the new walk; that hole is the gate lane's next item."
+      ]
+    },
+    "Round 6439": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check now marks the generic carriers inside an impl associated type a field projects (type Cfg = Head<Value> carries through Head), and counts a generic as carrying its parameter only when it keeps that parameter by value under the same rules the holders follow: a pointer, a borrow, a shared count or a marker keeps nothing, and a NonNull a Drop frees keeps.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: each impl associated type is walked once for whether it carries, the generics its body gives a value and what it projects; the projections a field reaches are gathered on a work list and their generics become carriers. params_kept computes which parameters a generic keeps by value to a fixpoint; carried_in follows only those arguments. Tests for both, positive and negative."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests pass; clippy wz-corpus -D warnings rc 0; on a throwaway merge with a register carrying two rows, the entity listing passed with carried findings 0 (the pointer handle that was counted as carrying a row is no longer)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Counting a place nested in another place once, and counting an owner's parts by part, are the gate lane's next items."
+      ]
+    },
+    "Round 6440": {
+      "decision_summary": "A gate that asks cargo of a tree read from git answers from the repository's work tree when every file cargo reads there holds the blob the tree holds (each Cargo.toml, Cargo.lock, rust-toolchain, .cargo/config) and the same target files exist; otherwise it names the first path that parts. The commit hook judges the tree a commit carries, so the fact-owner entity stage, which lists each image form with cargo tree, could judge no commit that moved a crate.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/tree.rs: cargo on a git tree corpus runs in the work tree once the files cargo reads are the tree's",
+        "tools/wz-verify/wz-verify/src/change.rs, scripts/lib/change-gates.sh: the fixtures' register lists entities, duplicates and carriers, with crate layers and image forms"
+      ],
+      "verification_bullets": [
+        "wz-corpus cargo_ tests 7 pass (4 new), wz-verify change::tests 13 pass; clippy -D warnings of each crate rc 0",
+        "change-gates.sh --selftest 17/17; wz-verify change on a merge of this fix and a crate-moving commit: fact_owner_gate OK, where it refused before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "a commit that moves a manifest cannot have its parent judged by the entity stage, so a finding its parent already had is charged to it",
+        "the entity stage takes about 20 s on a whole-register change"
+      ]
+    },
+    "Round 6441": {
+      "decision_summary": "A peer that asks a CURRENT Interest again under the same id is answered as the session's policy repeated-current-interest says: answer-each (the default, zenoh-pico and zenoh 1.10.2) answers every Interest as read; answer-once answers once while the same (id, kind, aggregate, key) is still owed, and a later Interest of that id on another key replaces the owed one, so the last is answered; the answers of a frame are put off to its end. The bound is the existing owed-answer rows; no approximation.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: policy repeated-current-interest (answer-each, answer-once), generated tables",
+        "crates/wz-session-core/src/pubsub.rs: one Interest read body shared by both answers; owe keys a FUTURE row by its key",
+        "crates/wz-capi-coop: link and group answers put off to the frame's end out of line"
+      ],
+      "verification_bullets": [
+        "size-verdict.sh: nostd +0, pdef +0, api +0 (the policy off); ship +5832 flash, the release DLL holds answer-once in its domain; RAM +0 on all four",
+        "link 3 and group 3 tests pass under both values; clippy of wz-session-core and wz-capi-coop in six forms rc 0"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "the package's reference-comparison profile selects answer-once after the next pin move",
+        "the answer-once read keeps one instance of the shared read body in the images that allow it"
+      ]
+    },
+    "Round 6442": {
+      "decision_summary": "Build fix: the size-ship action stopped on main because the generator it runs, wz-config-write, looked at vendor/sce without declaring it. The generator resolved each path dependency cargo metadata reported, and resolve() lstat'ed the vendored engine's crate directories. It reads nothing under them, so the fix stops looking: a dependency's directory is the path cargo wrote, normalised as text.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: dependency_dir(dep) normalises cargo's absolute path with os.path.normpath and touches no file; build_dependencies, host_graph and workspace_packages use it; excluded_crates is its own function with a selftest arm (vendor paths and members leave, a/../slot normalises)."
+      ],
+      "verification_bullets": [
+        "On the tip: wz_config --selftest 1028/1028; wz_config --check rc 0. Lane, under strace on two copies holding only the action's inputs, one with vendor/sce filled and one without: before the fix both rc 0 with 265 accesses under vendor/sce; after, both rc 0 with none, and the 147 outputs byte-equal across both copies and the committed files. Static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first size verdict after this lands shows whether the ship image is measured again; the earlier landing copy had no vendor/sce, which is why the derive there did not see the read."
+      ]
+    },
+    "Round 6443": {
+      "decision_summary": "Gate rule: the entity-holders gate counts a table that holds an owner's rows inside the place that keeps the owner by value, when every linked type that holds the table is the owner, an alias that holds it by value, or a layout the owner lends. Such a place is one place, and the line names the chain (AppHold.app > SessionTables > SessionRows lent > SlotRows). A table is counted in a form only when a type that holds its rows is linked there, so a crate's other forms no longer count it. An owner's parts are counted together: an entity is placed at most once, as zenoh-pico keeps a query's replies inside the query.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: a census table line for each type that holds an owner's rows and the types it is held within. tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs: fold a table into the place that keeps its owner by value (an alias or a lent layout counts), and count a table only in the forms that link a type that holds it; lines print the chain. Tests for a lent layout, an owner fold and a table of its own."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0. On the tip merged with the declaration lane's branch: the declaration entity is GREEN, three holders equal to its owners and one place in every form. Lane: the new corpus and gate tests pass and the gate's other tests pass; clippy of both crates rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The query entity keeps GetSend's fields that hold rows by value as a second place; that is the query lane's. The declaration branch lands next, as the first entity with one holder and one place."
+      ]
+    },
+    "Round 6444": {
+      "decision_summary": "Build fix: wz-session-core failed in the router forms of wz-capi-coop with a method never used. The trait's default forgets_first was gated on four features while its one caller and its impl also needed carries-interest-answer; the five-feature predicate had been copied by hand to twenty places in pubsub.rs and the trait method got a shorter copy. The predicate is now one build cfg, wz_owes_interest, set once in build.rs, and every place, the trait method included, reads that name.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs declares and sets wz_owes_interest; crates/wz-session-core/src/pubsub.rs reads it at the twenty sites and on forgets_first (one not() form). scripts/lib/feature_gate_diagnostic.py moves carries-interest-answer from the compound-cfg deferral to its own no-public-path row, as session-unicast-open moved when wz_held_answer named it."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0; feature_public_surface_census --check rc 0. Lane: wz-capi-coop check --tests in threads,router, threads,router,query and listen,threads,router rc 0; wz-session-core check default and carries-interest-answer rc 0; wz-session-core clippy --all-targets -D warnings rc 0; feature_gate_diagnostic --selftest and --check rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The red came in with 4c37a08e9e, landed by another session; its forms were not among those it checked."
+      ]
+    },
+    "Round 6445": {
+      "decision_summary": "Two clippy reds on main in the pico-ship-dll form. Dispatch::owe_link_interest_once took the owed answer by value and handed the 320-byte answer back in Err when no row could keep it owed; its owner is the caller, so it now borrows the answer, takes it only when it puts the answer off, and the Err type is gone. The canon get's helper get_key had no cfg while its one test did; both now sit in one module under that cfg, so the predicate is in one place.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs and engine/direct.rs (the owed answer borrowed); crates/wz-capi-pico/src/query/door_tests.rs (mod canon_get holds get_key and its test)."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy of wz-capi-pico in the pico-ship-dll form with --all-targets -D warnings rc 0, and in that form without outbound-key-canon rc 0; canon_get 1 passed; clippy of wz-capi-coop default rc 0; current_interest 5 passed; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reds came in with ff4d54a8e7 and 3f9a22d68f, landed by other sessions."
+      ]
+    },
+    "Round 6446": {
+      "decision_summary": "Defect in the entity-holders gate: a projection was answered by its associated type's name alone, so every impl that gave an associated type of that name answered it, whatever its trait. PeerRows.fixed, a G::Fixed<T, N> of the bound TableGrowth, was read as the Fixed of EngineCallbacks and reported as carrying the program's session part by value. A projection now carries the traits it can be answered by (the parameter's bounds, or the trait a qualified path names, with their supertraits), and an impl's associated type answers it only when its trait is among them; a path whose trait cannot be known is matched by name as before.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus: shapes reads a parameter's bounds, a trait's supertraits and a qualified segment's trait; type_graph records the trait of an impl's associated type and answers projections by it. tools/wz-verify/wz-verify/src/gates/ssot_second_form_gate.rs builds the segment with its new field."
+      ],
+      "verification_bullets": [
+        "On the tip 7ebc845e36: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Merged on the session lane's tip c6fc5e1871, fact_owner_gate --entities reports no PeerRows carried finding (it reported one before). Lane: wz-corpus tests 9 passed, wz-verify fact_owner_gate_ --include-ignored 16 passed, clippy of wz-corpus and wz-verify rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next defect of the same reader: a contains chain through a policy's associated type (<X as Presence>::Table<T>) is not followed, so the query entity's rows in the lent block read as a second place."
+      ]
+    },
+    "Round 6447": {
+      "decision_summary": "Structural replacement ONE-decl, its first landing: the declaration entity is held in one place. The entity-holders gate reads decl GREEN on the tip: three holders, which are the owner set, placed at one place per image form (AppHold.app > SessionTables > SlotRows in the capi-coop forms, Inner.tables > SessionTables in the zenoh-default form). The other holders and the translation bodies were deleted in the same branch: Session::order_of and SessionTables::declare_keyexpr_on among them, the door bodies folded into the one declare entry. The image grows on this landing; the 12-17 ruling lands the steps of a replacement and judges it complete: the four images at or below the merge-base, no old body beside the new, RAM unchanged. The remaining steps D2 to D6 are the register row ONE-decl, after ONE-decl-1.",
+      "changes_bullets": [
+        "Branch one-decl-fold-1218 (128 commits over main, merged with origin/main 6ed9837b50): the decl lane's D1 and the one declare entry in wz-session-core session_tables, the key lane's steps 6 to 9 and its empty-key fix, the query lane's 8b32323819 and the put lane's steps it carries; deploy/fact_owners.json for the entities whose holders moved; deploy/size-steps/register/ONE-decl-1.toml (this landing) and ONE-decl.toml (the remaining steps); deploy/size_register.toml names docs/size/steps/one-decl-entry.md."
+      ],
+      "verification_bullets": [
+        "On the tip e0b7472420 (the tree of d873895902, its four merges made again so each carries its conflict resolution alone, the adaptations as commits of their own): fact_owner_gate --entities shows decl GREEN (rc 1 by design while other entities are RED); fact_owner_gate --check rc 0; merge_keeps_parents_gate --range origin/main..HEAD rc 0; on the same tree prose_feature_gate --check, facade_forward_gate and size_register_gate --check rc 0. Lane: check --all-targets of wz-session-core and wz-capi-coop, check of wz-capi-c and wz-capi-pico rc 0; the 14 static gates rc 0. Size measured on 2d66e92e66 against its merge base: nostd +6688, pdef +6368, api +7176, ship +5952, RAM 0, recorded in the register row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Remaining steps of ONE-decl (D2 to D6) on one-decl-d6-1218, judged at completion. The entities other than decl stay RED on the holders gate; their lanes are open."
+      ]
     }
   },
   "inventory_entries": {

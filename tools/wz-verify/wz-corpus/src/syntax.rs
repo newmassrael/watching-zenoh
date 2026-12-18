@@ -24,6 +24,7 @@ use syn::{
 };
 
 use crate::cfg;
+use crate::shapes::Cfg;
 
 /// An item a read can be in: a `fn` with a body, a `const`, a `static` or a `type`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +70,9 @@ pub struct ModDecl {
     /// Whether the declaration exists only in a test build: it, or a node it is inside, is
     /// under a `cfg` that requires one.
     pub test_only: bool,
+    /// The `cfg` predicates of the declaration and of the inline modules it is inside: the
+    /// module is in a build where every one holds.
+    pub cfg: Vec<Cfg>,
 }
 
 /// What a file declares. Every offset is a byte offset into the file's text.
@@ -150,6 +154,8 @@ struct Collector {
     syntax: Syntax,
     /// The inline modules the visit is inside.
     inline: Vec<String>,
+    /// The `cfg` predicates of the inline modules the visit is inside.
+    cfgs: Vec<Cfg>,
     /// How many test-only nodes the visit is inside.
     in_test: usize,
 }
@@ -441,18 +447,24 @@ impl<'ast> Visit<'ast> for Collector {
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         let path = cfg::path_attr(&item.attrs);
         if item.content.is_none() {
+            let mut cfg = self.cfgs.clone();
+            cfg.extend(cfg::predicates(&item.attrs));
             self.syntax.mods.push(ModDecl {
                 name: item.ident.unraw().to_string(),
                 path,
                 inline: self.inline.clone(),
                 test_only: self.in_test > 0,
+                cfg,
             });
             visit::visit_item_mod(self, item);
             return;
         }
         self.inline
             .push(path.unwrap_or_else(|| item.ident.unraw().to_string()));
+        let outer = self.cfgs.len();
+        self.cfgs.extend(cfg::predicates(&item.attrs));
         visit::visit_item_mod(self, item);
+        self.cfgs.truncate(outer);
         self.inline.pop();
     }
 

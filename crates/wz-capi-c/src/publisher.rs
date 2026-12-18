@@ -24,19 +24,27 @@
 //!
 //! ## What a publisher IS here
 //!
-//! A publisher is a keyexpr plus publish options, and [`z_publisher_put`] goes
-//! out through the same `crate::bytes::publish_outbound` that
-//! [`z_put`](crate::put::z_put) uses. That is deliberate rather than a shortcut —
-//! one publish path means a declared publisher and a session put cannot diverge
-//! on the wire, and the aliasing optimisation a real declaration would enable is
-//! a named follow-up, not a correctness difference. The sibling `wz-capi-pico`
-//! records the same choice.
+//! A publisher is its write filter's row, as zenoh-pico's is: the row keeps its key and the
+//! declaration it names the key by, the options it was declared with and what its declaration
+//! stated, and the handle keeps the session's engine and the filter alone ([`PublisherState`]).
+//! Every write of it goes through the filter (`SessionApi::publish_filtered`), which names the
+//! key as the row keeps it, and the sibling `wz-capi-pico` keeps its publisher the same way.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::atomic::Ordering;
 
+use wz_capi_port::{FilterPlane, FilteredRequest, InterestRule};
+#[cfg(feature = "switch-doors")]
+use wz_session_core::admission_retry::AdmissionRetry;
+use wz_session_core::link_restriction::EntityLinks;
+#[cfg(feature = "switch-doors")]
+use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
-use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::publish_options::{PublishEncoding, PublishOptions, QosLevels};
 use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::sample::SampleKind;
+use wz_session_core::session_tables::{FilterFacts, KEY_LOAN_WORDS};
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_publisher_t, z_loaned_session_t, z_moved_bytes_t,
@@ -44,13 +52,17 @@ use crate::abi::{
 };
 use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
-use crate::keyexpr::{keyexpr_str, KeyexprState};
+use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::PublishStatement;
-// The engine is its own type and answers the port's calls by the traits.
-#[cfg(feature = "os-host")]
+// The engine is its own type and answers the port's calls by the traits: the session's id
+// `z_publisher_id` reads, and what the tests ask of it.
+#[cfg(all(
+    feature = "os-host",
+    any(test, not(feature = "zenoh-c-no-unstable-api"))
+))]
 use wz_capi_port::SessionApi;
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
@@ -338,29 +350,64 @@ pub struct z_publisher_put_options_t {
     pub attachment: *mut z_moved_bytes_t,
 }
 
-/// Behind a `z_owned_publisher_t` handle: the keyexpr this publisher publishes
-/// on, and the session it fans out through.
-///
-/// The keyexpr is held as a [`KeyexprState`] rather than a bare `String` so that
-/// [`z_publisher_keyexpr`] can hand back a borrowed view pointing straight at it
-/// — the same trick [`SampleMarshal`](crate::sample::SampleMarshal) uses, with
-/// the same `bind`-after-boxing discipline, because a cached view minted before
-/// the value reaches its final address points into a dead frame.
+/// What a publisher lends of its key, written in its write filter's row's loan words
+/// ([`wz_capi_port::DeclaredFiltered::loan`]): the key as zenoh-c lends one, aliasing the text the
+/// row keeps, which [`z_publisher_keyexpr`] answers, and the declaration every write names the
+/// whole key by, `None` for the literal. Neither holds anything: the row holds the text and the
+/// declaration while the filter stands.
+#[repr(C)]
+struct RowLoan {
+    key: z_loaned_keyexpr_t,
+    own: Option<wz_session_core::wire_id::ExprId>,
+}
+
+const _: () = assert!(
+    std::mem::size_of::<RowLoan>() <= KEY_LOAN_WORDS * std::mem::size_of::<usize>()
+        && std::mem::align_of::<RowLoan>() <= std::mem::align_of::<usize>(),
+    "a publisher's loan fits its row's loan words"
+);
+
+impl RowLoan {
+    /// The key the row keeps.
+    fn text(&self) -> Option<&str> {
+        // SAFETY: the alias was made over the text of the row these words lie in, which stands
+        // while they are read.
+        unsafe { self.key.alias_text() }
+    }
+}
+
+/// The bit of a publisher's facts word ([`FilterFacts::word`]) that says its declaration stated
+/// links, a retry or the all-or-none form ([`PublishStatement`]), which each write then reads off
+/// its row: the first of the bits the word keeps for this ABI.
+#[cfg(feature = "switch-doors")]
+const STATED: u32 = 1 << FilterFacts::KIND_AT;
+
+/// What a publisher's statement states beside its links, in the bytes its filter's row keeps for
+/// this ABI where it states either: a retry of `attempts` further passes, zero for none, and
+/// whether each write goes to all of its links or to none.
+#[cfg(feature = "switch-doors")]
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Stated {
+    attempts: u32,
+    delay_us: u32,
+    atomic: bool,
+}
+
+/// Behind a `z_owned_publisher_t` handle: the session's engine and the publisher's write filter,
+/// whose row keeps everything else of it, as zenoh-pico's publisher is its filter's row: its key
+/// and the declaration it names it by, its QoS, its reliability and its destination, its encoding
+/// and that encoding's schema, its links and what its statement states beside them.
 pub(crate) struct PublisherState {
-    /// The session's engine, the registry's, held counted so that the publisher's declarations
-    /// are let go of on it after the session handle has been let go of.
+    /// The session's engine, the registry's, held counted so that the publisher's filter is let go
+    /// of on it after the session handle has been let go of.
     pub(crate) engine: crate::session::EngineHold,
-    pub(crate) keyexpr: KeyexprState,
-    /// The key declaration this publisher took for itself, when the key it was declared over
-    /// was not one the caller declared: held for the publisher's life, released when it is
-    /// dropped. What a put names its key by, with the caller's own declaration ahead of it
-    /// ([`Self::wire_mapping`]).
-    held_declaration: Option<wz_capi_port::KeyHold>,
-    /// The question this publisher asks every face for the subscribers of its key, held for
-    /// its life and let go when it is dropped; `None` for a publisher that writes to its own
-    /// session alone and asks nobody.
-    interest: Option<wz_capi_port::FilterId>,
-    loaned_keyexpr: z_loaned_keyexpr_t,
+    /// The publisher's write filter, by which every write of it and its undeclaration reach its
+    /// row.
+    filter: wz_capi_port::FilterId,
+    /// The row's loan words ([`RowLoan`]), the row's facts beside them
+    /// ([`FilterFacts::beside_loan`]).
+    loan: NonNull<[usize; KEY_LOAN_WORDS]>,
     /// The background matching listener this publisher declared, if any.
     ///
     /// Behind a `Mutex` rather than reached through a `&mut`, because the C side
@@ -369,26 +416,6 @@ pub(crate) struct PublisherState {
     /// also makes the attach thread-safe without any argument about which thread
     /// a C program declares from.
     matching: wz_host_sync::Mutex<Option<crate::matching::MatchingHold>>,
-    /// R311y545 — the declare-time options, resolved ONCE into the wz publish
-    /// bundle every put on this publisher starts from.
-    ///
-    /// Resolved at declare rather than per put because that is upstream's
-    /// shape: `_declare_publisher_inner` folds the options into a
-    /// `PublisherBuilder` and the built `Publisher` carries them, so a caller
-    /// that mutates its options struct after declaring changes nothing — and
-    /// the `encoding` field is `z_moved_encoding_t*`, i.e. CONSUMED at declare,
-    /// so reading it again per put would be reading a moved value.
-    base: PublishOptions<'static>,
-    /// What a Put on this publisher is sent from when it is plain (no encoding, attachment,
-    /// timestamp or source of its own, which `base` has none of), worked out once from `base`:
-    /// a put that brings no options of its own is then sent without cloning `base` and reading
-    /// it again ([`PublishOptions::plain_put_params`]). `None` when
-    /// `base` is not plain, or the build has no Push codec; a session whose lane is closed is
-    /// asked when the put is sent.
-    plain: Option<wz_session_core::publish_options::PlainPutParams>,
-    /// How a put that brings nothing of its own rides where it goes the plain way the publisher's
-    /// filter keeps ([`plain_way`]); `None` where the engine lifted no filter for it.
-    rides: Option<wz_capi_port::BareWrite>,
     /// What the session copies a large put into its provider by, kept from the declaration
     /// because a put on the publisher is made without the session handle; `None` for a session
     /// opened without a provider.
@@ -401,62 +428,144 @@ pub(crate) struct PublisherState {
 
 impl Drop for PublisherState {
     fn drop(&mut self) {
-        // Let go of the key this publisher declared for itself: the last holder retracts it
-        // on every face, and nothing goes on the wire while another publisher on the same
-        // key still holds it.
-        if let Some(hold) = self.held_declaration.take() {
-            hold.release(&*self.engine);
-        }
-        // The last publisher asking on its key (or aggregate) retracts the question on every
-        // face with its `Interest(Final)`; one that still has company sends nothing.
-        if let Some(id) = self.interest.take() {
-            self.engine.undeclare_write_filter(id);
-        }
+        // The row holds the publisher's key's declaration and its question to the faces and lets
+        // both go with it: the last holder of each retracts it on every face, and nothing goes on
+        // the wire while another publisher on the same key still holds it.
+        self.engine.undeclare_write_filter(self.filter);
     }
 }
 
 impl PublisherState {
-    /// Where the publisher's puts go: its peers, its own session, or both.
-    pub(crate) fn destination(&self) -> Locality {
-        self.base.allowed_destination
-    }
-
-    /// The id a put on this publisher names its key by: the key the caller declared, or the
-    /// one the publisher took for itself, or `None` for the literal.
-    pub(crate) fn wire_mapping(&self) -> Option<wz_session_core::wire_id::ExprId> {
-        self.keyexpr.mapping.or_else(|| {
-            // SAFETY: the publisher holds the engine its declaration was taken of while it stands.
-            self.held_declaration
-                .as_ref()
-                .map(|hold| unsafe { hold.mapping_id() })
+    /// The publisher's loan and facts, where its filter's row keeps them; `None` once its session
+    /// is closed, which undeclares the row.
+    fn row(&self) -> Option<(&RowLoan, &FilterFacts)> {
+        if self.engine.is_closed() {
+            return None;
+        }
+        // SAFETY: the words are the row's, which stands while the publisher does on an open
+        // session: only its drop undeclares the filter. The loan was written in them as the
+        // publisher was declared, before its handle was answered.
+        Some(unsafe {
+            (
+                &*self.loan.cast::<RowLoan>().as_ptr(),
+                FilterFacts::beside_loan(self.loan),
+            )
         })
     }
 
-    /// Put `payload` with nothing of its own from the facts worked out at declare time, with no
-    /// clone of the options: through the filter that keeps the publisher's plain way, or by its
-    /// declaration on an engine that lifts no filter. `None`, nothing sent, for a put that is not
-    /// plain on this session: the general publish sends it.
-    pub(crate) fn put_plain(
+    /// The options every write of kind `kind` starts from, read off the publisher's row (`facts`):
+    /// its QoS, its reliability and its destination, the encoding a put is declared with and its
+    /// schema where the row keeps one, and what its declaration stated.
+    fn options(&self, facts: &FilterFacts, kind: SampleKind) -> PublishOptions<'_> {
+        let opts = facts.options(kind, || {
+            // SAFETY: the row keeps the schema while the filter stands, which it does while the
+            // publisher does, whose borrow the options hold.
+            self.engine
+                .filter_schema(self.filter)
+                .map(|view| unsafe { view.bytes() })
+        });
+        #[cfg(feature = "switch-doors")]
+        if facts.word().load(Ordering::Relaxed) & STATED != 0 {
+            return self.stated(opts);
+        }
+        opts
+    }
+
+    /// `opts` with what the publisher's declaration stated laid on them: the links its row keeps,
+    /// and the retry and the all-or-none form its row's bytes keep.
+    // Out of line: only a publisher whose declaration stated something reads it.
+    #[cfg(feature = "switch-doors")]
+    #[inline(never)]
+    fn stated<'a>(&self, opts: PublishOptions<'a>) -> PublishOptions<'a> {
+        let opts = opts.with_links(
+            self.engine
+                .write_filter_link_set(self.filter)
+                .unwrap_or(LinkRestriction::Any),
+        );
+        let Some(room) = self.engine.filter_room(self.filter) else {
+            return opts;
+        };
+        // SAFETY: the bytes are the row's, kept for this publisher as it was declared, a `Stated`
+        // written there then, and read with no alignment, as they were written.
+        let stated = unsafe { room.cast::<Stated>().as_ptr().read_unaligned() };
+        let opts = match AdmissionRetry::new(stated.attempts, stated.delay_us) {
+            Ok(retry) => opts.with_admission_retry(retry),
+            Err(_) => opts,
+        };
+        if stated.atomic {
+            opts.with_atomic_tx()
+        } else {
+            opts
+        }
+    }
+
+    /// Publish `payload` with `opts` through the publisher's filter, which names the key as its
+    /// row keeps it and holds none of its writes back, stamped off the session's clock where `opts`
+    /// carry no time, as a put of the session is (`crate::bytes::publish_outbound`).
+    fn publish(
         &self,
         payload: &[u8],
-    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
+        opts: &PublishOptions<'_>,
+    ) -> Result<usize, wz_capi_port::FanoutError> {
         use wz_capi_port::{FilteredPut, FilteredWrite};
-        if let (Some(filter), Some(rides)) = (self.interest, self.rides) {
-            return match self
-                .engine
-                .publish_filtered(filter, payload, FilteredWrite::Bare(rides))
-            {
-                FilteredPut::Sent(sent) => Some(sent),
-                // A lifted filter holds nothing back: one that answers so went with its session.
-                FilteredPut::Suppressed | FilteredPut::NotPlain => None,
-            };
+        let opts = &*crate::session::own_publication(&self.engine, opts);
+        match self
+            .engine
+            .publish_filtered(self.filter, payload, FilteredWrite::Options(opts))
+        {
+            FilteredPut::Sent(sent) => sent,
+            // A lifted filter holds nothing back: one that answers so went with its session.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
-        self.engine.put_plain_declared(
-            &self.keyexpr.keyexpr,
-            self.wire_mapping()?,
-            payload,
-            self.plain.as_ref()?,
-        )
+    }
+
+    /// Whether a put of the publisher that brings nothing of its own carries nothing beyond what
+    /// its row's facts (`facts`) keep, so its session sends it as the row keeps it
+    /// ([`Self::put_bare`]): its declaration stated nothing past its options, and its session
+    /// stamps nothing it publishes, which only options of the put's own carry.
+    fn rides_bare(&self, facts: &FilterFacts) -> bool {
+        #[cfg(feature = "switch-doors")]
+        if facts.word().load(Ordering::Relaxed) & STATED != 0 {
+            return false;
+        }
+        #[cfg(not(feature = "switch-doors"))]
+        let _ = facts;
+        !crate::session::stamps_publications(&self.engine)
+    }
+
+    /// Whether the publisher's filter's row keeps a plain way, which a put that brings nothing of
+    /// its own goes where it is plain on its session: what its declaration decided.
+    /// Read off the options every write of it starts from, as its row's facts keep them, which
+    /// are the declaration's.
+    #[cfg(test)]
+    pub(crate) fn keeps_plain(&self) -> bool {
+        self.row().is_some_and(|(_, facts)| {
+            plain_levels(
+                &self.options(facts, SampleKind::Put),
+                facts.levels(),
+                &self.engine,
+            )
+            .is_some()
+        })
+    }
+
+    /// Put `payload` with nothing of its own as the publisher's filter's row keeps it, `facts`
+    /// the row's: the plain way the row keeps, or the general way by those facts where the put is
+    /// not plain on this session, which its session sends itself.
+    pub(crate) fn put_bare(
+        &self,
+        payload: &[u8],
+        facts: &FilterFacts,
+    ) -> Result<usize, wz_capi_port::FanoutError> {
+        use wz_capi_port::{FilteredPut, FilteredWrite};
+        match self
+            .engine
+            .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts))
+        {
+            FilteredPut::Sent(sent) => sent,
+            // A lifted filter holds nothing back: one that answers so went with its session.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+        }
     }
 
     /// Record a background matching listener, retiring any previous one.
@@ -468,13 +577,6 @@ impl PublisherState {
     pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
         let previous = self.matching.lock().replace(hold);
         drop(previous);
-    }
-
-    /// Point the cached view at this state's own field. MUST run only once the
-    /// state sits at its FINAL address (i.e. after `Box::new`).
-    fn bind(&mut self) {
-        self.loaned_keyexpr =
-            z_loaned_keyexpr_t::from_handle(&self.keyexpr as *const KeyexprState as *mut c_void);
     }
 }
 
@@ -628,16 +730,18 @@ impl PutOverrides {
 
 impl PublisherState {
     /// What the publisher's matching is asked of: the engine of its session, the subscribers of
-    /// its key, counted where it sends.
-    pub(crate) fn match_subject(&self) -> crate::matching::MatchSubject<'_> {
-        crate::matching::MatchSubject {
+    /// its key, counted where it sends, as its filter's row keeps them; `None` once its session is
+    /// closed.
+    pub(crate) fn match_subject(&self) -> Option<crate::matching::MatchSubject<'_>> {
+        let (loan, facts) = self.row()?;
+        Some(crate::matching::MatchSubject {
             engine: self.engine.clone(),
             plane: wz_capi_port::FilterPlane::Subscribers,
-            key: &self.keyexpr.keyexpr,
-            locality: self.destination(),
+            key: loan.text()?,
+            locality: facts.levels().destination,
             #[cfg(feature = "os-host")]
-            filter: self.interest,
-        }
+            filter: Some(self.filter),
+        })
     }
 }
 
@@ -736,6 +840,24 @@ pub unsafe extern "C" fn z_declare_publisher(
     }
 }
 
+/// The levels a publisher's row keeps its plain way by, whose writes start from `base` and ride
+/// with `levels` on `engine`'s session: `None` where none of its puts is plain. A put that brings
+/// nothing of its own goes the plain way where the options are plain, as no put of upstream's
+/// publisher is held back (`zenoh/src/api/builders/publisher.rs` @
+/// `self.publisher.session.resolve_put(`): never one of a publisher to its own session alone, as
+/// the plain way writes to the faces, nor one of a session whose clock stamps each of its
+/// publications, which no plain put is.
+fn plain_levels(
+    base: &PublishOptions<'_>,
+    levels: QosLevels,
+    engine: &crate::session::EngineHold,
+) -> Option<QosLevels> {
+    (base.plain_put_params().is_some()
+        && levels.destination.allows_remote()
+        && !crate::session::stamps_publications(engine))
+    .then_some(levels)
+}
+
 /// The body of [`z_declare_publisher`], for a publisher that may state more than the options do.
 /// `statement` is what the declaration stated or the code its refusal answers; a refused
 /// declaration leaves the publisher in its gravestone state and declares nothing. Every put and
@@ -767,148 +889,149 @@ pub(crate) unsafe fn declare_publisher_stated(
         }) else {
             return Z_ENULL;
         };
-        let keyexpr = ke.to_owned();
         // The same outbound canonicity gate the session put applies, hoisted to
         // the DECLARATION so a program learns its keyexpr is unusable when it
         // declares rather than on every later put.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&keyexpr).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
             return Z_EINVAL;
         }
-        // Every other publisher is declared through the session's engine, which it holds counted
-        // so that the declarations it took can be let go of after the session handle has been.
+        // Every publisher is declared through the session's engine, which it holds counted so
+        // that its filter is let go of after the session handle has been.
         let engine = held.engine();
         // A closed session declares no publisher, whatever its destination, as zenoh's refuses
         // one (`zenoh/src/api/session.rs` @ `fn declare_publisher_inner`).
         if engine.is_closed() {
             return Z_EGENERIC;
         }
-        // A publisher declared over a DECLARED keyexpr inherits its alias, so every put on
-        // the handle rides it. One declared over a plain key declares the key itself, as
-        // zenoh-pico does for every publisher: the peer then reads each put as an id, and
-        // does not match the key's text against its tables once per message, which the
-        // reader measured at about a third of what it spends on a literal put. The
-        // declaration is held for the publisher's life and let go when it is dropped
-        // (`PublisherState::drop`); a session that has no id left publishes the literal.
-        // SAFETY: the caller's contract for `key_expr`, already read above by `keyexpr_str`.
-        let declared = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };
-        let own_declaration = if declared.is_none() {
-            engine.acquire_keyexpr(&keyexpr).ok()
-        } else {
-            None
-        };
-        // What the declaration stated is part of the options every put on the handle starts from,
-        // and a statement of links, a retry or all-or-none is what makes `plain_put_params`
-        // answer `None`, so no put on this publisher takes the plain lane past it. The QoS the
+        // No door of a build without the switch doors states anything, and its rows keep no bytes
+        // for what a statement states.
+        #[cfg(not(feature = "switch-doors"))]
+        if statement != PublishStatement::default() {
+            return Z_EGENERIC;
+        }
+        // What the declaration stated is part of the options every write starts from, and a
+        // statement of links, a retry or all-or-none is what makes `plain_put_params` answer
+        // `None`, so no put on this publisher takes the plain way past it. The QoS the
         // configuration gives the key is the publisher's, over what the declaration states, as
         // upstream's declaration takes it.
         // SAFETY: the caller's contract for `options`.
-        let base = statement.apply(
-            held.publication_options(&keyexpr, unsafe { resolve_publisher_options(options) }),
-        );
-        let plain = base.plain_put_params();
-        // A publisher asks every face for the subscribers of its key, once for the future and
-        // for what stands now, and holds the question for its life, as upstream's declaration
-        // asks (`zenoh/src/api/session.rs` @ `fn declare_publisher_inner`): a peer or router
-        // tells a client the declarations it holds an Interest in, and without the question the
-        // publisher's matching status never sees a subscriber, whether or not a matching
-        // listener is declared. Under `aggregation/publishers` it asks as the aggregate that
-        // includes the key, once for every publisher under it. One that writes to its own
-        // session alone asks nobody (`let declared_pub = (destination != Locality::SessionLocal)`).
-        // The filter's row names the key as the puts do, and holds that declaration as long as it
-        // stands; its Interest names the key whole.
-        let wire = match &own_declaration {
-            Some(hold) => {
-                // SAFETY: the hold was taken of `engine`, held here for the call.
-                wz_capi_port::WireKey::aliased_whole(unsafe { hold.mapping_id() })
-                    .at_row(hold.row())
-            }
-            None => crate::bytes::wire_key(declared),
+        let base = statement
+            .apply(held.publication_options(ke, unsafe { resolve_publisher_options(options) }));
+        let levels = QosLevels::of_options(&base);
+        let encoding = base.encoding.as_ref().map(PublishEncoding::view);
+        let Some(word) = FilterFacts::word_of(levels, encoding.map(|encoding| encoding.packed_id))
+        else {
+            return Z_EINVAL;
         };
-        let interest = if base.allowed_destination.allows_remote() {
-            let asked = engine.declare_write_filter(
-                wz_capi_port::FilterPlane::Subscribers,
-                &keyexpr,
-                &wire,
-                Some(wz_session_core::declare_form::InterestAsk {
-                    mapping_id: 0,
-                    suffix: Some(keyexpr.as_str()),
-                    aggregate: false,
-                }),
-                base.allowed_destination,
-                None,
-            );
-            match asked {
-                Ok(declared) => Some(declared.id),
-                // The session has no entity id left to ask by, or is closed: the declaration is
-                // refused, as a publisher that cannot ask could never be told it matches.
-                Err(_) => {
-                    if let Some(hold) = own_declaration {
-                        hold.release(&*engine);
-                    }
-                    return Z_EGENERIC;
-                }
-            }
+        let Some(links) = EntityLinks::stated(statement.links) else {
+            return Z_EGENERIC;
+        };
+        let plain = plain_levels(&base, levels, &engine);
+        // A publisher declared over a key the caller declared on this session names it by that
+        // declaration, of which its row takes a hold. One declared over any other key declares
+        // the key itself, as zenoh-pico does for every publisher: the peer then reads each put as
+        // an id, and does not match the key's text against its tables once per message, which
+        // the reader measured at about a third of what it spends on a literal put. The row holds
+        // the declaration for the publisher's life.
+        // SAFETY: the caller's contract for `key_expr`, already read above by `keyexpr_str`.
+        let caller_declared = unsafe { crate::keyexpr::held_declaration(key_expr, &engine) };
+        // A publisher asks every face for the subscribers of its key, once for the future and for
+        // what stands now, and holds the question for its life, as upstream's declaration asks
+        // (`zenoh/src/api/session.rs` @ `fn declare_publisher_inner`): a peer or router tells a
+        // client the declarations it holds an Interest in, and without the question the
+        // publisher's matching status never sees a subscriber, whether or not a matching listener
+        // is declared. One that writes to its own session alone asks nobody.
+        let interest = if levels.destination.allows_remote() {
+            InterestRule::OneByOne
         } else {
-            None
+            InterestRule::Never
         };
-        let rides = interest
-            .zip(plain.as_ref())
-            .and_then(|(filter, params)| plain_way(&engine, filter, params, wire.declared()));
-        let mut boxed = Box::new(PublisherState {
-            engine,
-            // The mapping travels with the keyexpr rather than with the session, which is
-            // upstream's shape. Only a declaration the CALLER made rides in it: the view
-            // `z_publisher_keyexpr` hands out points at this field, and a program may
-            // keep a copy of it past the publisher, where the publisher's own
-            // declaration is already let go.
-            keyexpr: crate::keyexpr::KeyexprState::aliased(keyexpr, declared),
-            held_declaration: own_declaration,
+        let Ok(declared) = engine.declare_filtered(FilteredRequest {
+            keyexpr: ke,
+            held: caller_declared,
+            plane: FilterPlane::Subscribers,
             interest,
-            loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
-            matching: wz_host_sync::Mutex::new(None),
-            base,
+            destination: levels.destination,
+            schema: encoding.and_then(|encoding| encoding.schema),
+            links,
+            node: None,
             plain,
-            rides,
+            canon: None,
+        }) else {
+            // The session has no entity id left, no room for the row, or is closed: a publisher
+            // that cannot ask could never be told it matches.
+            return Z_EGENERIC;
+        };
+        let filter = declared.filter;
+        // zenoh's publisher is held back by no filter: each write goes to every link, while the
+        // filter still asks its Interest and answers the matching status.
+        if !engine.lift_write_filter(filter) {
+            engine.undeclare_write_filter(filter);
+            return Z_EGENERIC;
+        }
+        #[cfg(feature = "switch-doors")]
+        let word = if statement == PublishStatement::default() {
+            word
+        } else if keep_stated(&engine, filter, statement).is_some() {
+            word | STATED
+        } else {
+            engine.undeclare_write_filter(filter);
+            return Z_EGENERIC;
+        };
+        // SAFETY: the words are the row's, which stands until the publisher lets its filter go,
+        // and no one reads them before the publisher's handle is answered; the engine lent the key
+        // in them as it made the row, its text lying in the row, a `str` there while the row
+        // stands, which the publisher's loan is written over.
+        unsafe {
+            FilterFacts::beside_loan(declared.loan)
+                .word()
+                .store(word, Ordering::Relaxed);
+            let text = wz_session_core::session_tables::KeyLoan::lent_text(declared.loan);
+            declared.loan.cast::<RowLoan>().as_ptr().write(RowLoan {
+                key: z_loaned_keyexpr_t::alias(text),
+                own: (declared.own.id != 0).then_some(declared.own.id),
+            });
+        }
+        let boxed = Box::new(PublisherState {
+            engine,
+            filter,
+            loan: declared.loan,
+            matching: wz_host_sync::Mutex::new(None),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             promotion: crate::shm::Promotion::of(held),
         });
-        // Bind AFTER the box, never before: the cached view must point at the
-        // state's final address.
-        boxed.bind();
         unsafe { *publisher = z_owned_publisher_t::from_handle(Box::into_raw(boxed) as Handle) };
         Z_OK
     })
 }
 
-/// How the puts of a publisher whose options are plain (`params`) ride where they go the plain way
-/// its write filter `filter` keeps, the filter lifted so that it holds none of them back, as no
-/// put of upstream's publisher is (`zenoh/src/api/builders/publisher.rs` @
-/// `self.publisher.session.resolve_put(`). `None` where the session's clock stamps each of its
-/// publications, which no plain put is, and on an engine that lifts no filter.
-fn plain_way(
+/// Keep in filter `filter`'s row what `statement` states beside its links, where it states a
+/// retry or the all-or-none form, in bytes the row keeps for this ABI; `None` where the session has
+/// no room for them.
+#[cfg(feature = "switch-doors")]
+fn keep_stated(
     engine: &crate::session::EngineHold,
     filter: wz_capi_port::FilterId,
-    params: &wz_session_core::publish_options::PlainPutParams,
-    key: wz_session_core::session_tables::KeyexprRef,
-) -> Option<wz_capi_port::BareWrite> {
-    #[cfg(feature = "os-host")]
-    if crate::session::stamps_publications(engine) {
-        return None;
+    statement: PublishStatement,
+) -> Option<()> {
+    if statement.retry.is_none() && !statement.atomic {
+        return Some(());
     }
-    if !engine.lift_write_filter(filter) {
-        return None;
-    }
-    engine.keep_write_filter_plain(
-        filter,
-        Some((
-            wz_session_core::publish_options::QosLevels::of_plain(params),
-            key,
-        )),
-    );
-    Some(wz_capi_port::BareWrite::of_plain(params))
+    let room = engine
+        .keep_filter_room(filter, std::mem::size_of::<Stated>())
+        .ok()?;
+    let stated = Stated {
+        attempts: statement.retry.map_or(0, |retry| retry.attempts.get()),
+        delay_us: statement.retry.map_or(0, |retry| retry.delay_us),
+        atomic: statement.atomic,
+    };
+    // SAFETY: the bytes are the row's, as many as asked, written by no one else, and written with
+    // no alignment.
+    unsafe { room.cast::<Stated>().as_ptr().write_unaligned(stated) };
+    Some(())
 }
 
 /// Publish on a declared publisher's keyexpr (zenoh-c `z_publisher_put`).
@@ -944,9 +1067,15 @@ pub unsafe extern "C" fn z_publisher_put(
         // through (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's
         // publisher put names (`zenoh-c/src/publisher.rs` @
         // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
-        if state.engine.as_ref().is_closed() {
+        let Some((loan, facts)) = state.row() else {
             return crate::result::Z_ESESSION_CLOSED;
-        }
+        };
+        // The loan names the key a shared-memory put is sent on.
+        #[cfg(not(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        )))]
+        let _ = loan;
         // A large plain payload the session copies into its provider, as a put made on the
         // session itself is. Asked before the plain lane, which sends bytes.
         #[cfg(all(
@@ -959,11 +1088,14 @@ pub unsafe extern "C" fn z_publisher_put(
                 &payload,
             )
         }) {
-            let publish = overrides.apply(state.base.clone());
+            let Some(key) = loan.text() else {
+                return Z_EGENERIC;
+            };
+            let publish = overrides.apply(state.options(facts, SampleKind::Put));
             return match crate::put::publish_promoted(
                 state.engine.as_ref(),
-                &state.keyexpr.keyexpr,
-                state.wire_mapping(),
+                key,
+                loan.own,
                 handle,
                 &publish,
             ) {
@@ -971,31 +1103,47 @@ pub unsafe extern "C" fn z_publisher_put(
                 Err(why) => publish_refusal(why),
             };
         }
-        // A put that brings nothing of its own, from a publisher whose options are plain, is sent
-        // from the facts worked out at declare time. A put this node's own subscriber wants, or
-        // one a face stamps, is answered `None` and takes the general publish below.
-        let plain = match &payload {
-            crate::bytes::Outbound::Bytes(bytes) if overrides.is_empty() => state.put_plain(bytes),
-            _ => None,
+        // A put that brings nothing of its own goes as its filter's row keeps it: the plain way,
+        // or the general way by the row's facts where it is not plain on this session, which the
+        // session sends itself.
+        let bare = match &payload {
+            crate::bytes::Outbound::Bytes(bytes) => {
+                (overrides.is_empty() && state.rides_bare(facts)).then_some(bytes)
+            }
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            crate::bytes::Outbound::Chunk(_) => None,
         };
-        if let Some(sent) = plain {
-            return match sent {
+        if let Some(bytes) = bare {
+            return match state.put_bare(bytes, facts) {
                 Ok(_) => Z_OK,
                 Err(why) => publish_refusal(why),
             };
         }
-        // The publisher's declare-time bundle is the base; the per-put options
-        // taken above override it field by field.
-        let publish = overrides.apply(state.base.clone());
-        // A payload that is a chunk of shared memory goes out as its descriptor on
-        // either key (R3059).
-        let sent = crate::bytes::publish_outbound(
-            state.engine.as_ref(),
-            &state.keyexpr.keyexpr,
-            state.wire_mapping(),
-            payload,
-            &publish,
-        );
+        // What the publisher's row keeps is the base; the per-put options taken above override
+        // it field by field.
+        let publish = overrides.apply(state.options(facts, SampleKind::Put));
+        let sent = match payload {
+            crate::bytes::Outbound::Bytes(bytes) => state.publish(&bytes, &publish),
+            // A payload that is a chunk of shared memory goes out as its descriptor on either key
+            // (R3059), named as the row names it.
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            chunk @ crate::bytes::Outbound::Chunk(_) => match loan.text() {
+                Some(key) => crate::bytes::publish_outbound(
+                    state.engine.as_ref(),
+                    key,
+                    loan.own,
+                    chunk,
+                    &publish,
+                ),
+                None => return Z_EGENERIC,
+            },
+        };
         match sent {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
@@ -1023,19 +1171,16 @@ pub unsafe extern "C" fn z_publisher_delete(
         // send through (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which
         // zenoh-c's publisher delete answers `Z_EGENERIC` as every refusal of it
         // (`zenoh-c/src/publisher.rs` @ `if let Err(e) = del.wait() {`).
-        if held.engine.as_ref().is_closed() {
+        let Some((_, facts)) = held.row() else {
             return crate::result::Z_EGENERIC;
-        }
-        let declared = &held.base;
+        };
         // R311y545 — the publisher's declare-time QoS applies to its Del as
         // well as its Put, which is upstream's shape (`z_publisher_delete`
         // resolves off the same `Publisher`). Only the kind differs; the
-        // encoding is dropped because a Del body has no encoding slot
+        // encoding is left out because a Del body has no encoding slot
         // (`_z_msg_del_t`).
         let options = {
-            let base = declared
-                .clone()
-                .with_kind(wz_session_core::sample::SampleKind::Del);
+            let base = held.options(facts, SampleKind::Del);
             // R311y568 — the per-call TIMESTAMP, which is the struct's only
             // field and is now HONOURED rather than accepted-and-ignored. It
             // reaches the same `with_timestamp` seam the session-level
@@ -1054,13 +1199,7 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
-        let sent = crate::bytes::delete_outbound(
-            held.engine.as_ref(),
-            &held.keyexpr.keyexpr,
-            held.wire_mapping(),
-            &options,
-        );
-        match sent {
+        match held.publish(&[], &options) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
         }
@@ -1105,11 +1244,13 @@ pub unsafe extern "C" fn z_publisher_id(
     })
 }
 
-/// This publisher's keyexpr (zenoh-c `z_publisher_keyexpr`).
+/// This publisher's keyexpr (zenoh-c `z_publisher_keyexpr`): the loan its filter's row keeps,
+/// aliasing the key the row keeps; null once its session is closed, which undeclares the row, as
+/// zenoh-pico's answers null once its session is gone.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned publisher. The returned view borrows
-/// the publisher and is valid for as long as it is.
+/// the publisher and is valid for as long as it is and its session is open.
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_keyexpr(
     this_: *const z_loaned_publisher_t,
@@ -1117,9 +1258,9 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
     guard_val(std::ptr::null(), || {
         // SAFETY: the caller's contract.
         match unsafe { publisher_handle(this_) } {
-            // The cached view, bound at declaration time — no second allocation
-            // whose lifetime would then need managing.
-            Some(held) => &held.loaned_keyexpr,
+            Some(held) => held.row().map_or(std::ptr::null(), |(loan, _)| {
+                &loan.key as *const z_loaned_keyexpr_t
+            }),
             None => std::ptr::null(),
         }
     })
@@ -1469,10 +1610,10 @@ mod publication_qos_tests {
                     ),
                     Z_OK
                 );
-                let declared = publisher_handle(z_publisher_loan(&publisher))
-                    .expect("a declared publisher")
-                    .base
-                    .clone();
+                let state =
+                    publisher_handle(z_publisher_loan(&publisher)).expect("a declared publisher");
+                let (_, facts) = state.row().expect("a publisher of an open session");
+                let declared = state.options(facts, SampleKind::Put);
                 holds(case, &stated, &declared, &format!("{mode} publisher"));
                 assert_eq!(
                     z_undeclare_publisher(
@@ -1540,10 +1681,13 @@ mod engine_tests {
         )
     }
 
-    /// The publisher holds the session's own engine, takes its key's declaration and its question
-    /// there, and gives the declaration back there when it is undeclared: the row is gone after.
+    /// The publisher's row holds its key's declaration on the session's own engine, which its
+    /// loan names and a holder of the same key shares, and gives it back as the publisher is
+    /// undeclared: the declaration is gone after. Turned red by a publisher that holds a
+    /// declaration of its own beside its row, or a row that keeps the declaration past its
+    /// publisher.
     #[test]
-    fn a_publisher_lets_its_key_go_on_the_engine_it_took_it_of() {
+    fn a_publishers_row_holds_its_keys_declaration_on_its_engine() {
         // SAFETY: a session and a publisher this test declares, loaned for each call.
         unsafe {
             let session = open();
@@ -1556,30 +1700,32 @@ mod engine_tests {
                 std::ptr::eq::<crate::session::Engine>(&*state.engine, &*held.engine()),
                 "the publisher holds the session's engine"
             );
-            assert!(state.interest.is_some(), "a publisher to peers asks them");
-            let hold = state
-                .held_declaration
-                .as_ref()
-                .expect("an undeclared key is declared by its publisher");
-            assert_eq!(state.wire_mapping(), Some(hold.mapping_id()));
-            let (engine, row, id) = (
-                state.engine.clone(),
-                hold.row().expect("a hold of an open session names its row"),
-                hold.mapping_id(),
+            let (loan, _) = state.row().expect("a publisher of an open session");
+            assert_eq!(
+                loan.text(),
+                Some(KEY),
+                "the loan aliases the key the row keeps"
             );
-            let count = hold
-                .head()
-                .expect("a hold of an open session names its count");
-            count.retain(row).expect("room for one more holder");
-            let copy = wz_capi_port::KeyHold::taken(row, count);
-            assert_eq!(copy.row(), Some(row), "held while the publisher is");
-            copy.release(&*engine);
+            let own = loan
+                .own
+                .expect("an undeclared key is declared by its publisher's row");
+            let engine = state.engine.clone();
+            let hold = engine
+                .acquire_keyexpr(KEY)
+                .expect("an open session holds the key");
+            assert_eq!(
+                hold.mapping_id(),
+                own,
+                "a holder of the key shares the row's"
+            );
+            let row = hold.row().expect("a hold of an open session names its row");
+            hold.release(&*engine);
             assert_eq!(
                 engine
                     .declared_prefix(row, KEY)
                     .map(|(declared, _)| declared),
-                Some(id),
-                "the copy's going leaves the publisher's hold"
+                Some(own),
+                "the holder's going leaves the row's hold"
             );
             assert_eq!(
                 z_undeclare_publisher(
@@ -1590,8 +1736,137 @@ mod engine_tests {
             assert_eq!(
                 engine.declared_prefix(row, KEY),
                 None,
-                "the publisher's hold was the last, and it went with the publisher"
+                "the row's hold was the last, and it went with the publisher"
             );
+            close(session);
+        }
+    }
+
+    /// The encoding a publisher is declared with lies in its filter's row, its schema with it: a
+    /// put is sent with both, a delete with neither, and the row keeps no plain way for a
+    /// publisher whose puts carry an encoding. CONTROL: one declared with none sends none. Turned
+    /// red by a row that keeps the packed id where `FilterFacts::encoding` does not read it, or
+    /// the schema not kept or not read back.
+    #[test]
+    fn a_publishers_encoding_lies_in_its_row_with_its_schema() {
+        use crate::abi::z_owned_encoding_t;
+        // SAFETY: a session, an encoding and publishers this test declares, loaned for each call;
+        // the encoding is moved into the declaration that consumes it.
+        unsafe {
+            let session = open();
+            let key = CString::new(KEY).unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut encoding: z_owned_encoding_t = std::mem::zeroed();
+            assert_eq!(
+                crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain;utf8".as_ptr()),
+                Z_OK
+            );
+            let mut options: z_publisher_options_t = std::mem::zeroed();
+            z_publisher_options_default(&mut options);
+            options.encoding =
+                (&mut encoding as *mut z_owned_encoding_t).cast::<z_moved_encoding_t>();
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(
+                    z_session_loan(&session),
+                    &mut publisher,
+                    z_view_keyexpr_loan(&view),
+                    &mut options,
+                ),
+                Z_OK
+            );
+            let state =
+                publisher_handle(z_publisher_loan(&publisher)).expect("a declared publisher");
+            let (_, facts) = state.row().expect("a publisher of an open session");
+            let put = state.options(facts, SampleKind::Put);
+            let sent = put
+                .encoding
+                .as_ref()
+                .map(PublishEncoding::view)
+                .expect("a put carries the declared encoding");
+            assert_eq!(sent.packed_id & 1, 1, "the packed id says it has a schema");
+            assert_eq!(sent.schema, Some(&b"utf8"[..]));
+            assert!(
+                state.options(facts, SampleKind::Del).encoding.is_none(),
+                "a delete carries none"
+            );
+            assert!(!state.keeps_plain(), "an encoded put keeps no plain way");
+            assert_eq!(
+                z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                ),
+                Z_OK
+            );
+
+            let mut bare: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(declare(&session, &mut bare, ZC_LOCALITY_ANY), Z_OK);
+            let state = publisher_handle(z_publisher_loan(&bare)).expect("a declared publisher");
+            let (_, facts) = state.row().expect("a publisher of an open session");
+            assert!(
+                state.options(facts, SampleKind::Put).encoding.is_none(),
+                "CONTROL: a publisher declared with no encoding sends none"
+            );
+            assert_eq!(
+                z_undeclare_publisher(
+                    (&mut bare as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                ),
+                Z_OK
+            );
+            close(session);
+        }
+    }
+
+    /// What a publisher's statement states beside its links lies in the bytes its row keeps for
+    /// this ABI, and every write reads it back: a retry and the all-or-none form. CONTROL: a
+    /// publisher that states nothing reads neither. Turned red by a statement kept nowhere, or
+    /// read back as another.
+    #[cfg(feature = "switch-doors")]
+    #[test]
+    fn a_publishers_statement_lies_in_its_row() {
+        let retry = AdmissionRetry::new(3, 20).expect("a further pass");
+        // SAFETY: a session and publishers this test declares, loaned for each call.
+        unsafe {
+            let session = open();
+            let key = CString::new(KEY).unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            for (statement, label) in [
+                (
+                    PublishStatement {
+                        retry: Some(retry),
+                        atomic: true,
+                        ..PublishStatement::default()
+                    },
+                    "stated",
+                ),
+                (PublishStatement::default(), "CONTROL: nothing stated"),
+            ] {
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(
+                    declare_publisher_stated(
+                        z_session_loan(&session),
+                        &mut publisher,
+                        z_view_keyexpr_loan(&view),
+                        std::ptr::null_mut(),
+                        Ok(statement),
+                    ),
+                    Z_OK,
+                    "{label}"
+                );
+                let state =
+                    publisher_handle(z_publisher_loan(&publisher)).expect("a declared publisher");
+                let (_, facts) = state.row().expect("a publisher of an open session");
+                let put = state.options(facts, SampleKind::Put);
+                assert_eq!(put.admission_retry, statement.retry, "{label}");
+                assert_eq!(put.atomic_tx, statement.atomic, "{label}");
+                assert_eq!(
+                    z_undeclare_publisher(
+                        (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
             close(session);
         }
     }

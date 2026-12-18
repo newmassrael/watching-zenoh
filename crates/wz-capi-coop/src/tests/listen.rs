@@ -3180,7 +3180,7 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 #[test]
 fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
     use super::sim::room_again;
-    use wz_capi_port::{BareWrite, FanoutError, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 
     const KEY: &str = "demo/behind/prepared";
     each_seed(|seed| {
@@ -3232,7 +3232,9 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let bare = FilteredWrite::Bare(crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+        ));
         let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
         let ways = || listener.takes.ways.load(Ordering::SeqCst);
 
@@ -3336,7 +3338,7 @@ fn a_prepared_put_is_written_to_every_face_of_its_lane_once() {
 /// The run of `a_prepared_put_is_written_to_every_face_of_its_lane_once` with `faces` clients.
 #[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 fn prepared_lane_of(seed: u64, faces: u8) {
-    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilteredPut, FilteredWrite};
 
     const KEY: &str = "demo/lane/prepared";
     let every = usize::from(faces);
@@ -3378,7 +3380,9 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         )),
     );
     sim.turns_to_rest();
-    let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let bare = FilteredWrite::Bare(crate::tests::facts_of(
+        wz_session_core::publish_options::QosLevels::of_plain(&params),
+    ));
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
     let takes = &listener.takes;
 
@@ -3536,10 +3540,12 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 /// whose place another sender holds is not asked: the take may not wait for a place under the
 /// lock, so it keeps no plan, and the put still reaches the other face. Once the place is free the
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
-/// The place is held by the test's own thread, as a send holds it. Turned red by a try under the
-/// deciding take that a debug build fails on (`found_held`), by a plan kept past a face not
-/// asked, or by one not kept once the place is free. Run under each seed of `SEEDS`, every
-/// session handed to the world.
+/// The place is held by the test's own thread, as a send holds it. The session states
+/// `held-publish-drop = held-faces`, the one under which a droppable put is dropped on the held
+/// face alone: under the build's default, zenoh-pico's `every-face`, no face is sent it. Turned
+/// red by a try under the deciding take that a debug build fails on (`found_held`), by a plan kept
+/// past a face not asked, or by one not kept once the place is free. Run under each seed of
+/// `SEEDS`, every session handed to the world.
 #[cfg(all(
     debug_assertions,
     not(feature = "host-sys"),
@@ -3549,11 +3555,24 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 #[test]
 #[cfg(feature = "push")]
 fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
-    use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
+    use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the test build's domain holds every value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -3591,7 +3610,9 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let bare = FilteredWrite::Bare(crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+        ));
         let heard_each = || {
             let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
             each.sort_unstable();

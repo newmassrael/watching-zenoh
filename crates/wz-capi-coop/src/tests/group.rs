@@ -1321,7 +1321,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
-    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilteredPut, FilteredWrite};
     use wz_session_core::qos::CongestionControl;
 
     let network = Arc::new(Network::default());
@@ -1370,7 +1370,10 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         .with_congestion_control(CongestionControl::Block)
         .plain_put_params()
         .expect("a plain put");
-    let bare = || FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+        &params,
+    ));
+    let bare = || FilteredWrite::Bare(facts);
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
@@ -5674,6 +5677,7 @@ mod woken {
     fn a_datagram_handed_in_wakes_a_read_that_waits_on_the_group() {
         let (member, stack, transport) = open_alone(host::Clock, 5_000);
         let link = stack.link.lock().unwrap().expect("the group was joined");
+        let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();
             std::thread::spawn(move || {
@@ -5681,7 +5685,11 @@ mod woken {
                 Instant::now()
             })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        // The datagram is handed in once the read made its wait on the inputs, however long its
+        // thread takes to reach it.
+        eventually("the read to wait on its inputs", || {
+            member.takes.polls.load(Ordering::SeqCst) > waits_before
+        });
         let handed_in = Instant::now();
         transport
             .received(link, &[0u8; 4], Some(source(9).as_str()))
@@ -5801,8 +5809,8 @@ mod woken {
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
-    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is still answered
-    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
+    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
+    /// way by its facts (`Session::publish_as_kept`). Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]
@@ -5828,10 +5836,12 @@ mod woken {
                 .id
         };
         let bare = declare();
-        assert_eq!(
-            member.publish_filtered(bare, b"general", crate::tests::bare()),
-            wz_capi_port::FilteredPut::NotPlain,
-            "CONTROL: a row that keeps no plain way sends nothing itself"
+        assert!(
+            matches!(
+                member.publish_filtered(bare, b"general", crate::tests::bare()),
+                wz_capi_port::FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: a row that keeps no plain way is sent the general way"
         );
         let filter = declare();
         let params = PublishOptions::put()
@@ -5888,13 +5898,18 @@ mod woken {
         let (member, stack, transport) =
             open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::Off));
         let link = stack.link.lock().unwrap().expect("the group was joined");
+        let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();
             std::thread::spawn(move || {
                 SessionDrive::read(&*member, false).expect("the session is open");
             })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        // The put is made once the read made its wait on the inputs, however long its thread
+        // takes to reach it.
+        eventually("the read to wait on its inputs", || {
+            member.takes.polls.load(Ordering::SeqCst) > waits_before
+        });
         let started = Instant::now();
         put(&member, "demo/group/now", b"while-a-read-waits");
         let took = started.elapsed();
@@ -5942,7 +5957,12 @@ mod woken {
             })
         };
         let reader = reading.thread().id();
-        std::thread::sleep(Duration::from_millis(300));
+        // Only a read that waits on the session's wake has the put leave its frame open
+        // (`GroupTx::coalesces`): the put is made once the read is in that wait, however long the
+        // read's thread takes to reach it.
+        eventually("the read to wait on the session's wake", || {
+            member.a_read_waits_on_the_wake()
+        });
         put(&member, "demo/group/now", b"left-for-the-read");
         eventually("the read to write the put", || {
             stack
@@ -8085,6 +8105,7 @@ mod member_interest {
 
     use super::in_place::{beacon, hand_in};
     use super::{member_config, open_member, subscribe, CoopConfig, Engine, Network, GROUP};
+    use crate::tests::group_stack::open_member_under;
 
     /// The member that asks, known to the session by its beacon alone.
     const ASKING: u8 = 7;
@@ -8235,6 +8256,155 @@ mod member_interest {
                 "{told:?}: a JOIN ahead of the answer, {said:?}"
             );
             SessionDrive::close(&*session);
+        }
+    }
+
+    /// Hand the session the asking member's beacon with one frame of sequence number 0 behind it
+    /// that carries `interests` in order: each after the first written past its own frame's
+    /// header and sequence number, a byte each.
+    fn ask_in_frame(network: &Network, interests: impl IntoIterator<Item = InterestOwned>) {
+        let mut datagram = beacon(ASKING);
+        for (at, interest) in interests.into_iter().enumerate() {
+            let frame = encode_frame_with_interest(0, interest, true);
+            datagram.extend_from_slice(if at == 0 { &frame } else { &frame[2..] });
+        }
+        hand_in(network, 1, ASKING, &datagram);
+    }
+
+    /// What a session of member 1 open under `value` as its `repeated-current-interest`, which
+    /// subscribes `keys`, answers `interests`, one frame of the asking member: the declarations of
+    /// each of `ids`, read once each has its Final and a few reads more.
+    fn answered_in_one_frame(
+        value: wz_session_core::policy::RepeatedCurrentInterest,
+        keys: &[&'static str],
+        interests: impl IntoIterator<Item = InterestOwned>,
+        ids: &[u64],
+    ) -> Vec<Vec<Said>> {
+        let network = Arc::new(Network::default());
+        let mut config: CoopConfig = member_config(1, GROUP);
+        config.groups[0].declarations = GroupDeclarations::Entities;
+        let mut policy = crate::engine::resolve_policy(&config);
+        // Both values are in the domain of a build whose policies a document selects.
+        policy
+            .select_repeated_current_interest(value)
+            .expect("a test build admits either value");
+        let session = open_member_under(&network, 1, config, policy).expect("the member joins");
+        let _subscribed: Vec<_> = keys.iter().map(|key| subscribe(&session, key)).collect();
+        let since = network.datagrams.lock().unwrap().len();
+        ask_in_frame(&network, interests);
+        read_until(&session, "each answer's Final", || {
+            ids.iter()
+                .all(|id| said(&network, since, Some(*id)).contains(&Said::Final))
+        });
+        for _ in 0..4 {
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        let answered = ids
+            .iter()
+            .map(|id| declarations(&said(&network, since, Some(*id))))
+            .collect();
+        SessionDrive::close(&*session);
+        answered
+    }
+
+    /// Two CURRENT Interests of one id on one key that one frame of a member carries are answered
+    /// as the session's `repeated-current-interest` says: each with its subscriber and its Final
+    /// under `answer-each`, as zenoh-pico's multicast session answers, and once under
+    /// `answer-once`, the second asking what the first, not begun, asks. Turned red by a group's
+    /// read that answers the second under `answer-once` (`OwedAnswer::asks_as_member` passed
+    /// over, or `Session::answer_member` answering as it reads), or once under `answer-each`.
+    #[test]
+    fn two_current_interests_of_one_id_in_a_frame_are_answered_as_the_sessions_policy_says() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const INTEREST: u64 = 8;
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/answer/a"],
+                [
+                    subscribers_on(INTEREST, "demo/answer/**"),
+                    subscribers_on(INTEREST, "demo/answer/**"),
+                ],
+                &[INTEREST],
+            );
+            let expected: &[Said] = match value {
+                RepeatedCurrentInterest::AnswerEach => {
+                    &[Said::Subscriber, Said::Final, Said::Subscriber, Said::Final]
+                }
+                RepeatedCurrentInterest::AnswerOnce => &[Said::Subscriber, Said::Final],
+            };
+            assert_eq!(answered, [expected], "{value:?}");
+        }
+    }
+
+    /// Two CURRENT Interests of one id on two keys that one frame of a member carries are each
+    /// answered under `answer-each`, and under `answer-once` the second alone, which takes the
+    /// place of the first, not begun: the first's key meets one of the session's two subscribers
+    /// and the second's both. Turned red by a group's read that answers as it reads under
+    /// `answer-once`, or by an end of the frame that writes nothing put off
+    /// (`DirectSink::answer_put_off`, then written only by the row's walk after its step).
+    #[test]
+    fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answered_once() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const INTEREST: u64 = 8;
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/answer/a", "demo/answer/b"],
+                [
+                    subscribers_on(INTEREST, "demo/answer/a"),
+                    subscribers_on(INTEREST, "demo/answer/**"),
+                ],
+                &[INTEREST],
+            );
+            let expected: &[Said] = match value {
+                RepeatedCurrentInterest::AnswerEach => &[
+                    Said::Subscriber,
+                    Said::Final,
+                    Said::Subscriber,
+                    Said::Subscriber,
+                    Said::Final,
+                ],
+                RepeatedCurrentInterest::AnswerOnce => {
+                    &[Said::Subscriber, Said::Subscriber, Said::Final]
+                }
+            };
+            assert_eq!(answered, [expected], "{value:?}");
+        }
+    }
+
+    /// A frame of a member that asks two ids, more than the one answer a group keeps owed, has
+    /// each answered once under either value: under `answer-once` the answer put off for the first
+    /// is written as the second is read, as the answer owed is gone on with before a new ask, and
+    /// the second at the frame's end. Turned red by a put-off ask that finds the group's one answer
+    /// owed taken and drops its own (`GroupNotes::put_off_member` counting a dropped reply where
+    /// the owed answer was written whole).
+    #[test]
+    fn a_frame_of_two_ids_has_each_answered_once_where_a_group_keeps_one_answer() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const FIRST: u64 = 8;
+        const SECOND: u64 = 9;
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/answer/a"],
+                [
+                    subscribers_on(FIRST, "demo/answer/**"),
+                    subscribers_on(SECOND, "demo/answer/**"),
+                ],
+                &[FIRST, SECOND],
+            );
+            let once: &[Said] = &[Said::Subscriber, Said::Final];
+            assert_eq!(answered, [once, once], "{value:?}");
         }
     }
 

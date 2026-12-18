@@ -330,6 +330,7 @@ impl Kind for SecondForm {
                     let path = Shape::Path(vec![wz_corpus::shapes::Segment {
                         ident: name.clone(),
                         args: Vec::new(),
+                        as_trait: None,
                     }]);
                     resolved(
                         graph,

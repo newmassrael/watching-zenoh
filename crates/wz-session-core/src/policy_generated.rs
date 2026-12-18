@@ -1736,6 +1736,55 @@ impl Default for AggregateFilterMatch {
     }
 }
 
+/// `repeated-current-interest`: What a session answers when a peer asks again, under an id
+/// whose answer is not done, for the declarations held now. `answer-each`, as zenoh-pico
+/// and zenoh do, answers each Interest as it is read, with the declarations it reaches and
+/// its DeclareFinal. `answer-once` puts the answers of a frame's Interests off to the
+/// frame's end, so none of them is begun while the frame is read. One that asks what the
+/// answer not done under its id asks, from the same peer and under the same key, is not
+/// answered again; one that asks otherwise, or asks no current half, takes that answer's
+/// place, so of two Interests of one id and two keys in a frame the last is answered. What
+/// is put off is kept in the rows that keep a link's Interests while an answer is under
+/// way, and an Interest no row could keep is answered as it is read; a group keeps the one
+/// answer it keeps owed, so an Interest of another id in the frame first writes the answer
+/// put off before it. Decided when the session opens, and fixed for its life.
+/// Upstream: Answers each Interest a face sends as it handles it and keeps nothing of one
+/// that asks for the declarations held now alone, so each of two such Interests of one id
+/// that one frame carries is answered (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `pub(crate) fn interest(&self, msg: &mut Interest, send_declare: &mut SendDeclare) {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepeatedCurrentInterest {
+    /// `answer-each`.
+    AnswerEach,
+    /// `answer-once`.
+    AnswerOnce,
+}
+
+impl RepeatedCurrentInterest {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AnswerEach => "answer-each",
+            Self::AnswerOnce => "answer-once",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["answer-each", "answer-once"];
+    const ALL: [Self; 2] = [Self::AnswerEach, Self::AnswerOnce];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_REPEATED_CURRENT_INTEREST");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::AnswerEach)
+    }
+}
+
+impl Default for RepeatedCurrentInterest {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `reconnect`: When a session dials again an endpoint its config connects to once the link
 /// it had established there is lost. A link the session accepted is never dialled; a
 /// multicast group is joined again at its own interval (multicast-reopen-interval-ms)
@@ -2066,6 +2115,54 @@ impl HeldRepliesAtDeadline {
 }
 
 impl Default for HeldRepliesAtDeadline {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `consolidation-tie`: Which of two replies of one key a get that consolidates keeps when
+/// neither is newer. `first` reads a reply's time alone, an unstamped reply's as zero, and
+/// keeps the reply it holds unless the new one's time is later, as zenoh-pico does: of
+/// replies of one time, or of replies with no timestamp, the first to arrive is kept.
+/// `last` orders replies by time and then by the source of the stamp, an unstamped reply
+/// below every stamped one, and keeps a reply at least as recent as the one it holds, as
+/// zenoh does: of two replies that tie, the later is kept. The rule decides the reply a get
+/// that keeps the latest of each key hands, and the replies a monotonic get drops as stale.
+/// Each get keeps by the value its session's policy holds. The build decides which values a
+/// session may hold, its own value alone unless the build allows the other, and no document
+/// chooses it.
+/// Upstream: Orders the replies of one key by their timestamps, time and then the source of
+/// the stamp, an unstamped reply below every stamped one, and keeps a reply at least as
+/// recent as the one it holds, so of two replies that tie the later is kept
+/// (`zenoh/src/api/session.rs` @ `>= reply.result.as_ref().unwrap().timestamp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsolidationTie {
+    /// `first`.
+    First,
+    /// `last`.
+    Last,
+}
+
+impl ConsolidationTie {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Last => "last",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["first", "last"];
+    const ALL: [Self; 2] = [Self::First, Self::Last];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_CONSOLIDATION_TIE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::First)
+    }
+}
+
+impl Default for ConsolidationTie {
     /// The build default; a machine reads the value of the snapshot it is handed instead.
     fn default() -> Self {
         Self::DEFAULT
@@ -3374,6 +3471,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("declare-qos-ext", Original::Zenoh, "stamped"),
     ("held-replies-at-deadline", Original::ZenohC, "deliver"),
     ("held-replies-at-deadline", Original::Zenoh, "deliver"),
+    ("consolidation-tie", Original::ZenohC, "last"),
+    ("consolidation-tie", Original::Zenoh, "last"),
     ("keyexpr-canonical-only", Original::ZenohC, "on"),
     ("keyexpr-canonical-only", Original::Zenoh, "on"),
     ("redeclared-key-announce", Original::ZenohC, "once"),
@@ -3745,6 +3844,12 @@ pub struct SessionPolicy {
     /// sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
     /// and tells a new peer its declarations once, ended by the DeclareFinal of interest 0.
     interest_answer: InterestAnswerBound,
+    /// `repeated-current-interest`. Upstream: Answers each Interest a face sends as it
+    /// handles it and keeps nothing of one that asks for the declarations held now alone,
+    /// so each of two such Interests of one id that one frame carries is answered
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `pub(crate) fn interest(&self, msg: &mut Interest, send_declare: &mut SendDeclare) {`).
+    repeated_current_interest: RepeatedCurrentInterestBound,
     /// `lookup-after-loss`. Upstream: A client that found its node by scouting does not
     /// look for one again once it loses it: a lost session is dialled again only at the
     /// endpoints the config connects to (`zenoh/src/net/runtime/orchestrator.rs` @
@@ -3902,6 +4007,12 @@ pub struct SessionPolicy {
     /// the timeout reply (`zenoh/src/api/session.rs` @
     /// `Timeout on query {}! Send error and close.`).
     held_replies_at_deadline: HeldRepliesAtDeadlineBound,
+    /// `consolidation-tie`. Upstream: Orders the replies of one key by their timestamps,
+    /// time and then the source of the stamp, an unstamped reply below every stamped one,
+    /// and keeps a reply at least as recent as the one it holds, so of two replies that tie
+    /// the later is kept (`zenoh/src/api/session.rs` @
+    /// `>= reply.result.as_ref().unwrap().timestamp`).
+    consolidation_tie: ConsolidationTieBound,
     /// `held-payload-pieces`. Upstream: Keeps no payload in several pieces of a store of
     /// its own: a payload a program is handed lies in the one slice it was decoded into
     /// (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`).
@@ -4140,6 +4251,7 @@ impl SessionPolicy {
             handshake_sieve: Bound::build_default(),
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
+            repeated_current_interest: Bound::build_default(),
             lookup_after_loss: Bound::build_default(),
             reconnect: Bound::build_default(),
             client_connect_holds_endpoint: Bound::build_default(),
@@ -4164,6 +4276,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
+            consolidation_tie: Bound::build_default(),
             held_payload_pieces: Bound::build_default(),
             keyexpr_canonical_only: Bound::build_default(),
             router_declared_key: Bound::build_default(),
@@ -4255,6 +4368,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
+            consolidation_tie: Bound::inside(ConsolidationTie::of_original(original)),
             keyexpr_canonical_only: Bound::inside(KeyexprCanonicalOnly::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
@@ -4408,6 +4522,11 @@ impl SessionPolicy {
             self,
             Self::select_held_replies_at_deadline,
             HeldRepliesAtDeadline::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_consolidation_tie,
+            ConsolidationTie::STATED,
         )?;
         pick.select(
             self,
@@ -5446,6 +5565,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `repeated-current-interest` as this snapshot holds it.
+    pub const fn repeated_current_interest(&self) -> RepeatedCurrentInterest {
+        self.repeated_current_interest.get()
+    }
+
+    /// Selects `repeated-current-interest`, when the build's domain holds `value`.
+    pub fn select_repeated_current_interest(
+        &mut self,
+        value: RepeatedCurrentInterest,
+    ) -> Result<(), OutsideDomain<RepeatedCurrentInterest>> {
+        self.repeated_current_interest = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `lookup-after-loss` as this snapshot holds it: `true` for `on`.
     pub const fn lookup_after_loss(&self) -> bool {
         self.lookup_after_loss.get().is_on()
@@ -5773,6 +5906,20 @@ impl SessionPolicy {
         value: HeldRepliesAtDeadline,
     ) -> Result<(), OutsideDomain<HeldRepliesAtDeadline>> {
         self.held_replies_at_deadline = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `consolidation-tie` as this snapshot holds it.
+    pub const fn consolidation_tie(&self) -> ConsolidationTie {
+        self.consolidation_tie.get()
+    }
+
+    /// Selects `consolidation-tie`, when the build's domain holds `value`.
+    pub fn select_consolidation_tie(
+        &mut self,
+        value: ConsolidationTie,
+    ) -> Result<(), OutsideDomain<ConsolidationTie>> {
+        self.consolidation_tie = Bound::select(value)?;
         Ok(())
     }
 
@@ -13374,6 +13521,60 @@ impl PolicyField for InterestAnswer {
     }
 }
 
+/// How `repeated-current-interest` is held: in no byte when its domain is one value.
+type RepeatedCurrentInterestBound =
+    Bound<RepeatedCurrentInterest, { RepeatedCurrentInterest::HELD }>;
+
+impl PolicyValue for RepeatedCurrentInterest {
+    const POLICY: &'static str = "repeated-current-interest";
+    const ALL: &'static [Self] = &[Self::AnswerEach, Self::AnswerOnce];
+    const IDS: &'static [&'static str] = &["answer-each", "answer-once"];
+    const NAMES: &'static str = "repeated-current-interest\0answer-each\0answer-once";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REPEATED_CURRENT_INTEREST_ALLOWS_ANSWER_EACH"),
+            option_env!("WZ_POLICY_REPEATED_CURRENT_INTEREST_ALLOWS_ANSWER_ONCE"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::AnswerEach,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    RepeatedCurrentInterest::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<RepeatedCurrentInterest>(RepeatedCurrentInterest::DEFAULT as usize),
+    "the default of repeated-current-interest is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for RepeatedCurrentInterest {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::RepeatedCurrentInterest);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_repeated_current_interest(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.repeated_current_interest.get()
+    }
+}
+
 /// `lookup-after-loss` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookupAfterLoss {
@@ -16671,6 +16872,123 @@ impl PolicyField for HeldRepliesAtDeadline {
     }
 }
 
+/// How `consolidation-tie` is held: in no byte when its domain is one value.
+type ConsolidationTieBound = Bound<ConsolidationTie, { ConsolidationTie::HELD }>;
+
+impl PolicyValue for ConsolidationTie {
+    const POLICY: &'static str = "consolidation-tie";
+    const ALL: &'static [Self] = &[Self::First, Self::Last];
+    const IDS: &'static [&'static str] = &["first", "last"];
+    const NAMES: &'static str = "consolidation-tie\0first\0last";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_FIRST"),
+            option_env!("WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST"),
+        Self::Last as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST"),
+        Self::Last as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(value) => value,
+        None => Self::First,
+    };
+    const SCOPE: Scope = Scope::Runtime;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ConsolidationTie {
+    /// Whether the build's environment states `consolidation-tie` (`WZ_POLICY_CONSOLIDATION_TIE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_CONSOLIDATION_TIE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Last,
+            Original::Zenoh => Self::Last,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST"),
+            Original::Zenoh => option_env!("WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else the declared default.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::First;
+        };
+        let own = match original {
+            Original::ZenohC => Self::Last,
+            Original::Zenoh => Self::Last,
+            _ => Self::First,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::First
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    ConsolidationTie::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ConsolidationTie>(ConsolidationTie::DEFAULT as usize),
+    "the default of consolidation-tie is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ConsolidationTie {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ConsolidationTie);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_consolidation_tie(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.consolidation_tie.get()
+    }
+}
+
 /// How `held-payload-pieces` is held: in no byte when its domain is one value.
 type HeldPayloadPiecesBound = Bound<HeldPayloadPieces, { HeldPayloadPieces::HELD }>;
 
@@ -19851,6 +20169,7 @@ pub enum SnapshotField {
     InterestFuture,
     #[cfg(feature = "carries-interest-answer")]
     InterestAnswer,
+    RepeatedCurrentInterest,
     LookupAfterLoss,
     #[cfg(feature = "carries-reconnect-pace")]
     Reconnect,
@@ -19895,6 +20214,7 @@ pub enum SnapshotField {
     TlsEmptyRootsRefused,
     DeclareQosExt,
     HeldRepliesAtDeadline,
+    ConsolidationTie,
     HeldPayloadPieces,
     KeyexprCanonicalOnly,
     RouterDeclaredKey,
@@ -20037,6 +20357,7 @@ impl SnapshotField {
             Self::InterestFuture => InterestFuture::NAMES,
             #[cfg(feature = "carries-interest-answer")]
             Self::InterestAnswer => InterestAnswer::NAMES,
+            Self::RepeatedCurrentInterest => RepeatedCurrentInterest::NAMES,
             Self::LookupAfterLoss => LookupAfterLoss::NAMES,
             #[cfg(feature = "carries-reconnect-pace")]
             Self::Reconnect => Reconnect::NAMES,
@@ -20081,6 +20402,7 @@ impl SnapshotField {
             Self::TlsEmptyRootsRefused => TlsEmptyRootsRefused::NAMES,
             Self::DeclareQosExt => DeclareQosExt::NAMES,
             Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
+            Self::ConsolidationTie => ConsolidationTie::NAMES,
             Self::HeldPayloadPieces => HeldPayloadPieces::NAMES,
             Self::KeyexprCanonicalOnly => KeyexprCanonicalOnly::NAMES,
             Self::RouterDeclaredKey => RouterDeclaredKey::NAMES,
@@ -20231,6 +20553,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(InterestFuture, interest_future),
     #[cfg(feature = "carries-interest-answer")]
     field_held!(InterestAnswer, interest_answer),
+    field_held!(RepeatedCurrentInterest, repeated_current_interest),
     field_held!(LookupAfterLoss, lookup_after_loss),
     #[cfg(feature = "carries-reconnect-pace")]
     field_held!(Reconnect, reconnect),
@@ -20275,6 +20598,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(TlsEmptyRootsRefused, tls_empty_roots_refused),
     field_held!(DeclareQosExt, declare_qos_ext),
     field_held!(HeldRepliesAtDeadline, held_replies_at_deadline),
+    field_held!(ConsolidationTie, consolidation_tie),
     field_held!(HeldPayloadPieces, held_payload_pieces),
     field_held!(KeyexprCanonicalOnly, keyexpr_canonical_only),
     field_held!(RouterDeclaredKey, router_declared_key),
@@ -20319,7 +20643,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 66 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 68 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -20420,6 +20744,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<InterestFuture>(),
     #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
+    PolicyEntry::of::<RepeatedCurrentInterest>(),
     PolicyEntry::of::<LookupAfterLoss>(),
     #[cfg(feature = "carries-reconnect-pace")]
     PolicyEntry::of::<Reconnect>(),
@@ -20464,6 +20789,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
+    PolicyEntry::of::<ConsolidationTie>(),
     PolicyEntry::of::<HeldPayloadPieces>(),
     PolicyEntry::of::<KeyexprCanonicalOnly>(),
     PolicyEntry::of::<RouterDeclaredKey>(),
@@ -20510,7 +20836,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 117] = [
+pub const STATABLE_POLICY_NAMES: [&str; 118] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20580,6 +20906,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 117] = [
     HandshakeSieve::NAMES,
     InterestFuture::NAMES,
     InterestAnswer::NAMES,
+    RepeatedCurrentInterest::NAMES,
     LookupAfterLoss::NAMES,
     Reconnect::NAMES,
     ClientConnectHoldsEndpoint::NAMES,
@@ -20733,6 +21060,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
+        Statement::new("repeated-current-interest", "answer-each"),
         Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
@@ -20815,7 +21143,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 60 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 61 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -20919,6 +21247,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("interest-future", "on"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
+        Statement::new("repeated-current-interest", "answer-each"),
         Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-reconnect-pace")]
         Statement::new("reconnect", "as-mode"),
@@ -21001,14 +21330,14 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 60 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 61 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 123] = [
+const OWN_ZENOH_PICO: [OwnValue; 125] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21351,6 +21680,11 @@ const OWN_ZENOH_PICO: [OwnValue; 123] = [
         <InterestAnswer as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "repeated-current-interest",
+        "answer-each",
+        <RepeatedCurrentInterest as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "lookup-after-loss",
         "on",
         <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
@@ -21469,6 +21803,11 @@ const OWN_ZENOH_PICO: [OwnValue; 123] = [
         "held-replies-at-deadline",
         "discard",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "consolidation-tie",
+        "first",
+        <ConsolidationTie as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-payload-pieces",
@@ -21696,6 +22035,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("handshake-sieve", "off"),
         Statement::new("interest-future", "off"),
         Statement::new("interest-answer", "off"),
+        Statement::new("repeated-current-interest", "answer-each"),
         Statement::new("lookup-after-loss", "on"),
         Statement::new("reconnect", "as-mode"),
         Statement::new("client-connect-holds-endpoint", "off"),
@@ -21749,7 +22089,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 123] = [
+const OWN_ZENOH_C: [OwnValue; 125] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22092,6 +22432,11 @@ const OWN_ZENOH_C: [OwnValue; 123] = [
         <InterestAnswer as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "repeated-current-interest",
+        "answer-each",
+        <RepeatedCurrentInterest as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "lookup-after-loss",
         "off",
         <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
@@ -22210,6 +22555,11 @@ const OWN_ZENOH_C: [OwnValue; 123] = [
         "held-replies-at-deadline",
         "deliver",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "consolidation-tie",
+        "last",
+        <ConsolidationTie as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-payload-pieces",
@@ -22437,6 +22787,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
         Statement::new("interest-answer", "on"),
+        Statement::new("repeated-current-interest", "answer-each"),
         Statement::new("lookup-after-loss", "off"),
         Statement::new("reconnect", "immediate-backoff"),
         Statement::new("client-connect-holds-endpoint", "on"),
@@ -22490,7 +22841,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 123] = [
+const OWN_ZENOH: [OwnValue; 125] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22833,6 +23184,11 @@ const OWN_ZENOH: [OwnValue; 123] = [
         <InterestAnswer as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "repeated-current-interest",
+        "answer-each",
+        <RepeatedCurrentInterest as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "lookup-after-loss",
         "off",
         <LookupAfterLoss as PolicyValue>::DEFAULT as usize,
@@ -22951,6 +23307,11 @@ const OWN_ZENOH: [OwnValue; 123] = [
         "held-replies-at-deadline",
         "deliver",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "consolidation-tie",
+        "last",
+        <ConsolidationTie as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "held-payload-pieces",
@@ -23178,6 +23539,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
         Statement::new("interest-answer", "on"),
+        Statement::new("repeated-current-interest", "answer-each"),
         Statement::new("lookup-after-loss", "off"),
         Statement::new("reconnect", "immediate-backoff"),
         Statement::new("client-connect-holds-endpoint", "on"),

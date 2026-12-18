@@ -126,6 +126,101 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     }
 }
 
+/// What one face's send of a get's request noted in an issue's [`LegNotes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegNote {
+    /// Its link took the request.
+    Took,
+    /// Beside [`Self::Took`], its link's egress gate refused the request, the leg answered at
+    /// once; without it, its link took nothing and ended under the send, which the session passes
+    /// over, or carries no such request. Neither is a refusal of the get's.
+    Gone,
+    /// Its link took nothing as a stream whose end its write found: the leg alone ends, and the
+    /// link is left to its receive, which reads what the peer sent before its end.
+    Left,
+}
+
+/// What became of a get's request at each face one issue sent it to: a plane of bits for each
+/// [`LegNote`], a bit for each place of the engine's face table, `WORDS` words of them. A fact of
+/// the issue alone, apart from what the get owes ([`OwedLegs`], its row's column), into which it
+/// is folded once, in the hold after the write ([`Self::given_back`]). zenoh-pico keeps nothing of
+/// the kind: its query goes out in one send to its one transport, refused whole on its error
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LegNotes<const WORDS: usize> {
+    took: [u64; WORDS],
+    gone: [u64; WORDS],
+    left: [u64; WORDS],
+}
+
+impl<const WORDS: usize> LegNotes<WORDS> {
+    /// No face told yet.
+    pub const NONE: Self = Self {
+        took: [0; WORDS],
+        gone: [0; WORDS],
+        left: [0; WORDS],
+    };
+
+    /// The plane of `note`.
+    fn plane(&self, note: LegNote) -> &[u64; WORDS] {
+        match note {
+            LegNote::Took => &self.took,
+            LegNote::Gone => &self.gone,
+            LegNote::Left => &self.left,
+        }
+    }
+
+    /// Note `note` of the face at place `at`; a place past the table's is noted nowhere.
+    pub fn note(&mut self, note: LegNote, at: usize) {
+        let plane = match note {
+            LegNote::Took => &mut self.took,
+            LegNote::Gone => &mut self.gone,
+            LegNote::Left => &mut self.left,
+        };
+        let _ = set_bit(rows_of_mut(plane), at);
+    }
+
+    /// Whether the face at place `at` was noted `note`.
+    pub fn has(&self, note: LegNote, at: usize) -> bool {
+        owed_bit(at).is_some_and(|(word, bit)| {
+            rows_of(self.plane(note))
+                .get(word)
+                .is_some_and(|plane| plane & bit != 0)
+        })
+    }
+
+    /// The places noted `note`, as the links' legs of a get.
+    fn legs(&self, note: LegNote) -> OwedLegs<WORDS, 0> {
+        let mut legs = OwedLegs::NONE;
+        legs.owed = *self.plane(note);
+        legs
+    }
+
+    /// The places of the faces whose link took the request: the legs the issue went out on.
+    pub fn took(&self) -> OwedLegs<WORDS, 0> {
+        self.legs(LegNote::Took)
+    }
+
+    /// The places of the faces no refusal is the get's of: passed over, or answered at once.
+    pub fn passed(&self) -> OwedLegs<WORDS, 0> {
+        self.legs(LegNote::Gone)
+    }
+
+    /// Whether the face at place `at` was passed over: its link took nothing and ended under the
+    /// send, or carries no such request.
+    pub fn ended(&self, at: usize) -> bool {
+        self.has(LegNote::Gone, at) && !self.has(LegNote::Took, at)
+    }
+
+    /// The fold of the issue's notes into what the get owes: of `planned`, the legs its row gives
+    /// back once the write is over, each whose link did not take the request and each whose link's
+    /// gate answered it at once. The rest it owes a Final of.
+    pub fn given_back(&self, planned: &OwedLegs<WORDS, 0>) -> OwedLegs<WORDS, 0> {
+        planned.less(&self.took().less(&self.passed()))
+    }
+}
+
 /// Set the bit of place `at` in `owed`: whether it was clear and has a word there.
 // Out of line, as are the step and the clear below: each is a body of tens of bytes, and every
 // table of faces and of told rows sets, steps and clears through it, so a site keeps a call.

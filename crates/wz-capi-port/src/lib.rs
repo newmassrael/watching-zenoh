@@ -80,6 +80,7 @@ use core::ops::Deref;
 use wz_session_core::decl_watch::DeclWatchId;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
+use wz_session_core::session_tables::FilterFacts;
 use wz_session_core::sink::SampleRef;
 
 // The places an ABI keeps in a session's region and the rows they ask the session's plan for.
@@ -1722,39 +1723,18 @@ pub enum BatchStep {
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
-    /// Nothing of its own: the write goes the plain way its filter's row keeps
-    /// ([`crate::SessionApi::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
-    Bare(BareWrite),
-}
-
-/// How a declared entity's write that brings nothing of its own rides on a full link: the
-/// reliability and the congestion control the entity was declared with, which its caller keeps
-/// with the entity and reads with no lock. They are what an engine judges, before it takes
-/// anything, whether the write may be dropped, so a write that may be dropped is never held behind
-/// a send that waits for room, as zenoh-pico's write is handed its publisher's congestion control
-/// and tries its transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). The way
-/// the filter's row keeps is the one these were stated from, at the entity's declare.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BareWrite {
-    /// Whether the write rides the reliable channel.
-    pub reliable: bool,
-    /// What the write does on a link with no room.
-    pub congestion: wz_session_core::qos::CongestionControl,
-}
-
-impl BareWrite {
-    /// How a write sent from `params` rides: a way with no QoS of its own rides with the default
-    /// QoS, as its send reads it.
-    pub fn of_plain(params: &wz_session_core::publish_options::PlainPutParams) -> Self {
-        Self {
-            reliable: params.reliable,
-            congestion: params
-                .qos
-                .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
-                .congestion(),
-        }
-    }
+    /// Nothing of its own: a put sent as its filter's row keeps it, the plain way where the row
+    /// keeps one ([`crate::SessionApi::keep_write_filter_plain`]) and the put is plain on the
+    /// node, the general way otherwise, with what the row's facts keep of the entity
+    /// ([`FilterFacts::options`]). The facts are the row's, which its caller reads where they lie
+    /// ([`FilterFacts::beside_loan`]); they say how the put rides, which the engine judges before
+    /// it takes anything, so a write that may be dropped is never held behind a send that waits for
+    /// room, as zenoh-pico's write is handed its publisher's congestion control and tries its
+    /// transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). An
+    /// entity whose writes carry more than its row's facts (a time, a retry, metadata) states it
+    /// in options of its own.
+    Bare(&'a FilterFacts),
 }
 
 /// What a put through a write filter did.
@@ -1766,7 +1746,9 @@ pub enum FilteredPut {
     /// The put was sent, with the answer a plain declared put gives.
     Sent(Result<usize, FanoutError>),
     /// The put is not plain on this node (a local subscriber wants it, or a face stamps what it
-    /// sends): nothing was sent, and the caller takes the general publish.
+    /// sends): nothing was sent, and the caller takes the general publish. Only a plain put whose
+    /// facts its caller gave is answered so ([`crate::SessionApi::put_plain_filtered`]): an
+    /// engine sends a bare write the general way itself ([`FilteredWrite::Bare`]).
     NotPlain,
 }
 

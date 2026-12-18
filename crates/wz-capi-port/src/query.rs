@@ -283,45 +283,16 @@ pub enum ReplyCallback {
     Owned(OwnedReplyCallback),
 }
 
-/// Whom a get is asked for: what [`crate::SessionApi::cancel_gets_of`] finds the gets it ends
-/// by, compared whole and never read through. An owner's place, by its address while the place
-/// stands ([`Self::of_place`]), or an entity, by the id of its write filter ([`Self::of_filter`]),
-/// as zenoh-pico ends a querier's pending queries by the querier's id
-/// (`vendor/zenoh-pico/src/session/query.c` @
-/// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`):
-/// a filter's id is not handed to a later filter while its gets can stand, as the address of a
-/// place given back can be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GetsOwner(Owner);
-
-/// What a [`GetsOwner`] names, each whole on every target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Owner {
-    Place(usize),
-    Filter(crate::FilterId),
-}
-
-impl GetsOwner {
-    /// The owner that is the place at `place`, named by its address: a reference or a pointer
-    /// to the place, which the name never reads.
-    pub fn of_place<T: ?Sized>(place: *const T) -> Self {
-        Self(Owner::Place(place.cast::<u8>() as usize))
-    }
-
-    /// The owner that is the entity whose write filter is `filter`, named by the filter's id.
-    pub const fn of_filter(filter: crate::FilterId) -> Self {
-        Self(Owner::Filter(filter))
-    }
-}
+/// Whom a get is asked for, which the query states (`QueryAsk::owner`) and the get's row keeps:
+/// what [`crate::SessionApi::cancel_gets_of`] finds the gets it ends by.
+pub use wz_session_core::query_parts::GetsOwner;
 
 /// A Rust program's reply callback, as [`ReplyCallback::Shared`] shares it.
 pub type SharedReplyFn = dyn Fn(&ReplyRef<'_>) + Send + Sync;
 
-/// A Rust program's closure ([`ReplyCallback::shared`]) and the owner it was asked for, if any
-/// ([`ReplyCallback::asked_for`]).
+/// A Rust program's closure ([`ReplyCallback::shared`]).
 pub struct SharedReplyCallback {
     call: ManuallyDrop<Arc<SharedReplyFn>>,
-    owner: Option<GetsOwner>,
 }
 
 /// The parts of a C program's closure an engine calls ([`ReplyCallback::Raw`]).
@@ -332,8 +303,6 @@ pub struct RawReplyCallback {
     told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
     /// What the engine made of the get so far, for a callback told its end ([`ToldState`]).
     state: ToldState,
-    /// Whom the get was asked for ([`ReplyCallback::asked_for`]), if anyone.
-    owner: Option<GetsOwner>,
 }
 
 /// What an engine that tells a get's end made of the get, one of a closed set: not taken yet,
@@ -410,11 +379,9 @@ pub type CReplyMarshal =
 /// The marshal of a C reply closure given no function: it calls nothing.
 fn no_reply_call(_call: crate::CCall, _context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
-/// A C program's reply closure as its ABI holds it ([`ReplyCallback::C`]): its parts, and whom
-/// the get was asked for ([`ReplyCallback::asked_for`]), if anyone.
+/// A C program's reply closure as its ABI holds it ([`ReplyCallback::C`]): its parts.
 pub struct CReplyCallback {
     plain: crate::PlainCallback<CReplyMarshal>,
-    owner: Option<GetsOwner>,
 }
 
 /// How a get ended, as an engine that keeps it tells the get's callback
@@ -451,14 +418,13 @@ impl GetOutcome {
 }
 
 /// The parts of an owner's get an engine calls ([`ReplyCallback::Owned`]): the context its
-/// functions are called with, the owner, which a cancellation of every get it asked finds the get
-/// by ([`crate::SessionApi::cancel_gets_of`]), and the caller's tag, which the get's row keeps
-/// and its end hands back.
+/// functions are called with, and the caller's tag, which the get's row keeps and its end hands
+/// back. The owner, which a cancellation of every get it asked finds the get by
+/// ([`crate::SessionApi::cancel_gets_of`]), is the query's to state (`QueryAsk::owner`).
 #[derive(Clone, Copy)]
 pub struct OwnedReplyCallback {
     call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     context: *mut core::ffi::c_void,
-    owner: GetsOwner,
     tag: u64,
     end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
 }
@@ -487,7 +453,6 @@ impl ReplyCallback {
             drop,
             told: None,
             state: ToldState::new(),
-            owner: None,
         })
     }
 
@@ -510,7 +475,6 @@ impl ReplyCallback {
             drop,
             told: Some(told),
             state: ToldState::new(),
-            owner: None,
         })
     }
 
@@ -530,54 +494,32 @@ impl ReplyCallback {
     ) -> Self {
         Self::C(ManuallyDrop::new(CReplyCallback {
             plain: crate::PlainCallback::new(marshal, no_reply_call, call, context, drop, then),
-            owner: None,
         }))
-    }
-
-    /// A C program's closure ([`Self::raw`], [`Self::raw_told`], [`Self::c`]) asked for `owner`, which
-    /// [`crate::SessionApi::cancel_gets_of`] finds the get by, as zenoh-pico ends a querier's
-    /// pending queries by the querier's id as it undeclares it
-    /// (`vendor/zenoh-pico/src/session/query.c` @
-    /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`).
-    /// The closure keeps its context: the owner is only what finds it. A Rust program's shared
-    /// closure ([`Self::shared`]) is asked for one the same way: a session's or a querier's get,
-    /// which the session's close or the querier's undeclaration ends. An owner's get
-    /// ([`Self::of_owner`]) names its owner already, and is handed back as it is.
-    pub fn asked_for(mut self, owner: GetsOwner) -> Self {
-        match &mut self {
-            Self::Raw(raw) => raw.owner = Some(owner),
-            Self::C(c) => c.owner = Some(owner),
-            Self::Shared(shared) => shared.owner = Some(owner),
-            Self::Owned(_) => {}
-        }
-        self
     }
 
     /// A Rust program's closure, shared, asked for no owner.
     pub fn shared(call: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static) -> Self {
         Self::Shared(SharedReplyCallback {
             call: ManuallyDrop::new(Arc::new(call)),
-            owner: None,
         })
     }
 
-    /// A get of `owner`: `call` with `context` for each reply, and `end` with `context` and
-    /// `tag` once, at the get's end, which hands back the tag its row kept. Every get of `owner` is
-    /// ended at once by [`crate::SessionApi::cancel_gets_of`].
+    /// A get of an owner: `call` with `context` for each reply, and `end` with `context` and
+    /// `tag` once, at the get's end, which hands back the tag its row kept. The query it is asked
+    /// with states the owner (`QueryAsk::owner`), every get of which is ended at once by
+    /// [`crate::SessionApi::cancel_gets_of`].
     ///
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s.
     pub unsafe fn of_owner(
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
-        owner: GetsOwner,
         tag: u64,
         end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
     ) -> Self {
         Self::Owned(OwnedReplyCallback {
             call,
             context,
-            owner,
             tag,
             end,
         })
@@ -590,17 +532,6 @@ impl ReplyCallback {
         match self {
             Self::Owned(owned) => Some(owned.context.cast_const()),
             _ => None,
-        }
-    }
-
-    /// The owner the get was asked for, which [`crate::SessionApi::cancel_gets_of`] finds it
-    /// by; `None` for a get of no owner.
-    pub fn owner(&self) -> Option<GetsOwner> {
-        match self {
-            Self::Owned(owned) => Some(owned.owner),
-            Self::Raw(raw) => raw.owner,
-            Self::C(c) => c.owner,
-            Self::Shared(shared) => shared.owner,
         }
     }
 
@@ -671,17 +602,10 @@ impl wz_session_core::callbacks::GetCallback for ReplyCallback {
     }
 }
 
-/// What an engine asks of a get's callback past handing it a reply: whom the get was asked for,
-/// and the get's end as the engine makes it ([`ReplyCallback::accept`],
-/// [`ReplyCallback::refuse`], [`ReplyCallback::note_end`]). A set whose gets are told no end and
-/// asked for no owner answers none and notes nothing.
+/// What an engine asks of a get's callback past handing it a reply: the get's end as the engine
+/// makes it ([`ReplyCallback::accept`], [`ReplyCallback::refuse`], [`ReplyCallback::note_end`]).
+/// A set whose gets are told no end answers none and notes nothing.
 pub trait PortReply: wz_session_core::callbacks::GetCallback {
-    /// The owner the get was asked for, which [`crate::SessionApi::cancel_gets_of`] finds it
-    /// by; `None` for a get of no owner.
-    fn owner(&self) -> Option<GetsOwner> {
-        None
-    }
-
     /// The context an owner's get ([`MadeReply::of_owner`]) calls its functions with, which an
     /// engine keeps standing while the get does; `None` for any other form.
     fn owned_context(&self) -> Option<*const core::ffi::c_void> {
@@ -701,10 +625,6 @@ pub trait PortReply: wz_session_core::callbacks::GetCallback {
 }
 
 impl PortReply for ReplyCallback {
-    fn owner(&self) -> Option<GetsOwner> {
-        ReplyCallback::owner(self)
-    }
-
     fn owned_context(&self) -> Option<*const core::ffi::c_void> {
         ReplyCallback::owned_context(self)
     }
@@ -729,7 +649,7 @@ impl PortReply for core::convert::Infallible {}
 /// of an owner the engine finds its gets by. What the advanced subscriber's host asks of its
 /// engine's set, as [`crate::MadeSample`].
 pub trait MadeReply: PortReply + Sized {
-    /// A get of `owner` whose functions are called with `context`, as
+    /// A get of an owner whose functions are called with `context`, as
     /// [`ReplyCallback::of_owner`] makes it.
     ///
     /// # Safety
@@ -737,7 +657,6 @@ pub trait MadeReply: PortReply + Sized {
     unsafe fn of_owner(
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
-        owner: GetsOwner,
         tag: u64,
         end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
     ) -> Self;
@@ -747,12 +666,11 @@ impl MadeReply for ReplyCallback {
     unsafe fn of_owner(
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
-        owner: GetsOwner,
         tag: u64,
         end: unsafe fn(context: *mut core::ffi::c_void, tag: u64),
     ) -> Self {
         // SAFETY: the caller's, which is this constructor's.
-        unsafe { ReplyCallback::of_owner(call, context, owner, tag, end) }
+        unsafe { ReplyCallback::of_owner(call, context, tag, end) }
     }
 }
 
@@ -1083,11 +1001,10 @@ mod tests {
         counts.released.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A C program's reply closure held by its ABI is called through its marshal with each reply,
-    /// is found by the owner it was asked for and told no end; let go of, its drop runs once and
-    /// what was held with it once after it. One given no function calls nothing and still lets go.
-    /// Turned red by a call that skips the marshal, an `asked_for` that leaves the C form without
-    /// its owner, or a hold let go of before the drop, twice or never.
+    /// A C program's reply closure held by its ABI is called through its marshal with each reply
+    /// and told no end; let go of, its drop runs once and what was held with it once after it. One
+    /// given no function calls nothing and still lets go. Turned red by a call that skips the
+    /// marshal, or a hold let go of before the drop, twice or never.
     #[test]
     fn a_c_reply_callback_calls_its_marshal_and_lets_its_hold_go_after_its_drop() {
         let counts = Counts::default();
@@ -1102,9 +1019,6 @@ mod tests {
                 Some(crate::LetGo::new(released_after_the_drop, context)),
             )
         };
-        assert_eq!(callback.owner(), None, "asked for no owner yet");
-        let callback = callback.asked_for(GetsOwner::of_place(context));
-        assert_eq!(callback.owner(), Some(GetsOwner::of_place(context)));
         callback.call(&NO_REPLY);
         callback.call(&NO_REPLY);
         callback.note_end(GetOutcome::Answered);
@@ -1138,31 +1052,6 @@ mod tests {
             "no function, no call"
         );
         assert_eq!(silent.drops.load(Ordering::SeqCst), 1);
-    }
-
-    /// A Rust program's shared closure names no owner until it is asked for one, and then the one
-    /// it was asked for, which an engine's `cancel_gets_of` finds the get by; it is still called
-    /// and let go of as before. Turned red by a shared form that drops the owner it is asked for
-    /// (`ReplyCallback::asked_for`), whose session's close could not find its gets.
-    #[test]
-    fn a_shared_callback_asked_for_an_owner_names_it() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::clone(&calls);
-        let callback = ReplyCallback::shared(move |_| {
-            seen.fetch_add(1, Ordering::SeqCst);
-        });
-        assert_eq!(
-            callback.owner(),
-            None,
-            "a shared closure is asked for no owner"
-        );
-        let owner = GetsOwner::of_place(&calls);
-        let callback = callback.asked_for(owner);
-        assert_eq!(callback.owner(), Some(owner));
-        callback.call(&NO_REPLY);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        drop(callback);
-        assert_eq!(Arc::strong_count(&calls), 1, "the closure was let go of");
     }
 
     /// A get's callback lies in its engine's row of each pending get, so it is as large as its
@@ -1235,9 +1124,7 @@ mod tests {
         // SAFETY: `counts` outlives both callbacks, and its counters may be touched from anywhere.
         let raw = unsafe { ReplyCallback::raw(no_reply, context, Some(count_drop)) };
         // SAFETY: as above.
-        let owned = unsafe {
-            ReplyCallback::of_owner(no_reply, context, GetsOwner::of_place(context), 10, ended)
-        };
+        let owned = unsafe { ReplyCallback::of_owner(no_reply, context, 10, ended) };
         assert_eq!(
             counts.drops.load(Ordering::SeqCst),
             0,
@@ -1253,37 +1140,11 @@ mod tests {
         );
     }
 
-    /// An owner's name is the place or the filter it was made of, whole: two names are equal only
-    /// when both are, a place and a filter of the same number never, and a place's address keeps
-    /// its top bit. Turned red by a name that folds the two kinds into one word or drops a bit.
+    /// An owner's get calls its functions with its context, the one an engine holds a column by;
+    /// no other form has one. Turned red by an owner's get that calls with another context, or a
+    /// program's closure that names one.
     #[test]
-    fn an_owners_name_is_its_place_or_its_filter_whole() {
-        assert_eq!(GetsOwner::of_filter(3), GetsOwner::of_filter(3));
-        assert_ne!(GetsOwner::of_filter(3), GetsOwner::of_filter(4));
-        assert_ne!(
-            GetsOwner::of_place(3usize as *const u8),
-            GetsOwner::of_filter(3),
-            "a place and a filter of the same number"
-        );
-        let top = 1usize << (usize::BITS - 1);
-        assert_ne!(
-            GetsOwner::of_place((top | 0x10) as *const u8),
-            GetsOwner::of_place(0x10usize as *const u8),
-            "an address with its top bit"
-        );
-        let place = 7u32;
-        assert_eq!(
-            GetsOwner::of_place(&place),
-            GetsOwner::of_place(core::ptr::from_ref(&place).cast::<u8>())
-        );
-    }
-
-    /// An owner's get calls its functions with its context and is found by its owner's name, the
-    /// two apart: a get a querier's filter owns names the filter, while its context is the
-    /// program's. Its context is the one an engine holds a column by; no other form has one.
-    /// Turned red by an owner's get that calls with its owner or names its context.
-    #[test]
-    fn an_owners_get_keeps_its_context_apart_from_its_owner() {
+    fn an_owners_get_calls_with_its_context() {
         unsafe fn counted(context: *mut c_void, _reply: &ReplyRef<'_>) {
             (*(context as *const Counts))
                 .calls
@@ -1293,10 +1154,7 @@ mod tests {
         let counts = Counts::default();
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the callback, and its counters may be touched from anywhere.
-        let owned = unsafe {
-            ReplyCallback::of_owner(counted, context, GetsOwner::of_filter(9), 1, no_end)
-        };
-        assert_eq!(owned.owner(), Some(GetsOwner::of_filter(9)));
+        let owned = unsafe { ReplyCallback::of_owner(counted, context, 1, no_end) };
         assert_eq!(owned.owned_context(), Some(context.cast_const()));
         owned.call(&NO_REPLY);
         assert_eq!(
@@ -1304,7 +1162,7 @@ mod tests {
             1,
             "called with its context"
         );
-        let shared = ReplyCallback::shared(|_| {}).asked_for(GetsOwner::of_filter(9));
+        let shared = ReplyCallback::shared(|_| {});
         assert_eq!(shared.owned_context(), None, "a program's closure has none");
     }
 }
