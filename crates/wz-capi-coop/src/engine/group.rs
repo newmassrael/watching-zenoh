@@ -49,7 +49,10 @@ use wz_session_core::group_hold::Hold;
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final};
-use wz_session_core::link_life::{OpenRetry, PaceRule, RetryPace};
+#[cfg(any(feature = "group-join-retry", feature = "link-times"))]
+use wz_session_core::link_life::PaceRule;
+#[cfg(feature = "group-join-retry")]
+use wz_session_core::link_life::{OpenRetry, RetryPace};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
@@ -1444,19 +1447,23 @@ pub(super) struct JoinRead {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct JoinTimes {
     /// How long a join and its session's first step may take, in microseconds.
+    #[cfg(feature = "group-join-retry")]
     pub(super) open_us: u64,
     /// How long a join again after the group was up may take, in microseconds; `0` for
     /// `open_us`.
+    #[cfg(feature = "group-join-retry")]
     pub(super) attempt_us: u64,
     /// The bound the group's endpoint states for a join and its first step, over both.
-    #[cfg(feature = "link-settings")]
+    #[cfg(all(feature = "group-join-retry", feature = "link-settings"))]
     pub(super) bound_us: Option<u64>,
     /// How long a group lost once joined waits to be joined again, in microseconds; `None` for a
     /// session that joins no group again.
     pub(super) redial_us: Option<u64>,
     /// How long a join refused before any join was up is tried again, counted from the open.
+    #[cfg(feature = "group-join-retry")]
     pub(super) retry: OpenRetry,
     /// How the waits between those tries grow.
+    #[cfg(feature = "group-join-retry")]
     pub(super) pace: PaceRule,
     /// How the waits after a round grow where the group's endpoint states its own.
     #[cfg(feature = "link-times")]
@@ -1489,6 +1496,19 @@ pub(super) struct JoinMove {
     pub(super) up: bool,
 }
 
+/// The look at a join's deadline `deadline_us` asks for: at the deadline itself.
+#[cfg(feature = "group-join-retry")]
+const fn wake_by(deadline_us: u64) -> JoinStep {
+    JoinStep::Wake(Some(deadline_us))
+}
+
+/// The look at a join's deadline asks for: none, a join having none (`JoinLife::deadline_from`);
+/// an input moves the life on.
+#[cfg(not(feature = "group-join-retry"))]
+const fn wake_by(_deadline_us: u64) -> JoinStep {
+    JoinStep::Wake(None)
+}
+
 /// The life of a group's joins, kept in the group's row across them: zenoh-pico's multicast
 /// transport in shape. The open joins the group; the join is up once its session went past its
 /// first step, as zenoh-pico's open of a group is over once its JOIN left
@@ -1496,11 +1516,14 @@ pub(super) struct JoinMove {
 /// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); a join that fails once up is joined again once
 /// the reopen wait is over, as zenoh-pico's failed transport is reopened by its reopen task
 /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-/// `_z_fut_fn_result_t _zp_multicast_failed_result(`), or the session goes on without it where
-/// the end warrants no join again. A join refused, unanswered by the open's timeout, or whose session
-/// did not go past its first step by then, is tried again at the pace of the open's listen retry
-/// until one is up, and the session then goes on without the group or ends with it as a listen
-/// locator is judged.
+/// `_z_fut_fn_result_t _zp_multicast_failed_result(`). A join that comes to nothing before any
+/// was up goes to the session, which goes on without the group or ends with it as a listen locator
+/// is judged, as zenoh-pico's open fails with its transport.
+///
+/// With `group-join-retry`, beyond zenoh-pico: a join the stack did not answer by the open's
+/// timeout is given up and one whose session did not go past its first step by then is stopped,
+/// and a join that came to nothing before any was up is tried again at the pace of the open's
+/// listen retry while it lasts.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct JoinLife {
     phase: JoinPhase,
@@ -1512,6 +1535,7 @@ pub(super) struct JoinLife {
     /// Whether the end of the join that is up warrants no join again (`Groups::read_group_end`).
     rests_lost: bool,
     /// The pace of the retry of a join refused before any was up, counted from the open.
+    #[cfg(feature = "group-join-retry")]
     pace: RetryPace,
     /// How many rounds of joins ended with no join up since the open or since a join was last up.
     #[cfg(feature = "link-times")]
@@ -1525,6 +1549,7 @@ impl JoinLife {
         joined_once: false,
         rests_unreached: false,
         rests_lost: false,
+        #[cfg(feature = "group-join-retry")]
         pace: RetryPace::from(OpenRetry::Once, PaceRule::PICO, 0),
         #[cfg(feature = "link-times")]
         rounds: 0,
@@ -1556,7 +1581,10 @@ impl JoinLife {
         };
         moved.step = match self.phase {
             JoinPhase::Idle => {
-                self.pace = RetryPace::from(times.retry, times.pace, now_us);
+                #[cfg(feature = "group-join-retry")]
+                {
+                    self.pace = RetryPace::from(times.retry, times.pace, now_us);
+                }
                 self.ask(read, times, now_us)
             }
             JoinPhase::Asking => self.ask(read, times, now_us),
@@ -1568,7 +1596,7 @@ impl JoinLife {
                     moved.give_up = true;
                     self.walk_on(times, now_us)
                 }
-                _ => JoinStep::Wake(Some(deadline_us)),
+                _ => wake_by(deadline_us),
             },
             JoinPhase::Joined { deadline_us } => {
                 if read.ended {
@@ -1586,7 +1614,7 @@ impl JoinLife {
                     moved.stop = true;
                     self.walk_on(times, now_us)
                 } else {
-                    JoinStep::Wake(Some(deadline_us))
+                    wake_by(deadline_us)
                 }
             }
             JoinPhase::Up if read.ended => self.lost(times, now_us),
@@ -1610,7 +1638,7 @@ impl JoinLife {
             Some(GroupOpen::UnderWay) => {
                 let deadline_us = self.deadline_from(times, now_us);
                 self.phase = JoinPhase::Asked { deadline_us };
-                JoinStep::Wake(Some(deadline_us))
+                wake_by(deadline_us)
             }
             Some(GroupOpen::Refused) => self.walk_on(times, now_us),
             None if self.phase == JoinPhase::Asking => self.walk_on(times, now_us),
@@ -1624,12 +1652,13 @@ impl JoinLife {
     /// The join is made: its session's first step is waited for until `deadline_us`.
     fn joined(&mut self, deadline_us: u64) -> JoinStep {
         self.phase = JoinPhase::Joined { deadline_us };
-        JoinStep::Wake(Some(deadline_us))
+        wake_by(deadline_us)
     }
 
     /// When a join asked at `now_us` and its session's first step are given up: by the reconnect
     /// attempt's bound for a join again after the group was up, where the session states one,
     /// else by the open's timeout, and by the bound the group's endpoint states over both.
+    #[cfg(feature = "group-join-retry")]
     fn deadline_from(&self, times: &JoinTimes, now_us: u64) -> u64 {
         let bound_us = if self.joined_once && times.attempt_us != 0 {
             times.attempt_us
@@ -1641,13 +1670,21 @@ impl JoinLife {
         now_us.saturating_add(bound_us)
     }
 
+    /// A join and its session's first step are waited for with no deadline, as zenoh-pico's open
+    /// of a group waits on its socket's join.
+    #[cfg(not(feature = "group-join-retry"))]
+    fn deadline_from(&self, _times: &JoinTimes, _now_us: u64) -> u64 {
+        u64::MAX
+    }
+
     /// The join came to nothing at `now_us`: before any join was up, joined again past the next
-    /// wait of the retry while it lasts, else the session goes on without the group where it
-    /// rests unreached; a group that was up is joined again past the reopen wait; and the session
-    /// ends where it joins nothing again.
+    /// wait of the retry while it lasts (`group-join-retry`), else the session goes on without the
+    /// group where it rests unreached; a group that was up is joined again past the reopen wait;
+    /// and the session ends where it joins nothing again.
     fn walk_on(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
         let round = self.end_round(times);
         if !self.joined_once {
+            #[cfg(feature = "group-join-retry")]
             if let Some(wait_us) = self
                 .pace
                 .next_wait_as(now_us, |wait_us| round.unwrap_or(wait_us))
@@ -7368,18 +7405,25 @@ mod on_use_row_tests {
 
 #[cfg(test)]
 mod join_life_tests {
-    use super::{GroupOpen, JoinLife, JoinMove, JoinPhase, JoinRead, JoinStep, JoinTimes};
-    use wz_session_core::link_life::{OpenRetry, PaceRule};
+    use super::{wake_by, GroupOpen, JoinLife, JoinMove, JoinPhase, JoinRead, JoinStep, JoinTimes};
+    #[cfg(feature = "group-join-retry")]
+    use wz_session_core::link_life::OpenRetry;
+    #[cfg(any(feature = "group-join-retry", feature = "link-times"))]
+    use wz_session_core::link_life::PaceRule;
 
-    /// A join and its first step by 1 ms, a lost group joined again 5 ms after, a join refused
-    /// before any was up tried once.
+    /// A lost group joined again 5 ms after; with `group-join-retry`, a join and its first step
+    /// by 1 ms and a join refused before any was up tried once.
     const TIMES: JoinTimes = JoinTimes {
+        #[cfg(feature = "group-join-retry")]
         open_us: 1_000,
+        #[cfg(feature = "group-join-retry")]
         attempt_us: 0,
-        #[cfg(feature = "link-settings")]
+        #[cfg(all(feature = "group-join-retry", feature = "link-settings"))]
         bound_us: None,
         redial_us: Some(5_000),
+        #[cfg(feature = "group-join-retry")]
         retry: OpenRetry::Once,
+        #[cfg(feature = "group-join-retry")]
         pace: PaceRule::PICO,
         #[cfg(feature = "link-times")]
         stated: None,
@@ -7435,9 +7479,10 @@ mod join_life_tests {
         life
     }
 
-    /// The open's join made at once waits for its session's first step by the open's timeout and
-    /// is up once a step ran on past it; lost, it is joined again past the reopen wait, a join
-    /// asked of the engine where the row holds none, and that join waits by the open's timeout
+    /// The open's join made at once waits for its session's first step (by the open's timeout
+    /// with `group-join-retry`) and is up once a step ran on past it; lost, it is joined again
+    /// past the reopen wait, as zenoh-pico's failed group is reopened by its reopen task, a join
+    /// asked of the engine where the row holds none, and that join waits for its first step
     /// again. Turned red by a join made read as up before its first step (`JoinPhase::Joined`
     /// skipped), a lost group not joined again (`JoinLife::lost` resting with a redial), or a
     /// join again asked before its wait is over.
@@ -7446,8 +7491,8 @@ mod join_life_tests {
         let mut life = JoinLife::NEW;
         assert_eq!(
             life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0),
-            step(JoinStep::Wake(Some(1_000))),
-            "the join made, its first step waited for by the open's timeout"
+            step(wake_by(1_000)),
+            "the join made, its first step waited for"
         );
         let mut moved = step(JoinStep::Wake(None));
         moved.up = true;
@@ -7474,8 +7519,8 @@ mod join_life_tests {
         );
         assert_eq!(
             life.look(answered(Some(GroupOpen::Joined)), &TIMES, 5_200),
-            step(JoinStep::Wake(Some(6_200))),
-            "the join again made, waited for by the open's timeout"
+            step(wake_by(6_200)),
+            "the join again made, its first step waited for again"
         );
     }
 
@@ -7517,6 +7562,7 @@ mod join_life_tests {
     /// retry over, the session goes on without the group where it rests unreached, and ends
     /// otherwise. Turned red by a deadline not kept (`JoinPhase::Asked` or `Joined` waiting on),
     /// or a refusal before any join was up joined again past the reopen wait.
+    #[cfg(feature = "group-join-retry")]
     #[test]
     fn a_join_not_up_by_the_open_timeout_rests_or_ends_the_session() {
         for rests in [true, false] {
@@ -7558,6 +7604,7 @@ mod join_life_tests {
 
     /// A join refused before any was up is tried again at the pace of the open's retry while it
     /// lasts. Turned red by a retry that waits the reopen wait, or none.
+    #[cfg(feature = "group-join-retry")]
     #[test]
     fn a_join_refused_before_any_was_up_is_tried_again_at_the_retry_pace() {
         let times = JoinTimes {
@@ -7572,6 +7619,47 @@ mod join_life_tests {
         );
     }
 
+    /// Without `group-join-retry`, as zenoh-pico's open of a group: a join under way and a join
+    /// made whose session has not gone past its first step are waited for with no deadline, and a
+    /// join that comes to nothing before any was up goes to the session at once, which goes on
+    /// without the group where it rests unreached and ends otherwise, with no join tried again.
+    /// Turned red by a deadline kept (`wake_by` naming a time, `JoinLife::deadline_from` a
+    /// bound), or a join tried again before any was up (`JoinLife::walk_on` reading a retry).
+    #[cfg(not(feature = "group-join-retry"))]
+    #[test]
+    fn a_join_not_up_waits_with_no_deadline_and_a_refusal_goes_to_the_session() {
+        let mut life = JoinLife::NEW;
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0),
+            step(JoinStep::Wake(None)),
+            "under way: waited for an answer"
+        );
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, u64::MAX - 1),
+            step(JoinStep::Wake(None)),
+            "under way: never given up"
+        );
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::Joined)), &TIMES, u64::MAX - 1),
+            step(JoinStep::Wake(None)),
+            "made: its first step waited for"
+        );
+        assert_eq!(
+            life.look(answered(None), &TIMES, u64::MAX - 1),
+            step(JoinStep::Wake(None)),
+            "made: never stopped"
+        );
+        for rests in [true, false] {
+            let mut life = JoinLife::NEW;
+            life.rests_unreached = rests;
+            assert_eq!(
+                life.look(answered(Some(GroupOpen::Refused)), &TIMES, 0),
+                step(if rests { JoinStep::Rest } else { JoinStep::End }),
+                "rests {rests}: refused, gone to the session"
+            );
+        }
+    }
+
     /// A lost group whose end warrants no join again, or whose session joins nothing again, rests.
     /// Turned red by a rest not read (`JoinLife::rests_lost`), or a loss with no redial that ends
     /// the session.
@@ -7581,10 +7669,8 @@ mod join_life_tests {
         let mut life_no_redial = life;
         life.rests_lost = true;
         assert_eq!(life.look(ENDED, &TIMES, 100), step(JoinStep::Rest));
-        let times = JoinTimes {
-            redial_us: None,
-            ..TIMES
-        };
+        let mut times = TIMES;
+        times.redial_us = None;
         assert_eq!(
             life_no_redial.look(ENDED, &times, 100),
             step(JoinStep::Rest)

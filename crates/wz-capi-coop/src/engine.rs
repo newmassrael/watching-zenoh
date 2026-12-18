@@ -8973,37 +8973,51 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         holds_retried_endpoint: false,
     }
 }
-
-/// The times a group's life is counted in (`group::JoinTimes`): a join and its first step by the
-/// open's timeout, a join again after the group was up by the reconnect attempt's bound, a group
-/// lost once joined joined again at its own wait `redial_ms`, the session's
-/// `multicast-reopen-interval-ms`, apart from the unicast redial and whatever the session's own
-/// reconnect, and a join refused before any was joined tried again at the pace of the open's
+/// The times a group's life is counted in (`group::JoinTimes`): a group lost once joined joined
+/// again at its own wait `redial_ms`, the session's `multicast-reopen-interval-ms`, apart from
+/// the unicast redial and whatever the session's own reconnect; with `group-join-retry`, a join
+/// and its first step by the open's timeout, a join again after the group was up by the reconnect
+/// attempt's bound, and a join refused before any was joined tried again at the pace of the open's
 /// listen persistence, as a port is (`OpenPersistence::listen`). Where the group's endpoint, read
 /// off its `plan`, states a bound of a join, a bound of a join again or the waits between its
-/// tries, those are its own. A group's stack tells its answer to a join, so a join under way is
-/// looked at at its deadline alone.
+/// tries, those are its own.
 #[cfg(feature = "group")]
 fn group_join_times<E>(
     config: &CoopConfig<E>,
     redial_ms: Option<NonZeroU64>,
     #[cfg(feature = "link-settings")] plan: Option<&wz_runtime_coop::transport::GroupPlan>,
 ) -> group::JoinTimes {
-    #[cfg(feature = "link-settings")]
+    #[cfg(all(
+        feature = "link-settings",
+        any(feature = "group-join-retry", feature = "link-times")
+    ))]
     let stated = plan
         .map(|plan| plan.stated().life_times())
         .unwrap_or_default();
+    #[cfg(all(
+        feature = "link-settings",
+        not(any(feature = "group-join-retry", feature = "link-times"))
+    ))]
+    let _ = plan;
+    #[cfg(feature = "group-join-retry")]
     let attempt_ms = Reconnect::AT_ONCE.attempt_timeout.get() as u64;
-    #[cfg(feature = "link-times")]
+    #[cfg(all(feature = "group-join-retry", feature = "link-times"))]
     let attempt_ms = stated.attempt_ms.unwrap_or(attempt_ms);
+    #[cfg(any(feature = "group-join-retry", feature = "link-times"))]
     let pace = config.persistence.listen_pace;
+    #[cfg(not(any(feature = "group-join-retry", feature = "link-times")))]
+    let _ = config;
     group::JoinTimes {
+        #[cfg(feature = "group-join-retry")]
         open_us: config.open_timeout_ms.saturating_mul(1000),
+        #[cfg(feature = "group-join-retry")]
         attempt_us: attempt_ms.saturating_mul(1000),
-        #[cfg(feature = "link-settings")]
+        #[cfg(all(feature = "group-join-retry", feature = "link-settings"))]
         bound_us: stated.handshake_ms.map(|ms| ms.saturating_mul(1000)),
         redial_us: redial_ms.map(|ms| ms.get().saturating_mul(1000)),
+        #[cfg(feature = "group-join-retry")]
         retry: config.persistence.listen,
+        #[cfg(feature = "group-join-retry")]
         pace,
         #[cfg(feature = "link-times")]
         stated: plan
@@ -12239,7 +12253,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// the end, and joins the group again past the redial, as zenoh-pico's reopen task rejoins a
     /// lost multicast transport on the period it redials a lost link; an end the session core's
     /// rule finds worth no new join (`MulticastOutcome::warrants_rejoin`) rests the life
-    /// (`UnicastLink::rest_when_lost`). A place no group stands at, or an end read already, is
+    /// (`GroupFace::rest_when_lost`). A place no group stands at, or an end read already, is
     /// passed over.
     #[cfg(feature = "group")]
     fn read_group_end(&mut self, at: usize, now_us: u64)

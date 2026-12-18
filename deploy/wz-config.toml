@@ -3650,6 +3650,23 @@ abis = ["core", "pico", "c"]
 implies = []
 help = "The port a group named on port 0 was given at its first join is kept for its joins again, so the group is addressed by one port for as long as the session holds it (wz-own). Off, each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's, and the session keeps no table of its groups' ports."
 
+# A group's join held to the open's timeout and tried again at the open's listen retry
+# (wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the
+# zenoh-pico preset: zenoh-pico's open of a group fails with its transport, and a transport that
+# fails once open is reopened by its reopen task
+# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+# `_z_fut_fn_result_t _zp_multicast_failed_result(`), which the cooperative engine does either way.
+# A behaviour of a group's joins, not a door.
+[[capability]]
+id = "group-join-retry"
+kconfig = "WZ_CAP_GROUP_JOIN_RETRY"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "A group's join the stack has not answered by the open's timeout is given up, and one whose session did not go past its first step by then is stopped (a join again once the group was up by the reconnect attempt's bound, each by the bound the group's endpoint states); a join that came to nothing before any was up is tried again at the pace of the open's listen retry while it lasts (wz-own). Off, a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once, as zenoh-pico's open of a group fails with its transport; a group lost once up is joined again past its reopen wait either way."
+
 # The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
 # wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico
 # preset: no source of zenoh-pico sets IP_MULTICAST_LOOP, so each socket keeps the system's

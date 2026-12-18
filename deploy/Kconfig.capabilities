@@ -1412,6 +1412,13 @@ config WZ_CAP_GROUP_PORT_KEPT
 	  The port a group named on port 0 was given at its first join is kept for its joins again, so the group is addressed by one port for as long as the session holds it (wz-own). Off, each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's, and the session keeps no table of its groups' ports.
 	  Exported by: pico, c.
 
+config WZ_CAP_GROUP_JOIN_RETRY
+	bool "group-join-retry"
+	default n
+	help
+	  A group's join the stack has not answered by the open's timeout is given up, and one whose session did not go past its first step by then is stopped (a join again once the group was up by the reconnect attempt's bound, each by the bound the group's endpoint states); a join that came to nothing before any was up is tried again at the pace of the open's listen retry while it lasts (wz-own). Off, a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once, as zenoh-pico's open of a group fails with its transport; a group lost once up is joined again past its reopen wait either way.
+	  Exported by: pico, c.
+
 config WZ_CAP_MULTICAST_LOOPBACK
 	bool "multicast-loopback"
 	default n
