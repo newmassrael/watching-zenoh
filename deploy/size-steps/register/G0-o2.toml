@@ -1,0 +1,15 @@
+title = "walk 2 of the group's open: one plan laid where it is held, the halves made in the answer"
+design = "docs/size/steps/group-one-face.md"
+section = "2.4"
+status = "branch"
+branch = "g0o-w2b"
+change = "Idab8c4555dfa011515182a75edb51def3f4ceffa"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# Two commits, the plan read and laid by reference and the port kept before the halves are made,
+# each measured against bbd871b1d9 over walk 1: api 0 and pdef -256, then api -80 (its pdef not
+# read, the two builds' fingerprints differ). Laid again on main's reader of the join list, to be
+# measured again at this tip. RAM 0.
+measured = ["api=-80"]
+deletes = ["Plan::resolve", "Plan::of_link", "Plan::laid"]
