@@ -740,3 +740,55 @@ it. The door then has one non-generic, out-of-line `sent_key` and each operation
 rare path takes the session's lock twice and may be refused for no room in the arena
 (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), which today's rewriting is not. The ask is the session core's
 (`key_arena`), not the door's.
+
+### 12.7 D1-a: a declaration's key canonized where the tables keep it
+
+Status: drawn, lane edge-doors; the coordinator's decision of 2026-12-18. What it changes is structure only. Behaviour,
+refusals and RAM stay as they are today: a publisher, a querier and an advanced publisher declared on a
+text not in canon form keep, announce and answer its canon form (the declaration message's key and
+`z_publisher_keyexpr`, `z_querier_keyexpr`, `ze_advanced_publisher_keyexpr`). The step deletes
+the three declarations' `canonized_then` (api 227 + 251 + 345, and DS-5's +278 on the querier's;
+client and peer 227). The door hands the engine the caller's text and passes the caller's
+declaration on only where that text is in canon form, the one judgement `with_sent_key` makes
+today. The engine keeps the form in the arena first, under the take that makes the row.
+
+Held by name, written with the step, red on main's behaviour changing:
+
+- a publisher declared on an unchecked view of a text not in canon form announces the canon form
+  in its declaration message, byte for byte;
+- `z_publisher_keyexpr`, `z_querier_keyexpr` and `ze_advanced_publisher_keyexpr` of an entity
+  declared on such a text answer its canon form;
+- a declaration whose text is in canon form keeps no second block in the arena (the arena's
+  `counts` before and after).
+
+**The session core's ask, the least API it needs** (`wz-session-core`, its owner's lane):
+
+1. `keyexpr_canon::canon_len(input, dialect) -> Result<usize, KeyexprCanonError>`: the length of
+   the form, written nowhere. This is `verdict_walk`'s reader length, already the pass `canon_verdict` runs.
+2. `keyexpr_canon::is_form_of(kept: &[u8], input, dialect) -> bool`: whether `kept` is
+   `input`'s form, compared as the pass writes. This is `is_canon_walked`'s comparison against
+   given bytes instead of the input itself.
+3. `KeySpace::canon_key(&self, text, dialect) -> Result<KeyRef, CanonUnkept>`: a text in canon
+   form is `Self::key(text)` as today, with no copy and no second block. Otherwise the block that
+   keeps its form, one holder more (the walk `kept` makes, comparing by `is_form_of`). If none
+   keeps it, a new block of the form's length (`canon_len`) written by `canonize_into` straight
+   from the caller's text. `CanonUnkept` is the arena's `KeysExhausted` or the pass's refusal.
+
+The block is never longer than the form, and no room is taken for the text first. So the arena
+holds what it holds today: the form, which the declaration keeps whether it is written on the
+sender's frame or here. A declaration the arena takes today is not refused by this ask. The rows
+read the kept text: the key step's lookup (`find` / `key_found`), the own declaration's prefix
+(`order_of`) and the filter's Interest name (`named_by`) must read the kept form and not the
+caller's text. So the engine calls `canon_key` first under the take, before the order is made.
+That reordering of the coop engine's `declare_filtered` and `declare_entity` belongs to the
+step. The ask is items 1 to 3 alone.
+
+**put and get (`send_on_session`, `session_get`, 839 B api).** The codec-tx lane's answer of
+2026-12-18: the key's field can be canonized where the batch holds it (one `Layout` method beside
+`lay_push`'s suffix write, the form never longer, the zint length one byte shorter only across 128
+and the body moved back by one). Two conditions: the counted path of `store_tx` rewinds to
+what was written, as the window path does, and the step comes after S4 to S7 land, after S7c.
+Left open there: the local subscribers' delivery reads the key before the writer. The step is
+drawn only once that is read. Until then, put and get keep their rewriting; the door-query lane's
+non-generic cold reader for get (`ask_canonized`) is a separate, interim form for those two, not
+for the declarations.
