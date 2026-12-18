@@ -328,6 +328,8 @@ impl EntropySource for SeededEntropy {
     }
 }
 
+impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
+
 /// One datagram waiting at an end: who sent it and what it carries.
 struct Datagram {
     from: SocketAddr,
@@ -1470,7 +1472,9 @@ impl<E> Clone for SimLinks<E> {
     }
 }
 
-impl<E: EntropySource + Send + 'static> crate::LinksEntropy for SimLinks<E> {
+impl<E: wz_session_core::entropy::EntropyHolding + Send + 'static> crate::LinksEntropy
+    for SimLinks<E>
+{
     type Source = E;
 }
 
@@ -3314,7 +3318,7 @@ impl Sim {
 
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
     /// owner, as [`Self::open_ip`] opens a session over.
-    pub(super) fn ip_links<E: EntropySource + Send + 'static>(
+    pub(super) fn ip_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
         &self,
         host: IpAddr,
     ) -> SimIpLinks<E> {
@@ -3386,7 +3390,7 @@ impl Sim {
         storage: crate::arena::OpenStorage<S>,
     ) -> Result<EngineHold<Session<SimLinks<E>, SetClock>>, crate::OpenError>
     where
-        E: EntropySource + Send + 'static,
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
     {
         Session::open_made_in(
             self.links(),

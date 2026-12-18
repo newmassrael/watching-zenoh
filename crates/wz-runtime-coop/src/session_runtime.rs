@@ -43,9 +43,9 @@
 //! ARMv6-M, the no-alloc M0 session reach the AP `Arc` blocked.
 
 use wz_runtime_core::TimeSource;
-use wz_session_core::entropy::EntropySource;
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::entropy::EntropyUnavailable;
+use wz_session_core::entropy::{EntropyHolding, EntropySource};
 use wz_session_core::link::{BoxedLinkDriver, LocalHeld, OwnLocked, SessionRuntime};
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::link::{HeapRefused, ShareValues};
@@ -467,7 +467,8 @@ impl<S: EntropySource + Send, O: crate::sync::ConfinedOwner> DrawsEntropy
 }
 
 /// A source behind a lock of its own, which each draw holds: what the handles of a session whose
-/// faces are stepped by several threads at once reach ([`SessionEntropy::try_locked`]). There no
+/// faces are stepped by several threads at once reach, where it has state of its own
+/// ([`SessionEntropy::try_drawn_beside`]). There no
 /// one lock is held by every draw: a link draws as its handshake asks, under its face's read slot
 /// alone, beside another face's step and the session's own work, so the source is kept to one
 /// draw at a time by its own lock rather than by an owner's.
@@ -495,14 +496,14 @@ pub trait EntropyCount: CountKind {
 
     /// Where a handle of this count reaches a source of `S` held in no cell: the address a value
     /// of no bytes lies at, as this count's handles reach a source.
-    fn bare<S: EntropySource + Send + 'static>() -> core::ptr::NonNull<Self::Held>;
+    fn bare<S: EntropyHolding + Send + 'static>() -> core::ptr::NonNull<Self::Held>;
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl EntropyCount for OneTask {
     type Held = dyn DrawsEntropy;
 
-    fn bare<S: EntropySource + Send + 'static>() -> core::ptr::NonNull<Self::Held> {
+    fn bare<S: EntropyHolding + Send + 'static>() -> core::ptr::NonNull<Self::Held> {
         core::ptr::NonNull::<Bare<S>>::dangling()
     }
 }
@@ -511,7 +512,7 @@ impl EntropyCount for OneTask {
 impl EntropyCount for crate::link_cells::Atomic {
     type Held = dyn DrawsEntropy + Send + Sync;
 
-    fn bare<S: EntropySource + Send + 'static>() -> core::ptr::NonNull<Self::Held> {
+    fn bare<S: EntropyHolding + Send + 'static>() -> core::ptr::NonNull<Self::Held> {
         core::ptr::NonNull::<Bare<S>>::dangling()
     }
 }
@@ -519,7 +520,8 @@ impl EntropyCount for crate::link_cells::Atomic {
 /// A source of no bytes whose drop does nothing, held in no cell ([`Bare::HOLDS`]): each handle
 /// on it names the one value, which lies at any aligned address, and none counts it, since nothing
 /// is let go of when the last goes. As zenoh-pico keeps no cell for its source, a session whose
-/// platform's source is of this kind lays none out.
+/// platform's source is of this kind lays none out where its draws are one at a time, or where
+/// the source draws through a shared reference (`EntropyHolding::SHARED`).
 #[cfg(not(feature = "session-slot"))]
 struct Bare<S>(core::cell::UnsafeCell<S>);
 
@@ -531,18 +533,26 @@ impl<S> Bare<S> {
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<S: EntropySource> DrawsEntropy for Bare<S> {
+impl<S: EntropyHolding> DrawsEntropy for Bare<S> {
     fn try_draw(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-        // SAFETY: the value has no bytes, so the reference reaches no memory; the handles of a
-        // session's lock kind draw one at a time (the task that holds the session, or a thread
-        // under its owner's lock), so no two draws of the value run at once.
-        unsafe { (*self.0.get()).try_fill_bytes(buf) }
+        match S::SHARED {
+            // SAFETY: a shared reference to the value, which nothing reaches mutably while a
+            // source of a shared draw is held bare.
+            Some(draw) => draw.draw(unsafe { &*self.0.get() }, buf),
+            // SAFETY: the value has no bytes, so the reference reaches no memory; a source with
+            // no shared draw is held bare only by the handles of a session's lock kind, which
+            // draw one at a time (the task that holds the session, or a thread under its owner's
+            // lock), so no two draws of the value run at once.
+            None => unsafe { (*self.0.get()).try_fill_bytes(buf) },
+        }
     }
 }
 
-// SAFETY: a bare source has no bytes (`Bare::HOLDS`), and is made only by a lock kind's handles
-// (`SessionEntropy::try_held_by`, `SessionEntropy::placed_by`), whose draws are one at a time:
-// a shared handle shares no memory, and a `Send` source is drawn by one thread at a time.
+// SAFETY: a bare source has no bytes (`Bare::HOLDS`). One with a shared draw is `Sync`, as its
+// `SharedDraw` is made only of a `Sync` source, and is drawn through shared references alone;
+// one with none is held bare only by a lock kind's handles (`SessionEntropy::try_held_by`,
+// `SessionEntropy::placed_by`), whose draws are one at a time: a shared handle shares no
+// memory, and a `Send` source is drawn by one thread at a time.
 #[cfg(not(feature = "session-slot"))]
 unsafe impl<S: Send> Sync for Bare<S> {}
 
@@ -570,6 +580,60 @@ unsafe impl<T: ?Sized + Sync> Send for BareHandle<T> {}
 // SAFETY: as `Send`'s.
 #[cfg(not(feature = "session-slot"))]
 unsafe impl<T: ?Sized + Sync> Sync for BareHandle<T> {}
+
+/// A source drawn through a shared reference (`EntropyHolding::SHARED`), in a cell with no lock:
+/// what handles that draw beside each other hold a source of bytes of this kind in. Made only of
+/// such a source ([`Self::new`]).
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+struct DrawnShared<S>(S);
+
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+impl<S: EntropyHolding> DrawnShared<S> {
+    /// `source` in a cell with no lock where it draws through a shared reference; `source` back
+    /// where it does not.
+    fn new(source: S) -> Result<Self, S> {
+        match S::SHARED {
+            Some(_) => Ok(Self(source)),
+            None => Err(source),
+        }
+    }
+}
+
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+impl<S: EntropyHolding> DrawsEntropy for DrawnShared<S> {
+    fn try_draw(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+        match S::SHARED {
+            Some(draw) => draw.draw(&self.0, buf),
+            // Not made of such a source (`Self::new`); no entropy is the fail-closed answer.
+            None => Err(EntropyUnavailable),
+        }
+    }
+}
+
+// SAFETY: made only of a source with a shared draw (`DrawnShared::new`), whose `SharedDraw` is
+// made only of a `Sync` source, and drawn through shared references alone.
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+unsafe impl<S: Send> Sync for DrawnShared<S> {}
 
 /// How a session's handle reaches its source: in a cell it counts, or bare.
 #[cfg(not(feature = "session-slot"))]
@@ -665,8 +729,8 @@ pub(crate) fn try_held_by_one_task<S: EntropySource + 'static>(
 /// handed a value of it when it opens a session. Composers of stacks draw from the source of the
 /// stack they wrap.
 pub trait LinksEntropy {
-    /// The source.
-    type Source: EntropySource + Send + 'static;
+    /// The source, which states how its handles hold it (`EntropyHolding`).
+    type Source: EntropyHolding + Send + 'static;
 }
 
 /// The source of links that have stated none: a stack made by its builders draws from none until
@@ -710,7 +774,7 @@ impl<N: EntropyCount> SessionEntropy<N> {
     /// the cell the heap refused, `source` let go of: a heap with no room for the cell is
     /// answered, and does not end the program.
     pub fn try_held_by<K: LockKind<SharedCount = N>>(
-        source: impl EntropySource + Send + 'static,
+        source: impl EntropyHolding + Send + 'static,
     ) -> Result<Self, usize> {
         match Self::bare(source) {
             Ok(bare) => Ok(bare),
@@ -720,7 +784,7 @@ impl<N: EntropyCount> SessionEntropy<N> {
 
     /// The handle on `source` held in no cell where it is of the kind held bare ([`Bare::HOLDS`]),
     /// kept for good: its drop does nothing. `source` back where it is not.
-    fn bare<S: EntropySource + Send + 'static>(source: S) -> Result<Self, S> {
+    fn bare<S: EntropyHolding + Send + 'static>(source: S) -> Result<Self, S> {
         if Bare::<S>::HOLDS {
             core::mem::forget(source);
             Ok(Self(EntropyHandle::Bare(BareHandle(N::bare::<S>()))))
@@ -739,7 +803,7 @@ impl<N: EntropyCount> SessionEntropy<N> {
     /// `at` is aligned to an arena's alignment, and the [`Self::cell_bytes_by`] bytes from it are
     /// valid for reads and writes, used by nothing else, and stay so for as long as any handle on
     /// the source lives.
-    pub unsafe fn placed_by<K: LockKind<SharedCount = N>, S: EntropySource + Send + 'static>(
+    pub unsafe fn placed_by<K: LockKind<SharedCount = N>, S: EntropyHolding + Send + 'static>(
         source: S,
         at: core::ptr::NonNull<u8>,
     ) -> Self {
@@ -752,7 +816,7 @@ impl<N: EntropyCount> SessionEntropy<N> {
 
     /// The bytes of the cell [`Self::placed_by`] makes of a source of `S` under the lock kind
     /// `K`: what the plan of a session lays out for it, none for a source held bare.
-    pub const fn cell_bytes_by<K: LockKind<SharedCount = N>, S: EntropySource + Send + 'static>(
+    pub const fn cell_bytes_by<K: LockKind<SharedCount = N>, S: EntropyHolding + Send + 'static>(
     ) -> usize {
         if Bare::<S>::HOLDS {
             0
@@ -770,32 +834,69 @@ impl<N: EntropyCount> SessionEntropy<N> {
     target_has_atomic = "64"
 ))]
 impl SessionEntropy<crate::link_cells::Atomic> {
-    /// The handle on `source`, the session's one source, behind a lock of its own and counted
-    /// across threads, or the bytes of the cell the heap refused, `source` let go of: what an
-    /// engine whose reads step faces side by side holds, since its links draw beside each other
-    /// and no lock of the session's is held by every draw.
-    pub fn try_locked(source: impl EntropySource + Send + 'static) -> Result<Self, usize> {
-        try_held_across_threads(wz_host_sync::in_place::Mutex::new(source))
-            .map(|cell| Self(EntropyHandle::Cell(cell)))
+    /// The handle on `source`, the session's one source, counted across threads, or the bytes of
+    /// the cell the heap refused, `source` let go of: what an engine whose reads step faces side
+    /// by side holds, since its links draw beside each other and no lock of the session's is held
+    /// by every draw. A source that draws through a shared reference (`EntropyHolding::SHARED`)
+    /// is held with no lock, and one of no bytes whose drop does nothing in no cell; a source with
+    /// state of its own is held behind a lock of its own, which each draw holds.
+    pub fn try_drawn_beside(source: impl EntropyHolding + Send + 'static) -> Result<Self, usize> {
+        let source = match Self::bare_shared(source) {
+            Ok(bare) => return Ok(bare),
+            Err(source) => source,
+        };
+        match DrawnShared::new(source) {
+            Ok(shared) => try_held_across_threads(shared),
+            Err(source) => try_held_across_threads(wz_host_sync::in_place::Mutex::new(source)),
+        }
+        .map(|cell| Self(EntropyHandle::Cell(cell)))
     }
 
-    /// [`Self::try_locked`], its cell made at `at`, a place of [`Self::locked_cell_bytes`]
-    /// bytes the session holds: nothing of the heap is asked, and nothing refuses.
+    /// [`Self::try_drawn_beside`], its cell made at `at`, a place of
+    /// [`Self::drawn_beside_cell_bytes`] bytes the session holds: nothing of the heap is asked,
+    /// and nothing refuses. A source held in no cell does not read `at`.
     ///
     /// # Safety
-    /// As [`Self::placed_by`]'s, for [`Self::locked_cell_bytes`] bytes.
-    pub unsafe fn placed_locked<S: EntropySource + Send + 'static>(
+    /// As [`Self::placed_by`]'s, for [`Self::drawn_beside_cell_bytes`] bytes.
+    pub unsafe fn placed_drawn_beside<S: EntropyHolding + Send + 'static>(
         source: S,
         at: core::ptr::NonNull<u8>,
     ) -> Self {
-        // SAFETY: the caller's.
-        let cell = unsafe { placed_across_threads(wz_host_sync::in_place::Mutex::new(source), at) };
+        let source = match Self::bare_shared(source) {
+            Ok(bare) => return bare,
+            Err(source) => source,
+        };
+        let cell = match DrawnShared::new(source) {
+            // SAFETY: the caller's, for the cell `drawn_beside_cell_bytes` sizes for this source.
+            Ok(shared) => unsafe { placed_across_threads(shared, at) },
+            // SAFETY: as above.
+            Err(source) => unsafe {
+                placed_across_threads(wz_host_sync::in_place::Mutex::new(source), at)
+            },
+        };
         Self(EntropyHandle::Cell(cell))
     }
 
-    /// The bytes of the cell [`Self::placed_locked`] makes of a source of `S`.
-    pub const fn locked_cell_bytes<S: EntropySource + Send + 'static>() -> usize {
-        CellRc::<wz_host_sync::in_place::Mutex<S>, crate::link_cells::Atomic>::cell_bytes_of()
+    /// The bytes of the cell [`Self::placed_drawn_beside`] makes of a source of `S`: none for
+    /// one held in no cell.
+    pub const fn drawn_beside_cell_bytes<S: EntropyHolding + Send + 'static>() -> usize {
+        type Cell<V> = CellRc<V, crate::link_cells::Atomic>;
+        match (S::SHARED.is_some(), Bare::<S>::HOLDS) {
+            (true, true) => 0,
+            (true, false) => Cell::<DrawnShared<S>>::cell_bytes_of(),
+            (false, _) => Cell::<wz_host_sync::in_place::Mutex<S>>::cell_bytes_of(),
+        }
+    }
+
+    /// The handle on `source` held in no cell where it draws through a shared reference and is
+    /// of the kind held bare: handles that draw beside each other hold no other source bare.
+    /// `source` back where it is not.
+    fn bare_shared<S: EntropyHolding + Send + 'static>(source: S) -> Result<Self, S> {
+        if S::SHARED.is_some() {
+            Self::bare(source)
+        } else {
+            Err(source)
+        }
     }
 }
 
@@ -924,6 +1025,8 @@ mod cookie_nonce_draw_tests {
             Ok(())
         }
     }
+
+    impl wz_session_core::entropy::EntropyHolding for Counting {}
 
     /// A board whose TRNG is not ready — the fail-closed half.
     struct Dry;
@@ -1155,6 +1258,8 @@ mod cookie_nonce_draw_tests {
             }
         }
 
+        impl wz_session_core::entropy::EntropyHolding for Kept {}
+
         impl Drop for Kept {
             fn drop(&mut self) {
                 DROPS.fetch_add(1, Ordering::Relaxed);
@@ -1234,6 +1339,8 @@ mod cookie_nonce_draw_tests {
             }
         }
 
+        impl wz_session_core::entropy::EntropyHolding for Steady {}
+
         /// A source of no bytes whose drop does something.
         struct Noted;
 
@@ -1243,6 +1350,8 @@ mod cookie_nonce_draw_tests {
                 Ok(())
             }
         }
+
+        impl wz_session_core::entropy::EntropyHolding for Noted {}
 
         impl Drop for Noted {
             fn drop(&mut self) {
@@ -1296,6 +1405,152 @@ mod cookie_nonce_draw_tests {
             1,
             "CONTROL: the last handle lets it go"
         );
+    }
+
+    /// Handles that draw beside each other (`try_drawn_beside`, `placed_drawn_beside`) hold a
+    /// source by what it states (`EntropyHolding::SHARED`): one drawn through a shared reference
+    /// takes no lock, in no cell where it has no bytes (no heap asked even when the heap refuses,
+    /// its place not written) and in a cell of no lock where it has bytes, and two threads draw it
+    /// at once; one with state of its own keeps a lock of its own even with no bytes, so a refused
+    /// heap refuses it. Turned red by a lock or a cell for the first kind
+    /// (`drawn_beside_cell_bytes`, `bare_shared`, `DrawnShared::new`), or by the second held
+    /// with no lock.
+    #[cfg(all(
+        feature = "alloc",
+        any(unix, windows),
+        target_has_atomic = "8",
+        target_has_atomic = "64"
+    ))]
+    #[test]
+    fn a_source_drawn_through_a_shared_reference_takes_no_lock_beside_others() {
+        extern crate std;
+
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::entropy::SharedDraw;
+
+        type Beside = SessionEntropy<crate::link_cells::Atomic>;
+        type Cell<V> = CellRc<V, crate::link_cells::Atomic>;
+
+        /// The draws of `Kernel`.
+        static DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+        /// A source of no bytes that keeps no state of the caller's, as a host kernel's.
+        struct Kernel;
+
+        impl Kernel {
+            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                DRAWS.fetch_add(1, Ordering::Relaxed);
+                buf.fill(0x6b);
+                Ok(())
+            }
+        }
+
+        impl EntropySource for Kernel {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.fill(buf)
+            }
+        }
+
+        impl EntropyHolding for Kernel {
+            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
+        }
+
+        /// A source of bytes drawn through a shared reference.
+        struct Device(u8);
+
+        impl Device {
+            fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(self.0);
+                Ok(())
+            }
+        }
+
+        impl EntropySource for Device {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.fill(buf)
+            }
+        }
+
+        impl EntropyHolding for Device {
+            const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
+        }
+
+        /// A source of no bytes with state of its own, which states no shared draw.
+        struct Register;
+
+        impl EntropySource for Register {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(0x52);
+                Ok(())
+            }
+        }
+
+        impl EntropyHolding for Register {}
+
+        /// Draw four bytes on another thread and here, at once where the source allows it.
+        fn drawn_by_two(mut here: Beside) -> ([u8; 4], [u8; 4]) {
+            let mut there = here.clone();
+            std::thread::scope(|threads| {
+                let theirs = threads.spawn(move || {
+                    let mut buf = [0u8; 4];
+                    there.try_fill_bytes(&mut buf).map(|()| buf)
+                });
+                let mut buf = [0u8; 4];
+                let ours = here.try_fill_bytes(&mut buf).map(|()| buf);
+                (
+                    theirs.join().expect("the other draw").expect("drawn"),
+                    ours.expect("drawn"),
+                )
+            })
+        }
+
+        assert_eq!(
+            (
+                Beside::drawn_beside_cell_bytes::<Kernel>(),
+                Beside::drawn_beside_cell_bytes::<Device>(),
+                Beside::drawn_beside_cell_bytes::<Register>(),
+            ),
+            (
+                0,
+                Cell::<DrawnShared<Device>>::cell_bytes_of(),
+                Cell::<wz_host_sync::in_place::Mutex<Register>>::cell_bytes_of(),
+            )
+        );
+        assert!(
+            Cell::<DrawnShared<Device>>::cell_bytes_of()
+                < Cell::<wz_host_sync::in_place::Mutex<Device>>::cell_bytes_of(),
+            "CONTROL: a lock has bytes of its own"
+        );
+
+        let held = crate::table_tests::refused(|| Beside::try_drawn_beside(Kernel));
+        let held = held.unwrap_or_else(|_| panic!("a refused heap is not asked for it"));
+        assert_eq!(drawn_by_two(held), ([0x6b; 4], [0x6b; 4]));
+        assert!(DRAWS.load(Ordering::Relaxed) >= 2);
+
+        #[repr(C, align(16))]
+        struct Place([u8; 128]);
+        let mut place = Place([0xee; 128]);
+        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
+        // SAFETY: the place is aligned to sixteen, of more bytes than either cell below, used by
+        // nothing else, and outlives every handle on the sources placed in it.
+        let kernel = unsafe { Beside::placed_drawn_beside(Kernel, at) };
+        assert_eq!(drawn_by_two(kernel), ([0x6b; 4], [0x6b; 4]));
+        assert_eq!(
+            place.0, [0xee; 128],
+            "a source in no cell does not write its place"
+        );
+        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
+        // SAFETY: as above; the handle on `Kernel` reached no byte of the place.
+        let device = unsafe { Beside::placed_drawn_beside(Device(0x44), at) };
+        assert_eq!(drawn_by_two(device), ([0x44; 4], [0x44; 4]));
+
+        let register = crate::table_tests::refused(|| Beside::try_drawn_beside(Register));
+        assert!(
+            register.is_err(),
+            "a source with state of its own keeps its lock's cell, which a refused heap refuses"
+        );
+        let register = Beside::try_drawn_beside(Register).expect("room");
+        assert_eq!(drawn_by_two(register), ([0x52; 4], [0x52; 4]));
     }
 
     #[test]
@@ -1442,7 +1697,7 @@ mod cookie_nonce_draw_tests {
         /// threads draw from its one stream: the other thread's draw takes the first value and this
         /// one's the second. CONTROL: the same draw on a source held as the threads' owner holds it is
         /// failed (`an_entropy_source_of_threads_has_no_lock_of_its_own`). Turned red by
-        /// `SessionEntropy::try_locked` holding the source as an owner's value, whose lockset check
+        /// `SessionEntropy::try_drawn_beside` holding the source as an owner's value, whose lockset check
         /// fails the second thread's draw.
         #[test]
         fn a_source_with_a_lock_of_its_own_is_drawn_by_threads_holding_none() {
@@ -1450,8 +1705,9 @@ mod cookie_nonce_draw_tests {
                 let mut probe = Counting(0);
                 let (first, second) =
                     (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
-                let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_locked(Counting(0))
-                    .expect("room for the cell");
+                let mut here =
+                    SessionEntropy::<crate::link_cells::Atomic>::try_drawn_beside(Counting(0))
+                        .expect("room for the cell");
                 let mut there = here.clone();
                 let drawn =
                     scope(|threads| threads.spawn(move || there.try_next_u64().ok()).join());

@@ -102,7 +102,7 @@ use crate::session_drive::{
 use crate::session_runtime::{LinksEntropy, NoEntropy};
 use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
-use wz_session_core::entropy::EntropySource;
+use wz_session_core::entropy::EntropyHolding;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
@@ -1713,7 +1713,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     /// of the platform the program runs on, which the engine over them sizes the source's place
     /// by and is handed a value of when it opens a session.
     #[must_use]
-    pub fn drawing<F: EntropySource + Send + 'static>(self) -> AppLinks<N, P, F> {
+    pub fn drawing<F: EntropyHolding + Send + 'static>(self) -> AppLinks<N, P, F> {
         AppLinks {
             transport: self.transport,
             waits: self.waits,
@@ -1833,7 +1833,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
 }
 
 /// The source the sessions over these links draw from, the one [`AppLinks::drawing`] named.
-impl<N: CountKind, P, E: EntropySource + Send + 'static> LinksEntropy for AppLinks<N, P, E> {
+impl<N: CountKind, P, E: EntropyHolding + Send + 'static> LinksEntropy for AppLinks<N, P, E> {
     type Source = E;
 }
 

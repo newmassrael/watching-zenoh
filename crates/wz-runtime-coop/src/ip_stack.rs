@@ -111,7 +111,7 @@ use crate::udp_link::{datagram_ends_fit, SERVICE_WAIT_MS};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{listen_socket, LinkSocket, UdpPort};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_session_core::entropy::EntropySource;
+use wz_session_core::entropy::EntropyHolding;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::DEFAULT_LINK_MTU;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
@@ -748,7 +748,7 @@ where
     /// of the platform the links run on, which the engine over them sizes the source's place by
     /// and is handed a value of when it opens a session.
     #[must_use]
-    pub fn drawing<F: EntropySource + Send + 'static>(self) -> IpLinks<U, D, L, G, N, X, P, F> {
+    pub fn drawing<F: EntropyHolding + Send + 'static>(self) -> IpLinks<U, D, L, G, N, X, P, F> {
         IpLinks {
             net: self.net,
             local: self.local,
@@ -892,7 +892,7 @@ where
 impl<U: DatagramSocket, D, L, G, N: CountKind, X, P, E> LinksEntropy
     for IpLinks<U, D, L, G, N, X, P, E>
 where
-    E: EntropySource + Send + 'static,
+    E: EntropyHolding + Send + 'static,
 {
     type Source = E;
 }

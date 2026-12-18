@@ -2557,6 +2557,8 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for RunsDry {}
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let dry = Arc::new(AtomicBool::new(false));

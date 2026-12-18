@@ -243,7 +243,7 @@ pub(super) fn open_member_under(
 }
 
 /// The links of `member`'s session over a stack of `network`, held to `config`'s limits.
-fn member_links<E: wz_session_core::entropy::EntropySource + Send + 'static>(
+fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     network: &Arc<Network>,
     member: u8,
     config: &CoopConfig,

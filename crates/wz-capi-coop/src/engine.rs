@@ -10945,11 +10945,11 @@ impl OpenFrom<'_> {
 }
 
 /// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
-/// on held as the session holds it: behind a lock of its own where reads lead and follow each
-/// other and links draw beside each other (`SessionEntropy::placed_locked`), as the session's
-/// lock kind holds its values elsewhere (`SessionEntropy::placed_by`), where a source of no bytes
-/// whose drop does nothing has no cell, as zenoh-pico's. Where reads lead a source of no bytes
-/// keeps its lock's cell: nothing says two threads may draw it at once.
+/// on held as the session holds it: where reads lead and follow each other and links draw beside
+/// each other, with no lock where the source draws through a shared reference and behind a lock
+/// of its own where it has state of its own (`SessionEntropy::placed_drawn_beside`); elsewhere as
+/// the session's lock kind holds its values (`SessionEntropy::placed_by`). A source of no bytes
+/// whose drop does nothing and that the form may hold bare has no cell, as zenoh-pico's.
 #[cfg(all(not(wz_on_use), not(wz_leaders)))]
 pub(crate) const fn entropy_cell_bytes<L: CoopLinks>() -> usize {
     SessionEntropy::<SharedCount>::cell_bytes_by::<SessionLock, L::Source>()
@@ -10958,7 +10958,7 @@ pub(crate) const fn entropy_cell_bytes<L: CoopLinks>() -> usize {
 /// See the form of a build whose reads do not lead and follow each other.
 #[cfg(all(not(wz_on_use), wz_leaders))]
 pub(crate) const fn entropy_cell_bytes<L: CoopLinks>() -> usize {
-    SessionEntropy::<SharedCount>::locked_cell_bytes::<L::Source>()
+    SessionEntropy::<SharedCount>::drawn_beside_cell_bytes::<L::Source>()
 }
 
 /// The admission the links of a session over the clock `C` ask while their handshakes run: owned
@@ -15219,14 +15219,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // with no room for it is memory the open cannot be given; elsewhere the cell lies in the
         // session's image, made once the lend laid it out. Where reads lead and follow each other,
         // faces are stepped side by side and each link draws as its handshake asks, under its own
-        // read slot: the source keeps a lock of its own. Elsewhere one reader draws, under the
+        // read slot: a source with state of its own keeps a lock of its own, and one drawn through
+        // a shared reference none (`EntropyHolding::SHARED`). Elsewhere one reader draws, under the
         // session's lock or in the seat, and the source is held as the session's lock kind holds
         // its values.
         #[cfg(all(wz_on_use, not(wz_leaders)))]
         let entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
             .map_err(heap_refused)?;
         #[cfg(all(wz_on_use, wz_leaders))]
-        let entropy = SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
+        let entropy =
+            SessionEntropy::<SharedCount>::try_drawn_beside(entropy).map_err(heap_refused)?;
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.
@@ -15397,7 +15399,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: as above.
         #[cfg(all(not(wz_on_use), wz_leaders))]
-        let entropy = unsafe { SessionEntropy::<SharedCount>::placed_locked(entropy, entropy_at) };
+        let entropy =
+            unsafe { SessionEntropy::<SharedCount>::placed_drawn_beside(entropy, entropy_at) };
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
         // actions, which the faces, the tasks and the transport hold: the engine's drop drops the
         // session's tasks before the state (`CoopLocalSet::drop_tasks`), and the state drops its

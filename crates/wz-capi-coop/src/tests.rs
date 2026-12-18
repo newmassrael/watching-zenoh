@@ -213,7 +213,7 @@ pub(crate) type AppLinks<E = host::Entropy> =
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them, drawing from a source of `E`.
 #[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
-pub(crate) fn app_links<E: EntropySource + Send + 'static>(
+pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     transport: wz_session_core::app_transport::SessionTransport,
 ) -> AppLinks<E> {
     crate::app_link::AppLinks::new(transport)
@@ -7311,6 +7311,8 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     let router = Router::start(CatchAll::None);
     let refused = Session::<_, host::Clock>::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT)
@@ -7344,6 +7346,8 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
             Err(EntropyUnavailable)
         }
     }
+
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
 
     let router = Router::start(CatchAll::None);
     let opened = Session::<_, host::Clock>::open_stated(

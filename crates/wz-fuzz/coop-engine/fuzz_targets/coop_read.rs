@@ -87,6 +87,8 @@ impl EntropySource for Counting {
     }
 }
 
+impl wz_session_core::entropy::EntropyHolding for Counting {}
+
 /// The datagrams the far end has sent and the engine not yet read.
 type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 

@@ -136,9 +136,11 @@ mod lent_rows {
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
     /// `entropy`.
-    fn open<E: EntropySource + Send + 'static>(
+    fn open<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
         sim: &Sim,
         memory: &'static Noting,
         entropy: E,

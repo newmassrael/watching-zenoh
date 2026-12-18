@@ -959,20 +959,23 @@ fn an_open_lays_out_the_cell_of_its_entropy_source() {
     );
 }
 
-/// A session over the host's links, whose source has no bytes and drops nothing, as zenoh-pico's:
-/// where one reader draws at a time its source lies in no cell and the open lays out no row for
-/// it; where reads lead and follow each other it keeps the cell of a lock of its own, since
-/// nothing says two threads may draw it at once. Turned red by a cell laid out for a source of no
-/// bytes where one reader draws (`SessionEntropy::cell_bytes_by`, `ArenaPlan::lay_entropy`), or
-/// by one drawn by threads at once held with no lock.
+/// A session over the host's links, whose source has no bytes, drops nothing and draws through a
+/// shared reference (`EntropyHolding::SHARED`), as zenoh-pico's kernel generator: in every form
+/// its source lies in no cell and the open lays out no row for it, where reads lead and follow
+/// each other too, since a source that keeps no state of the caller's takes no lock. Turned red
+/// by a cell laid out for it (`SessionEntropy::cell_bytes_by`,
+/// `SessionEntropy::drawn_beside_cell_bytes`, `ArenaPlan::lay_entropy`), or by the host's
+/// source stating no shared draw.
 #[cfg(not(wz_on_use))]
 #[test]
-fn a_source_of_no_bytes_lies_in_no_cell_where_one_reader_draws() {
+fn a_source_drawn_through_a_shared_reference_lies_in_no_cell() {
+    use wz_session_core::entropy::EntropyHolding;
+
     type Links = crate::tests::HostLinks;
-    assert_eq!(
-        core::mem::size_of::<wz_runtime_posix::host::Entropy>(),
-        0,
-        "CONTROL: the host's source has no bytes"
+    type Source = <Links as crate::LinksEntropy>::Source;
+    assert!(
+        core::mem::size_of::<Source>() == 0 && Source::SHARED.is_some(),
+        "CONTROL: the host's source has no bytes and draws through a shared reference"
     );
     let plan = plan_over::<Links, wz_runtime_posix::host::Clock>(&client_config())
         .expect("the build's limits lay an arena out");
@@ -981,13 +984,10 @@ fn a_source_of_no_bytes_lies_in_no_cell_where_one_reader_draws() {
         .filter(|row| row.part() == "entropy cell")
         .map(|row| row.bytes())
         .collect();
-    let bytes = crate::engine::entropy_cell_bytes::<Links>();
-    #[cfg(not(wz_leaders))]
-    assert_eq!((bytes, cells), (0, Vec::new()), "no cell, no row");
-    #[cfg(wz_leaders)]
-    assert!(
-        bytes > 0 && cells == [Some(bytes)],
-        "the lock's cell where reads lead: {bytes} B, rows {cells:?}"
+    assert_eq!(
+        (crate::engine::entropy_cell_bytes::<Links>(), cells),
+        (0, Vec::new()),
+        "no cell, no row"
     );
 }
 
@@ -3540,6 +3540,8 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
         }
     }
 
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let recorded = Recorded::leaked();
@@ -3584,6 +3586,8 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
             Err(EntropyUnavailable)
         }
     }
+
+    impl wz_session_core::entropy::EntropyHolding for Dry {}
 
     /// A memory that holds nothing: every reserve refused.
     struct NoRoom;
