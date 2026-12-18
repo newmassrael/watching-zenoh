@@ -10506,6 +10506,21 @@
       "carry_forward_bullets": [
         "GO-1 (door writes GetOrder once in place) follows."
       ]
+    },
+    "Round 6362": {
+      "decision_summary": "Defect fix: three items unused in feature forms whose users are gated more narrowly, each cfg set to the union of its users (no allow).",
+      "changes_bullets": [
+        "transport_tx room_within: any(tx-held-wait, all(codec-push, session-unicast)); lent_control FLAG_DECL_M: any of the five declaration features whose arms write the M bit; test fixture peer_token_reply: the union of its two tests cfg."
+      ],
+      "verification_bullets": [
+        "Lane: clippy -p wz-session-core --all-targets -D warnings rc 0 in the red forms and the default; 15 static gates rc 0. Causes 551be926e7, d40e64afd3, 4c2172151e."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
