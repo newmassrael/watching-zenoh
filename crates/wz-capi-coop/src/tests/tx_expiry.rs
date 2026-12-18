@@ -111,7 +111,7 @@ fn declared_publisher(
     let hold = publisher
         .acquire_keyexpr(KEY)
         .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
     let filter = publisher
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -130,7 +130,13 @@ fn declared_publisher(
     let params = blocking()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    publisher.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    publisher.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            wire.declared(),
+        )),
+    );
     peer.send(Command::DeclareSubscriber(1, "demo/**"));
     sim.steps_until(
         publisher,
@@ -157,21 +163,12 @@ impl Put {
                 .publish_on_wire_all(KEY, &WireKey::literal(), payload, &blocking())
                 .map(drop),
             Self::Declared(filter) => {
-                let bare = FilteredWrite::Bare(wz_capi_port::BareWrite {
-                    reliable: true,
-                    congestion: CongestionControl::Block,
-                });
-                let sent = match publisher.publish_filtered(filter, payload, bare) {
-                    // Sent again the general way, with the options it was declared with, as
-                    // pico's publisher does.
-                    FilteredPut::NotPlain => {
-                        let options = blocking();
-                        let again = FilteredWrite::Options(&options);
-                        publisher.publish_filtered(filter, payload, again)
-                    }
-                    sent => sent,
-                };
-                match sent {
+                // Riding as declared, and sent the general way by those facts where it is not
+                // plain here, as pico's publisher's put is.
+                let facts = crate::tests::facts_of(
+                    wz_session_core::publish_options::QosLevels::of_options(&blocking()),
+                );
+                match publisher.publish_filtered(filter, payload, FilteredWrite::Bare(facts)) {
                     FilteredPut::Sent(sent) => sent.map(drop),
                     FilteredPut::Suppressed | FilteredPut::NotPlain => {
                         panic!("CONTROL: the peer's subscriber opened the filter")

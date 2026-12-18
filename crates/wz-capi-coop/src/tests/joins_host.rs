@@ -213,22 +213,17 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe {
-        ReplyCallback::of_owner(
-            owner_reply,
-            owner,
-            wz_capi_port::GetsOwner::of_place(owner),
-            1,
-            slow_end,
-        )
-    };
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, slow_end) };
     let mut opts = remote_get();
     opts.timeout_ms = 20;
     let issued = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             "demo/g/slow",
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&opts.ask()),
+            wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+                owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
+                ..opts.ask()
+            }),
         ),
         None,
         callback,
@@ -344,22 +339,17 @@ fn a_join_made_inside_a_gets_end_returns_at_once() {
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and the end reaches the engine, which outlives it.
-    let callback = unsafe {
-        ReplyCallback::of_owner(
-            owner_reply,
-            owner,
-            wz_capi_port::GetsOwner::of_place(owner),
-            1,
-            joins_inside,
-        )
-    };
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, joins_inside) };
     let mut opts = remote_get();
     opts.timeout_ms = 20;
     let issued = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             "demo/g/inside",
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&opts.ask()),
+            wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+                owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
+                ..opts.ask()
+            }),
         ),
         None,
         callback,

@@ -241,7 +241,7 @@ unsafe fn end_reads(_owner: *mut core::ffi::c_void, _tag: u64) {
 /// A get the column owns holds its place: the subscriber's row undeclared first, as the host's
 /// teardown does, while the get still stands, the place stays; the get's end, made by the
 /// cancellation after, finds it standing; and the place goes with the get. Turned red by a get row
-/// that holds no column (`GetShown::holding` given none): the row's drop, its last hold, lets the
+/// that holds no column (`GetSink::new` given none): the row's drop, its last hold, lets the
 /// place go at the undeclaration, before the get's end.
 #[cfg(feature = "query")]
 #[test]
@@ -259,13 +259,7 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
         .expect("a subscriber of the session holds a column");
     // SAFETY: neither function reads the owner, the column's place, which the get holds.
     let callback = unsafe {
-        wz_capi_port::ReplyCallback::of_owner(
-            no_reply,
-            column.at().cast_mut(),
-            wz_capi_port::GetsOwner::of_place(column.at()),
-            5,
-            end_reads,
-        )
+        wz_capi_port::ReplyCallback::of_owner(no_reply, column.at().cast_mut(), 5, end_reads)
     };
     let mut opts = wz_session_core::query_options::QueryOptions::get();
     opts.allowed_destination = Locality::Remote;
@@ -273,7 +267,10 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
         &wz_capi_port::GetOrder::plain(
             "demo/t/a",
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&opts.ask()),
+            wz_capi_port::GetOf::Query(&wz_session_core::query_parts::QueryAsk {
+                owner: Some(wz_capi_port::GetsOwner::of_place(column.at())),
+                ..opts.ask()
+            }),
         ),
         None,
         callback,

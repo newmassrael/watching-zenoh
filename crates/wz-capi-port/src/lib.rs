@@ -80,6 +80,7 @@ use core::ops::Deref;
 use wz_session_core::decl_watch::DeclWatchId;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
+use wz_session_core::session_tables::FilterFacts;
 use wz_session_core::sink::SampleRef;
 
 // The places an ABI keeps in a session's region and the rows they ask the session's plan for.
@@ -130,8 +131,8 @@ pub use drive::{
     SessionDrive, StepRefused, TransmitHoldRefused,
 };
 pub use engine::{
-    in_canon_form, EngineHolder, FilterLinks, FilterWords, GetOf, GetOrder, KeyHolds,
-    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
+    in_canon_form, EngineHolder, FilterLinks, FilterWords, GetOf, GetOrder, RedeclareRefusal,
+    Retraction, SessionApi, Tickers, TokenState,
 };
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
@@ -151,6 +152,9 @@ pub use scout_ask::ScoutAsk;
 // its doors name it here as they did before it moved.
 pub use wz_session_core::callbacks::EngineDeliveries;
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
+// A hold on a declaration and what it asks of its session are the core's, where the count it is
+// one of lies: every ABI's object of a declaration keeps this one hold.
+pub use wz_session_core::session_tables::{KeyHold, KeyHolds};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
@@ -1719,39 +1723,18 @@ pub enum BatchStep {
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
-    /// Nothing of its own: the write goes the plain way its filter's row keeps
-    /// ([`crate::SessionApi::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
-    Bare(BareWrite),
-}
-
-/// How a declared entity's write that brings nothing of its own rides on a full link: the
-/// reliability and the congestion control the entity was declared with, which its caller keeps
-/// with the entity and reads with no lock. They are what an engine judges, before it takes
-/// anything, whether the write may be dropped, so a write that may be dropped is never held behind
-/// a send that waits for room, as zenoh-pico's write is handed its publisher's congestion control
-/// and tries its transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). The way
-/// the filter's row keeps is the one these were stated from, at the entity's declare.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BareWrite {
-    /// Whether the write rides the reliable channel.
-    pub reliable: bool,
-    /// What the write does on a link with no room.
-    pub congestion: wz_session_core::qos::CongestionControl,
-}
-
-impl BareWrite {
-    /// How a write sent from `params` rides: a way with no QoS of its own rides with the default
-    /// QoS, as its send reads it.
-    pub fn of_plain(params: &wz_session_core::publish_options::PlainPutParams) -> Self {
-        Self {
-            reliable: params.reliable,
-            congestion: params
-                .qos
-                .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
-                .congestion(),
-        }
-    }
+    /// Nothing of its own: a put sent as its filter's row keeps it, the plain way where the row
+    /// keeps one ([`crate::SessionApi::keep_write_filter_plain`]) and the put is plain on the
+    /// node, the general way otherwise, with what the row's facts keep of the entity
+    /// ([`FilterFacts::options`]). The facts are the row's, which its caller reads where they lie
+    /// ([`FilterFacts::beside_loan`]); they say how the put rides, which the engine judges before
+    /// it takes anything, so a write that may be dropped is never held behind a send that waits for
+    /// room, as zenoh-pico's write is handed its publisher's congestion control and tries its
+    /// transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). An
+    /// entity whose writes carry more than its row's facts (a time, a retry, metadata) states it
+    /// in options of its own.
+    Bare(&'a FilterFacts),
 }
 
 /// What a put through a write filter did.
@@ -1763,7 +1746,9 @@ pub enum FilteredPut {
     /// The put was sent, with the answer a plain declared put gives.
     Sent(Result<usize, FanoutError>),
     /// The put is not plain on this node (a local subscriber wants it, or a face stamps what it
-    /// sends): nothing was sent, and the caller takes the general publish.
+    /// sends): nothing was sent, and the caller takes the general publish. Only a plain put whose
+    /// facts its caller gave is answered so ([`crate::SessionApi::put_plain_filtered`]): an
+    /// engine sends a bare write the general way itself ([`FilteredWrite::Bare`]).
     NotPlain,
 }
 
@@ -1791,19 +1776,12 @@ pub enum FilteredPut {
 /// handle and lives as long as the session, the entry is the only holder, which is exactly the
 /// lifetime zenoh-pico gives the declaration, stored with the subscription in the session's
 /// table.
-///
-/// An ABI whose declarations are retracted by an object of its own rather than by that count has
-/// the key keep the object alive (`WireKey::keeping`, in a build with `key-anchors`), and the
-/// entry holding the key holds it. Entries are always released OUTSIDE an engine's locks, so what
-/// they keep may re-enter the session as it drops (a keyexpr retraction does).
 #[derive(Default)]
 pub struct WireKey {
     /// The keyexpr declaration the wire names, `0` for none.
     pub mapping_id: wz_session_core::wire_id::ExprId,
     /// What follows the declared prefix ([`Self::names_in`]).
     suffix: KeyPart<Suffix>,
-    #[cfg(feature = "key-anchors")]
-    keeps: ManuallyDrop<Keeps>,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
     /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
     /// ([`Self::with_own`], [`Self::handing_own`]). Named with the row its holder holds it at, so
@@ -1818,39 +1796,27 @@ pub struct WireKey {
 }
 
 /// The rest of a key past its declared prefix: none, a copy of its own (`WireKey::aliased`, with
-/// `owned-key-rests`), text that lies in what the key keeps (`WireKey::aliased_in`, with
-/// `key-anchors`), or the end of the key the wire key is handed with
-/// ([`WireKey::aliased_tail`]), which every engine call takes beside it. Without the two
-/// capabilities a rest is a length, and a key has nothing to let go of.
+/// `owned-key-rests`), or the end of the key the wire key is handed with
+/// ([`WireKey::aliased_tail`]), which every engine call takes beside it. Without
+/// `owned-key-rests` a rest is a length, and a key has nothing to let go of.
 #[derive(Default)]
 enum Suffix {
     #[default]
     None,
     #[cfg(feature = "owned-key-rests")]
     Owned(alloc::string::String),
-    #[cfg(feature = "key-anchors")]
-    Lent {
-        at: core::ptr::NonNull<u8>,
-        len: usize,
-    },
     /// The last bytes of the key, by count.
     Tail(usize),
 }
 
 impl Suffix {
-    /// The text the key has of its own or is lent; `None` for none and for a tail, which is read
-    /// against the key.
+    /// The text the key has of its own; `None` for none and for a tail, which is read against the
+    /// key.
     fn held(&self) -> Option<&str> {
         match self {
             Self::None | Self::Tail(_) => None,
             #[cfg(feature = "owned-key-rests")]
             Self::Owned(rest) => Some(rest),
-            // SAFETY: lent text lies, unchanged, in what the key keeps (`WireKey::aliased_in`),
-            // and was a `str` there.
-            #[cfg(feature = "key-anchors")]
-            Self::Lent { at, len } => Some(unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(at.as_ptr(), *len))
-            }),
         }
     }
 }
@@ -1864,290 +1830,15 @@ impl core::fmt::Debug for Suffix {
     }
 }
 
-// SAFETY: lent text is read only, through shared borrows, and lies in what the key keeps, which
-// is `Send + Sync`.
-#[cfg(feature = "key-anchors")]
-unsafe impl Send for Suffix {}
-// SAFETY: as `Send`.
-#[cfg(feature = "key-anchors")]
-unsafe impl Sync for Suffix {}
-
-/// What a key keeps alive for as long as a declaration made on it stays recorded.
-#[cfg(feature = "key-anchors")]
-#[derive(Default)]
-enum Keeps {
-    /// Nothing.
-    #[default]
-    Nothing,
-    /// An object of the ABI's that retracts the declaration when the last holder lets it go, in a
-    /// box of its own or lodged in a place of the ABI's.
-    Anchor { _held: lodge::Kept },
-}
-
 impl core::fmt::Debug for WireKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut key = f.debug_struct("WireKey");
         key.field("mapping_id", &self.mapping_id)
-            .field("suffix", self.rest());
-        #[cfg(feature = "key-anchors")]
-        key.field("keeps", &!matches!(*self.keeps, Keeps::Nothing));
-        key.field("own", &self.own)
+            .field("suffix", self.rest())
+            .field("own", &self.own)
             .field("own_handed", &self.own_handed)
             .field("row", &self.row)
             .finish()
-    }
-}
-
-/// One hold on a keyexpr declaration of a session, counted by the count of holders at the head of
-/// the declaration's row ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)), the
-/// declaration's one count, whose last hold goes back to the session ([`KeyHolds::release_keyexpr`]).
-///
-/// It is the declaration's id, and the row of the session's tables the hold was taken in, by
-/// which it is given back: a declaration retracted whatever held it leaves its id to a later one
-/// once the ids wrap, and the row, whose generation moved on, names no declaration but its own.
-/// It names no session and lets nothing go when it is dropped, so the object of the ABI's that
-/// keeps it names its session beside it and gives it back to that session ([`Self::release`]); it
-/// is neither copied nor cloned, so each hold is given back once, and one dropped unused is warned
-/// of where it is made. What a session records holds its declarations in the same count itself,
-/// and takes no `KeyHold` ([`WireKey`]).
-///
-/// Every engine keeps its rows in place, so a hold names the address of its row's count
-/// ([`Self::taken`]): a copy takes its hold, and a holder that is not the last gives its own
-/// back, at the row itself, with no lock of the session.
-#[must_use = "a hold is given back to its session (`KeyHold::release`), or its declaration stays"]
-#[derive(Debug, PartialEq, Eq)]
-pub struct KeyHold {
-    mapping_id: wz_session_core::wire_id::ExprId,
-    /// The row the hold was taken in; `None` for a copy its session took no hold for.
-    row: Option<wz_session_core::session_tables::KeyexprHandle>,
-    /// The address of the row's count of holders
-    /// ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)), `0` where the engine
-    /// named none or the hold holds nothing.
-    head: usize,
-}
-
-impl KeyHold {
-    /// The hold on `mapping_id` an engine took in `row` of its tables
-    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on, named by `head`, the
-    /// count of the row's head, where a copy takes its hold and a holder that is not the last gives
-    /// its own back.
-    ///
-    /// # Safety
-    /// `head` is the count of the head of `row`
-    /// ([`KeyexprHead::count`](wz_session_core::session_tables::KeyexprHead::count)), and stays
-    /// at its address while the row stands and the session's tables do: the engine's table keeps
-    /// its rows in place (a region, what it was lent, or the growable policy's chunks,
-    /// [`Chunked`](wz_session_core::slot_map::Chunked)).
-    pub unsafe fn taken(
-        mapping_id: wz_session_core::wire_id::ExprId,
-        row: wz_session_core::session_tables::KeyexprHandle,
-        head: &wz_session_core::session_tables::KeyexprCount,
-    ) -> Self {
-        Self {
-            mapping_id,
-            row: Some(row),
-            head: head as *const wz_session_core::session_tables::KeyexprCount as usize,
-        }
-    }
-
-    /// The address of the row's count ([`Self::taken`]), `0` for none: what a lent key names
-    /// its declaration by.
-    pub fn row_address(&self) -> usize {
-        self.head
-    }
-
-    /// The row's count, reached with no lock of the session ([`Self::taken`]); `None` for a hold
-    /// that names none, which holds nothing.
-    ///
-    /// # Safety
-    /// The session this hold was taken of stands (the caller holds it), so its tables, and the
-    /// row this hold counts, are where they were.
-    pub unsafe fn head<'a>(&self) -> Option<&'a wz_session_core::session_tables::KeyexprCount> {
-        if self.head == 0 {
-            return None;
-        }
-        // SAFETY: a non-zero address is the head `taken` was given, which stays where it is
-        // while the row stands, and the row stands while this hold counts it in tables the caller
-        // keeps standing.
-        Some(unsafe { &*(self.head as *const wz_session_core::session_tables::KeyexprCount) })
-    }
-
-    /// The declaration held.
-    pub fn mapping_id(&self) -> wz_session_core::wire_id::ExprId {
-        self.mapping_id
-    }
-
-    /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
-    /// the address of the row's count ([`Self::row_address`]), still a hold, which nothing gives
-    /// back while it is apart; [`Self::from_parts`] makes it a hold again. The id is not kept: it
-    /// is read again at the row's address.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Option<wz_session_core::session_tables::KeyexprHandle>,
-        usize,
-    ) {
-        let Self {
-            mapping_id: _,
-            row,
-            head,
-        } = self;
-        (row, head)
-    }
-
-    /// The hold [`Self::into_parts`] kept apart, a hold again: its id read at the row's count
-    /// ([`KeyexprFacts`](wz_session_core::session_tables::KeyexprFacts)), `0` for a hold that
-    /// names no count, which holds nothing.
-    ///
-    /// # Safety
-    /// `row` and `head` are what `into_parts` gave for a hold that has not been made one again
-    /// since, of a session that stands for the call, so a count it names lies where it was.
-    pub unsafe fn from_parts(
-        row: Option<wz_session_core::session_tables::KeyexprHandle>,
-        head: usize,
-    ) -> Self {
-        let mut hold = Self {
-            mapping_id: 0,
-            row,
-            head,
-        };
-        // SAFETY: the caller's: a count named is a row's, standing for the call.
-        if let Some(count) = unsafe { hold.head() } {
-            // SAFETY: every count lies first in its row's facts.
-            hold.mapping_id = unsafe { count.facts() }.id();
-        }
-        hold
-    }
-
-    /// The row the hold was taken in, `None` when it holds nothing.
-    pub fn row(&self) -> Option<wz_session_core::session_tables::KeyexprHandle> {
-        self.row
-    }
-
-    /// A copy of a hold whose session is gone, which holds nothing.
-    pub fn unheld(&self) -> Self {
-        Self {
-            mapping_id: self.mapping_id,
-            row: None,
-            head: 0,
-        }
-    }
-
-    /// Give the hold back to `session`, the session it was taken of; the last one retracts the
-    /// declaration. A hold that names where its row lies and is not the last is given back there,
-    /// with no lock of the session; the last goes back to the session, whose table removes the row.
-    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) {
-        let Some(row) = self.row else {
-            return;
-        };
-        // SAFETY: `session` is the session this hold was taken of, standing for the call.
-        if unsafe { self.head() }.is_some_and(|head| head.release_shared(row)) {
-            return;
-        }
-        session.release_keyexpr(row);
-    }
-
-    /// Let go of a hold whose session is gone: the count it was one of went with the session, so
-    /// there is nothing to give it back to.
-    pub fn outlived_its_session(self) {
-        let Self {
-            mapping_id: _,
-            row: _,
-            head: _,
-        } = self;
-    }
-
-    /// Let go of a hold the session's record of an entity took over: the key the entity was
-    /// declared with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so
-    /// the record gives it back with its row, and this holder gives it back to no one.
-    pub fn handed_over(self) {
-        let Self {
-            mapping_id: _,
-            row: _,
-            head: _,
-        } = self;
-    }
-}
-
-/// An entity's key as its engine keeps it, as its declaration answers it ([`Declared::key`]): the text, where
-/// the engine's record of the entity holds it, and the declaration the record holds that the key
-/// begins with ([`OwnKey`]), `None` when it holds none. What an ABI lends a program asking for the
-/// entity's key, so the key it reads and the declaration it names are the session's, not a copy.
-///
-/// The text is named by its start and length because it is lent past the engine's lock: the
-/// record keeps it at one address until the entity is retracted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyView {
-    /// The first byte of the key's text.
-    pub start: *const u8,
-    /// The length of the key's text, in bytes.
-    pub len: usize,
-    /// The declaration the record holds that the key begins with.
-    pub own: Option<OwnKey>,
-}
-
-// SAFETY: the text a view names is read only, through shared borrows, and lies in the engine's
-// record of the entity, which is `Send + Sync` and keeps it at one address while the entity
-// stands; the declaration is named by its row and the address of its count, which is atomic.
-unsafe impl Send for KeyView {}
-// SAFETY: as `Send`.
-unsafe impl Sync for KeyView {}
-
-impl KeyView {
-    /// No key: what a declaration answers when the engine's record of the entity is gone before
-    /// the declaration returns (a liveliness subscriber its own history's callback undeclared), so
-    /// there is nothing to lend. A door binds no loan to it.
-    pub const ABSENT: Self = Self {
-        start: core::ptr::null(),
-        len: 0,
-        own: None,
-    };
-
-    /// Whether this is [`Self::ABSENT`]: no record keeps the key.
-    pub fn is_absent(&self) -> bool {
-        self.start.is_null()
-    }
-
-    /// `key`, named whole: no declaration of it is held.
-    pub fn literal(key: &str) -> Self {
-        Self {
-            start: key.as_ptr(),
-            len: key.len(),
-            own: None,
-        }
-    }
-
-    /// `key`, with the declaration of `declared`, id `mapping`, in `row`, whose count of
-    /// holders is `count`, when `key` begins with `declared`; with none otherwise, as a key the
-    /// declaration does not begin cannot be named by it.
-    ///
-    /// # Safety
-    /// As [`KeyHold::taken`]: `count` is the count of the head of `row`, and stays at its
-    /// address while the row stands and the session's tables do; and the engine's record of the
-    /// entity holds the declaration until the entity is retracted.
-    // Inlined into an engine's reader of the row, which has read every argument off it.
-    #[inline]
-    pub unsafe fn holding(
-        key: &str,
-        row: wz_session_core::session_tables::KeyexprHandle,
-        declared: &str,
-        mapping: wz_session_core::wire_id::ExprId,
-        count: &wz_session_core::session_tables::KeyexprCount,
-    ) -> Self {
-        let own = key
-            .as_bytes()
-            .starts_with(declared.as_bytes())
-            .then_some(OwnKey {
-                row,
-                mapping,
-                prefix_len: declared.len(),
-                count: count as *const wz_session_core::session_tables::KeyexprCount as usize,
-            });
-        Self {
-            start: key.as_ptr(),
-            len: key.len(),
-            own,
-        }
     }
 }
 
@@ -2162,8 +1853,8 @@ pub struct BytesView {
     pub len: usize,
 }
 
-// SAFETY: as `KeyView`'s: the bytes are read only, through shared borrows, where the engine's
-// record of the entity keeps them while it stands.
+// SAFETY: the bytes are read only, through shared borrows, where the engine's record of the
+// entity keeps them while it stands.
 unsafe impl Send for BytesView {}
 // SAFETY: as `Send`.
 unsafe impl Sync for BytesView {}
@@ -2190,15 +1881,12 @@ impl BytesView {
 }
 
 /// What a declaration of the port answers: what the entity is retracted by (its row,
-/// [`EntityRow`], for every kind of the session's tables of declarations), and its key as the
-/// engine's record of the entity keeps it ([`KeyView`]), valid until the entity is retracted. The
-/// door keeps both from here on, so it asks the engine for neither again.
+/// [`EntityRow`], for every kind of the session's tables of declarations). The entity's key is
+/// lent where the engine's record of it keeps it ([`crate::SessionApi::entity_key_loan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Declared<Id> {
     /// What the entity is retracted by.
     pub id: Id,
-    /// The entity's key, where the engine's record of it keeps it.
-    pub key: KeyView,
 }
 
 // What a declaration answers crosses the port as plain data: reading it runs no drop at the door, and
@@ -2216,7 +1904,6 @@ impl Declared<wz_session_core::wire_id::EntityId> {
     pub fn by_id(self) -> Declared<EntityRow> {
         Declared {
             id: EntityRow::by_id(self.id),
-            key: self.key,
         }
     }
 }
@@ -2304,59 +1991,6 @@ const MATCHING_ROW: u64 = 0b10 << 62;
 /// The tag of a declaration watch's row ([`EntityRow::of_decl_watch`]).
 const DECL_WATCH_ROW: u64 = 0b01 << 62;
 
-/// The declaration an engine's record of an entity holds for the entity's key ([`KeyView`]): the
-/// declaration of the entity's own key, or else the one its key is named by, either of which the
-/// key begins with. What a lent key names on the wire, and what a copy of it takes its own hold
-/// of, read with no lock of the session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnKey {
-    /// The row the declaration lies in.
-    pub row: wz_session_core::session_tables::KeyexprHandle,
-    /// The id the wire names the declaration by.
-    pub mapping: wz_session_core::wire_id::ExprId,
-    /// How many bytes of the key the declaration covers.
-    pub prefix_len: usize,
-    /// The address of the row's count of holders.
-    count: usize,
-}
-
-impl OwnKey {
-    /// The address of the row's count of holders
-    /// ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)): what a lent key names
-    /// its declaration by.
-    pub fn row_address(&self) -> usize {
-        self.count
-    }
-
-    /// The record's hold of the declaration, as a holder names it: one more is taken at the row's
-    /// count ([`KeyexprCount::retain`](wz_session_core::session_tables::KeyexprCount::retain)). It
-    /// is the record's hold, given back by the record alone, so a holder that names it gives it
-    /// back to no one
-    /// ([`KeyHold::outlived_its_session`]).
-    pub fn named_hold(&self) -> KeyHold {
-        KeyHold {
-            mapping_id: self.mapping,
-            row: Some(self.row),
-            head: self.count,
-        }
-    }
-}
-
-/// What a key kept alive besides its name on the wire, taken out of the key that kept it
-/// ([`WireKey::into_anchor`]): an object of the ABI's that retracts a declaration when its last
-/// holder lets it go, or nothing. Dropping it lets the object go, which may reach the session, so
-/// an engine drops it, with the row that keeps it, where it holds no lock of the session.
-///
-/// Only an ABI that retracts a declaration by an object of its own makes one (`key-anchors`: the
-/// advanced subscriber's host, which the pico ABI's advanced plane and the zenoh-c ABI run, and the
-/// Rust API); in a build without it no key keeps anything, and an anchor, which every row of an
-/// entity holds, is of no size.
-#[derive(Default)]
-pub struct KeyAnchor {
-    #[cfg(feature = "key-anchors")]
-    _keeps: Keeps,
-}
-
 /// The rest of a key as the key holds it: for the key's own drop to let go of, in a build where
 /// a key owns rests ([`WireKey`]'s `Drop`), and as it is in one where it has nothing to let go of.
 #[cfg(feature = "owned-key-rests")]
@@ -2364,40 +1998,16 @@ type KeyPart<T> = ManuallyDrop<T>;
 #[cfg(not(feature = "owned-key-rests"))]
 type KeyPart<T> = T;
 
-// Out of line, the rest and what the key keeps let go of here alone: a key is made and dropped
-// by every declaration, write and get, and each wrote out the drop of both. A build that owns no
-// rest (and so keeps nothing: `key-anchors` owns rests) has nothing to let go of, and no drop.
+// Out of line, the rest let go of here alone: a key is made and dropped by every declaration,
+// write and get, and each wrote out its drop. A build that owns no rest has nothing to let go of,
+// and no drop.
 #[cfg(feature = "owned-key-rests")]
 impl Drop for WireKey {
     #[inline(never)]
     fn drop(&mut self) {
-        // SAFETY: the rest and what the key keeps are held in no other place and dropped here
-        // alone, once, as the key is; nothing reads them after.
-        unsafe {
-            ManuallyDrop::drop(&mut self.suffix);
-            #[cfg(feature = "key-anchors")]
-            ManuallyDrop::drop(&mut self.keeps);
-        }
-    }
-}
-
-/// A key as one link names it: the ABI's own, lent, or one the link's own form made, which holds
-/// nothing of the session's.
-pub enum LinkKey<'w> {
-    /// The key as the ABI made it.
-    Lent(&'w WireKey),
-    /// The key as the link's form names it.
-    Made(WireKey),
-}
-
-impl core::ops::Deref for LinkKey<'_> {
-    type Target = WireKey;
-
-    fn deref(&self) -> &WireKey {
-        match *self {
-            Self::Lent(wire) => wire,
-            Self::Made(ref wire) => wire,
-        }
+        // SAFETY: the rest is held in no other place and dropped here alone, once, as the key is;
+        // nothing reads it after.
+        unsafe { ManuallyDrop::drop(&mut self.suffix) };
     }
 }
 
@@ -2424,38 +2034,6 @@ impl WireKey {
         Self {
             mapping_id,
             suffix: ManuallyDrop::new(suffix.map_or(Suffix::None, Suffix::Owned)),
-            #[cfg(feature = "key-anchors")]
-            keeps: ManuallyDrop::new(Keeps::Nothing),
-            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
-            own_handed: false,
-            row: None,
-        }
-    }
-
-    /// Declaration `mapping_id` followed by `rest` (none when it is empty), which lies in what
-    /// `kept` keeps: the key copies nothing of it, and keeps `kept` for as long as a declaration
-    /// made on it stays recorded.
-    ///
-    /// # Safety
-    /// `rest` lies in the value `kept` counts and stays there, unchanged, while any count of it
-    /// is held.
-    #[cfg(feature = "key-anchors")]
-    pub unsafe fn aliased_in(
-        mapping_id: wz_session_core::wire_id::ExprId,
-        rest: &str,
-        kept: lodge::Kept,
-    ) -> Self {
-        let suffix = match core::ptr::NonNull::new(rest.as_ptr().cast_mut()) {
-            Some(at) if !rest.is_empty() => Suffix::Lent {
-                at,
-                len: rest.len(),
-            },
-            _ => Suffix::None,
-        };
-        Self {
-            mapping_id,
-            suffix: ManuallyDrop::new(suffix),
-            keeps: ManuallyDrop::new(Keeps::Anchor { _held: kept }),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -2482,8 +2060,6 @@ impl WireKey {
             suffix: ManuallyDrop::new(suffix),
             #[cfg(not(feature = "owned-key-rests"))]
             suffix,
-            #[cfg(feature = "key-anchors")]
-            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -2516,26 +2092,6 @@ impl WireKey {
         }
     }
 
-    /// A lent rest copied into the key, before what it lies in is let go of. A tail lies in no
-    /// keep, so it stays as it is.
-    #[cfg(feature = "key-anchors")]
-    fn own_suffix(&mut self) {
-        if let Suffix::Lent { .. } = *self.suffix {
-            *self.suffix = self
-                .suffix
-                .held()
-                .map_or(Suffix::None, |rest| Suffix::Owned(rest.into()));
-        }
-    }
-
-    /// This key, holding `anchor` alive for as long as a declaration made on it stays recorded.
-    #[cfg(feature = "key-anchors")]
-    pub fn keeping(mut self, anchor: lodge::Kept) -> Self {
-        self.own_suffix();
-        *self.keeps = Keeps::Anchor { _held: anchor };
-        self
-    }
-
     /// This key, naming besides what goes on the wire `mapping_id`, the declaration of the key of
     /// the entity it announces, which the entity's record holds for as long as it stands, as
     /// zenoh-pico's subscription keeps its own declared key: the key takes no hold of it itself,
@@ -2550,11 +2106,15 @@ impl WireKey {
     /// holds, and handing the entity's record that hold: an engine whose declaration of the entity
     /// answers `Ok` counts it as the record's own, taking none of its own, and the caller lets go
     /// of it unreturned ([`KeyHold::handed_over`]); a refusal leaves it with the caller, who gives
-    /// it back. A hold that holds nothing names the declaration and hands nothing.
-    pub fn handing_own(self, hold: &KeyHold) -> Self {
+    /// it back. A hold that holds nothing names no declaration and hands nothing.
+    ///
+    /// # Safety
+    /// As [`KeyHold::mapping_id`]: the session `hold` was taken of stands.
+    pub unsafe fn handing_own(self, hold: &KeyHold) -> Self {
         self.handing_own_at(wz_session_core::session_tables::KeyexprRef {
-            id: hold.mapping_id,
-            row: hold.row,
+            // SAFETY: the caller's.
+            id: unsafe { hold.mapping_id() },
+            row: hold.row(),
         })
     }
 
@@ -2610,49 +2170,34 @@ impl WireKey {
         self.own_handed
     }
 
-    /// What the key kept alive, the key let go of: the one place an anchor leaves a key, so the
-    /// row that records an entity keeps it, and lets it go with the row.
-    pub fn into_anchor(self) -> KeyAnchor {
-        #[cfg(feature = "key-anchors")]
-        {
-            let mut key = self;
-            KeyAnchor {
-                _keeps: core::mem::take(&mut *key.keeps),
-            }
-        }
-        #[cfg(not(feature = "key-anchors"))]
-        {
-            KeyAnchor::default()
-        }
-    }
-
     /// Whether the key goes on the wire as its literal, naming no declaration.
     pub fn is_literal(&self) -> bool {
         self.mapping_id == 0
     }
 }
 
-/// `wire` as one link names its key, by what the link's key-wire form answered for it
-/// (`SessionLinkActions::key_wire_on_link`): `None` for the declared form, which keeps `wire` as
-/// the ABI made it; the literal; or an id of the dictionary every node of the deployment shares,
-/// with the rest of the key, which no declaration precedes and which therefore keeps nothing.
-///
-/// The rest is the end of the key the link was asked about, so the key made names it by its
-/// length and is read against that key ([`WireKey::names_in`]): naming it copies nothing.
+/// The id and the rest `keyexpr` goes by on one link, by what the link's key-wire form answered
+/// for it (`SessionLinkActions::key_wire_on_link`): `own`, as the session names the key, for the
+/// declared form; the whole key under id 0 for the literal; an id of the dictionary every node of
+/// the deployment shares and the rest of the key after its entry otherwise, which no declaration
+/// precedes. The rest is read where the key lies: naming it copies nothing.
 #[cfg(feature = "key-wire-forms")]
-pub fn wire_on_link(link: wz_session_core::shared_key_ids::KeyWire<'_>) -> Option<WireKey> {
+pub fn names_on_link<'k>(
+    link: wz_session_core::shared_key_ids::KeyWire<'k>,
+    keyexpr: &'k str,
+    own: (wz_session_core::wire_id::ExprId, Option<&'k str>),
+) -> (wz_session_core::wire_id::ExprId, Option<&'k str>) {
     use wz_session_core::shared_key_ids::KeyWire;
     match link {
-        KeyWire::Declared => None,
-        KeyWire::Literal => Some(WireKey::literal()),
-        KeyWire::Shared { id, suffix } => {
-            Some(WireKey::aliased_tail(id, suffix.map_or(0, str::len)))
-        }
+        KeyWire::Declared => own,
+        KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
+        // A rest of none is the entry that names the whole key.
+        KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
     }
 }
 
 /// `form`, an Interest that asks about `keyexpr`, as one link names that key, by what the link's
-/// key-wire form answered for it ([`wire_on_link`]): `None` for the declared form, which keeps
+/// key-wire form answered for it ([`names_on_link`]): `None` for the declared form, which keeps
 /// `form` as the ABI made it; the whole key under id 0 for the literal; an id of the dictionary
 /// every node of the deployment shares, with the rest of the key, otherwise. What the Interest
 /// asks (`aggregate`) is the ABI's either way.
@@ -2666,13 +2211,14 @@ pub fn interest_on_link(
     keyexpr: &str,
     form: &wz_session_core::declare_form::InterestForm,
 ) -> Option<wz_session_core::declare_form::InterestForm> {
-    wire_on_link(link).map(|wire| {
-        let (mapping_id, suffix) = wire.names_in(keyexpr);
-        wz_session_core::declare_form::InterestForm {
-            mapping_id,
-            suffix: suffix.map(alloc::string::String::from),
-            aggregate: form.aggregate,
-        }
+    if matches!(link, wz_session_core::shared_key_ids::KeyWire::Declared) {
+        return None;
+    }
+    let (mapping_id, suffix) = names_on_link(link, keyexpr, (0, Some(keyexpr)));
+    Some(wz_session_core::declare_form::InterestForm {
+        mapping_id,
+        suffix: suffix.map(alloc::string::String::from),
+        aggregate: form.aggregate,
     })
 }
 
@@ -2742,33 +2288,49 @@ mod link_form_tests {
     }
 
     /// A key on a link of the shared form names the dictionary's id and the rest of the key, read
-    /// where the key lies rather than copied into the wire key.
+    /// where the key lies; the declared form names it as the session does, and the literal form
+    /// and an id of none name it whole.
     ///
-    /// # Control
-    ///
-    /// A wire key that copies the rest (`WireKey::aliased` over `String::from`) reds the pointer
-    /// assertion; one whose length is not the rest's reds the first.
+    /// Turned red by a rest copied out of the key (the pointer assertion), an empty rest named as
+    /// one, or a declared form that does not keep the session's own naming.
     #[test]
-    fn a_key_on_a_shared_link_names_the_end_of_the_key_where_it_lies() {
+    fn a_key_on_each_link_form_is_named_where_it_lies() {
         let rest = KEY.get("lab/rig".len()..).expect("the rest of the key");
-        let wire = wire_on_link(KeyWire::Shared {
-            id: 40,
-            suffix: Some(rest),
-        })
-        .expect("the shared form names the key its own way");
-        assert_eq!(wire.names_in(KEY), (40, Some("/alpha")));
+        let own = (7, Some("/alpha"));
+        let named = names_on_link(
+            KeyWire::Shared {
+                id: 40,
+                suffix: Some(rest),
+            },
+            KEY,
+            own,
+        );
+        assert_eq!(named, (40, Some("/alpha")));
         assert_eq!(
-            wire.names_in(KEY).1.map(str::as_ptr),
+            named.1.map(str::as_ptr),
             Some(rest.as_ptr()),
             "the rest is read where the key lies"
         );
-        let whole = wire_on_link(KeyWire::Shared {
-            id: 41,
-            suffix: None,
-        })
-        .expect("the shared form names the key its own way");
-        assert_eq!(whole.names_in(KEY), (41, None));
-        assert!(wire_on_link(KeyWire::Declared).is_none());
+        for suffix in [None, Some("")] {
+            assert_eq!(
+                names_on_link(KeyWire::Shared { id: 41, suffix }, KEY, own),
+                (41, None),
+                "an entry that names the whole key"
+            );
+        }
+        assert_eq!(
+            names_on_link(
+                KeyWire::Shared {
+                    id: 0,
+                    suffix: Some(rest)
+                },
+                KEY,
+                own
+            ),
+            (0, Some(KEY))
+        );
+        assert_eq!(names_on_link(KeyWire::Literal, KEY, own), (0, Some(KEY)));
+        assert_eq!(names_on_link(KeyWire::Declared, KEY, own), own);
     }
 
     #[test]
@@ -3100,7 +2662,7 @@ mod shared_sink_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Every test that makes a rest of its own, a kept one's included, is built with the rests.
+    // Every test that makes a rest of its own is built with the rests.
     #[cfg(feature = "owned-key-rests")]
     use alloc::string::String;
 
@@ -3836,9 +3398,8 @@ mod tests {
         assert!(!WireKey::aliased_whole(3).is_literal());
     }
 
-    /// A key names the declaration of its entity's own key apart from what goes on the wire, and
-    /// keeps it through `keeping`. Turned red by a `with_own` that writes the wire's id, or by a
-    /// `keeping` that drops it.
+    /// A key names the declaration of its entity's own key apart from what goes on the wire.
+    /// Turned red by a `with_own` that writes the wire's id.
     #[test]
     fn a_key_names_its_entitys_own_declaration_apart_from_the_wire() {
         use wz_session_core::session_tables::KeyexprRef;
@@ -3851,11 +3412,6 @@ mod tests {
         assert!(key.is_literal(), "the wire still names no declaration");
         assert_eq!(key.own_declaration(), 5);
         assert_eq!(key.own_declared(), KeyexprRef { id: 5, row });
-        #[cfg(feature = "key-anchors")]
-        {
-            let kept = key.keeping(crate::lodge::Kept::shared(Arc::new(())));
-            assert_eq!(kept.own_declared(), KeyexprRef { id: 5, row });
-        }
     }
 
     /// A key that hands its entity's record a hold names the hold's declaration at its row and
@@ -3873,19 +3429,16 @@ mod tests {
             core::num::NonZeroU32::new(0x0003_0002).expect("not zero"),
         )
         .expect("a row's bits");
-        let hold = OwnKey {
-            row,
-            mapping: 5,
-            prefix_len: 0,
-            count: 0,
-        }
-        .named_hold();
-        let key = WireKey::literal().handing_own(&hold);
+        // SAFETY: the parts name no count, so no count is reached.
+        let hold = unsafe { KeyHold::from_parts(Some(row), 0) };
+        // SAFETY: the hold names no count, so no row is reached.
+        let key = unsafe { WireKey::literal().handing_own(&hold) };
         assert!(key.hands_own(), "the hold is handed");
+        // The id is the row's, read at its count; a hold that names none names the row alone.
         assert_eq!(
             key.own_declared(),
             KeyexprRef {
-                id: 5,
+                id: 0,
                 row: Some(row)
             }
         );
@@ -3895,19 +3448,11 @@ mod tests {
             "a declaration named alone is not handed"
         );
         hold.outlived_its_session();
-        let empty = OwnKey {
-            row,
-            mapping: 6,
-            prefix_len: 0,
-            count: 0,
-        }
-        .named_hold()
-        .unheld();
-        assert!(!WireKey::literal().handing_own(&empty).hands_own());
-        assert_eq!(
-            WireKey::literal().handing_own(&empty).own_declared(),
-            KeyexprRef::by_id(6)
-        );
+        let empty = KeyHold::NONE;
+        // SAFETY: the hold names no count, so no row is reached.
+        let unheld = unsafe { WireKey::literal().handing_own(&empty) };
+        assert!(!unheld.hands_own());
+        assert_eq!(unheld.own_declared(), KeyexprRef::by_id(0));
     }
 
     /// A key named in its place states the declaration as `with_own` and `handing_own_at` do:
@@ -3941,8 +3486,8 @@ mod tests {
         assert!(key.is_literal(), "the wire still names no declaration");
     }
 
-    /// A key names its declaration with the row its holder gave, kept through `keeping` and
-    /// `with_own`, and with none when no holder gave one. Turned red by a key that drops the row
+    /// A key names its declaration with the row its holder gave, kept through `with_own`, and with
+    /// none when no holder gave one. Turned red by a key that drops the row
     /// it was given, or by a `declared` that names another id than the wire's.
     #[test]
     fn a_key_names_its_declaration_with_the_row_its_holder_gave() {
@@ -3956,11 +3501,6 @@ mod tests {
             .at_row(row)
             .with_own(KeyexprRef::by_id(5));
         assert_eq!(key.declared(), KeyexprRef { id: 7, row });
-        #[cfg(feature = "key-anchors")]
-        {
-            let kept = key.keeping(crate::lodge::Kept::shared(Arc::new(())));
-            assert_eq!(kept.declared(), KeyexprRef { id: 7, row });
-        }
     }
 
     /// A tail is read against the key the wire key is handed with: the end of it, of the length
@@ -3988,87 +3528,6 @@ mod tests {
         );
     }
 
-    /// A rest that lies in what the key keeps is lent, not copied, to the key; keeping something
-    /// else instead copies it first, so it never outlives what it lay in.
-    ///
-    /// # Control
-    ///
-    /// A key that copies the rest it is given reds the first assertion; a `keeping` that leaves
-    /// the rest lent reds the last.
-    #[cfg(feature = "key-anchors")]
-    #[test]
-    fn a_kept_rest_is_lent_to_the_key() {
-        let text: Arc<String> = Arc::new(String::from("demo/data/rest"));
-        let rest = text.get("demo/data".len()..).expect("the rest of the key");
-        // SAFETY: `rest` lies in the string the keep counts, which nothing changes.
-        let key = unsafe { WireKey::aliased_in(9, rest, crate::lodge::Kept::shared(text.clone())) };
-        assert_eq!(
-            key.names_in("demo/data/rest").1.map(str::as_ptr),
-            Some(rest.as_ptr()),
-            "lent"
-        );
-        assert_eq!(key.names_in("demo/data/rest"), (9, Some("/rest")));
-        let other: Arc<dyn Send + Sync> = Arc::new(());
-        let rekept = key.keeping(crate::lodge::Kept::shared(other));
-        assert_eq!(rekept.names_in("demo/data/rest"), (9, Some("/rest")));
-        assert_ne!(
-            rekept.names_in("demo/data/rest").1.map(str::as_ptr),
-            Some(rest.as_ptr()),
-            "keeping something else copies the rest first"
-        );
-    }
-
-    /// A kept anchor lives as long as the key, and as what the key kept once it is let go of,
-    /// until that is dropped. Turned red by an `into_anchor` that leaves the anchor behind with
-    /// the key.
-    #[cfg(feature = "key-anchors")]
-    #[test]
-    fn a_kept_anchor_lives_until_what_the_key_kept_is_dropped() {
-        let anchor: Arc<dyn Send + Sync> = Arc::new(());
-        let key = WireKey::aliased(7, Some(String::from("rest")))
-            .keeping(crate::lodge::Kept::shared(anchor.clone()));
-        assert_eq!(Arc::strong_count(&anchor), 2);
-        let kept = key.into_anchor();
-        assert_eq!(Arc::strong_count(&anchor), 2, "what the key kept keeps it");
-        drop(kept);
-        assert_eq!(Arc::strong_count(&anchor), 1);
-    }
-
-    /// A key let go of lets go, once, of what it keeps and of the text its rest is lent from, and
-    /// a key whose anchor was taken from it lets go of nothing more.
-    ///
-    /// # Control
-    ///
-    /// A drop of the key that leaves its keep behind reds the first count; one that lets the keep
-    /// go twice, or a taken anchor go again, reds the counts after it.
-    #[cfg(feature = "key-anchors")]
-    #[test]
-    fn a_kept_object_goes_once_with_its_key() {
-        let anchor: Arc<dyn Send + Sync> = Arc::new(());
-        let key = WireKey::aliased(7, Some(String::from("/rest")))
-            .keeping(crate::lodge::Kept::shared(anchor.clone()));
-        drop(key);
-        assert_eq!(Arc::strong_count(&anchor), 1, "the key let its keep go");
-
-        let text: Arc<String> = Arc::new(String::from("demo/data/rest"));
-        let rest = text.get("demo/data".len()..).expect("the rest of the key");
-        // SAFETY: `rest` lies in the string the keep counts, which nothing changes.
-        let key = unsafe { WireKey::aliased_in(9, rest, crate::lodge::Kept::shared(text.clone())) };
-        assert_eq!(Arc::strong_count(&text), 2);
-        drop(key);
-        assert_eq!(Arc::strong_count(&text), 1, "the text the rest lay in");
-
-        let key = WireKey::aliased_whole(3).keeping(crate::lodge::Kept::shared(anchor.clone()));
-        let kept = key.into_anchor();
-        assert_eq!(
-            Arc::strong_count(&anchor),
-            2,
-            "only what the key kept holds it"
-        );
-        drop(kept);
-        assert_eq!(Arc::strong_count(&anchor), 1);
-    }
-
     /// A key with a rest of its own lets the rest go in its own drop; a build that owns no rest
     /// has no drop (`a_key_holds_no_text_of_its_own_where_no_abi_makes_one`).
     ///
@@ -4082,19 +3541,6 @@ mod tests {
         let key = WireKey::aliased(7, Some(String::from("/rest")));
         assert_eq!(key.names_in("demo/x"), (7, Some("/rest")));
         drop(key);
-    }
-
-    /// A build in which no ABI keeps an anchor makes one of no size, so the row of every entity,
-    /// which holds one, is no larger for it, and a key holds nothing but its name. Turned red by
-    /// an anchor or a key that keeps an object's place in a build without `key-anchors`.
-    #[cfg(not(feature = "key-anchors"))]
-    #[test]
-    fn an_anchor_is_of_no_size_where_no_abi_keeps_one() {
-        assert_eq!(core::mem::size_of::<KeyAnchor>(), 0);
-        let named = WireKey::aliased_tail(7, "/rest".len());
-        assert_eq!(named.names_in("demo/rest"), (7, Some("/rest")));
-        let anchor = named.into_anchor();
-        assert_eq!(core::mem::size_of_val(&anchor), 0);
     }
 
     /// A build in which no ABI makes a rest of its own names a key by a declaration and a length
@@ -4199,34 +3645,29 @@ mod tests {
             .expect("an index half that is not zero")
     }
 
-    /// A hold that names no count of its row, as a record's named with none does, reaches none; the
-    /// hold itself goes back to its session by its row, and naming a record's hold of the
-    /// declaration gives nothing back.
+    /// A hold that names no count of its row reaches none; the hold itself goes back to its session
+    /// by its row, and one that outlived its session gives nothing back.
     ///
     /// # Control
     ///
-    /// A `named_hold` that names another declaration, row or address reds the first assertion; one
-    /// whose naming gives a hold back reds `released` before the last.
+    /// A `from_parts` that names another row or address, or an id where it names no count, reds
+    /// the first assertion; an `outlived_its_session` that gives a hold back reds `released`
+    /// before the last.
     #[test]
     fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
-        let own = OwnKey {
-            row: row(),
-            mapping: 4,
-            prefix_len: 5,
-            count: 0,
-        };
-        let named = own.named_hold();
-        assert_eq!(
-            (named.mapping_id(), named.row(), named.row_address()),
-            (4, Some(row()), own.row_address())
-        );
+        // SAFETY: the parts name no count, so no count is reached.
+        let named = unsafe { KeyHold::from_parts(Some(row()), 0) };
+        // SAFETY: the hold names no count, so no row is reached.
+        let id = unsafe { named.mapping_id() };
+        assert_eq!((id, named.row(), named.row_address()), (0, Some(row()), 0));
         // SAFETY: the hold names no count, so no row is reached.
         assert!(
             unsafe { named.head() }.is_none(),
             "a hold that names no count reaches none"
         );
-        own.named_hold().outlived_its_session();
+        // SAFETY: as above.
+        unsafe { KeyHold::from_parts(Some(row()), 0) }.outlived_its_session();
         assert!(
             session.released.read().is_empty(),
             "the naming gave no hold back"
@@ -4236,11 +3677,6 @@ mod tests {
             session.released.read(),
             [ROW_BITS],
             "CONTROL: the hold goes back by its row"
-        );
-        assert_eq!(
-            KeyView::literal("demo/key").own,
-            None,
-            "CONTROL: a literal names none"
         );
     }
 

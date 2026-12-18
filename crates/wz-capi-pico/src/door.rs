@@ -465,7 +465,7 @@ unsafe fn declare_entity(
         return Ok(None);
     }
     Ok(Some(if facts.lends_key {
-        crate::entity_handle::EntityHandle::declared(engine, declared.id, declared.key)
+        crate::entity_handle::EntityHandle::declared(engine, declared.id)
     } else {
         crate::entity_handle::EntityHandle::keyless(engine, declared.id)
     }))

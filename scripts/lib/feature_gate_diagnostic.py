@@ -582,7 +582,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-connect-joins-group",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
-            "carries-zenoh-session-rules",
             "carries-congestion-control-check",
             "carries-declaration-sync-lose-link",
             "carries-keyexpr-declare-on-interest",
@@ -1330,6 +1329,12 @@ DEFERRED: dict[str, dict[str, str]] = {
         # `LinkRegistry::taking_over`, and beside them a private field: the admission's types are
         # in every build that has the admission, so every path stays.
         "carries-link-takeover": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import"
+        ),
+        # `carries-zenoh-session-rules` gates the rows the session's close keeps for their keys
+        # (`closed-entity-key`): the tables' methods that read and let go of them, and variants.
+        "carries-zenoh-session-rules": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
         ),

@@ -789,12 +789,15 @@ mod tests {
             wz_capi_port::ReplyCallback::of_owner(
                 reply_ignored,
                 column.at().cast_mut(),
-                wz_capi_port::GetsOwner::of_place(column.at()),
                 3,
                 end_reads_runs,
             )
         };
-        let (_own, callback) = crate::fan_undo::owned_get(None, callback);
+        let (_own, callback) = crate::fan_undo::owned_get(
+            None,
+            Some(wz_capi_port::GetsOwner::of_place(column.at())),
+            callback,
+        );
         detach(engine as *const (), row);
         drop(release.lock().unwrap().take());
         assert_eq!(

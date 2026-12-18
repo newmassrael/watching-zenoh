@@ -103,6 +103,9 @@ impl<'a> QueryParts<'a> {
     }
 }
 
+/// Whom a get is asked for, kept in the get's own row.
+pub use crate::session_tables::GetsOwner;
+
 /// One query as the engine that asks it reads it: what the peers are told
 /// ([`QueryParts`]) and what the session reads of it itself, every slot borrowed from whoever
 /// asks, for the call. A value with nothing to let go of, which the door that asks writes once
@@ -137,6 +140,9 @@ pub struct QueryAsk<'a> {
     /// What the node records on the timestamp stack of each reply as it arrives.
     #[cfg(feature = "pubsub-ts-stack")]
     pub reply_arrival: Option<&'a crate::reply_sink::ReplyArrival>,
+    /// Whom the get is asked for, which an end of that owner's gets finds it by; `None` for a
+    /// get of no owner.
+    pub owner: Option<GetsOwner>,
 }
 
 // The door's frame holds one for the call with no glue to run at its returns.
@@ -160,6 +166,7 @@ impl<'a> QueryAsk<'a> {
         own_ts_stack: None,
         #[cfg(feature = "pubsub-ts-stack")]
         reply_arrival: None,
+        owner: None,
     };
 
     /// This query with `payload` as its value, under the encoding it states.
@@ -419,6 +426,33 @@ mod tests {
     use super::*;
     use crate::metadata::QueryMetadata;
     use crate::sample::EncodingHint;
+
+    /// An owner's name is the place or the filter it was made of, whole: two names are equal only
+    /// when both are, a place and a filter of the same number never, and a place's address keeps
+    /// its top bit. A plain query is asked for no owner. Turned red by a name that folds the two
+    /// kinds into one word or drops a bit, or a plain query that names an owner.
+    #[test]
+    fn an_owners_name_is_its_place_or_its_filter_whole() {
+        assert_eq!(GetsOwner::of_filter(3), GetsOwner::of_filter(3));
+        assert_ne!(GetsOwner::of_filter(3), GetsOwner::of_filter(4));
+        assert_ne!(
+            GetsOwner::of_place(3usize as *const u8),
+            GetsOwner::of_filter(3),
+            "a place and a filter of the same number"
+        );
+        let top = 1usize << (usize::BITS - 1);
+        assert_ne!(
+            GetsOwner::of_place((top | 0x10) as *const u8),
+            GetsOwner::of_place(0x10usize as *const u8),
+            "an address with its top bit"
+        );
+        let place = 7u32;
+        assert_eq!(
+            GetsOwner::of_place(&place),
+            GetsOwner::of_place(core::ptr::from_ref(&place).cast::<u8>())
+        );
+        assert_eq!(QueryAsk::PLAIN.owner, None, "a plain query has no owner");
+    }
 
     /// Metadata read into parts and back is the metadata it was, slot for slot, apart from an
     /// unstated QoS, which the parts state as the default the wire leaves out.

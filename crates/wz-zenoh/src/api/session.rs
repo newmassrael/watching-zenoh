@@ -173,9 +173,6 @@ pub(crate) struct Subscription<'a> {
     pub(crate) callback: Callback<Sample>,
     /// Held until the callback can be called no more: a wait on its group ends then.
     pub(crate) notifier: Option<SyncGroupNotifier>,
-    /// What the engine keeps for as long as it records the subscription: the declaration of the
-    /// prefix the wire names the key by.
-    pub(crate) keeps: Arc<dyn Send + Sync>,
     /// What the node records on an instrumented sample it delivers to the callback.
     #[cfg(feature = "unstable")]
     pub(crate) timestamps: Arc<TimestampSource>,
@@ -222,9 +219,6 @@ pub(crate) struct QueryableDeclaration<'a> {
     pub(crate) callback: Callback<Query>,
     /// Held until the callback can be called no more: a wait on its group ends then.
     pub(crate) notifier: Option<SyncGroupNotifier>,
-    /// What the engine keeps for as long as it records the queryable: the declaration of the
-    /// prefix the wire names the key by.
-    pub(crate) keeps: Arc<dyn Send + Sync>,
     /// The id of the session, which the replies say they come from.
     pub(crate) zid: ZenohId,
     /// What records on the timestamp stack of a query it receives and of the replies it sends.
@@ -332,9 +326,6 @@ pub(crate) struct LivelinessSubscription<'a> {
     pub(crate) callback: Callback<Sample>,
     /// Held until the callback can be called no more: a wait on its group ends then.
     pub(crate) notifier: Option<SyncGroupNotifier>,
-    /// What the engine keeps for as long as it records the subscription: the declaration of the
-    /// prefix the wire names the key by.
-    pub(crate) keeps: Arc<dyn Send + Sync>,
 }
 
 /// What the engine finds the gets of a session or of one of its queriers by, and ends them by at
@@ -1106,7 +1097,8 @@ impl Engine {
         match self {
             Engine::Tokio(state) => match state.shared.as_engine().acquire_keyexpr(keyexpr) {
                 Ok(hold) => Ok(Some(PrefixHold {
-                    expr_id: hold.mapping_id(),
+                    // SAFETY: the hold was just taken of the engine, which stands for the call.
+                    expr_id: unsafe { hold.mapping_id() },
                     row: hold.row().map(|row| row.to_bits()),
                 })),
                 Err(wz_capi_port::Refusal::NoEntityId) => Ok(None),
@@ -1519,12 +1511,10 @@ impl Engine {
                     links,
                     callback,
                     notifier,
-                    keeps,
                     #[cfg(feature = "unstable")]
                     timestamps,
                 } = subscription;
-                let wire = port_glue::wire_key_of(scope, suffix)
-                    .keeping(wz_capi_port::lodge::Kept::shared(keeps));
+                let wire = port_glue::wire_key_of(scope, suffix);
                 // Through the port's one entry, as every preset declares a subscriber.
                 let declared = state
                     .shared
@@ -1707,15 +1697,13 @@ impl Engine {
                     links,
                     callback,
                     notifier,
-                    keeps,
                     zid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                     shm_promoter,
                 } = queryable;
-                let wire = port_glue::wire_key_of(scope, suffix)
-                    .keeping(wz_capi_port::lodge::Kept::shared(keeps));
+                let wire = port_glue::wire_key_of(scope, suffix);
                 // The registry is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
@@ -2050,10 +2038,8 @@ impl Engine {
                     links,
                     callback,
                     notifier,
-                    keeps,
                 } = subscription;
-                let wire = port_glue::wire_key_of(scope, suffix)
-                    .keeping(wz_capi_port::lodge::Kept::shared(keeps));
+                let wire = port_glue::wire_key_of(scope, suffix);
                 // Through the port's one entry, its callback minted for each leg the registry tells
                 // it through.
                 let declared = state
@@ -3264,7 +3250,8 @@ mod tokio_engine {
                 .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
         let (own, on_reply) = wz_capi_core::fan_undo::owned_get(
             token_fan.as_deref(),
-            reply_callback(callback, consolidation).asked_for(owner),
+            Some(owner),
+            reply_callback(callback, consolidation),
         );
         let on_reply = wz_capi_core::fan_undo::holding_fan(token_fan.clone(), on_reply);
         // A reply of an instrumented query is completed as the node hands it to the session, on
@@ -3649,9 +3636,6 @@ impl SessionInner {
                 links,
                 callback,
                 notifier,
-                // The declaration of the prefix is held by the subscription for as long as the
-                // engine records it, whoever else holds the key.
-                keeps: Arc::new(key_expr.clone().into_owned()),
             })?;
         self.subscriptions().push(id);
         // A close that ran between the check and the record has not seen this subscription.
@@ -4141,9 +4125,6 @@ impl SessionInner {
             links,
             callback,
             notifier,
-            // The declaration of the prefix is held by the queryable for as long as the engine
-            // records it, whoever else holds the key.
-            keeps: Arc::new(key_expr.clone().into_owned()),
             zid: self.zid,
             #[cfg(feature = "unstable")]
             timestamps: Arc::clone(&self.timestamps),
@@ -5302,7 +5283,6 @@ impl WeakSession {
             links: ANY_LINKS,
             callback,
             notifier,
-            keeps: Arc::new(key_expr.clone().into_owned()),
             #[cfg(feature = "unstable")]
             timestamps: self.0.timestamps.clone(),
         })?;
@@ -5833,9 +5813,6 @@ impl Session {
             links,
             callback,
             notifier,
-            // The declaration of the prefix is held by the subscription for as long as the engine
-            // records it, whoever else holds the key.
-            keeps: Arc::new(key_expr.clone().into_owned()),
             #[cfg(feature = "unstable")]
             timestamps: self.0.timestamps.clone(),
         })?;

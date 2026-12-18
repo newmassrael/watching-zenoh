@@ -1513,20 +1513,17 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe {
-        ReplyCallback::of_owner(
-            owner_reply,
-            owner,
-            wz_capi_port::GetsOwner::of_place(owner),
-            tag,
-            owner_end,
-        )
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
+    let options = remote_get();
+    let query = wz_session_core::query_parts::QueryAsk {
+        owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
+        ..options.ask()
     };
     engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
             &WireKey::literal(),
-            wz_capi_port::GetOf::Query(&remote_get().ask()),
+            wz_capi_port::GetOf::Query(&query),
         ),
         None,
         callback,
@@ -1536,7 +1533,7 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
 /// of another owner: two gets of one owner both end with the walk, and a third of another owner
 /// stands until its own owner's. The CONTROL is the third get, open after the first walk. Turned
-/// red by a walk that picks no row by its owner (`ReplyRow::owned_by`), which ends the other
+/// red by a walk that picks no row by its owner (`GetsPicked::Owner`), which ends the other
 /// owner's get or leaves this one's open, or by an end that hands back another tag.
 #[test]
 fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
@@ -1616,7 +1613,7 @@ fn a_cancellation_takes_the_session_once_for_each_get_it_ends() {
 /// The close ends the gets of every owner, each once, by the walk an owner's cancellation ends
 /// its own by, and a cancellation after the close finds none of them left. The CONTROL is each
 /// owner's get before the close, standing. Turned red by a close whose walk picks gets by an
-/// owner (`GetsEnder::Close` in `Session::retire_gets_by`), or one made under the hold an
+/// owner (`GetsPicked::Each` in `Session::retire_gets_by`), or one made under the hold an
 /// owner's cancellation takes, which finds nothing once the close let go of the session: either
 /// leaves the gets standing and their tags unhanded.
 #[test]

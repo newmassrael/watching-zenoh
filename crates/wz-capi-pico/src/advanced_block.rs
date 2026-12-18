@@ -14,7 +14,6 @@
 //! crate, sent through the plain publisher's own `publish`, and retracted in zenoh-pico's order. The
 //! session's engine is not kept here: every call is handed the one the row's place reaches.
 
-use alloc::sync::Arc;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -25,7 +24,7 @@ use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 #[cfg(feature = "advanced-time-grammar")]
 use wz_ext_pubsub::advanced_cache::ChosenTime;
-use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow, Retained};
+use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow};
 #[cfg(feature = "advanced-lent-storage")]
 use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
@@ -45,7 +44,7 @@ use crate::advanced::AdvPubState;
 use crate::history_storage::HistoryStorage;
 use crate::last_timestamp::SessionTime;
 use crate::pubsub::{
-    z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
+    z_publisher_options_default, z_publisher_options_t, PicoLevels, PlainPublisher, QosLevels,
 };
 use crate::query::PlainQueryable;
 #[cfg(feature = "advanced-lent-storage")]
@@ -200,10 +199,11 @@ pub(crate) struct Block {
 struct Cache {
     queryable: PlainQueryable,
     store: CacheIn,
-    /// The publisher's key as a cached sample holds it, asked once at the declaration so a put
-    /// makes nothing to hold the key with: a key placed, as the samples lie in the session's own
-    /// memory (`crate::keyexpr::PlacedKey`).
-    key: Option<Retained>,
+    /// The publisher's declaration as a cached sample holds it, asked once at the declaration so a
+    /// put makes nothing to hold it with: a hold placed, as the samples lie in the session's own
+    /// memory (`crate::keyexpr::PlacedHold`). The answer names the samples with the text the
+    /// place keeps.
+    key: Option<crate::keyexpr::PlacedHold>,
     /// Whether the cache kept a sample: a key no sample took goes with the publisher, as
     /// zenoh-pico's does, and one a sample took goes after the cache.
     key_cached: AtomicBool,
@@ -330,7 +330,7 @@ fn pico_publish(options: &mut PublishOptions<'_>) {
 /// options, and a sporadic one blocking (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
 /// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
-fn beacon_qos(sporadic: bool) -> PublisherQos {
+fn beacon_qos(sporadic: bool) -> QosLevels {
     let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
     // SAFETY: the default writes every field of the options.
     let mut options = unsafe {
@@ -341,7 +341,7 @@ fn beacon_qos(sporadic: bool) -> PublisherQos {
         options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
     }
     // SAFETY: the options were written above and hold no moved encoding.
-    unsafe { PublisherQos::declared_by(&options) }
+    unsafe { QosLevels::declared_by(&options) }.0
 }
 
 /// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
@@ -384,8 +384,8 @@ pub(crate) struct AdvPubKept {
     pub(crate) lent: Option<CacheMemory>,
     /// The publisher's key as the cache's answer names its samples, written before the queryable
     /// stands and kept until the place goes back, since a query on its way reads it after the
-    /// publisher is retracted. It holds the key's text alone: the declaration goes with the key
-    /// the block holds, in zenoh-pico's order ([`Block::retract`]).
+    /// publisher is retracted. It holds the key's text alone: the declaration goes with the hold
+    /// the block's cache keeps, in zenoh-pico's order ([`Block::retract`]).
     key: Option<crate::keyexpr::PlacedKey>,
     /// Whether the cache's answer reads a query's `_time` range with zenoh's whole grammar
     /// ([`BlockOptions::time_grammar`]).
@@ -542,7 +542,7 @@ unsafe fn declare_cache_queryable(
     session: PicoSession<'_>,
     keyexpr: &str,
     cache: CacheIn,
-    sample_key: crate::keyexpr::DeclaredKeyexpr,
+    sample_key: crate::keyexpr::PlacedKey,
     place: *mut AdvPubState,
     options: &BlockOptions<'_>,
 ) -> Result<PlainQueryable, ZResult> {
@@ -552,7 +552,7 @@ unsafe fn declare_cache_queryable(
     let sink = unsafe {
         let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         (*kept).cache = Some(cache);
-        (*kept).key = Some(crate::keyexpr::PlacedKey::of(sample_key));
+        (*kept).key = Some(sample_key);
         (*kept).time_grammar = options.time_grammar;
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
@@ -712,7 +712,7 @@ impl Block {
     pub(crate) unsafe fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
-        declared: &PublisherQos,
+        declared: (QosLevels, Option<&crate::encoding::OwnedEncoding>),
         options: &BlockOptions<'_>,
         cache: &mut PendingCache,
         adv_keyexpr: &mut AdvKey,
@@ -797,14 +797,18 @@ impl Block {
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
         if let Some(store) = cache.made.as_ref().map(|made| made.store) {
-            // The key a sample holds is the publisher's own declaration, as pico's cached sample
-            // copies it; a key whose declaration's count has no room keeps nothing.
-            let key = publisher.key_copy(session.engine, false).ok();
-            // The answer names the samples with the key's text alone, so the declaration goes
-            // where the block's key goes.
-            let sample_key = match &key {
-                Some(key) => key.text_share(),
-                None => publisher.key_copy(session.engine, true),
+            let key = publisher.key(session.engine);
+            // A cached sample holds the publisher's own declaration, as pico's cached sample
+            // copies it; a declaration whose count has no room is held by none. The answer names
+            // the samples with the key's text alone, so the declaration goes where the block's
+            // hold goes.
+            // SAFETY: both lie in the place and the session's memory the samples lie in, which
+            // the publisher's retraction lets go of (the caller's).
+            let (hold, sample_key) = unsafe {
+                (
+                    key.and_then(|key| crate::keyexpr::PlacedHold::of(key).ok()),
+                    crate::keyexpr::PlacedKey::of(key),
+                )
             };
             // SAFETY: the caller's.
             let queryable = unsafe {
@@ -820,11 +824,7 @@ impl Block {
             self.cache = Some(Cache {
                 queryable,
                 store,
-                // SAFETY: the key lies in the cache, in the place and the session's memory its
-                // samples lie in, which the publisher's retraction lets go of.
-                key: key.map(|key| {
-                    Retained::new(Arc::new(unsafe { crate::keyexpr::PlacedKey::of(key) }))
-                }),
+                key: hold,
                 key_cached: AtomicBool::new(false),
                 #[cfg(feature = "advanced-lent-storage")]
                 back: cache.made.take().and_then(|made| made.back),
@@ -873,7 +873,7 @@ impl Block {
             session,
             adv_keyexpr,
             None,
-            &beacon_qos(sporadic),
+            (beacon_qos(sporadic), None),
             options.links,
             None,
             None,
@@ -1408,7 +1408,7 @@ mod tests {
                     slot,
                     handle,
                     "demo/beat/refused",
-                    PublisherQos::pico_default(),
+                    (QosLevels::pico_default(), None),
                     &options,
                     #[cfg(feature = "advanced-lent-storage")]
                     None,
@@ -1457,7 +1457,7 @@ mod tests {
                 pico,
                 "demo/beacon/@adv/pub/1/2/_",
                 None,
-                &beacon_qos(sporadic),
+                (beacon_qos(sporadic), None),
                 EntityLinks::ANY,
                 None,
                 None,
@@ -1486,14 +1486,17 @@ mod tests {
     #[test]
     fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
         use wz_session_core::qos::CongestionControl;
-        let defaults = PublisherQos::pico_default().levels();
-        let periodic = beacon_qos(false).levels();
+        let defaults = QosLevels::pico_default();
+        let periodic = beacon_qos(false);
         assert_eq!(periodic, defaults);
-        assert_eq!(periodic.congestion_control(), CongestionControl::Drop);
-        let sporadic = beacon_qos(true).levels();
-        assert_eq!(sporadic.congestion_control(), CongestionControl::Block);
+        assert_eq!(periodic.congestion_control, CongestionControl::Drop);
+        let sporadic = beacon_qos(true);
+        assert_eq!(sporadic.congestion_control, CongestionControl::Block);
         assert_eq!(
-            sporadic.with_congestion_control(CongestionControl::Drop),
+            QosLevels {
+                congestion_control: CongestionControl::Drop,
+                ..sporadic
+            },
             defaults,
             "only the congestion control differs"
         );

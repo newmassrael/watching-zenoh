@@ -183,11 +183,14 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
             .acquire_keyexpr("demo/keys/every")
             .expect("declared on every link");
         assert_ne!(
-            here.mapping_id(),
-            every.mapping_id(),
+            crate::tests::held_mapping(&here),
+            crate::tests::held_mapping(&every),
             "a key on a set is a declaration apart from the same key on every link"
         );
-        let (here_id, every_id) = (u64::from(here.mapping_id()), u64::from(every.mapping_id()));
+        let (here_id, every_id) = (
+            u64::from(crate::tests::held_mapping(&here)),
+            u64::from(crate::tests::held_mapping(&every)),
+        );
         sim.reads_until(
             &engine,
             "the router to see the key declared on every link",
@@ -199,7 +202,7 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
             "the key on a port's slot is not declared to the dial role's face"
         );
         {
-            let away_id = u64::from(away.mapping_id());
+            let away_id = u64::from(crate::tests::held_mapping(&away));
             away.release(&*engine);
             every.release(&*engine);
             sim.reads_until(
@@ -298,7 +301,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
 /// is off and on one whose policy admits the set with its subscriber table full, and on a session
 /// that closed. The CONTROL is a key within the bound, refused by the set, the table and the close.
 /// Turned red by a key measured after the set's, the table's or the close's refusal
-/// (`DeclareOrder::refused`, `SessionTables::name_key`).
+/// (`DeclareOrder::refused`, `SessionTables::judge_key`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() {
@@ -927,6 +930,68 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
         );
         sim.reads_until(&engine, "the router to see the one query", || {
             router.seen(|s| s.queries) == 1
+        });
+    });
+}
+
+/// A querier's get goes out on the set its filter's row keeps, the get itself stating none:
+/// through a filter declared on a port's slot it asks no face, through one declared on slot 0 the
+/// dial role's. The CONTROL is the same get of the session, asked of the router. Turned red by a
+/// get through a filter that goes by the links its query states (`Session::issue_order`).
+#[cfg(all(feature = "link-sets", feature = "query"))]
+#[test]
+fn a_queriers_get_goes_on_the_set_its_filters_row_keeps() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::{FilterId, FilterOrder, FilterPlane, ReplyCallback};
+        use wz_session_core::link_restriction::EntityLinks;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let filter_on = |links: LinkRestriction| {
+            engine
+                .declare_write_filter_on_links(
+                    FilterOrder {
+                        plane: FilterPlane::Queryables {
+                            complete_required: false,
+                        },
+                        keyexpr: "demo/sets/q",
+                        wire: &WireKey::literal(),
+                        ask: None,
+                        destination: Locality::Remote,
+                        schema: None,
+                    },
+                    EntityLinks::of(links),
+                )
+                .expect("a session that honours a set declares the filter")
+                .id
+        };
+        let ask = |filter: Option<FilterId>| {
+            engine.issue_get(
+                &wz_capi_port::GetOrder {
+                    filter,
+                    ..wz_capi_port::GetOrder::plain(
+                        "demo/sets/q",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
+                    )
+                },
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            )
+        };
+        let away = filter_on(slots([AWAY]));
+        let dialled = filter_on(slots([DIALLED]));
+        assert_eq!(ask(Some(away)), Ok(0), "no face of a port's slot is asked");
+        assert_eq!(ask(Some(dialled)), Ok(1), "the dial role's face is asked");
+        assert_eq!(
+            ask(None),
+            Ok(1),
+            "CONTROL: a get of the session asks the router"
+        );
+        sim.reads_until(&engine, "the router to see both queries", || {
+            router.seen(|s| s.queries) == 2
         });
     });
 }

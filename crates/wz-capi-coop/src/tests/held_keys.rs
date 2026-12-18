@@ -53,15 +53,15 @@ fn share(engine: &SimEngine, key: &HeldKey) -> HeldKey {
 fn copied(hold: &KeyHold) -> Option<KeyHold> {
     // SAFETY: the engine `hold` was taken of stands for each test that copies it.
     let Some((row, count)) = hold.row().zip(unsafe { hold.head() }) else {
-        return Some(hold.unheld());
+        return Some(KeyHold::NONE);
     };
     match count.retain(row) {
         Ok(_) => {
             // SAFETY: the hold just taken is of a row the engine keeps where it is.
-            Some(unsafe { KeyHold::taken(hold.mapping_id(), row, count) })
+            Some(unsafe { KeyHold::taken(row, count) })
         }
         Err(RowHoldRefused::Full) => None,
-        Err(RowHoldRefused::Released) => Some(hold.unheld()),
+        Err(RowHoldRefused::Released) => Some(KeyHold::NONE),
     }
 }
 
@@ -343,12 +343,14 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
         let handed = engine
             .acquire_keyexpr("demo/handed")
             .expect("one more hold of the same declaration");
-        let id = handed.mapping_id();
+        let id = crate::tests::held_mapping(&handed);
         let dropped = Arc::new(AtomicUsize::new(0));
+        // SAFETY: the engine the hold was taken of stands for the test.
+        let wire = unsafe { WireKey::literal().handing_own(&handed) };
         let sub = engine
             .declare_entity_on_wire(
                 "demo/handed/**",
-                WireKey::literal().handing_own(&handed),
+                wire,
                 None,
                 wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
@@ -389,7 +391,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         let program = engine
             .acquire_keyexpr("demo/holds")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let dropped = Arc::new(AtomicUsize::new(0));
         let named_by_key = engine
             .declare_entity_on_wire(
@@ -446,7 +448,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         let program = engine
             .acquire_keyexpr("demo/holds")
             .expect("room for a declaration");
-        let again = program.mapping_id();
+        let again = crate::tests::held_mapping(&program);
         engine
             .declare_entity_on_wire(
                 "demo/holds/c",
@@ -484,7 +486,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
         let program = engine
             .acquire_keyexpr("demo/named")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let dropped = Arc::new(AtomicUsize::new(0));
         let subscriber = engine
             .declare_entity_on_wire(
@@ -536,7 +538,7 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
         let program = engine
             .acquire_keyexpr("demo/alive")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let subscriber = engine
             .declare_entity_on_wire(
                 "demo/alive/**",
@@ -588,7 +590,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         let program = engine
             .acquire_keyexpr("demo/named")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let dropped = Arc::new(AtomicUsize::new(0));
         let sink = || -> QueryableSink {
             let guard = Dropped(dropped.clone());
@@ -658,12 +660,11 @@ fn a_hold_whose_declaration_went_spares_the_one_that_took_its_id_again() {
         let program = engine
             .acquire_keyexpr("demo/held/old")
             .expect("room for a declaration");
-        let old = program.mapping_id();
+        let old = crate::tests::held_mapping(&program);
         // SAFETY: the count is the program's hold's, at its row, which the engine keeps in place
         // while it stands, past this declaration's going.
         let outlived = unsafe {
             KeyHold::taken(
-                old,
                 program.row().expect("a hold the session took"),
                 program.head().expect("the engine places its holds"),
             )
@@ -682,7 +683,7 @@ fn a_hold_whose_declaration_went_spares_the_one_that_took_its_id_again() {
                     .acquire_keyexpr("demo/held/new")
                     .expect("an id is free");
                 let _ = SessionDrive::read(&*engine, false);
-                if hold.mapping_id() == old {
+                if crate::tests::held_mapping(&hold) == old {
                     return Some(hold);
                 }
                 hold.release(&*engine);
@@ -714,7 +715,7 @@ fn a_copy_of_a_placed_hold_counts_at_its_row_with_no_lock_and_no_declaration() {
         let program = engine
             .acquire_keyexpr("demo/copy")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         // SAFETY: the engine stands for the test, and the row while `program` holds it; the count is
         // last read before `program` is released.
         let count = unsafe { program.head() }.expect("the engine places its holds");
@@ -766,7 +767,11 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
         let program = engine
             .acquire_keyexpr("demo/parts")
             .expect("room for a declaration");
-        let (id, row, at) = (program.mapping_id(), program.row(), program.row_address());
+        let (id, row, at) = (
+            crate::tests::held_mapping(&program),
+            program.row(),
+            program.row_address(),
+        );
         assert_ne!(at, 0, "CONTROL: the engine places its holds");
         let (kept_row, head) = program.into_parts();
         assert_eq!((kept_row, head), (row, at));
@@ -777,7 +782,11 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
         );
         // SAFETY: the parts are the hold's, made a hold again once, on an engine that stands.
         let again = unsafe { KeyHold::from_parts(kept_row, head) };
-        assert_eq!(again.mapping_id(), id, "the id is read back at the count");
+        assert_eq!(
+            crate::tests::held_mapping(&again),
+            id,
+            "the id is read back at the count"
+        );
         assert_eq!(again.row(), row);
         again.release(&*engine);
         assert!(
@@ -789,7 +798,7 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
         );
         // SAFETY: a hold that names no count reads nothing.
         let none = unsafe { KeyHold::from_parts(None, 0) };
-        assert_eq!((none.mapping_id(), none.row()), (0, None));
+        assert_eq!((crate::tests::held_mapping(&none), none.row()), (0, None));
         none.outlived_its_session();
         other.release(&*engine);
         assert_eq!(live_holds(&engine), 0, "no hold is live");
@@ -886,9 +895,14 @@ fn a_request_declares_the_entitys_own_key_and_its_row_takes_over_the_hold() {
         let (id, text) = &declarations[0];
         assert_eq!(text, "demo/req", "up to the non-wild prefix");
         assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
+        let (_, mapping, covers) = crate::tests::lent_of(
+            engine
+                .entity_key_loan(declared.id)
+                .expect("the row's words"),
+        );
         assert_eq!(
-            declared.key.own.map(|own| (own.mapping, own.prefix_len)),
-            Some((*id, "demo/req".len())),
+            (mapping, covers),
+            (*id, "demo/req".len()),
             "the key is lent with its own declaration"
         );
         engine.undeclare_entity(declared.id);
@@ -919,7 +933,7 @@ fn a_callers_declaration_that_covers_the_prefix_is_the_entitys_own() {
         let program = engine
             .acquire_keyexpr("demo/own")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let held = HeldDeclaration {
             declaration: KeyexprRef {
                 id,
@@ -998,7 +1012,16 @@ fn a_request_whose_key_opens_wild_declares_no_key() {
             ))
             .expect("declared");
         assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
-        assert!(declared.key.own.is_none(), "no declaration names the key");
+        let (text, mapping, covers) = crate::tests::lent_of(
+            engine
+                .entity_key_loan(declared.id)
+                .expect("the row's words"),
+        );
+        assert_eq!(
+            (text.as_str(), mapping, covers),
+            ("**/x", 0, 0),
+            "no declaration names the key"
+        );
         engine.undeclare_entity(declared.id);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     });
@@ -1173,7 +1196,6 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 order: EntityOrder::token(),
             })
             .expect("the engine has liveliness");
-        assert!(token.key.is_absent(), "a token answers no key");
         let subscriber = engine
             .declare_entity(DeclareRequest {
                 keyexpr: "demo/ls/**",
@@ -1283,9 +1305,10 @@ fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold(
             "the filter's row took the key step's hold"
         );
         assert_eq!(declared.own.id, *id);
+        let (_, mapping, covers) = crate::tests::lent_of(declared.loan);
         assert_eq!(
-            declared.key.own.map(|own| (own.mapping, own.prefix_len)),
-            Some((*id, key.len())),
+            (mapping, covers),
+            (*id, key.len()),
             "the key is lent with its own declaration"
         );
         let next = engine.next_entity_id().expect("ids left");
@@ -1323,7 +1346,7 @@ fn a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own() {
         let program = engine
             .acquire_keyexpr("demo/pub/own")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let held = HeldDeclaration {
             declaration: KeyexprRef {
                 id,
@@ -1405,11 +1428,7 @@ fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
             canon: Some(KeyexprDialect::Pico),
             ..publisher_request(keyexpr, None)
         };
-        // SAFETY: the record keeps the text while its filter stands, which it does while read.
-        let lent = |key: &wz_capi_port::KeyView| unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len))
-                .to_owned()
-        };
+        let lent = |words| crate::tests::lent_of(words).0;
         let before = engine.key_counts().used;
         assert_eq!(
             engine.declare_filtered(canon("demo//canon")).err(),
@@ -1426,7 +1445,7 @@ fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
         let form = engine
             .declare_filtered(canon("demo/$*$*/canon"))
             .expect("a filter with room");
-        assert_eq!(lent(&form.key), "demo/*/canon");
+        assert_eq!(lent(form.loan), "demo/*/canon");
         assert_eq!(
             engine.key_counts().used,
             as_given,
@@ -1435,7 +1454,7 @@ fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
         let given = engine
             .declare_filtered(publisher_request("demo/*/canon", None))
             .expect("a filter with room");
-        assert_eq!(lent(&given.key), "demo/*/canon");
+        assert_eq!(lent(given.loan), "demo/*/canon");
         assert_eq!(
             engine.key_counts().used,
             as_given,
@@ -1604,10 +1623,13 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
         let hold = engine
             .acquire_keyexpr("demo/pub/n")
             .expect("one more hold of the same declaration");
-        let id = hold.mapping_id();
-        let wire = WireKey::aliased_tail(id, 0)
-            .at_row(hold.row())
-            .handing_own(&hold);
+        let id = crate::tests::held_mapping(&hold);
+        // SAFETY: the engine the hold was taken of stands for the test.
+        let wire = unsafe {
+            WireKey::aliased_tail(id, 0)
+                .at_row(hold.row())
+                .handing_own(&hold)
+        };
         engine.entity_ids_from(None);
         let refused = engine.declare_write_filter(
             FilterPlane::Subscribers,
@@ -1685,7 +1707,9 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             .expect("a put with no options of its own is plain");
         let stated = engine
             .declare_filtered(FilteredRequest {
-                plain: Some(params),
+                plain: Some(wz_session_core::publish_options::QosLevels::of_plain(
+                    &params,
+                )),
                 ..publisher_request("demo/plain/stated", None)
             })
             .expect("a filter with room");
@@ -1698,17 +1722,22 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             .expect("the filter's facts");
         // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
         let written = unsafe { *facts.as_ptr() };
-        assert_eq!(written, [stated.entity as usize], "the entity's id");
+        assert_eq!(written, [stated.entity], "the entity's id");
         let kept = |filter: wz_capi_port::FilterId| {
             engine.read_tables(|tables| {
                 core::num::NonZeroU32::new(filter)
                     .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
                     .and_then(|handle| tables.write_filter(handle))
-                    .and_then(|row| row.plain())
-                    .map(|way| way.params)
+                    .and_then(|row| row.plain().map(|_| row.filter_facts().levels()))
             })
         };
-        assert_eq!(kept(stated.filter), Some(params), "the stated way");
+        assert_eq!(
+            kept(stated.filter),
+            Some(wz_session_core::publish_options::QosLevels::of_plain(
+                &params
+            )),
+            "the stated way"
+        );
         assert_eq!(kept(general.filter), None, "CONTROL: none stated");
     });
 }
@@ -1741,7 +1770,9 @@ fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
         let subscriber = subscriber.expect("declared").id;
         let (publishing, publisher) = takes_of(&engine, || {
             engine.declare_filtered(FilteredRequest {
-                plain: Some(params),
+                plain: Some(wz_session_core::publish_options::QosLevels::of_plain(
+                    &params,
+                )),
                 ..publisher_request("demo/take/p", None)
             })
         });
@@ -1750,10 +1781,15 @@ fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
             core::num::NonZeroU32::new(publisher.filter)
                 .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
                 .and_then(|handle| tables.write_filter(handle))
-                .and_then(|row| row.plain())
-                .map(|way| way.params)
+                .and_then(|row| row.plain().map(|_| row.filter_facts().levels()))
         });
-        assert_eq!(kept, Some(params), "CONTROL: the way kept");
+        assert_eq!(
+            kept,
+            Some(wz_session_core::publish_options::QosLevels::of_plain(
+                &params
+            )),
+            "CONTROL: the way kept"
+        );
         assert_eq!(publishing, subscribing, "no take of its own for the row");
         engine.undeclare_write_filter(publisher.filter);
         engine.undeclare_entity(subscriber);
@@ -1805,7 +1841,7 @@ fn a_request_declares_its_key_and_its_entity_under_one_take_of_the_session() {
             .expect("room for a declaration");
         let held = HeldDeclaration {
             declaration: KeyexprRef {
-                id: program.mapping_id(),
+                id: crate::tests::held_mapping(&program),
                 row: program.row(),
             },
             prefix_len: "demo/named".len(),
@@ -1868,7 +1904,7 @@ fn a_filtered_request_declares_its_key_its_id_and_its_filter_under_one_take() {
             .expect("room for a declaration");
         let held = HeldDeclaration {
             declaration: KeyexprRef {
-                id: program.mapping_id(),
+                id: crate::tests::held_mapping(&program),
                 row: program.row(),
             },
             prefix_len: "demo/pub/named".len(),

@@ -378,7 +378,7 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
     let hold = engine
         .acquire_keyexpr("k/named")
         .expect("room for a key expression declaration");
-    let id = hold.mapping_id();
+    let id = crate::tests::held_mapping(&hold);
     let named = engine
         .declare_entity_on_wire(
             "k/named/a",
@@ -475,7 +475,7 @@ impl Owing {
         until(&engine, "the first turn of the replay", || {
             told(&router) >= 1
         });
-        let id = holds[keys.len() - 1].mapping_id();
+        let id = crate::tests::held_mapping(&holds[keys.len() - 1]);
         assert!(
             !router.seen(|seen| seen.keyexprs.contains(&u64::from(id))),
             "CONTROL: the declaration the put names is owed still"
