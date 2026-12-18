@@ -1388,6 +1388,65 @@ fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
     });
 }
 
+/// A filtered request that names a dialect is declared on its key's canonical form, kept where
+/// the session keeps its keys under the take that declares it: the key the entity is lent reads
+/// the form, which takes what the form's own text declared as it is takes and is shared by it,
+/// no room kept for the text; a text with no form is refused at its key, nothing declared or
+/// kept. Turned red by a dialect the engine leaves unread (`EngineHalf::declare_row`), which
+/// declares the text as given, or a form kept apart from the block that keeps it.
+#[test]
+fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
+    use wz_session_core::keyexpr_canon::KeyexprDialect;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let canon = |keyexpr| FilteredRequest {
+            canon: Some(KeyexprDialect::Pico),
+            ..publisher_request(keyexpr, None)
+        };
+        // SAFETY: the record keeps the text while its filter stands, which it does while read.
+        let lent = |key: &wz_capi_port::KeyView| unsafe {
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len))
+                .to_owned()
+        };
+        let before = engine.key_counts().used;
+        assert_eq!(
+            engine.declare_filtered(canon("demo//canon")).err(),
+            Some(DeclareRefusal::Key(Refusal::KeyTooLong))
+        );
+        assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+        assert_eq!(engine.key_counts().used, before, "nothing kept");
+        let given = engine
+            .declare_filtered(publisher_request("demo/*/canon", None))
+            .expect("a filter with room");
+        let as_given = engine.key_counts().used;
+        engine.undeclare_write_filter(given.filter);
+        assert_eq!(engine.key_counts().used, before, "CONTROL: given back");
+        let form = engine
+            .declare_filtered(canon("demo/$*$*/canon"))
+            .expect("a filter with room");
+        assert_eq!(lent(&form.key), "demo/*/canon");
+        assert_eq!(
+            engine.key_counts().used,
+            as_given,
+            "the form takes what its own text takes"
+        );
+        let given = engine
+            .declare_filtered(publisher_request("demo/*/canon", None))
+            .expect("a filter with room");
+        assert_eq!(lent(&given.key), "demo/*/canon");
+        assert_eq!(
+            engine.key_counts().used,
+            as_given,
+            "the form's own text shares its block"
+        );
+        engine.undeclare_write_filter(given.filter);
+        engine.undeclare_write_filter(form.filter);
+        assert_eq!(engine.key_counts().used, before);
+    });
+}
+
 /// A request's key is refused before its entity of a kind this build keeps no row of: a key past
 /// a row of the session is the key's refusal, which a key the session holds meets next as the
 /// entity's, by name, with nothing declared and each callback let go of with its refusal.
@@ -1714,6 +1773,7 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         links: wz_session_core::link_restriction::EntityLinks::ANY,
         node: None,
         plain: None,
+        canon: None,
     }
 }
 

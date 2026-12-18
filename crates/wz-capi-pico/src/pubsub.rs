@@ -2270,6 +2270,7 @@ impl PlainPublisher {
         declared: &PublisherQos,
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
+        canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
         let bits = PublisherBits::declared(declared)?;
         let crate::write_filter::Filtered {
@@ -2285,6 +2286,7 @@ impl PlainPublisher {
             links,
             node,
             declared.plain_way(node.is_some()),
+            canon,
         )?;
         Ok(Self {
             filter,
@@ -5748,22 +5750,20 @@ unsafe fn declare_publisher_into(
         &entity.handle.ext.policy,
     )?;
     let session = entity.session;
-    // A key made of a text not in canon form is declared and published in its canon form, which
-    // names no declaration of the caller's, and refused where it has none
-    // (`crate::keyexpr::with_sent_key`).
+    // A key made of a text not in canon form is declared and published in its canon form, kept
+    // where the session keeps its keys and named by no declaration of the caller's, and refused
+    // where it has none (`crate::keyexpr::declared_form`).
     // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let publisher = unsafe {
-        crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
-            PlainPublisher::declare(
-                session,
-                key,
-                entity.existing.filter(|_| !rewritten),
-                &declared,
-                entity.links,
-                node,
-            )
-        })
-    }??;
+    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, entity.key) }?;
+    let publisher = PlainPublisher::declare(
+        session,
+        entity.key,
+        entity.existing.filter(|_| canon.is_none()),
+        &declared,
+        entity.links,
+        node,
+        canon,
+    )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());

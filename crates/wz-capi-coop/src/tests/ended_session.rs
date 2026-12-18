@@ -518,6 +518,7 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
                 links: wz_session_core::link_restriction::EntityLinks::ANY,
                 node: None,
                 plain: None,
+                canon: None,
             })
             .expect("declared");
         end_by_a_step(&sim, router, &engine);

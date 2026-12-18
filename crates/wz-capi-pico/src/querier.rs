@@ -526,27 +526,25 @@ unsafe fn declare_querier_into(
         Some(shape.qos.congestion_control),
         &entity.handle.ext.policy,
     )?;
-    // A key made of a text not in canon form is declared and asked in its canon form, which names
-    // no declaration of the caller's, and refused where it has none
-    // (`crate::keyexpr::with_sent_key`).
+    // A key made of a text not in canon form is declared and asked in its canon form, kept where
+    // the session keeps its keys and named by no declaration of the caller's, and refused where it
+    // has none (`crate::keyexpr::declared_form`).
     // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let crate::write_filter::Filtered { filter, declared } = unsafe {
-        crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
-            crate::write_filter::declare_filtered(
-                entity.session,
-                FilterPlane::Queryables {
-                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-                },
-                key,
-                entity.existing.filter(|_| !rewritten),
-                shape.qos.destination,
-                None,
-                entity.links,
-                None,
-                None,
-            )
-        })
-    }??;
+    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, entity.key) }?;
+    let crate::write_filter::Filtered { filter, declared } = crate::write_filter::declare_filtered(
+        entity.session,
+        FilterPlane::Queryables {
+            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+        },
+        entity.key,
+        entity.existing.filter(|_| canon.is_none()),
+        shape.qos.destination,
+        None,
+        entity.links,
+        None,
+        None,
+        canon,
+    )?;
     let engine = entity.session.engine;
     #[cfg(feature = "switch-doors")]
     let links = entity.links;
@@ -916,6 +914,87 @@ mod handle_tests {
         engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
         z_session_loan, z_session_loan_mut, z_session_move,
     };
+
+    /// A publisher and a querier on a key not in canon form, which only a view made unchecked
+    /// holds, are declared on its canon form: `z_publisher_keyexpr` and `z_querier_keyexpr` lend
+    /// the form, which the declaration each names on the wire covers whole, so the declaration's
+    /// bytes are the form's. A key with no form is refused with `Z_EINVAL`, at either door. Turned
+    /// red by a door that declares the caller's text as given (`crate::keyexpr::declared_form`
+    /// unread), or an engine that keeps the text and not its form (`KeySpace::canon_key`).
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_key_not_in_canon_form_is_declared_and_lent_in_its_canon_form() {
+        use crate::pubsub::{
+            z_declare_publisher, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
+            z_undeclare_publisher,
+        };
+        use crate::session::z_publisher_keyexpr;
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle =
+            unsafe { session_handle(loaned_session) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let shared = EngineHold::as_ref(&engine);
+        let (text, form, none) = ("demo/$*$*/form", "demo/*/form", "demo//form");
+        let caller = z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
+        let crooked = z_loaned_keyexpr_t::borrowed(none.as_ptr(), none.len());
+        // SAFETY: zeroed blocks are null entities.
+        let (mut publisher, mut querier): (z_owned_publisher_t, z_owned_querier_t) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        unsafe {
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &crooked, core::ptr::null()),
+                crate::result::Z_EINVAL
+            );
+            assert_eq!(
+                z_declare_querier(
+                    loaned_session,
+                    &mut querier,
+                    &crooked,
+                    core::ptr::null_mut()
+                ),
+                crate::result::Z_EINVAL
+            );
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_querier(loaned_session, &mut querier, &caller, core::ptr::null_mut()),
+                Z_OK
+            );
+        }
+        // SAFETY: the publisher is live, a loan of its own block.
+        let loaned_publisher = unsafe { z_publisher_loan(&publisher) };
+        let loaned_querier = core::ptr::from_ref(&querier).cast::<z_loaned_querier_t>();
+        // SAFETY: both entities stand until their undeclarations below, and so do their rows.
+        unsafe {
+            for lent in [
+                z_publisher_keyexpr(loaned_publisher),
+                z_querier_keyexpr(loaned_querier),
+            ] {
+                assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(form));
+                let wire = crate::keyexpr::wire_key_of(lent, shared);
+                assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
+                assert_eq!(
+                    wire.names_in(form),
+                    (wire.mapping_id, None),
+                    "the declaration covers the whole form"
+                );
+            }
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
+        }
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
 
     /// What `z_querier_keyexpr` lends is the key the querier's filter's row keeps, in the row's own
     /// words: its bytes, not the caller's, named on the wire by the declaration made for the whole

@@ -89,6 +89,7 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
+use wz_session_core::keyexpr_canon::KeyexprDialect;
 #[cfg(all(feature = "publish-targets", feature = "push"))]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
@@ -19698,7 +19699,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables take an entity's ask from the door's place into the row; what they refuse the
         // door lets go of, past the lock.
         entity: BuiltRow<'k, '_, Abi>,
-    ) -> Result<(Declared<EntityRow>, Made<'k>), DeclareRefusal> {
+        // The dialect whose canonical form of the key the entity is declared on, kept first under
+        // the take below; `None` for the key as `ask` names it.
+        canon: Option<KeyexprDialect>,
+    ) -> Result<(Declared<EntityRow>, Made<'static>), DeclareRefusal> {
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port, is refused at the entity, a key the session cannot hold at the key first, as the
         // key step reads the key before the entity.
@@ -19745,7 +19749,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
-            |core, legs| -> Result<(Made<'k>, KeyView, EntityRow), DeclareRefusal> {
+            |core, legs| -> Result<(Made<'static>, KeyView, EntityRow), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
                 let exposed = exposed_by(&core.engine.policy);
                 // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -19753,6 +19757,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "open-plan")]
                 let mut stands_on: Option<(aggregation::Side, String)> = None;
                 ask.links = core.engine.entity_links(links);
+                // A key declared in its canon form is kept in that form first, under this take, and
+                // the entity is declared on the form the session keeps: its row, its own declaration
+                // and its Interest read the form, which this key holds until the take ends, the
+                // row holding it by then.
+                let form = match canon {
+                    // Refused at the key, as the key step refuses a key it cannot keep.
+                    Some(dialect) => {
+                        Some(core.keys.canon_key(ask.key(), dialect).map_err(|why| {
+                            DeclareRefusal::Key(unnamed(Unnamed::Table(why.into())))
+                        })?)
+                    }
+                    None => None,
+                };
+                let ask = match &form {
+                    Some(form) => ask.keyed(form.as_str(), self.longest_key),
+                    None => ask,
+                };
                 // What the tables write as the row beside its key. An entity's ask goes as the door
                 // made it: its row's callback is made of it by `make` where the tables write the row,
                 // and a refusal leaves it in the door's place whole, nothing made.
@@ -19922,7 +19943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
-                Ok((made, lent, entity_row(&core.app, row)))
+                Ok((made.past_take(), lent, entity_row(&core.app, row)))
             },
         );
         // The row it was made in and its id, and its key as the program is lent it and the word
@@ -23018,7 +23039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wire = announced_on.unwrap_or_default();
         let ask = self.order_of(keyexpr, stated, &wire, links);
         let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place))
+        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
             .map(|(declared, _)| declared)
     }
 
@@ -23045,6 +23066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             node,
             plain,
+            canon,
         } = request;
         let stated = KeyStated::Own {
             cut: wz_capi_port::OwnPrefix::Whole,
@@ -23077,7 +23099,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ) else {
             return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
         };
-        let (declared, stepped) = self.declare_row(ask, links, filter)?;
+        let (declared, stepped) = self.declare_row(ask, links, filter, canon)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
@@ -23144,7 +23166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let ask = self.order_of(keyexpr, KeyStated::Given { retraction }, &wire, links);
         let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place))
+        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
             .map(|(declared, _)| declared)
             .map_err(declined)
     }
@@ -23457,7 +23479,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(filter) = filter_row(plane, destination, name, asks, schema, None) else {
             return Err(Declined::NotBuilt);
         };
-        let (declared, _) = self.declare_row(order, links, filter).map_err(declined)?;
+        let (declared, _) = self
+            .declare_row(order, links, filter, None)
+            .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
             id: row_id_of(declared.id),

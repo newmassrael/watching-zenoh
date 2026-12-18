@@ -393,6 +393,7 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         links: links.into(),
         node: None,
         plain: None,
+        canon: None,
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -474,6 +475,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             links: links.into(),
             node: None,
             plain: None,
+            canon: None,
         };
         let router = sim.stand_in(CatchAll::None);
         let engine = open_on_sets(&sim);
@@ -550,6 +552,7 @@ fn publisher_on_set(
         links: links.into(),
         node: None,
         plain: None,
+        canon: None,
     }
 }
 

@@ -106,6 +106,7 @@ fn declare(engine: &Engine) -> Ping {
             links: EntityLinks::ANY,
             node: None,
             plain: None,
+            canon: None,
         })
         .expect("the publisher is declared");
     let ping = declared.own.id;
@@ -369,6 +370,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             links: EntityLinks::ANY,
             node: None,
             plain: None,
+            canon: None,
         })
         .expect("the publisher is declared");
     let params = PublishOptions::put()
