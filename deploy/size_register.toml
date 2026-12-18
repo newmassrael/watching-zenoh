@@ -797,6 +797,10 @@ path = "docs/size/steps/query-path.md"
 about = "The query path: each query job one record from the door to the wire (replacement query-path)"
 
 [[document]]
+path = "docs/size/steps/get-order.md"
+about = "The get's order: one record written where it is read (replacement get-order)"
+
+[[document]]
 path = "docs/size/steps/get-issue.md"
 about = "The get's issue: a query writes its legs into its row, and the walk writes them (replacement get-issue)"
 

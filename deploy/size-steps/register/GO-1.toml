@@ -1,0 +1,9 @@
+title = "the get door writes one order in place, each options struct read typed"
+design = "docs/size/steps/get-order.md"
+section = "6"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [1800, 2300]
+deletes = ["GetMoved", "GetMoved::of", "GetShape", "GetShape::of", "ShapeFacts", "GET_SHAPE", "QUERIER_SHAPE", "GetFacts", "GET_MOVED", "QUERIER_GET_MOVED", "LIVELINESS_GET_MOVED", "PicoQueryQos as a record", "Asked", "ask_order", "querier::Through", "the request copy"]

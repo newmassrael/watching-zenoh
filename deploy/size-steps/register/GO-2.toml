@@ -1,0 +1,10 @@
+title = "one issue body of a get in the core"
+design = "docs/size/steps/get-order.md"
+section = "6"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [500, 700]
+deletes = ["Session::issue_on", "issue_get's closure as a second record", "Session::get_on as a body of its own"]
+after = ["GO-1"]
