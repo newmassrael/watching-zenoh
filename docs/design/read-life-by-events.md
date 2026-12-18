@@ -626,7 +626,7 @@ the session's own work: a duty is told by a poll, not by the event that makes it
 **The structure.** The session's own work is a short table of timed entries, one for each kind
 of duty, each cfg-gated as its duty is: the ledger (its due time, or now where it is owed), the
 program's jobs (the tickers' next due), a port to ask or listen on again, the endpoints owed their
-faces, the tokens to retract, the gossip, the router's tick. The event that makes a duty arms its
+faces, the tokens to retract, the gossip, the router's tick, the seat. The event that makes a duty arms its
 entry where it is made, as zenoh-pico's task returns its wake time: `Ledger::owe`,
 `Ledger::owe_leg_due` and the counts' writers arm the ledger; a ticker's start and rearm the jobs;
 a port's refusal and a connection waiting the port's; `Besides::Due` the endpoints; a lost link's
@@ -636,6 +636,19 @@ inputs, and `left_dues`, have nothing left to do. The session's turn is one walk
 entry come by the reading is cleared and its one body called (`accept_links`, `dial_besides`,
 `hand_lost_tokens`, `run_due_tickers`, the ledger's sweep). The rows' bound is not a second walk:
 the pass already walks the rows, and lowers the bound as it turns each (`walk_dues` folded into it).
+
+**The seat's entry, and the three things `DUE_READ_ANEW` holds today.** The session's word reads
+`DUE_READ_ANEW` (`Timing::quiet_due_us`) for three different things, which the table tells apart:
+
+| what the word says today | why | in the table |
+|---|---|---|
+| the seat is stale (`Timing::seat_moved`) | the reader's seat holds the session's own entries of a wait (`Timing::seat_waits`, `SeatTarget::Kept`) at a count of them (`EngineHalf::seat_at`) the links' count (`entries_moves`) has moved past, or before the handshakes under way asked the ports held | an entry of its own, the seat's: armed where the links' entries move and where the ports' hold is asked, due now; its body writes the seat again and nothing else. The seat is written in one body, `seat_waits`' `Kept` arm, by the open and the session's turn (l3-readturn's PW-2a); the line that sets `seat_at` there is where the seat's entry is let go of |
+| a turn is owed now | the ledger is owed or its counts moved, a port is to be asked, endpoints are owed their faces, tokens are to be retracted, the gossip owes its answer | the entry of each such duty, armed due now by the event that makes it; the turn serves those come and no other |
+| no wait can be bounded by the session's clock | the program moves the clock and gave no wake (`time-base`, `clock_moves` with no `SessionWake`), so every pass must read the session | not an entry: a fact of the session's open. The word is written so once at the open and no arm lowers it past that. A due past the word's bits (`DUE_READING`) is written so by the arm that makes it |
+
+So a stale seat no longer has the whole of the session's work read to rewrite it, and a duty made
+now no longer has the seat compared to serve it. Until PW-2a lands, the seat's entry is armed where
+`seat_moved` reads today, and moves with the seat's one writer when it lands.
 
 **The target**, **R**, by what each line does there, api / client / peer:
 
@@ -658,8 +671,9 @@ before they are counted.
 
 **What it deletes**: `Session::session_turn` (its dispatch becomes the walk of the entries),
 `Session::serve_session`, `Timing::left_dues`, `Timing::quiet_dues`, `Timing::quiet_due_us`,
-`Timing::due_inputs`, `Timing::due_unmoved`, `DueInputs` and the engine's `due_left`,
-`SessionDue`'s `due_of` (the word is written by the arms), `Session::walk_dues`.
+`Timing::due_inputs`, `Timing::due_unmoved`, `Timing::seat_moved` (the seat's entry is armed
+where it moved), `DueInputs` and the engine's `due_left`, `SessionDue`'s `due_of` (the word is
+written by the arms), `Session::walk_dues`.
 `SessionServed` is `l3-W1-L4`'s and goes with it.
 
 **The boundaries.** l3-readturn's PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
@@ -674,7 +688,9 @@ zenoh-pico `_z_executor_get_next_fut|_z_executor_spawn|_zp_unicast_lease_task_fn
 it replaces the **R** of the target by the lines' bytes. (2) The spike, the table and its arms in
 the api and the peer, measured against its merge base in the four images (**M4**): it is the
 completion proof of 8.5 for P4, and no step lands before it reads at most 0 in every image with no
-RAM grown. (3) `walk_dues` folded into the pass's walk, with `PF-2`'s pass.
+RAM grown. (3) `walk_dues` folded into the pass's walk, with `PF-2`'s pass. The order with
+l3-readturn (c9, 2026-12-18): its PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
+lines and lands first; the code of (2) that moves `session_turn` is written on it.
 
 ### 8.5 The proof
 
