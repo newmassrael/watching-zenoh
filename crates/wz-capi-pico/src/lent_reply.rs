@@ -87,6 +87,46 @@ unsafe fn copy_reply_err(
     )
 }
 
+/// What the loan of a null owned error reply lends: zenoh-pico's null value is an empty value its
+/// loan lends as any other (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @
+/// `return &obj->_val;`), whose payload is empty and whose encoding is the default. Its words are
+/// a null payload, which reads as empty, and the payload its readers lend.
+#[repr(transparent)]
+struct EmptyError(z_loaned_bytes_t);
+
+// SAFETY: its words are null and no door writes them, so a thread reading them sees what every
+// other does.
+unsafe impl Sync for EmptyError {}
+
+static EMPTY_ERROR: EmptyError = EmptyError(z_loaned_bytes_t {
+    handle: core::ptr::null_mut(),
+    _pad: [core::ptr::null_mut(); 3],
+});
+
+/// The address of [`EMPTY_ERROR`], as a loaned error reply.
+fn empty_error() -> *mut z_loaned_reply_err_t {
+    core::ptr::from_ref(&EMPTY_ERROR)
+        .cast_mut()
+        .cast::<z_loaned_reply_err_t>()
+}
+
+/// The error the owned error reply at `err` lends: its marshal, [`EMPTY_ERROR`] for a null one,
+/// none for no object.
+///
+/// # Safety
+/// `err` must be null or a valid owned reply error.
+unsafe fn lend(err: *const z_owned_reply_err_t) -> *mut z_loaned_reply_err_t {
+    if err.is_null() {
+        return core::ptr::null_mut();
+    }
+    let handle = (*err).handle;
+    if handle.is_null() {
+        empty_error()
+    } else {
+        handle.cast()
+    }
+}
+
 // --- opaque loaned reply ---------------------------------------------------
 
 /// Opaque loaned reply (pico `z_loaned_reply_t`). The C callback holds only a
@@ -200,9 +240,14 @@ pub unsafe extern "C" fn z_closure_reply_drop(closure: *mut z_moved_closure_repl
 pub unsafe extern "C" fn z_reply_err_payload(
     reply_err: *const z_loaned_reply_err_t,
 ) -> *const z_loaned_bytes_t {
-    guard_val(|| match reply_err_sample(reply_err) {
-        Some(sample) => crate::pubsub::z_sample_payload(sample),
-        None => core::ptr::null(),
+    guard_val(|| {
+        if reply_err == empty_error().cast_const() {
+            return core::ptr::from_ref(&EMPTY_ERROR.0);
+        }
+        match reply_err_sample(reply_err) {
+            Some(sample) => crate::pubsub::z_sample_payload(sample),
+            None => core::ptr::null(),
+        }
     })
 }
 
@@ -249,14 +294,20 @@ const _: () = {
 pub unsafe extern "C" fn z_reply_err_encoding(
     reply_err: *const z_loaned_reply_err_t,
 ) -> *const crate::encoding::z_loaned_encoding_t {
-    guard_val(|| match reply_err_sample(reply_err) {
-        Some(sample) => crate::pubsub::z_sample_encoding(sample),
-        None => core::ptr::null(),
+    guard_val(|| {
+        if reply_err == empty_error().cast_const() {
+            return crate::encoding::z_encoding_loan_default();
+        }
+        match reply_err_sample(reply_err) {
+            Some(sample) => crate::pubsub::z_sample_encoding(sample),
+            None => core::ptr::null(),
+        }
     })
 }
 
 /// An owned error reply of a loaned one (pico `z_reply_err_clone`): a copy of one lent to a
-/// callback, one owner more of one kept already (`clone_reply_marshal`).
+/// callback, one owner more of one kept already (`clone_reply_marshal`), a null one of the empty
+/// error a null owned one lends.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned reply
@@ -269,7 +320,15 @@ pub unsafe extern "C" fn z_reply_err_clone(
     // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
     // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
     // The reply and its error lend the one marshal, so the reply's keep keeps either.
-    copy_reply_err(dst, src)
+    if src != empty_error().cast_const() {
+        return copy_reply_err(dst, src);
+    }
+    // A copy of the empty error is a null one, as zenoh-pico's copy of an empty value is empty.
+    if dst.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    crate::abi::obj_null(dst.cast(), <z_owned_reply_err_t>::facts());
+    crate::result::Z_OK
 }
 
 /// Borrow an owned reply error (pico `z_reply_err_loan`).
@@ -284,18 +343,16 @@ pub unsafe extern "C" fn z_reply_err_clone(
 /// `z_reply_err_encoding` are ONE reader each rather than two arms that could
 /// disagree — or, worse, one arm reading a `bool` field as a pointer.
 ///
+/// A null owned error lends the empty error, whose payload is empty and whose encoding is the
+/// default, as zenoh-pico lends its null value.
+///
 /// # Safety
 /// `err` must be null or a valid owned reply error.
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_err_loan(
     err: *const z_owned_reply_err_t,
 ) -> *const z_loaned_reply_err_t {
-    guard_val(|| {
-        if err.is_null() {
-            return core::ptr::null();
-        }
-        (*err).handle as *const z_loaned_reply_err_t
-    })
+    guard_val(|| lend(err).cast_const())
 }
 
 /// Mutably borrow an owned reply error (pico `z_reply_err_loan_mut`).
@@ -306,12 +363,7 @@ pub unsafe extern "C" fn z_reply_err_loan(
 pub unsafe extern "C" fn z_reply_err_loan_mut(
     err: *mut z_owned_reply_err_t,
 ) -> *mut z_loaned_reply_err_t {
-    guard_val(|| {
-        if err.is_null() {
-            return core::ptr::null_mut();
-        }
-        (*err).handle as *mut z_loaned_reply_err_t
-    })
+    guard_val(|| lend(err))
 }
 
 /// Move-cast an owned reply error (pico `z_reply_err_move`).
@@ -436,31 +488,40 @@ mod tests {
         assert_eq!((seen.calls, seen.drops), (1, 1));
     }
 
-    /// A null owned error reply has its family in every build: it is none, lends none, reads as
-    /// none, copies nothing, and is moved, taken and dropped. Turned red by a door a build without
-    /// `query` leaves out, or by a copy of nothing that answers `Z_OK`.
+    /// A null owned error reply lends an empty error in every build, as zenoh-pico's null value is
+    /// an empty value its loan lends (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @
+    /// `return &obj->_val;`): its payload is empty and its encoding the default, and a copy or a
+    /// take of it is `Z_OK` and leaves a null owned error, as zenoh-pico copies an empty value
+    /// (`vendor/zenoh-pico/src/protocol/core.c` @ `z_result_t _z_value_copy(`). Turned red by a
+    /// loan of a null error that lends none, or by a copy of the empty error that refuses it.
     #[test]
-    fn a_null_error_reply_has_its_family_in_every_build() {
-        // SAFETY: the owned errors are this frame's, nulled before any door reads them, and every
-        // loan of them is null.
+    fn a_null_error_reply_lends_an_empty_error_in_every_build() {
+        // SAFETY: the owned errors are this frame's, nulled before any door reads them; the empty
+        // error their loans lend is only read.
         unsafe {
             let mut err: z_owned_reply_err_t = core::mem::zeroed();
             z_internal_reply_err_null(&mut err);
             assert!(!z_internal_reply_err_check(&err));
-            assert!(z_reply_err_loan(&err).is_null());
-            assert!(z_reply_err_loan_mut(&mut err).is_null());
-            assert!(z_reply_err_payload(z_reply_err_loan(&err)).is_null());
-            assert!(z_reply_err_encoding(z_reply_err_loan(&err)).is_null());
+            let lent = z_reply_err_loan(&err);
+            assert!(!lent.is_null());
+            assert_eq!(z_reply_err_loan_mut(&mut err).cast_const(), lent);
+            assert!(z_reply_err_loan(core::ptr::null()).is_null());
+            let payload = z_reply_err_payload(lent);
+            assert!(!payload.is_null());
+            assert_eq!(crate::bytes::z_bytes_len(payload), 0);
+            assert!(crate::encoding::z_encoding_equals(
+                z_reply_err_encoding(lent),
+                crate::encoding::z_encoding_loan_default()
+            ));
             let mut copy: z_owned_reply_err_t = core::mem::zeroed();
-            assert_eq!(
-                z_reply_err_clone(&mut copy, z_reply_err_loan(&err)),
-                Z_ERR_NULL
-            );
+            assert_eq!(z_reply_err_clone(&mut copy, lent), Z_OK);
             assert!(!z_internal_reply_err_check(&copy));
             assert_eq!(
                 z_reply_err_take_from_loaned(&mut copy, z_reply_err_loan_mut(&mut err)),
-                Z_ERR_NULL
+                Z_OK
             );
+            assert!(!z_internal_reply_err_check(&copy));
+            assert_eq!(z_reply_err_clone(&mut copy, core::ptr::null()), Z_ERR_NULL);
             z_reply_err_take(&mut copy, z_reply_err_move(&mut err));
             z_reply_err_drop(z_reply_err_move(&mut copy));
             assert!(!z_internal_reply_err_check(&copy));

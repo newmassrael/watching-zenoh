@@ -105,6 +105,12 @@ result_kinds! {
     KeySharpOrQmark,
     /// A key expression has a dollar that opens no wildcard.
     KeyUnboundDollar,
+    /// A key expression has a lone `$*` chunk, which its canon form writes `*`.
+    KeyLoneDollarStar,
+    /// A key expression has a `*` chunk after a `**` one, which its canon form writes `*/**`.
+    KeySingleStarAfterDoubleStar,
+    /// A key expression has a `**` chunk after a `**` one, which its canon form writes `**`.
+    KeyDoubleStarAfterDoubleStar,
     /// The build's policy does not allow what was asked.
     PolicyOff,
     /// The engine, or this build of it, does not do what was asked.
@@ -179,6 +185,6 @@ mod tests {
                 "{kind:?} is listed twice"
             );
         }
-        assert_eq!(ResultKind::ALL.len(), 69);
+        assert_eq!(ResultKind::ALL.len(), 72);
     }
 }
