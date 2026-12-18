@@ -9125,6 +9125,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6270": {
+      "decision_summary": "Defect fix: five tokio multicast socket tests were red on main since the policy defaults moved to zenoh-pico's values; the fixture took pico's default where the tokio runtime stands in for zenoh.",
+      "changes_bullets": [
+        "udp_multicast_config_tests build their policy as SessionPolicy::of_original(Original::Zenoh), as the glue and pipeline tests do."
+      ],
+      "verification_bullets": [
+        "udp_multicast_config_tests 14 ok, 0 failed (was 9 ok, 5 failed); clippy all-targets rc0; 14 static gates rc0.",
+        "Kind: defect fix; tests only, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
