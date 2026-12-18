@@ -40,6 +40,24 @@ pub(in crate::engine) const fn image_block_layout<
     )
 }
 
+/// Judge, before the open takes anything, that the span its plan laid out for the faces' table
+/// holds a place of `place` bytes, this engine's, for each set the plan counts: a region laid out
+/// for places of fewer bytes is refused as the arena that has not the run, as its lend refused it,
+/// with nothing to give back. What lets the lend make the table over the span with no refusal
+/// (`registry::Sets::laid`).
+#[cfg(wz_face_spans)]
+fn admit_face_rows(plan: &RegionPlan, place: usize) -> Result<(), ArenaRefused> {
+    let left = plan.session().face_rows_at().1;
+    match wz_session_core::bounded::Arena::span(place)
+        .and_then(|stride| stride.checked_mul(plan.peers().sets()))
+    {
+        Some(asked) if asked <= left => Ok(()),
+        asked => Err(ArenaRefused::Lend(
+            wz_session_core::bounded::LendRefused::Exhausted { asked, left },
+        )),
+    }
+}
+
 /// Lay out the plan of the session opened with `config` from `from` (`OpenFrom::plan`), then
 /// reserve its arena in `memory`, after the session's state and the place of its engine in the
 /// session's image, and make in it every table of the session at the offset the plan laid it out
@@ -118,6 +136,11 @@ pub(in crate::engine) fn lend_session<
     // The room of the looks of a session that looks its node up, judged the same way.
     #[cfg(feature = "lookup-walk")]
     crate::look_up::admit(config.look_ask(), plan.lookup_room_bytes())?;
+    // The places of the faces' table, judged the same way: this engine's place for each set.
+    #[cfg(wz_face_spans)]
+    let face_place = core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>();
+    #[cfg(wz_face_spans)]
+    admit_face_rows(plan, face_place)?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
@@ -316,22 +339,20 @@ pub(in crate::engine) fn lend_session<
     // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
-        let (pools_at, pools_bytes) = plan.session().pools_at();
-        wz_session_core::peer_tables::lend_peer_pools(
-            &mut laid.arena_at(pools_at, pools_bytes),
+        wz_session_core::peer_tables::lay_peer_pools(
+            &laid,
+            plan.session().pools_at().0,
             keys,
             plan.peers().pools,
-        )
-        .map_err(ArenaRefused::Lend)?;
-        let (rows_at, rows_bytes) = plan.session().face_rows_at();
-        registry::Sets::reserved(
-            &mut laid.arena_at(rows_at, rows_bytes),
+        );
+        registry::Sets::laid(
+            &laid,
+            plan.session().face_rows_at().0,
             keys,
             &plan.peers(),
             *resolve_limits(config),
-            core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>(),
+            face_place,
         )
-        .map_err(ArenaRefused::Lend)?
     };
     // The rows of the queues of the links over a program's transport, where the plan laid them
     // out: written by nothing until a link takes a row.
@@ -499,4 +520,34 @@ pub(in crate::engine) fn lend_session<
             gossip,
         },
     })
+}
+
+#[cfg(all(test, wz_face_spans, not(feature = "runtime-plan")))]
+mod tests {
+    use super::*;
+    use crate::arena::ArenaPlan;
+
+    /// The faces' table is judged before the take against the span its plan laid out: a place of
+    /// the plan's bytes for each set is admitted, and a place a byte longer, whose run is past the
+    /// span, is refused as the arena that has not the run, naming what was asked and what is
+    /// left. Turned red by a judgment that admits a run past the span, over which the lend would
+    /// then make the table, or a refusal of another kind.
+    #[test]
+    fn a_faces_table_past_its_planned_span_is_refused_before_the_take() {
+        let mut plan = ArenaPlan::vacant();
+        plan.lay_face_rows(64);
+        let sets = plan.peers().sets();
+        assert!(sets > 0, "CONTROL: the plan counts a set");
+        assert_eq!(plan.session().face_rows_at().1, 64 * sets);
+        assert_eq!(admit_face_rows(&plan, 64), Ok(()));
+        assert_eq!(
+            admit_face_rows(&plan, 65),
+            Err(ArenaRefused::Lend(
+                wz_session_core::bounded::LendRefused::Exhausted {
+                    asked: Some(80 * sets),
+                    left: 64 * sets,
+                }
+            ))
+        );
+    }
 }
