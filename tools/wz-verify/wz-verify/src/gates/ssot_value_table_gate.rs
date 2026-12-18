@@ -462,7 +462,8 @@ impl Kind for ValueTable {
             generated: false,
         };
         let kinds = [("PUT", 0), ("DELETE", 1), ("QUERY", 2)];
-        let cases: Vec<(&str, Vec<Datum>, Vec<Codes>, Vec<&str>)> = vec![
+        type Case = (&'static str, Vec<Datum>, Vec<Codes>, Vec<&'static str>);
+        let cases: Vec<Case> = vec![
             (
                 "one name and value in two files is a twin",
                 vec![

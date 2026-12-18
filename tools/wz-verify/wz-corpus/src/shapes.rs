@@ -1257,7 +1257,9 @@ mod tests {
                 ("Query", 1, None)
             ]
         );
-        let functions: Vec<(&str, bool, usize, bool, &[String], bool)> = shapes
+        // name, receiver, parameters, output, struct names built, inside a function
+        type Seen<'s> = (&'s str, bool, usize, bool, &'s [String], bool);
+        let functions: Vec<Seen> = shapes
             .functions
             .iter()
             .map(|f| {

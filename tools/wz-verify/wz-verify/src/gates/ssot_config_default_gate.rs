@@ -313,7 +313,13 @@ impl Kind for ConfigDefault {
             value,
             bytes: 5,
         };
-        let cases: Vec<(&str, Vec<Literal>, Vec<(String, String, usize)>, usize)> = vec![
+        type Case = (
+            &'static str,
+            Vec<Literal>,
+            Vec<(String, String, usize)>,
+            usize,
+        );
+        let cases: Vec<Case> = vec![
             (
                 "a literal of the default under the id's words restates it",
                 vec![literal("DEFAULT_LEASE_MS", 10000)],

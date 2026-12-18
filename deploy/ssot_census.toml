@@ -6355,8 +6355,8 @@ why = "6 members, the same set, in 2 crates"
 # ---- second_form ----
 
 [totals.second_form]
-items = 253
-bytes = 349478
+items = 255
+bytes = 350557
 
 [[second_form]]
 key = "form:wz-capi-pico::pubsub::SendFacts~wz-capi-pico::pubsub::SendParts"
@@ -6998,6 +6998,34 @@ sites = [
 source = "crates/wz-app-frame/src/proto_decode.rs"
 register = []
 why = "4 field(s) copied by list"
+
+[[second_form]]
+key = "form:wz-app-frame::segment_chain::Part~wz-app-schema::segment_profile::SegmentProfile"
+count = 2
+bytes = 540
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+sites = [
+  "crates/wz-app-frame/src/segment_chain.rs:284",
+  "crates/wz-app-schema/src/segment_profile.rs:224",
+]
+source = "crates/wz-app-schema/src/segment_profile.rs"
+register = []
+why = "4 field(s) copied by receive"
+
+[[second_form]]
+key = "form:wz-app-frame::segment_profile::Roles~wz-app-schema::segment_profile::SegmentProfile"
+count = 2
+bytes = 539
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+sites = [
+  "crates/wz-app-frame/src/segment_profile.rs:105",
+  "crates/wz-app-schema/src/segment_profile.rs:224",
+]
+source = "crates/wz-app-schema/src/segment_profile.rs"
+register = []
+why = "4 field(s) copied by roles"
 
 [[second_form]]
 key = "form:wz-app-frame::transfer_reassembly::Ended~wz-app-frame::transfer_reassembly::Open"

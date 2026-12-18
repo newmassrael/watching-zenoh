@@ -208,16 +208,15 @@ pub fn main<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind, cx: &Context, argv: &[S
     }
     let census = census(corpus, kind.section());
     match (mode, census) {
-        (Mode::Table, census) => {
-            let mut report = Report::default();
-            report.stdout = table(
+        (Mode::Table, census) => Report {
+            stdout: table(
                 kind.section(),
                 &items,
                 &register_rows(corpus),
                 &census.unwrap_or_default(),
-            );
-            report
-        }
+            ),
+            ..Report::default()
+        },
         (_, Err(e)) => Report::refused(format!("{}: FAIL -- {e}", kind.label())),
         (Mode::Check, Ok(census)) => check(kind.label(), &items, &register_rows(corpus), &census),
         (Mode::NoNew, Ok(census)) => no_new(kind.label(), kind.section(), &items, &census),

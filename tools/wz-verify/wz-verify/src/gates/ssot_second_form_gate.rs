@@ -120,9 +120,15 @@ fn carries(a: &Record, b: &Record) -> usize {
 }
 
 fn forms(records: &[Record], translations: &[Translation]) -> Vec<Item> {
-    // (lower index, higher index) -> (directions seen, shared fields, function names)
-    let mut pairs: BTreeMap<(usize, usize), (BTreeSet<usize>, usize, BTreeSet<String>)> =
-        BTreeMap::new();
+    // What the functions between two records say of them, by (lower index, higher index).
+    #[derive(Default)]
+    struct Pair {
+        // the record each function read
+        originals: BTreeSet<usize>,
+        shared: usize,
+        names: BTreeSet<String>,
+    }
+    let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
     for translation in translations {
         for &a in &translation.reads {
             for &b in &translation.builds {
@@ -134,9 +140,9 @@ fn forms(records: &[Record], translations: &[Translation]) -> Vec<Item> {
                     continue;
                 }
                 let entry = pairs.entry((a.min(b), a.max(b))).or_default();
-                entry.0.insert(a);
-                entry.1 = entry.1.max(shared);
-                entry.2.insert(translation.name.clone());
+                entry.originals.insert(a);
+                entry.shared = entry.shared.max(shared);
+                entry.names.insert(translation.name.clone());
             }
         }
     }
@@ -145,14 +151,22 @@ fn forms(records: &[Record], translations: &[Translation]) -> Vec<Item> {
     #[derive(Default)]
     struct Form {
         places: Vec<Place>,
-        // record index -> its key, on each side
+        // record index -> its bytes, on each side
         sides: [BTreeMap<usize, usize>; 2],
         originals: BTreeSet<usize>,
         shared: usize,
         names: BTreeSet<String>,
     }
     let mut forms: BTreeMap<String, Form> = BTreeMap::new();
-    for ((x, y), (originals, shared, names)) in pairs {
+    for (
+        (x, y),
+        Pair {
+            originals,
+            shared,
+            names,
+        },
+    ) in pairs
+    {
         let (first, second) = if records[x].key <= records[y].key {
             (x, y)
         } else {
