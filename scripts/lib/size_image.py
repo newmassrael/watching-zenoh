@@ -75,6 +75,7 @@ is linked by the toolchain `ship_image.py` names and is given none.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -90,8 +91,13 @@ import pinned_cc  # noqa: E402  -- the C compiler a measured build is made with
 
 #: Each image of the verdict that is a case of capability_cost_gate.py, by the verdict's name of it.
 IMAGES = {"nostd": "pico-client-coop-nostd", "pdef": "pico-default", "api": "pico-api-coop-nostd"}
-#: The release's DLL, and the registered profile it is linked of.
-SHIP, SHIP_PROFILE = "ship", "host-peer-ext-admin"
+#: The release's DLL, and the row of the images' forms (deploy/image_forms.toml, which
+#: `wz_config.py --write` derives) that names the registered profile it is linked of (`ship_profile`).
+SHIP, SHIP_FORM = "ship", "pico-ship-dll"
+#: The images' forms, from a driver's root.
+IMAGE_FORMS = Path("deploy/image_forms.toml")
+#: One `key = "value"` line of a row of the images' forms, the value as the generator quotes it.
+_FORM_TEXT = re.compile(r'^(\w+) = ("(?:[^"\\]|\\.)*")$')
 #: Where bx lays the sources (bx.toml [actions.size-*]) and where the build runs, from the copy's root.
 SOURCE, TOOLCHAIN_SOURCE, PEER = Path("products/size-src"), Path("products/size-toolchain"), Path("products/size-peer")
 WORK = Path("products/size-work")
@@ -283,15 +289,35 @@ def image_argv(image: str, driver: Path, *ship_words: str) -> list[str]:
     `ship_words` after its profile. The one place each image's build is named, for this action and
     for the lane that reads the images at a landing (scripts/lib/landing_size.py)."""
     if image == SHIP:
-        return ship_argv(driver, "build", "--profile", SHIP_PROFILE, *ship_words)
+        return ship_argv(driver, "build", "--profile", ship_profile(driver), *ship_words)
     if image in IMAGES:
         return ["python3", "-c", IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES[image]))]
     raise Unbuilt(f"no image {image!r}: name {', '.join([*IMAGES, SHIP])}")
 
 
+def form_text(text: str, name: str, key: str) -> str:
+    """The text `key` of the `[[form]]` row named `name` of an images' forms text, as
+    `wz_config.emit_image_forms` writes one: a `key = "value"` a line. The floor interpreter has no
+    tomllib, so this reads that shape and no other. A row or a key that is not there is `Unbuilt`."""
+    for row in text.split("[[form]]")[1:]:
+        fields = {m.group(1): json.loads(m.group(2))
+                  for m in map(_FORM_TEXT.match, row.splitlines()) if m}
+        if fields.get("name") == name:
+            if key not in fields:
+                raise Unbuilt(f"the image form {name} has no {key}")
+            return fields[key]
+    raise Unbuilt(f"no image form {name}: run scripts/lib/wz_config.py --write")
+
+
+def ship_profile(driver: Path) -> str:
+    """The registered profile the release's DLL is linked of: `SHIP_FORM`'s, read of `driver`'s
+    images' forms."""
+    return form_text((driver / IMAGE_FORMS).read_text(encoding="utf-8"), SHIP_FORM, "profile")
+
+
 def capabilities_of(driver: Path, tree: Path) -> list[str]:
     """The capabilities `tree`'s packager resolves the release's profile to."""
-    out = run_in(tree, ship_argv(driver, "capabilities", "--profile", SHIP_PROFILE))
+    out = run_in(tree, ship_argv(driver, "capabilities", "--profile", ship_profile(driver)))
     return [line[4:].strip() for line in out.splitlines() if line.startswith("CAP ")]
 
 
@@ -406,7 +432,20 @@ def selftest() -> int:
            api[:2] == ["python3", "-c"] and "'pico-api-coop-nostd'" in api[2] and "__CASE__" not in api[2], api[:2])
     expect("... and the DLL by the driver's ship_image.py, of the release's profile, with the words given",
            ship[:2] == ["python3", "-c"] and ship[2] == SHIP_RUNNER
-           and ship[4:] == ["build", "--profile", SHIP_PROFILE, "--only", "a,b"], ship[4:])
+           and ship[4:] == ["build", "--profile", ship_profile(driver), "--only", "a,b"], ship[4:])
+    # Red if the DLL's profile is read of another row or key, or a row without it is read as one.
+    forms = ('# a comment\n\n[[form]]\nname = "other"\nprofile = "x"\n\n'
+             f'[[form]]\nname = "{SHIP_FORM}"\nabout = "a \\"quoted\\" one"\nprofile = "p-q"\n')
+    refused = []
+    for name, key in ((SHIP_FORM, "package"), ("absent", "profile")):
+        try:
+            form_text(forms, name, key)
+        except Unbuilt as err:
+            refused.append(str(err))
+    expect("the release's profile is read of its own row of the images' forms, and a row or key "
+           "that is not there is refused",
+           form_text(forms, SHIP_FORM, "profile") == "p-q" and form_text(forms, SHIP_FORM, "about")
+           == 'a "quoted" one' and len(refused) == 2 and ship_profile(driver) != "", refused)
     try:
         image_argv("other", driver)
         failures.append("an image the verdict does not judge is given a build")
