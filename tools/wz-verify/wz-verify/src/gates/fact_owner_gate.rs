@@ -42,7 +42,9 @@
 //!   `owner` (the types of the one row of one table that is to keep it, or of the one form a
 //!   value is to have) and its `placement` (the one field that holds the owner, `<type>.<field>`;
 //!   none for a value), the ONE- row of the size register that moves it there and that row's
-//!   lane, its `seeds` (the types that are its state, or the forms a value has now) and where they
+//!   lane, its `seeds` (the types that are its state, or the forms a value has now; one the tree
+//!   defines no more was folded into the owner and is counted gone, as an owner not written yet is
+//!   named, with no finding) and where they
 //!   were read (`seeds_from`, a lane or its table), its `identity` (the ids that name one of it,
 //!   each `Copy`) and its `holders` (of a value: its forms).
 //! - `duplicates`: the groups of types that keep one state twice, one of them a holder of an
@@ -1156,6 +1158,8 @@ pub struct EntityVerdict {
     pub holders: BTreeMap<String, (String, String)>,
     /// Each field that places the owner, `<type>.<field>`.
     pub placements: Vec<String>,
+    /// The seeds the tree defines no more: folded into the owner.
+    pub gone: Vec<String>,
 }
 
 impl EntityVerdict {
@@ -1251,12 +1255,19 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
     let mut holding: BTreeSet<DefId> = BTreeSet::new();
     for entity in &register.entities {
         let at = format!("entity {}:", entity.id);
-        let seeds = types_named(
-            &graph,
-            &entity.seeds,
-            &format!("{at} seed"),
-            &mut out.findings,
-        );
+        // A seed the tree defines no more was folded into the owner: it is gone, named as an
+        // owner not written yet is, and no finding.
+        let gone: Vec<String> = entity
+            .seeds
+            .iter()
+            .filter(|key| graph.find(key).is_empty())
+            .cloned()
+            .collect();
+        let seeds: BTreeSet<DefId> = entity
+            .seeds
+            .iter()
+            .flat_map(|key| graph.find(key))
+            .collect();
         let identity = types_named(
             &graph,
             &entity.identity,
@@ -1357,6 +1368,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
             id: entity.id.clone(),
             kind: entity.kind,
             placements,
+            gone,
             pico: entity.pico.clone(),
             lane: entity.lane.clone(),
             lane_owner: entity.lane_owner.clone(),
@@ -1431,6 +1443,9 @@ fn entity_list(corpus: &Corpus) -> Report {
         for place in &verdict.placements {
             report.out(format!("placed\t{}\t{place}", verdict.id));
         }
+        for key in &verdict.gone {
+            report.out(format!("gone\t{}\t{key}", verdict.id));
+        }
     }
     for (kind, types) in &graded.duplicates {
         report.out(format!("twice\t{kind}\t{}", types.join(",")));
@@ -1494,7 +1509,7 @@ fn entity_report(corpus: &Corpus) -> Report {
             })
             .collect();
         report.out(format!(
-            "  {}: {} -- {} {}(s); {}; owner {}; lane {} ({}); pico {}",
+            "  {}: {} -- {} {}(s); {}; owner {}; lane {} ({}); pico {}{}",
             verdict.id,
             if verdict.green() { "GREEN" } else { "RED" },
             verdict.holders.len(),
@@ -1511,7 +1526,12 @@ fn entity_report(corpus: &Corpus) -> Report {
             },
             verdict.lane,
             verdict.lane_owner,
-            verdict.pico
+            verdict.pico,
+            if verdict.gone.is_empty() {
+                String::new()
+            } else {
+                format!("; seeds gone: {}", verdict.gone.join(", "))
+            }
         ));
         for (key, (why, place)) in &verdict.holders {
             report.out(format!("    {key}  {place}  ({why})"));
@@ -2126,10 +2146,10 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case(
-            "a seed that names no type",
-            |f| edit(f, REGISTER, "\"seeds\": [\"wz-core-demo::link::Flow\"]", "\"seeds\": [\"wz-core-demo::link::Flows\"]"),
+            "a seed the tree defines no more is gone, no finding",
+            |f| edit(f, REGISTER, "\"seeds\": [\"wz-core-demo::link::Flow\"]", "\"seeds\": [\"wz-core-demo::link::Flow\", \"wz-core-demo::link::Folded\"]"),
             1,
-            Some("entity link: seed wz-core-demo::link::Flows names no type"),
+            None,
         ),
         case(
             "an id that is not Copy",
@@ -2497,6 +2517,40 @@ mod tests {
                 "holder\tlink\twz-core-demo::link::Peer\tcrates/wz-core-demo/src/link.rs:6\t"
             ),
             "{listed}"
+        );
+    }
+
+    #[test]
+    fn fact_owner_gate_counts_a_seed_the_tree_defines_no_more_as_gone() {
+        let mut files = fixture();
+        edit(
+            &mut files,
+            REGISTER,
+            "\"seeds\": [\"wz-core-demo::link::Flow\"]",
+            "\"seeds\": [\"wz-core-demo::link::Flow\", \"wz-core-demo::link::Folded\"]",
+        );
+        let corpus = Corpus::in_memory(files);
+        let mut ignored = Vec::new();
+        let register =
+            read_register(&corpus, Scope::Whole, &mut ignored).expect("the register reads");
+        let graded = grade_entities(&corpus, &register).expect("the fixture grades");
+        assert_eq!(graded.findings, Vec::<String>::new());
+        assert_eq!(graded.verdicts[0].gone, ["wz-core-demo::link::Folded"]);
+        assert_eq!(graded.verdicts[0].holders.len(), 4);
+        let report = entity_report(&corpus);
+        assert!(
+            report
+                .stdout
+                .contains("; seeds gone: wz-core-demo::link::Folded\n"),
+            "{}",
+            report.stdout
+        );
+        assert!(
+            entity_list(&corpus)
+                .stdout
+                .contains("gone\tlink\twz-core-demo::link::Folded"),
+            "{}",
+            report.stdout
         );
     }
 

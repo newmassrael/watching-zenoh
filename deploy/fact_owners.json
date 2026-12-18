@@ -1340,7 +1340,6 @@
       "what": "a publisher: its key, its QoS and its write filter",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/net/publish.h` @ `} _z_publisher_t;`",
       "owner": [
-        "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::WriteFilterRow"
       ],
       "placement": [
