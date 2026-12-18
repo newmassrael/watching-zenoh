@@ -101,7 +101,7 @@ Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 | 1 (lopen-4) | posix `keep_alive`, udp_link `dial_socket` / `listen_socket` | branch links-open-e3-1218 | estimate 130-150 client, peer |
 | 2 (gate) | none: the gate and its table | this commit's branch | 0: no Rust |
 | ib-3 | links, handshake, group (5.3) | branch ib3-1218 | measured |
-| ib-4 | declarations, keys, interests (5.4) | not started | measured |
+| ib-4 | declarations, keys, interests (5.4) | branch ib4-1218 | measured |
 | ib-5 | delivery, replies, queries, replay (5.5) | not started | measured |
 | 6 | crates outside the pico images | not started | none in a case |
 
@@ -149,6 +149,25 @@ accessors and the kept rows (section 3). Rows: 67 in `sites`, 3 kept.
 - `session_tables/own_key.rs::rule` (EntityKeyDeclaration).
 - `session_actions.rs::retraction_name` (RetractionNaming).
 - `declaration_sync.rs` (3).
+
+Where each value comes from, and what the step did (branch `ib4-1218`):
+
+| row | value from | read |
+| --- | --- | --- |
+| `shared_key_ids.rs` (8 functions) | the session's form off the snapshot; a link's own form, held to the domain where it is stated (`form_in_domain` at the door, the document's `zext/key-ids/links`) | `.in_build()`, and `LinkKeys::form`, `LinkKeyForms::session` read so |
+| `shared_key_ids.rs::check_open`, `::form_in_domain` | a form a program or a document stated | kept: they judge the stated form, the domain check itself |
+| `declare_ext_qos.rs` (3), `lent_control.rs::envelope` | `DeclareForm` off the snapshot | `in_build`, which `written_form` was; the envelope's QoS now agrees with its header |
+| `extbound.rs` (5) | `PeerAsks::of` and `initial_push_interest_id()` off the snapshot; `BESIDE_PEER` indexes every pair, the build reads the one it holds | `in_build` |
+| `interest_build.rs::carries_qos`, `::wire_kinds` | `InterestForm::of`, and the fixed form zenoh's own builders write (`build_interest_liveliness_subscriber`, `_get`) | kept: no domain bounds the fixed form |
+| `policy.rs::admitted`, `::carries_target` | the snapshot's values (`QueryForm::of`; the open's `liveliness_interest_keyexprs()`) | `in_build` |
+| `policy.rs::pushes_to` | `initial_push_remote()` in `start_link_replay` | kept: its test reads the rule for every value |
+| `own_key.rs::rule` | `entity_key_declaration()` off the snapshot | `in_build(self)` |
+| `session_actions.rs::retraction_name` | `retraction_naming()` | read at its build caller; kept, generic over the package |
+| `declaration_sync.rs` (3) | the snapshot's `reliable_gap_reconnect()`, `declaration_sync_timeout()` | `in_build` |
+
+A rule read for every value by its own test stays unfolded: a test build narrows some domains to
+one value (those the zenoh session rules carry), so a fold inside it turns the test red. Rows: 37 in
+`sites`, 9 kept.
 
 ### 5.5 ib-5: delivery, replies, queries, replay
 
