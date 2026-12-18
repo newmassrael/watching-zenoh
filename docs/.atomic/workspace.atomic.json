@@ -10146,6 +10146,21 @@
       "carry_forward_bullets": [
         "settle_groups and join_group line table (explain queued)."
       ]
+    },
+    "Round 6338": {
+      "decision_summary": "Defect fix: in the shipped facade form runtime-coop-host + scouting-responder (scout-answer without scout-autoconnect), answer_none_from and pass_over were dead code; their cfgs now match their callers. The same leg's lib test failed to compile since 1c72366bde (ChainRules::Pico renamed PICO).",
+      "changes_bullets": [
+        "crates/wz-capi-coop scout cfgs; tests/scout_autoconnect.rs:121."
+      ],
+      "verification_bullets": [
+        "Lane: clippy wz-capi-coop scout-answer, scout-autoconnect+threads, both+threads rc 0; tests::scout_autoconnect 2 passed; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "facade scouting-autoconnect forwards nothing to the coop engine (assigned)."
+      ]
     }
   },
   "inventory_entries": {
