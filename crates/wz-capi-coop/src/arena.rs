@@ -5388,8 +5388,9 @@ impl SessionArena {
         unsafe { Laid::over(&self.arena) }
     }
 
-    /// The arena, which the tests lend spans of as an arena lends them.
-    #[cfg(test)]
+    /// The arena, which the tests lend spans of as an arena lends them: the host's tests and the
+    /// faces' places' tests.
+    #[cfg(all(test, any(feature = "std", wz_face_spans)))]
     pub(crate) fn arena_mut(&mut self) -> &mut Arena {
         &mut self.arena
     }
