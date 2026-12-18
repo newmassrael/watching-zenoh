@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural step RXD-G1.
+'''
+changes = '''
+As committed on the lane tip.
+'''
+verification = '''
+Measured merged with main: nostd 0, ship 0, RAM 0.
+'''
+carry = '''
+none
+'''

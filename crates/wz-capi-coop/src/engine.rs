@@ -21727,7 +21727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         self.end_answer(generation, rid, release, replies);
         #[cfg(not(wz_owes_answers))]
-        self.end_answer(generation, rid, replies, || {
+        self.end_answer(generation, rid, replies, &|| {
             self.end_hold(generation, rid, release, false)
         });
         #[cfg(test)]
@@ -21844,13 +21844,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it. The Final joins the frame the turn's replies were held in, waiting for its link's room
     /// there, and the hold the turn raised is let go of after it. One whose place holds another
     /// session than its query came on is dropped and counted.
+    // `due` is a reference to a call, not a type of it: the answer's turn and the Final of a
+    // dispatch are its two callers, and a body for each, with the sends it hands the place, would
+    // be two copies of everything but the one call that differs.
     #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
     fn end_answer(
         &self,
         generation: u64,
         rid: wz_session_core::wire_id::RequestId,
         replies: bool,
-        due: impl Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
+        due: &dyn Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
     ) {
         let owes = core::cell::Cell::new(None);
         let end = |actions: &LinkActions<C, SinkOf<L>>| {
@@ -21902,7 +21905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: wz_session_core::query_plane::UnsentFinal,
     ) {
         let final_due = || (Some(to.place()), Some(to.qos()));
-        self.end_answer(generation, to.rid(), false, final_due);
+        self.end_answer(generation, to.rid(), false, &final_due);
     }
 
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
