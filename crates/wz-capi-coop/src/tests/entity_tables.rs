@@ -1448,6 +1448,47 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
     }
 }
 
+/// A retraction a link refuses ends that link in a peer's session where a refusal excludes, as a
+/// declaration it refuses does
+/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]): its peer
+/// holds what the others no longer do, so it leaves the view, and its return is a join whose
+/// transfer repairs what it missed. The link's writer is lost (`Sim::lose_writes_to`): the first
+/// retraction's write is dropped, which closes the session's gate, and the second retraction is
+/// refused at it. The CONTROL is the link standing after the first retraction. Turned red by a
+/// refused retraction that leaves the link up: `at_once::retracted`'s exclusion where each change
+/// is told as it is made, `exclude_refusing` where the faces are owed what they were not told.
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_retraction_a_link_refuses_ends_a_peers_link() {
+    use super::sim::STAND_IN_AT;
+    use wz_capi_port::PeerLists;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..sim.config()
+        });
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        let first = declare_subscriber(&engine, "demo/r/a", &dropped).expect("a row is free");
+        let second = declare_subscriber(&engine, "demo/r/b", &dropped).expect("a row is free");
+        sim.reads_until(&engine, "the router to see both subscribers", || {
+            router.seen(|s| s.declares) >= before + 2
+        });
+        sim.lose_writes_to(STAND_IN_AT);
+        engine.undeclare_entity(first);
+        assert!(
+            !engine.peer_identities().is_empty(),
+            "CONTROL, seed {seed:#x}: the dropped retraction's link stands"
+        );
+        engine.undeclare_entity(second);
+        sim.reads_until(&engine, "the refusing link to end", || {
+            engine.peer_identities().is_empty()
+        });
+    });
+}
+
 /// A declaration a stream that ended refuses fails whole in a client's session and stands in a
 /// peer's, as one a datagram link refuses does
 /// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]), and leaves

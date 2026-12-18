@@ -1087,6 +1087,84 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     );
 }
 
+/// Gets that reach their deadline in a session whose faces go to the pool's owners are left by the
+/// session's bookkeeping to the thread that makes its calls (`SessionTables::leave_ended_gets`)
+/// and handed out there, each told once that it timed out and let go of after that. The CONTROL
+/// is each get asked of the client, which keeps the query and never answers it, told nothing
+/// before its deadline. Turned red by gets left that no thread takes (`Session::end_left_gets`),
+/// which stand told nothing, or by left gets two threads take, which are told twice.
+#[cfg(wz_owners)]
+#[test]
+fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
+    const GETS: usize = 2;
+    let (listener, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
+    let keeper = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint],
+        zid: config_zid(0xc4),
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let session = EngineHold::downgrade(&keeper.0);
+    keeper
+        .declare_entity_on_wire(
+            "demo/left/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(
+                    move |_query: &wz_session_core::query_sink::QueryRef<'_>,
+                          row: wz_capi_port::QueryRow,
+                          _queryable: wz_capi_port::QblId| {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let engine = session.upgrade().expect("the session keeping its query");
+                        let _kept = wz_capi_port::SessionApi::keep_query(&*engine, row)
+                            .expect("room to keep the query");
+                    },
+                ),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    until("the client's face", || listener.faces_up() == 1);
+    let mut opts = remote_get();
+    opts.timeout_ms = 300;
+    let told: Vec<_> = (0..GETS)
+        .map(|n| {
+            let (issued, told) = super::get::ask_told(&*listener, "demo/left/x", &opts, None);
+            assert_eq!(issued, Ok(1), "get {n}: one leg, the client's");
+            assert_eq!(
+                told.end(),
+                None,
+                "CONTROL: get {n} told nothing before its deadline"
+            );
+            told
+        })
+        .collect();
+    until("the client to be asked each get", || {
+        asked.load(Ordering::SeqCst) == GETS
+    });
+    for (n, told) in told.iter().enumerate() {
+        until_reporting("the get's deadline", &[("listener", &listener)], || {
+            told.dropped()
+        });
+        assert_eq!(
+            told.end(),
+            Some(wz_capi_port::GetOutcome::TimedOut),
+            "get {n} timed out"
+        );
+        assert_eq!(told.ends(), 1, "get {n} told its end once");
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "get {n} told nothing after its drop"
+        );
+    }
+}
+
 /// A dialler whose read counts a reach of its faces as it gathers its wait, which changes
 /// nothing, still has every get it asks answered: a move of the links a read's own hold makes
 /// after the look that bounds its wait is served by a later look. CONTROL: a get asked before any

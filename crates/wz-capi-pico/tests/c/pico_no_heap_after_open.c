@@ -717,14 +717,17 @@ static void on_node(const z_id_t *id, void *arg) {
     ++*(int *)arg;
 }
 
-/* Whether a session of the dialler is linked to the listener, a client's or a peer's. Asked only
- * outside a count. */
+/* Whether a session of the dialler is linked to the listener, a client's or a peer's: a peer
+ * lists it among its peers and a client among its routers. Asked only outside a count. */
 static int linked(const z_owned_session_t *s) {
     int nodes = 0;
     z_owned_closure_zid_t each;
     z_closure_zid(&each, on_node, NULL, &nodes);
     z_result_t asked = z_info_peers_zid(z_session_loan(s), z_closure_zid_move(&each));
     CHECK(asked == Z_OK, "z_info_peers_zid (rc %d)", (int)asked);
+    z_closure_zid(&each, on_node, NULL, &nodes);
+    asked = z_info_routers_zid(z_session_loan(s), z_closure_zid_move(&each));
+    CHECK(asked == Z_OK, "z_info_routers_zid (rc %d)", (int)asked);
     return nodes > 0;
 }
 

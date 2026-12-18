@@ -7888,6 +7888,8 @@ mod declare_on_interest;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// What a session's open writes beside its state, and how the words of its life move.
+mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
 // checker's run.
 #[cfg(all(feature = "held-close", feature = "threads", feature = "model"))]
