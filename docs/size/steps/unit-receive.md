@@ -118,7 +118,18 @@ other steps are not this note's (part 2).
 | (a) bodies RXU-1 deletes, by symbol and line | `unit_out_of_step` 315 + `judge` 35 = 350 | 299 + 35 = 334 | 334 |
 | (b) what it adds, estimated by line | the arm in `control_unit` (`judge` 35, `of_header` 32, the verdict's four arms, the stats note) about 110 to 140; `open_takes` about 10; `Option` back from `control_unit` about 10 | same | same |
 | (b) - (a), estimated | -190 to -220 | -175 to -205 | -175 to -205 |
-| measured | the coordinator's, on the commit of RXU-1 | | |
+| measured | below, by the verdict's images | | |
+
+Measured by the coordinator against each commit's merge-base with main, in the verdict's images
+(`scripts/size-verdict.sh`: api, nostd the client's no-std case, pdef the default case):
+
+| commit | api | nostd | pdef | RAM |
+|---|---:|---:|---:|---:|
+| RXU-1 (`13c52ef99b`) | -140 | -208 | +4 (rodata) | 0 |
+| RXU-1 and RXU-2 (`50f5274440`) | -172 | -272 | -28 | 0 |
+
+So RXU-2 alone takes back 32 api, 64 nostd and 32 pdef, within its target, and the two together
+grow no image, the diet's rule.
 
 RAM: no field moves. The spike is the commit that changes `crates/wz-session-core/src/drive.rs` and
 `link_step.rs` (Change-Id `I1e054ab803a8f7490865af970de073fe7d9a78d0`), the register row
@@ -128,11 +139,11 @@ machine's step rather than after it, as the control read and a refused unit alre
 
 ## 6. The steps
 
-1. RXU-1, built. Its red-making tests: `link_step::tests::the_open_row_read_alone_is_the_tables`
+1. RXU-1, measured. Its red-making tests: `link_step::tests::the_open_row_read_alone_is_the_tables`
    (the row the control read asks), and the dispatch's own, `handshake_stray_message` in
    `wz-runtime-tokio`'s `it` target (each step's message out of its step under each value of the
    policy, through the real dispatch).
-2. RXU-2, built on RXU-1. Its red-making tests are the gate's through the real dispatch,
+2. RXU-2, built on RXU-1 and measured with it. Its red-making tests are the gate's through the real dispatch,
    `session_fsm_driver_loop` in `wz-runtime-tokio`'s `it` target (a forward gap on the reliable
    channel ends the link only as the policy says, never on the best-effort one), and the
    undecodable batch's.
