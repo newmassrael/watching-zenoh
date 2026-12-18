@@ -3510,14 +3510,18 @@ mod tests {
     fn a_link_over_a_connected_socket_judges_no_source() {
         use crate::erased_socket::OneDatagram;
         use crate::stream_link::StreamFlow;
-        let connected =
-            StreamFlow::<OneDatagram<Connecting<true>>>::initiator(Connecting::default(), PEER);
+        let connected = StreamFlow::<OneDatagram<Connecting<true>>>::initiator(
+            Connecting::<true>::default(),
+            PEER,
+        );
         queued_at(&connected.held::<Connecting<true>>().0, b"any", STRANGER);
         assert_eq!(received(&connected).as_deref(), Some(&b"any"[..]));
         assert_eq!(connected.foreign().strays, 0);
 
-        let judged =
-            StreamFlow::<OneDatagram<Connecting<false>>>::initiator(Connecting::default(), PEER);
+        let judged = StreamFlow::<OneDatagram<Connecting<false>>>::initiator(
+            Connecting::<false>::default(),
+            PEER,
+        );
         queued_at(&judged.held::<Connecting<false>>().0, b"stray", STRANGER);
         queued_at(&judged.held::<Connecting<false>>().0, b"peer", PEER);
         assert_eq!(received(&judged).as_deref(), Some(&b"peer"[..]), "CONTROL");
