@@ -30,6 +30,7 @@
   <sce:feature name="carries-close-tells-peers"/>
   <sce:feature name="carries-concurrent-reads"/>
   <sce:feature name="carries-congestion-control-check"/>
+  <sce:feature name="carries-connect-holds-endpoint"/>
   <sce:feature name="carries-connect-joins-group"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>
   <sce:feature name="carries-dial-address-reader"/>
@@ -63,6 +64,7 @@
   <sce:feature name="carries-switch-doors"/>
   <sce:feature name="carries-tls-empty-roots-refused"/>
   <sce:feature name="carries-tls-material-at-link"/>
+  <sce:feature name="carries-tls-psk-at-link"/>
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>
   <sce:feature name="carries-zenoh-session-rules"/>
@@ -87,6 +89,7 @@
   <sce:feature name="commit-rows"/>
   <sce:feature name="connect-endpoints"/>
   <sce:feature name="declaration-aggregation"/>
+  <sce:feature name="declaration-repeats-once" requires="alloc"/>
   <sce:feature name="declaration-sync-lose-link" requires="alloc"/>
   <sce:feature name="declaration-sync-watch" requires="alloc"/>
   <sce:feature name="declarations-synced-event" requires="alloc"/>
@@ -208,7 +211,6 @@
   <sce:feature name="request-put-del" requires="rx-request"/>
   <sce:feature name="request-query" requires="codec-request"/>
   <sce:feature name="resource-snapshot"/>
-  <sce:feature name="rest-puts"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>
   <sce:feature name="room-promises" requires="transport-tx-lend"/>
   <sce:feature name="routing-namespace" requires="alloc keyexpr-prefix"/>
@@ -248,9 +250,11 @@
   <sce:feature name="sha256-compact"/>
   <sce:feature name="shared-application-half" requires="alloc link-sets"/>
   <sce:feature name="shared-key-ids" requires="key-wire-forms"/>
+  <sce:feature name="sourced-tokens" requires="alloc"/>
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
   <sce:feature name="static-key-ids"/>
   <sce:feature name="storage-profile"/>
+  <sce:feature name="stream-socket-buffers"/>
   <sce:feature name="supervision"/>
   <sce:feature name="switchboard" requires="codec-push"/>
   <sce:feature name="tcp-mss-batch"/>
@@ -278,5 +282,6 @@
   <sce:feature name="tx-kept-chain" requires="alloc"/>
   <sce:feature name="tx-lend-only" requires="transport-tx-lend"/>
   <sce:feature name="unheld-token-retraction"/>
+  <sce:feature name="unknown-retraction-count"/>
   <sce:feature name="wire-bincode" requires="alloc"/>
 </scxml>

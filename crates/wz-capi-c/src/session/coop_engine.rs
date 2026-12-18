@@ -1176,13 +1176,15 @@ fn open_planned(
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
     // Under the `tls-material-at-link` policy the files the open could not read are kept unread,
     // for the link made of each to fail as zenoh-c's does where it reads the file.
+    // So is the material each `tls/` endpoint's own keys state, laid over the session's.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    let (plan, tls, unread, at_link) = {
+    let (plan, tls, unread, own_tls, at_link) = {
         let mut plan = plan;
         let tls = core::mem::take(&mut plan.tls);
         let unread = core::mem::take(&mut plan.tls_unread);
+        let own_tls = core::mem::take(&mut plan.endpoint_tls);
         let at_link = plan.session_policy.tls_material_at_link();
-        (plan, tls, unread, at_link)
+        (plan, tls, unread, own_tls, at_link)
     };
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
@@ -1281,12 +1283,30 @@ fn open_planned(
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = if at_link {
         Some(
-            wz_capi_coop::secure_material::material_of(&tls, &unread, &plan.listen, CARRIED_SECURE)
-                .map_err(|_| NotOpened::SecureListener)?,
+            wz_capi_coop::secure_material::material_of(
+                &tls,
+                &unread,
+                &plan.listen,
+                &own_tls,
+                CARRIED_SECURE,
+            )
+            .map_err(|_| NotOpened::SecureListener)?,
         )
     } else {
         None
     };
+    // Each `tls/` endpoint that stated material of its own, by the text and the row the engine is
+    // handed it with, its listener judged as the session's is: zenoh-c makes each link of its
+    // endpoint's keys laid over the session's.
+    #[cfg(feature = "transport_tls")]
+    let own_tls = wz_capi_coop::secure_material::endpoint_tls(
+        &plan.connect,
+        &plan.listen,
+        &own_tls,
+        at_link,
+        CARRIED_SECURE,
+    )
+    .map_err(|_| NotOpened::SecureListener)?;
     // The socket buffers the document states for each stream kind, which the `tcp/` dial and the
     // dial under the `tls/` channel are made of below.
     let link_socket_buffers = plan.link_socket_buffers;
@@ -1353,16 +1373,22 @@ fn open_planned(
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
         match &material {
-            Some(material) => wz_capi_coop::tls::HostTls::from_config_at_link(
+            Some(material) => wz_capi_coop::tls::HostTls::from_session_at_link(
                 host::tcp_dial(&policy, link_socket_buffers.tls()),
-                &material.tls,
+                &wz_platform::tls_material::SessionTls {
+                    session: material.tls.clone().into_owned(),
+                    endpoints: own_tls,
+                },
                 config.timeouts.accepting_inactivity_ms,
                 &clock,
                 material.dials,
             ),
-            None => wz_capi_coop::tls::HostTls::from_config(
+            None => wz_capi_coop::tls::HostTls::from_session(
                 host::tcp_dial(&policy, link_socket_buffers.tls()),
-                &tls,
+                &wz_platform::tls_material::SessionTls {
+                    session: tls.clone(),
+                    endpoints: own_tls,
+                },
                 config.timeouts.accepting_inactivity_ms,
                 &clock,
             ),
@@ -2374,6 +2400,32 @@ mod tests {
             );
             assert!(!cfg.handle.is_null(), "the config is not taken");
             z_config_drop((&mut cfg as *mut z_owned_config_t).cast());
+        }
+    }
+
+    /// A config already dropped, in its gravestone state, is refused with `Z_EINVAL` and the session
+    /// left a gravestone, as zenoh-c's `z_open` refuses a config it is not provided
+    /// (zenoh-c `src/session.rs` @ `crate::report_error!("Config not provided");`); a null pointer,
+    /// which zenoh-c's references cannot be, stays `Z_ENULL`. Turned red by a gravestone answered
+    /// as a null pointer.
+    #[test]
+    fn a_dropped_config_is_refused_as_one_not_provided() {
+        // SAFETY: the pointers are locals of the test's.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            z_config_drop((&mut cfg as *mut z_owned_config_t).cast());
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            assert_eq!(
+                z_open(
+                    &mut session,
+                    (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                    std::ptr::null(),
+                ),
+                Z_EINVAL
+            );
+            assert!(session.handle.is_null(), "a gravestone");
+            assert!(z_session_is_closed(z_session_loan(&session)));
         }
     }
 
@@ -9975,9 +10027,10 @@ mod tests {
     }
 
     /// Material that is read but makes no channel, a listener's key file that holds no key, refuses
-    /// the open by the material's key, a setting the open cannot honour, before anything is bound.
+    /// the open before anything is bound, with the code zenoh-c answers every failed open with
+    /// (`src/session.rs` @ `result::Z_ENETWORK`): its link makes the channel inside its open.
     /// Turned red by an open that drops the channel it could not make and listens without it, or
-    /// that answers the refusal as a network failure.
+    /// that answers the refusal as a setting refused.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn tls_material_that_makes_no_channel_refuses_the_open() {
@@ -9999,7 +10052,7 @@ mod tests {
             matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
             "{refused:?}"
         );
-        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
     }
 
     /// Read at the link, as zenoh-c's open reads it, a dial whose roots file is not there is
@@ -10060,7 +10113,7 @@ mod tests {
     /// anything is bound, as a listener zenoh-c's link would not add, with zenoh-c's code for a
     /// port not opened; the same listener of the whole material opens (the CONTROL).
     /// Turned red by the key file read at the open, which refuses it as unreadable material
-    /// (`OpenRefusal::TlsMaterial`, `Z_EINVAL`).
+    /// (`OpenRefusal::TlsMaterial`) and not as a port.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
@@ -10132,7 +10185,7 @@ mod tests {
         )
         .err();
         assert!(
-            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsNotInBuild))),
             "{refused:?}"
         );
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
@@ -10275,7 +10328,7 @@ mod tests {
         /// than the 25 ms after which quinn's delayed acknowledgement (its default `max_ack_delay`)
         /// brings the peer a datagram that wakes a read that missed its input: at most four of the
         /// forty take that long, a margin for a loaded host. Turned red by a read that reads only the
-        /// links whose port a wait found ready (`FoundPorts`): the peer's read then misses
+        /// links whose port a wait found ready (`PortsFound`): the peer's read then misses
         /// the client's open that its listener's drive took off their shared socket, and the dial waits
         /// for that acknowledgement, or fails at the open's deadline when the acknowledgement too is
         /// taken off the socket by the listener.
@@ -10347,9 +10400,10 @@ mod tests {
         }
 
         /// Material that is read but makes no QUIC TLS, a listener's key file that holds no key,
-        /// refuses the open by the material's key, a setting the open cannot honour, before anything
-        /// is bound. Turned red by an open that composes the `quic/` links without the TLS it could
-        /// not make, or that answers the refusal as a network failure.
+        /// refuses the open before anything is bound, with the code zenoh-c answers every failed
+        /// open with (`src/session.rs` @ `result::Z_ENETWORK`). Turned red by an open that composes
+        /// the `quic/` links without the TLS it could not make, or that answers the refusal as a
+        /// setting refused.
         #[cfg(all(feature = "peer", feature = "transport_quic"))]
         #[test]
         fn quic_material_that_makes_no_tls_refuses_the_open() {
@@ -10371,7 +10425,7 @@ mod tests {
                 matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
                 "{refused:?}"
             );
-            assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+            assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
         }
 
         /// A build with `quic/` links and without the link of QUIC datagrams alone

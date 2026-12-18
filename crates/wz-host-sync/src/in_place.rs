@@ -27,7 +27,7 @@ use core::time::Duration;
 
 #[cfg(any(unix, windows))]
 use crate::{monotonic_ns, sys, word::AtomicU32, RawCondvar};
-use crate::{ConstRawMutex, HostLock, RawMutex};
+use crate::{ConstRawMutex, HostLock, NotedRawMutex, RawMutex};
 
 /// A value behind a raw lock (`R`, the build's [`HostLock`] unless named), reached through a
 /// guard: the shape of `std::sync::Mutex`, without its poisoning.
@@ -175,6 +175,33 @@ impl<T, R: RawMutex> Mutex<T, R> {
     }
 }
 
+impl<T, R: NotedRawMutex> Mutex<T, R> {
+    /// [`Self::lock`], with the notes left to the hold the take was handed, which the holder makes
+    /// before it lets go ([`NotedRawMutex::lock_noted`]): none for a take of a free lock.
+    #[inline]
+    pub fn lock_noted(&self) -> (MutexGuard<'_, T, R>, u8) {
+        let notes = self.raw.lock_noted();
+        (MutexGuard::taken(self), notes)
+    }
+
+    /// Leave `notes` to the lock's holder ([`NotedRawMutex::leave`]): `None` while one holds it,
+    /// whose let go is handed them ([`MutexGuard::unlock_noted`]); the lock, taken by this leave,
+    /// where none did, the notes kept by nobody and the caller's to make.
+    #[inline]
+    pub fn leave(&self, notes: u8) -> Option<MutexGuard<'_, T, R>> {
+        if self.raw.leave(notes) {
+            Some(MutexGuard::taken(self))
+        } else {
+            None
+        }
+    }
+
+    /// The notes left to the lock now ([`NotedRawMutex::noted`]).
+    pub fn noted(&self) -> u8 {
+        self.raw.noted()
+    }
+}
+
 impl<T, R: ConstRawMutex> Mutex<T, R> {
     /// The value, the lock gone: a raw lock that may move, as this one is moved here.
     pub fn into_inner(self) -> T {
@@ -221,6 +248,29 @@ impl<'a, T, R: RawMutex> MutexGuard<'a, T, R> {
     #[inline]
     pub fn is_awaited(guard: &Self) -> bool {
         guard.mutex.raw.is_awaited()
+    }
+}
+
+impl<'a, T, R: NotedRawMutex> MutexGuard<'a, T, R> {
+    /// Let the lock go where no note was left to the hold ([`NotedRawMutex::unlock_noted`]): `Err`
+    /// is the guard, still holding the lock, with the notes taken out of it, which the holder makes
+    /// before it lets go again. An associated function, as [`Self::mutex`] is.
+    #[inline]
+    pub fn unlock_noted(guard: Self) -> Result<(), (Self, u8)> {
+        let guard = ManuallyDrop::new(guard);
+        // SAFETY: this guard holds the lock; it is let go of here or handed back holding it, and
+        // its drop, which would let it go again, is not run.
+        match unsafe { guard.mutex.raw.unlock_noted() } {
+            0 => Ok(()),
+            notes => Err((ManuallyDrop::into_inner(guard), notes)),
+        }
+    }
+
+    /// The notes left to the hold so far, taken out of the lock ([`NotedRawMutex::take_notes`]).
+    #[inline]
+    pub fn take_notes(guard: &Self) -> u8 {
+        // SAFETY: this guard holds the lock.
+        unsafe { guard.mutex.raw.take_notes() }
     }
 }
 

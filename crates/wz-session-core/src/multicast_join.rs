@@ -27,17 +27,14 @@ use alloc::vec::Vec;
 use sce_forge_runtime::codec::ArraySink;
 #[cfg(feature = "alloc")]
 use sce_forge_runtime::codec::VecSink;
-use sce_forge_runtime::codec::{
-    Bounded, BoundedWrite, Bytes, CodecError, FrameSlice, SceSink, Vle,
-};
-use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-use wz_codecs::ext_unit::ExtUnitParts;
-use wz_codecs::ext_zbuf::ExtZbufParts;
-use wz_codecs::ext_zint::ExtZintParts;
-use wz_codecs::join::{Join, JoinParts, JoinS};
-use wz_codecs::transport_join::{TransportJoinParts, TransportJoinWire};
+use sce_forge_runtime::codec::{BoundedWrite, CodecError, SceSink, Vle};
+use wz_codecs::join::Join;
+#[cfg(test)]
+use wz_codecs::transport_join::TransportJoinWire;
 use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
+
+use crate::lent_layout::{Entry, EntryBody};
 
 use crate::multicast_dispatch::JoinBaseline;
 use crate::multicast_params::{
@@ -53,7 +50,7 @@ use crate::sn::MulticastTxConduits;
 // after the base body. The QoS ext is emitted FIRST when a Patch ext follows it,
 // matching pico's own order (transport.c @ `_Z_MSG_EXT_ID_JOIN_QOS` before
 // `_Z_MSG_EXT_ID_JOIN_PATCH`); the chain-MORE bit (`0x80`) it then carries, and the
-// header's `Z`, are the document's, from where the entry stands ([`join_chain`]).
+// header's `Z`, are the writer's, from where the entry stands ([`join_chain`]).
 const JOIN_QOS_EXT_HEADER: u8 = crate::join_decode::JOIN_QOS_EXT_EID;
 
 /// The JOIN Patch extension header byte — id `0x7`, Z64/ZINT encoding, NOT
@@ -72,8 +69,11 @@ const JOIN_PATCH_EXT_HEADER: u8 = crate::extpatch::PATCH_EXT_ID | crate::ext_hea
 
 /// Frame a multicast JOIN datagram for `params`:
 /// `[T_MID_JOIN][version][cbyte][zid][S: res-cbyte + batch][lease vle]`
-/// `[next_sn_r vle][next_sn_be vle][extension chain]`, written by the message's
-/// document (`sources/codecs/transport_join.scxml`) from the fields this states.
+/// `[next_sn_r vle][next_sn_be vle][extension chain]`, written by hand from the fields this
+/// states, as zenoh-pico's `_z_join_encode` writes them; the tests hold every beacon to the bytes
+/// the message's document (`sources/codecs/transport_join.scxml`) writes for them, and the
+/// codec's writer takes this body's place once it writes a chain's known extensions from typed
+/// fields (size register step `codec-tx-W`).
 ///
 /// R311kq — the S-flag optionals (`sn_res` resolution cbyte +
 /// `batch_size`) are present exactly when the config departs from the
@@ -81,7 +81,7 @@ const JOIN_PATCH_EXT_HEADER: u8 = crate::extpatch::PATCH_EXT_ID | crate::ext_hea
 /// `_z_t_msg_make_join` parity): an omitted optional is the wire statement
 /// "I run the protocol defaults", so a non-default config MUST advertise
 /// or every protocol-default peer would mis-read its caps. The `S` flag that
-/// announces them is the document's, from whether the body holds them.
+/// announces them follows from whether the body holds them.
 ///
 /// R311kr — a whole-second lease rides the wire in SECONDS under the
 /// `T` header flag ([`wire_const::FLAG_T_JOIN_T`]), pico `make_join`
@@ -157,26 +157,7 @@ pub fn encode_join_into<S: SceSink>(
         default_conduit.next_reliable,
         default_conduit.next_best_effort,
     );
-    let zid = params.zid.as_field();
-    let body = JoinParts {
-        // The protocol's, not a parameter: see `MulticastParams`.
-        version: wire_const::PROTOCOL_VERSION,
-        // The role in the low two bits; the zid's length above them is the
-        // document's, from the zid.
-        cbyte: params.whatami.to_wire(),
-        zid: Bounded::lent(&zid),
-        s: if params.join_advertises_caps() {
-            Some(JoinS {
-                sn_res: pack_res_cbyte(params.join_seq_num_res(), params.req_id_res),
-                batch_size: params.batch_size,
-            })
-        } else {
-            None
-        },
-        lease,
-        next_sn_reliable: crate::sn::to_wire(base_r),
-        next_sn_best_effort: crate::sn::to_wire(base_be),
-    };
+    let zid = params.zid.as_slice();
     // R2417 — this node's protocol PATCH level rides a JOIN transport extension
     // whenever it can emit the chain-boundary markers that level promises, which
     // on this transport is exactly `transport-fragmentation`: that feature is the
@@ -196,12 +177,10 @@ pub fn encode_join_into<S: SceSink>(
     // @ `ext_patch: PatchType::CURRENT`, a field of the `Join` its tx task
     // builds on every beacon interval.
     #[cfg(feature = "transport-fragmentation")]
-    let patch =
-        (crate::extpatch::CURRENT_PATCH != crate::extpatch::NO_PATCH).then_some(ExtZintParts {
-            value: u64::from(crate::extpatch::CURRENT_PATCH),
-        });
+    let patch = (crate::extpatch::CURRENT_PATCH != crate::extpatch::NO_PATCH)
+        .then_some(u64::from(crate::extpatch::CURRENT_PATCH));
     #[cfg(not(feature = "transport-fragmentation"))]
-    let patch: Option<ExtZintParts> = None;
+    let patch: Option<u64> = None;
     // R311y227 — the per-priority QoS-SN advertisement rides a JOIN transport
     // extension when this node offers qos on the group.
     #[cfg(feature = "transport-qos")]
@@ -209,27 +188,45 @@ pub fn encode_join_into<S: SceSink>(
         .is_qos
         .then(|| qos_sns(&tx_sn.advertise_per_priority()));
     #[cfg(feature = "transport-qos")]
-    let qos: Option<Bytes<'_, 4294967295>> = sns.as_ref().map(Bytes::from);
+    let qos: Option<&[u8]> = sns.as_ref().map(ArraySink::as_slice);
     #[cfg(not(feature = "transport-qos"))]
-    let qos: Option<Bytes<'_, 4294967295>> = None;
-    let (chain, entries) = join_chain(qos.as_ref(), patch);
-    // `S` follows from the body and `Z` from the chain, so a NON-qos beacon that
-    // carries only the patch level still announces its chain (pico:
-    // `if (next_sn._is_qos || has_patch) _Z_SET_FLAG(_Z_FLAG_T_Z)`). `T` is the
-    // lease's unit, which no field carries, so it is stated here.
-    let message = TransportJoinParts {
-        header: if lease_in_seconds {
-            wire_const::T_MID_JOIN | wire_const::FLAG_T_JOIN_T
-        } else {
-            wire_const::T_MID_JOIN
-        },
-        body,
-        extensions: chain
-            .get(..entries)
-            .and_then(|entries| Bounded::new(FrameSlice::new(entries)))
-            .into(),
-    };
-    TransportJoinWire::encode_form(&message, out)
+    let qos: Option<&[u8]> = None;
+    let chain = join_chain(qos, patch);
+    let more = chain.iter().flatten().count();
+    // `S` follows from the sizes the body states and `Z` from the chain, so a NON-qos beacon
+    // that carries only the patch level still announces its chain (pico:
+    // `if (next_sn._is_qos || has_patch) _Z_SET_FLAG(_Z_FLAG_T_Z)`). `T` is the lease's unit.
+    let caps = params.join_advertises_caps();
+    let mut header = wire_const::T_MID_JOIN;
+    if lease_in_seconds {
+        header |= wire_const::FLAG_T_JOIN_T;
+    }
+    if caps {
+        header |= wire_const::FLAG_T_JOIN_S;
+    }
+    if more > 0 {
+        header |= wire_const::FLAG_T_Z;
+    }
+    out.write_u8(header)?;
+    // The protocol's, not a parameter: see `MulticastParams`.
+    out.write_u8(wire_const::PROTOCOL_VERSION)?;
+    // The role in the low two bits and the zid's length less one above them; a `SessionZid` is
+    // one to sixteen bytes.
+    out.write_u8(params.whatami.to_wire() | ((zid.len().wrapping_sub(1) as u8 & 0x0F) << 4))?;
+    out.write_bytes(zid)?;
+    if caps {
+        out.write_u8(pack_res_cbyte(params.join_seq_num_res(), params.req_id_res))?;
+        out.write_bytes(&params.batch_size.to_le_bytes())?;
+    }
+    out.write_vle_u64(lease)?;
+    out.write_vle_u64(crate::sn::to_wire(base_r))?;
+    out.write_vle_u64(crate::sn::to_wire(base_be))?;
+    let mut left = more;
+    for entry in chain.into_iter().flatten() {
+        left = left.saturating_sub(1);
+        entry.put(out, left > 0)?;
+    }
+    Ok(())
 }
 
 /// [`encode_join_into`] over a byte slice the caller holds: how many of `out`'s
@@ -303,22 +300,13 @@ fn qos_sns(
     ArraySink::written(&sns)
 }
 
-/// The extensions a Join carries at most: the QoS SNs and the patch level.
-const JOIN_EXT_ENTRIES: usize = 2;
-
-/// What the slots of [`join_chain`]'s array that hold no entry hold; never written.
-const NO_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
-    header: 0,
-    body: ExtEntryPartsBody::CodecZenohExtUnit(ExtUnitParts {}),
-};
-
-/// The chain a beacon carries and how many of the array's slots it fills, in
-/// zenoh-pico's order (`src/protocol/codec/transport.c` @ `_Z_MSG_EXT_ID_JOIN_QOS`
-/// before `_Z_MSG_EXT_ID_JOIN_PATCH`): the QoS SNs, then the patch level.
+/// The chain a beacon carries, in zenoh-pico's order (`src/protocol/codec/transport.c` @
+/// `_Z_MSG_EXT_ID_JOIN_QOS` before `_Z_MSG_EXT_ID_JOIN_PATCH`): the QoS SNs, then the patch
+/// level, each where the beacon states it.
 ///
-/// The chain-MORE bit of each entry is the document's, from where the entry
-/// stands (pico's `_Z_MSG_EXT_ID_JOIN_QOS | _Z_MSG_EXT_MORE(has_patch)`), so each
-/// header here is its extension's identity alone.
+/// The chain-MORE bit of each entry is the writer's, from where the entry stands (pico's
+/// `_Z_MSG_EXT_ID_JOIN_QOS | _Z_MSG_EXT_MORE(has_patch)`), so each header here is its
+/// extension's identity alone.
 ///
 /// R2417 — the Patch entry, `[0x27][VLE(level)]`, is byte-identical to pico's
 /// `_z_uint8_encode(_Z_MSG_EXT_ID_JOIN_PATCH)` + `_z_zint64_encode(_patch)` and to
@@ -327,30 +315,17 @@ const NO_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 /// `0x2 First` / `0x3 Drop`", which is why [`encode_join_into`] presents it on the
 /// feature that makes those markers reach the wire rather than on the one that
 /// reads them.
-fn join_chain<'e>(
-    qos: Option<&'e Bytes<'e, 4294967295>>,
-    patch: Option<ExtZintParts>,
-) -> ([ExtEntryParts<'e>; JOIN_EXT_ENTRIES], usize) {
-    let mut chain = [NO_ENTRY; JOIN_EXT_ENTRIES];
-    let wanted = [
-        qos.map(|value| ExtEntryParts {
+fn join_chain(qos: Option<&[u8]>, patch: Option<u64>) -> [Option<Entry<'_>>; 2] {
+    [
+        qos.map(|sns| Entry {
             header: JOIN_QOS_EXT_HEADER,
-            body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-                value: Bounded::lent(value),
-            }),
+            body: EntryBody::Zbuf(sns),
         }),
-        patch.map(|body| ExtEntryParts {
+        patch.map(|level| Entry {
             header: JOIN_PATCH_EXT_HEADER,
-            body: ExtEntryPartsBody::CodecZenohExtZint(body),
+            body: EntryBody::Zint(level),
         }),
-    ];
-    // One slot for each entry a beacon can carry, so every entry wanted has its slot.
-    let mut entries = 0usize;
-    for (slot, entry) in chain.iter_mut().zip(wanted.into_iter().flatten()) {
-        *slot = entry;
-        entries = entries.saturating_add(1);
-    }
-    (chain, entries)
+    ]
 }
 
 /// R2417 — the announcer's protocol PATCH level from the beacon `bytes`, read as the
@@ -555,6 +530,7 @@ mod tests {
     use super::*;
     use crate::sn;
     use std::vec::Vec;
+    use wz_codecs::join::JoinS;
     use wz_codecs::whatami::WhatAmI;
 
     fn params(zid: &[u8]) -> MulticastParams {
@@ -910,7 +886,7 @@ mod tests {
         let mut beacon = silent.clone();
         beacon[0] |= wire_const::FLAG_T_Z;
         beacon.push(0x0f | crate::ext_header::EXT_FLAG_M);
-        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&beacon);
+        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&beacon).observing();
         let observed = cursor
             .read_frame(|reader| {
                 wz_codecs::transport_join::TransportJoinView::read_with(
@@ -1011,20 +987,26 @@ mod tests {
 
     /// A Join states the group's own width under `join-sn-resolution` = `own` and the protocol
     /// default under `default`, the batch beside it either way; a group at the default width
-    /// writes the same Join under both. Turned red by `encode_join_into` packing
-    /// `params.seq_num_res` in place of [`MulticastParams::join_seq_num_res`].
+    /// writes the same Join under both. `default` is a value of a build that carries zenoh's
+    /// session rules alone, and one that does not refuses it. Turned red by `encode_join_into`
+    /// packing `params.seq_num_res` in place of [`MulticastParams::join_seq_num_res`].
     #[test]
     fn a_join_states_the_width_its_policy_names() {
         use crate::policy::JoinSnResolution;
-        let narrow = |value| {
-            let mut p = MulticastParams {
-                seq_num_res: 0x00,
-                ..protocol_default_params(&[0x01, 0x02, 0x03, 0x04])
-            };
+        let selected = |mut p: MulticastParams, value| {
             p.policy
                 .select_join_sn_resolution(value)
-                .expect("inside the domain");
-            p
+                .is_ok()
+                .then_some(p)
+        };
+        let narrow = |value| {
+            selected(
+                MulticastParams {
+                    seq_num_res: 0x00,
+                    ..protocol_default_params(&[0x01, 0x02, 0x03, 0x04])
+                },
+                value,
+            )
         };
         let stated = |p: &MulticastParams| {
             decode_join(&join0(p))
@@ -1032,28 +1014,34 @@ mod tests {
                 .s
                 .map(|s| unpack_res_cbyte(s.sn_res).0)
         };
-        let own = narrow(JoinSnResolution::Own);
+        let own = narrow(JoinSnResolution::Own).expect("own is every build's");
         assert_eq!(stated(&own), Some(own.seq_num_res), "the group's own width");
-        let default = narrow(JoinSnResolution::Default);
-        assert_eq!(
-            stated(&default),
-            None,
-            "the default width at the default batch is the minimal Join"
+        #[cfg(not(feature = "carries-zenoh-session-rules"))]
+        assert!(
+            narrow(JoinSnResolution::Default).is_none(),
+            "a build without zenoh's session rules refuses `default`"
         );
-        let batched = MulticastParams {
-            batch_size: 2_048,
-            ..narrow(JoinSnResolution::Default)
-        };
-        assert_eq!(
-            stated(&batched),
-            Some(PROTOCOL_DEFAULT_RESOLUTION),
-            "the default width beside a batch of its own"
-        );
+        if let Some(default) = narrow(JoinSnResolution::Default) {
+            assert_eq!(
+                stated(&default),
+                None,
+                "the default width at the default batch is the minimal Join"
+            );
+            let batched = MulticastParams {
+                batch_size: 2_048,
+                ..default
+            };
+            assert_eq!(
+                stated(&batched),
+                Some(PROTOCOL_DEFAULT_RESOLUTION),
+                "the default width beside a batch of its own"
+            );
+        }
         for value in [JoinSnResolution::Own, JoinSnResolution::Default] {
-            let mut wide = protocol_default_params(&[0x01, 0x02, 0x03, 0x04]);
-            wide.policy
-                .select_join_sn_resolution(value)
-                .expect("inside the domain");
+            let Some(wide) = selected(protocol_default_params(&[0x01, 0x02, 0x03, 0x04]), value)
+            else {
+                continue;
+            };
             assert_eq!(
                 join0(&wide),
                 join0(&protocol_default_params(&[0x01, 0x02, 0x03, 0x04])),

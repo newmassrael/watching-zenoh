@@ -1,0 +1,9 @@
+title = "the declarations', keys' and interests' branches on a policy read by the build's domain"
+design = "docs/size/steps/in-build.md"
+section = "5.4"
+status = "branch"
+branch = "ib4-1218"
+change = "I76cddf647b494ad283a4d9e5a2a5edb0cec5740d"
+families = ["declare", "keyexpr", "interest-replay"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"

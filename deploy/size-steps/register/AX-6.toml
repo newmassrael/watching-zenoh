@@ -1,9 +1,15 @@
-title = "the codec's record the one record of the receive: one hand"
-design = "docs/size/steps/codec-one-form.md"
-section = "3"
-status = "not-started"
+title = "each record kind handed over where it is read, the refusal one body a consumer"
+design = "docs/size/steps/codec-rx.md"
+section = "4"
+status = "branch"
+branch = "codec-rx-hand"
+change = "Ifac0ed8f8c404ed2adf9238b0f665943fae250eb"
 families = ["codec", "inbound"]
-cases = ["pico-api-coop-nostd"]
-owner = "ax-form-1216"
-estimate = [2000, 4000]
-after = ["codec-C8"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+# Reassigned by the coordination session c9 on 2026-12-18: its owner had no worktree and no commit
+# for 23 hours. No codec-C8 edge: the hand-over is built on today's walk (lend_next).
+owner = "codec-rx-sr31"
+estimate = [300, 700]
+deletes = ["EachRecord::take_record_apart", "LentView::HANDED_IN_PLACE"]
+# Its first spike a5fc7a61d1 (one out-of-line hand_over) read api -80 B, RAM 0 (pdef unread,
+# nostd unmeasured); this shape hands every kind in place and is measured with the pair.

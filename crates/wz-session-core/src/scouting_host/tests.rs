@@ -2,20 +2,23 @@ use super::*;
 
 use alloc::vec;
 
-/// The locator grammar, including the shapes that must be REJECTED rather than silently
-/// defaulted: a scout onto a mis-parsed group finds nothing and looks like a network problem.
+/// A scout's locator is read by the one reader of a `udp/` endpoint
+/// (`crate::group_locator::read_udp_endpoint`), its address by the one reader of address text:
+/// a shape that is no socket address is refused rather than defaulted, as a scout onto a
+/// mis-parsed group finds nothing and looks like a network problem.
 #[test]
-fn the_multicast_locator_grammar_is_exact() {
+fn the_scouting_locator_grammar_is_exact() {
+    use crate::group_locator::{read_udp_endpoint, GroupLocatorError};
+    use crate::locator_grammar::PairRule;
     use core::net::IpAddr;
-    use ScoutingLocatorRefusal::NotAGroup;
 
-    let group = |locator| parse_multicast_locator(locator).map(|read| read.group);
+    let group = |locator| {
+        read_udp_endpoint(locator, PairRule::PICO)
+            .map(|read| (read.address.ip(), read.address.port()))
+    };
     assert_eq!(
-        parse_multicast_locator(MULTICAST_LOCATOR_DEFAULT),
-        Ok(ScoutingLocator {
-            group: (IpAddr::from([224, 0, 0, 224]), 7446),
-            iface: None,
-        })
+        group(MULTICAST_LOCATOR_DEFAULT),
+        Ok((IpAddr::from([224, 0, 0, 224]), 7446))
     );
     for not_a_group in [
         "tcp/224.0.0.224:7446",
@@ -27,7 +30,11 @@ fn the_multicast_locator_grammar_is_exact() {
         // An octet written with a leading zero is no address, as `SocketAddr`'s reader answers.
         "udp/224.0.0.010:7446",
     ] {
-        assert_eq!(group(not_a_group), Err(NotAGroup), "{not_a_group}");
+        assert_eq!(
+            group(not_a_group),
+            Err(GroupLocatorError::NotAGroup),
+            "{not_a_group}"
+        );
     }
     assert_eq!(
         group("udp/[ff05::231]:7446"),
@@ -38,84 +45,6 @@ fn the_multicast_locator_grammar_is_exact() {
         group("udp/[ff02::1%3]:7446"),
         Ok((IpAddr::from([0xff02, 0, 0, 0, 0, 0, 0, 1]), 7446))
     );
-}
-
-/// The config of a scouting locator is read with zenoh-pico's keys of a UDP link: `iface` names
-/// the interface the Scout leaves by, the last one standing; `tout` and `join`, which bound and
-/// join nothing a scout does, are read and kept nowhere; an empty config or metadata is none. Any
-/// other key is refused by its name, as is a pair with no `=` and an `iface` that names nothing.
-/// Turned red by a reader that drops `iface`, refuses `tout` or `join`, or reads past a key it
-/// does not know.
-#[test]
-fn a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other() {
-    use core::net::IpAddr;
-    use ScoutingLocatorRefusal::{NoInterface, NoValue, UnreadKey};
-
-    let iface = |locator| parse_multicast_locator(locator).map(|read| read.iface);
-    assert_eq!(
-        parse_multicast_locator("udp/224.0.0.224:7446#iface=lo"),
-        Ok(ScoutingLocator {
-            group: (IpAddr::from([224, 0, 0, 224]), 7446),
-            iface: Some("lo"),
-        })
-    );
-    assert_eq!(
-        iface("udp/224.0.0.224:7446#iface=eth0;iface=lo"),
-        Ok(Some("lo"))
-    );
-    assert_eq!(
-        iface("udp/224.0.0.224:7446#tout=100;iface=lo;join=224.0.0.225"),
-        Ok(Some("lo"))
-    );
-    assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Ok(None));
-    assert_eq!(iface("udp/224.0.0.224:7446#iface=lo;"), Ok(Some("lo")));
-    assert_eq!(iface("udp/224.0.0.224:7446#"), Ok(None));
-    assert_eq!(iface("udp/224.0.0.224:7446?#iface=lo"), Ok(Some("lo")));
-    assert_eq!(iface("udp/224.0.0.224:7446#iface="), Err(NoInterface));
-    assert_eq!(
-        iface("udp/224.0.0.224:7446#iface=lo;iface="),
-        Err(NoInterface)
-    );
-    assert_eq!(
-        iface("udp/224.0.0.224:7446#iface=;iface=lo"),
-        Ok(Some("lo"))
-    );
-    assert_eq!(iface("udp/224.0.0.224:7446#iface"), Err(NoValue("iface")));
-    assert_eq!(
-        iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),
-        Err(UnreadKey("ttl"))
-    );
-    assert_eq!(
-        iface("udp/224.0.0.224:7446#ttl=1;iface=lo"),
-        Err(UnreadKey("ttl"))
-    );
-    assert_eq!(
-        iface("udp/224.0.0.224:7446?rel=1#iface=lo"),
-        Err(UnreadKey("rel"))
-    );
-    assert_eq!(iface("udp/224.0.0.224:7446?rel"), Err(NoValue("rel")));
-}
-
-/// A refused locator is told by its cause in one word and the part of the locator it names, so a
-/// log names the key to fix with no text form of the refusal. Turned red by a cause that loses the
-/// key it names, or two refusals told in one word.
-#[test]
-fn a_refused_scouting_locator_is_told_by_its_cause_and_the_key_it_names() {
-    let cause = |locator| parse_multicast_locator(locator).map_err(|refused| refused.cause());
-    assert_eq!(cause("tcp/127.0.0.1:7447"), Err(("not_a_group", "")));
-    assert_eq!(
-        cause("udp/224.0.0.224:7446#iface="),
-        Err(("no_interface", ""))
-    );
-    assert_eq!(
-        cause("udp/224.0.0.224:7446#iface"),
-        Err(("no_value", "iface"))
-    );
-    assert_eq!(
-        cause("udp/224.0.0.224:7446#iface=lo;ttl=1"),
-        Err(("unread_key", "ttl"))
-    );
-    assert!(cause(MULTICAST_LOCATOR_DEFAULT).is_ok());
 }
 
 fn hello(zid: u8) -> ScoutedHello {

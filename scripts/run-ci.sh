@@ -5190,6 +5190,12 @@ layer_c0_test_discipline() {
     # A header as a package ships it (scripts/lib/capi_headers.py): each note's token the revision
     # of the record it names, written into the shipped copy alone. Its fixtures; no compiler.
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
+    # Every C header wz writes is ASCII (scripts/lib/c_header_ascii_gate.py): cl reads a header that
+    # does not open with the UTF-8 byte order mark in its host's code page, warning C4819 where that
+    # page cannot map a byte and an error under /WX. And no two tracked paths differ by case alone,
+    # which a Windows or macOS checkout writes as one file. No compiler.
+    _runci_leg c_header_ascii_gate.selftest -- python3 scripts/lib/c_header_ascii_gate.py --selftest >/dev/null
+    _runci_leg c_header_ascii_gate --after c_header_ascii_gate.selftest -- python3 scripts/lib/c_header_ascii_gate.py --check
     # The size register (deploy/size_register.toml, a file a step under deploy/size-steps/register,
     # a file a case's reading under deploy/size-steps/readings; docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
@@ -5197,6 +5203,10 @@ layer_c0_test_discipline() {
     # hands them over.
     _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
     _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
+    # A branch on a policy's value reads it by the build's domain (scripts/lib/policy_fold_gate.py,
+    # docs/size/steps/in-build.md): the branches that do not are a table that only falls. No compiler.
+    _runci_leg policy_fold_gate.selftest -- python3 scripts/lib/policy_fold_gate.py --selftest >/dev/null
+    _runci_leg policy_fold_gate --after policy_fold_gate.selftest -- python3 scripts/lib/policy_fold_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
@@ -6651,6 +6661,40 @@ layer_c1det_simulated_world_seeds() {
     _runci_legs_close
 }
 
+# ─── Layer C1mq — the program's transport's doors under the model checker ───
+#
+# docs/design/flake-zero.md. The doors of a session over the program's transport
+# (`tests/it/files/app_transport_doors.rs`) run each scenario under the model checker of
+# wz-host-sync (`model`), every search well under a second. A thread that waits on what the model
+# does not see (a socket, an eventfd or a sleep of the host's) holds its turn and the search goes
+# on without an end, and the test harness only prints that the test runs past 60 seconds: so each
+# leg builds its tests first and runs them bounded, a run past its bound killed and its leg a
+# FAIL. The lane is minutes, so it is presubmit: every landing that moves what the doors build is
+# judged on it, not the night after.
+layer_c1mq_model_checked_doors() {
+    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness,placed-channels,object-pool"
+    _c1mq_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1mq || return 1
+    _runci_leg build-doors -- _c1mq_cargo test -p wz-capi-pico \
+        --features "$features,config-limits,config-policy,interest-answer,link-event-cause" \
+        --test wz_capi_pico_it --no-run --quiet
+    _runci_leg app-transport-doors --after build-doors -- _runci_guarded_test "C1mq app-transport-doors" \
+        timeout --kill-after=10 300 cargo test -p wz-capi-pico \
+        --features "$features,config-limits,config-policy,interest-answer,link-event-cause" \
+        --test wz_capi_pico_it -- files::app_transport_doors:: --test-threads=1
+    # The same group opened in a build that carries `multicast-declarations`, whose rows hold
+    # another shape of it: the put and the get still cross it.
+    _runci_leg build-group-declarations -- _c1mq_cargo test -p wz-capi-pico \
+        --features "$features,multicast-declarations" --test wz_capi_pico_it --no-run --quiet
+    _runci_leg app-transport-group-declarations --after build-group-declarations -- \
+        _runci_guarded_test "C1mq app-transport-group-declarations" \
+        timeout --kill-after=10 300 cargo test -p wz-capi-pico --features "$features,multicast-declarations" \
+        --test wz_capi_pico_it -- files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get --test-threads=1
+    _runci_legs_close
+}
+
 # ─── Layer C1mc — the pico C ABI's sessions under the model checker ─────────
 #
 # docs/design/flake-zero.md. The read tasks of the pico C ABI's sessions are threads, so what a
@@ -6708,12 +6752,6 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
         cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
-    _runci_leg app-transport-doors -- _runci_guarded_test "C1mc app-transport-doors" \
-        cargo test -p wz-capi-pico --features "$features,object-pool,config-limits,config-policy,interest-answer,link-event-cause" --test wz_capi_pico_it -- files::app_transport_doors:: --test-threads=1
-    # The same group opened in a build that carries `multicast-declarations`, whose rows hold
-    # another shape of it: the put and the get still cross it.
-    _runci_leg app-transport-group-declarations -- _runci_guarded_test "C1mc app-transport-group-declarations" \
-        cargo test -p wz-capi-pico --features "$features,object-pool,multicast-declarations" --test wz_capi_pico_it -- files::app_transport_doors::a_two_member_group_carries_a_put_and_a_get --test-threads=1
     _runci_legs_close
 }
 
@@ -31214,6 +31252,7 @@ run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C1det layer_c1det_simulated_world_seeds || overall=1
+run_layer C1mq layer_c1mq_model_checked_doors || overall=1
 run_layer C1mc layer_c1mc_model_checked_sessions || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1

@@ -79,7 +79,11 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     let mut held = Vec::new();
     tables.held.lend(lend).each_of(&chain, |row| {
         let reply = row.record();
-        held.push((reply.keyexpr.into(), reply.payload.to_vec()));
+        let mut payload = Vec::new();
+        reply
+            .payload
+            .each(&mut |slice| payload.extend_from_slice(slice));
+        held.push((reply.keyexpr.into(), payload));
     });
     held
 }
@@ -3758,6 +3762,69 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
 }
 
 #[test]
+fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        pending_queries: 1,
+        ..rows()
+    });
+    let ask = || PendingGetAsk {
+        kind: GetKind::Query,
+        accept: ReplyAcceptance::Matching("k"),
+        mode: ConsolidationMode::None,
+        deadline: 100,
+        told: DeadlineTold::Reply,
+    };
+    let reserved = tables.reserve_get(ask()).unwrap().begun();
+    assert_eq!(
+        tables
+            .pending_get(reserved.request())
+            .map(|(handle, _)| handle),
+        None,
+        "a reservation dropped unfilled leaves no row"
+    );
+    assert_eq!(
+        tables.next_get_deadline(),
+        None,
+        "nor a due time for a get that never began"
+    );
+    let begun = tables
+        .begin_get(ask(), 7)
+        .expect("the one row the reservation took is free again");
+    assert_ne!(begun.handle, reserved.handle, "at its next generation");
+}
+
+#[test]
+fn a_filled_get_is_the_row_its_request_finds() {
+    let mut tables = of_build::<Calls>();
+    let slot = tables
+        .reserve_get(PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Matching("k"),
+            mode: ConsolidationMode::Latest,
+            deadline: 100,
+            told: DeadlineTold::Reply,
+        })
+        .unwrap();
+    let reserved = slot.begun();
+    let (begun, row) = slot.fill(7);
+    assert_eq!(begun, reserved, "the get is what its reservation named");
+    let handed: *const _ = row;
+    let (found, kept) = tables.pending_get(begun.request()).unwrap();
+    assert_eq!(found, begun.handle);
+    assert!(
+        core::ptr::eq(handed, kept),
+        "the row handed at the fill is the one its request finds"
+    );
+    assert_eq!(**kept.callback(), 7);
+    assert_eq!(
+        (kept.gate(), kept.mode()),
+        (Some("k"), ConsolidationMode::Latest)
+    );
+    assert_eq!(tables.next_get_deadline(), Some(100));
+}
+
+#[test]
 fn a_full_get_table_refuses_and_hands_the_callback_back() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
@@ -4224,6 +4291,9 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     let mut ender = Ender::default();
     let mut cursor = 0;
     let mut taken = Vec::new();
+    // A build whose domain leaves `deliver` out lends nothing a timed out get held.
+    let delivers = crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+        == crate::policy::HeldRepliesAtDeadline::Deliver;
     while let Some(get) = tables.take_get(
         GetsPicked::Claim(claim),
         &mut cursor,
@@ -4235,7 +4305,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             "no call of it runs, so its row is in hand"
         );
         assert!(get.call.is_none(), "and no call is begun");
-        if get.handle == replied {
+        if get.handle == replied && delivers {
             assert_eq!(
                 held(&mut tables),
                 2,
@@ -4254,10 +4324,14 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
                 replied,
                 GetEnd::TimedOut,
                 DeadlineTold::Reply,
-                std::vec![
-                    std::string::String::from("k/0"),
-                    std::string::String::from("k/1")
-                ],
+                if delivers {
+                    std::vec![
+                        std::string::String::from("k/0"),
+                        std::string::String::from("k/1")
+                    ]
+                } else {
+                    Vec::new()
+                },
                 Some(true),
                 true
             ),
@@ -4341,6 +4415,14 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
     );
     assert!(taken.timeout.is_some(), "a get told by reply");
     assert!(!taken.more, "the claim's one get");
+    // A build whose domain leaves `deliver` out lends nothing a timed out get held, so no row
+    // stays lent past it: what follows reads lent rows.
+    if crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+        != crate::policy::HeldRepliesAtDeadline::Deliver
+    {
+        assert!(lent_keys(&taken.held).is_empty());
+        return;
+    }
     assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
     let own = taken
         .call
@@ -4372,7 +4454,8 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
 /// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
 /// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
 /// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
-/// hands what it held under either value. Turned red by a `GetEnd::hands_held` that reads no
+/// hands what it held under either value. A value the build's domain leaves out is read as the
+/// build's. Turned red by a `GetEnd::hands_held` that reads no
 /// policy, or one that holds back what an answered get held.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -4386,15 +4469,28 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert!(GetEnd::Answered.hands_held(at_deadline), "{at_deadline:?}");
         assert!(GetEnd::Standing.hands_held(at_deadline), "{at_deadline:?}");
     }
-    assert!(GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Deliver));
-    assert!(!GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Discard));
+    // A value the build's domain leaves out is read as the build's.
+    let delivers = |at_deadline| {
+        crate::policy_binding::in_build(at_deadline) == HeldRepliesAtDeadline::Deliver
+    };
+    for at_deadline in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        assert_eq!(
+            GetEnd::TimedOut.hands_held(at_deadline),
+            delivers(at_deadline),
+            "{at_deadline:?}"
+        );
+    }
 
     let mut tables = of_build::<Calls>();
     let held = |tables: &mut Tables| tables.held.len();
-    for (at_deadline, handed) in [
-        (HeldRepliesAtDeadline::Deliver, 1),
-        (HeldRepliesAtDeadline::Discard, 0),
+    for at_deadline in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
     ] {
+        let handed = usize::from(delivers(at_deadline));
         let get = tables
             .begin_get(
                 PendingGetAsk {
@@ -9348,6 +9444,8 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 name: InterestName::whole(key),
                 asks: own_key::Asking::Always,
                 schema: None,
+                #[cfg(feature = "alloc")]
+                plain: None,
             }),
         )
         .expect("a filter with room");
@@ -14661,6 +14759,8 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         name: InterestName::whole("demo/f"),
         asks: own_key::Asking::Never,
         schema: None,
+        #[cfg(feature = "alloc")]
+        plain: None,
     })
 }
 
@@ -14858,6 +14958,48 @@ fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
     );
 }
 
+/// An order moved onto another key reads that key alone: it is cut again, measured against the
+/// session's bound as an order made on it is, and keeps what it was made with beside the key, the
+/// links the take set among them. Turned red by `DeclareOrder::keyed` keeping the cut of the key
+/// it was made on, or the links `DeclareOrder::new` starts from.
+#[test]
+fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
+    use crate::limit_binding::Quota;
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    use crate::wire_key::KeyText;
+    let bound = Quota::at_most(8);
+    let mut given = own_key::DeclareOrder::new(
+        "demo/$*$*$*/a",
+        own_stated(OwnPrefix::NonWild, None, false),
+        bound,
+        KeyexprRef::default(),
+        KeyexprRef::default(),
+        false,
+        false,
+    );
+    assert_eq!(
+        given.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
+        "CONTROL: the text as given is past the bound"
+    );
+    given.links = RowLinks::keeping(crate::link_restriction::LinkRestriction::Only(0b10));
+    let form = given.keyed("demo/*/a", bound);
+    assert_eq!(form.key(), "demo/*/a");
+    assert_eq!(form.links, given.links, "the links the take set");
+    assert_eq!(
+        form.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Closed),
+        "the form is within the bound"
+    );
+    let name = form.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole("x"));
+    assert_eq!(
+        (name.mapping_id, name.suffix.map(KeyText::as_str)),
+        (7, Some("/*/a")),
+        "the rest past the form's own cut"
+    );
+}
+
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
 /// empty declaration, which declares nothing, and the rest is the whole key, a declaration the
 /// caller holds of the whole key not taken for the cut. Turned red by a cut of `Nothing` that
@@ -14946,6 +15088,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             name: InterestName::whole("demo/f"),
             asks: own_key::Asking::Never,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         }
         .retract(),
         Ok(RetractAs::ById)
@@ -15304,6 +15448,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             name,
             asks: own_key::Asking::Always,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         })
     };
     let ask = |key, stated, given| Asked {
@@ -15376,6 +15522,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             name: InterestName::whole("demo/f/c"),
             asks: own_key::Asking::Always,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         })
     };
     let given = || ask("demo/f/c", KeyStated::Given { retraction: None }, given);
@@ -15394,6 +15542,113 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
         "an entity that does not send to its own session counts none of it"
+    );
+}
+
+/// A filter declared for its entity keeps, from its put, the entity's id in its facts and its plain
+/// way, its head written for the entity's own declaration, where that declaration names the key;
+/// on a key the caller named it keeps no way and no id, and asked none it keeps none. The
+/// declaration answers the words the key is lent in, the row's own, a subscriber's as a filter's.
+/// Turned red by facts left zero or holding another id, a way kept where no own declaration names
+/// the key, a head of another declaration, or a loan of other words (`SessionTables::declare`,
+/// `SessionTables::put_filter`, `PlainWay::of`, `EntityPlace::write`).
+#[cfg(feature = "alloc")]
+#[test]
+fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
+    use crate::link_restriction::RowLinks;
+    use crate::publish_options::PlainPutParams;
+    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    let mut tables = of_build::<Calls>();
+    let params = PlainPutParams {
+        destination: Locality::Remote,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    let filter = |key, plain| {
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            count_local: false,
+            count_peers: true,
+            name: InterestName::whole(key),
+            asks: own_key::Asking::Never,
+            schema: None,
+            plain,
+        })
+    };
+    let ask = |key, stated, given| Asked {
+        key,
+        stated,
+        given,
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        links: RowLinks::ANY,
+        restricted: false,
+    };
+    let own = own_stated(OwnPrefix::Whole, None, false);
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/p", own, KeyexprRef::default()),
+        filter("demo/p", Some(params)),
+    )
+    .expect("a filter with room");
+    let mine = made.own.expect("its own declaration");
+    assert_ne!(made.id, 0, "a filter's entity is numbered");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
+    let facts = unsafe { row.facts().as_ptr().read() };
+    assert_eq!(facts, [made.id as usize], "facts");
+    let way = row.plain().expect("a way kept from the put");
+    assert_eq!(way.params, params, "params");
+    #[cfg(feature = "codec-push")]
+    assert_eq!(
+        way.head,
+        crate::lent_push::PutHead::new(mine.id, crate::sample::QosLevel::DEFAULT),
+        "head"
+    );
+    assert_eq!(made.entity.loan, row.key_loan(), "loan");
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/q", own, KeyexprRef::default()),
+        filter("demo/q", None),
+    )
+    .expect("a second filter with room");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.plain().is_none(), "asked none, kept none");
+
+    let given = KeyexprRef {
+        id: mine.id,
+        row: mine.row,
+    };
+    let made = declare_in(
+        &mut tables,
+        ask("demo/p", KeyStated::Given { retraction: None }, given),
+        filter("demo/p", Some(params)),
+    )
+    .expect("a third filter with room");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.plain().is_none(), "a key the caller named keeps no way");
+    // SAFETY: as above.
+    let facts = unsafe { row.facts().as_ptr().read() };
+    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "no entity numbered");
+    assert_eq!(made.entity.loan, row.key_loan(), "its loan");
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/s", own, KeyexprRef::default()),
+        Entity::Listener(ListenerAsk::subscriber(Locality::Any, 7)),
+    )
+    .expect("a subscriber with room");
+    assert_eq!(
+        Some(made.entity.loan),
+        tables.entity_key_loan(made.entity.row),
+        "a subscriber's loan"
     );
 }
 
@@ -15510,6 +15765,8 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 name: InterestName::whole(key),
                 asks,
                 schema: None,
+                #[cfg(feature = "alloc")]
+                plain: None,
             });
             let made = declare_routed(tables, given(key), filter, &mut move || {
                 router.expect("the router is read for the rule that asks it alone")
@@ -15642,6 +15899,8 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             name: InterestName::whole(key),
             asks,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         });
         let made = declare_routed(&mut tables, given(key), filter, side).expect("room");
         assert!(made.interest.is_some(), "{key}: its groups are asked");
@@ -15749,5 +16008,26 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
         (closing.made(), closing.retires(), closing.again()),
         (KeyexprStage::OnWire, true, false),
         "a close begun retires"
+    );
+}
+
+/// A key whose canon form was not kept is refused as a key: a text with no form as one past the
+/// bound, a form past the bound as one, and a form with no room as a full table. Turned red by
+/// `RegisterError::of_canon_unkept` reading one cause as another.
+#[test]
+fn a_canon_form_not_kept_is_refused_as_its_key() {
+    use crate::bounded::{CanonUnkept, KeyUnkept};
+    use crate::keyexpr_canon::KeyexprCanonError;
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Refused(KeyexprCanonError::EmptyChunk)),
+        RegisterError::KeyexprTooLong
+    );
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Unkept(KeyUnkept::TooLong)),
+        RegisterError::KeyexprTooLong
+    );
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Unkept(KeyUnkept::NoRoom)),
+        RegisterError::TableFull
     );
 }

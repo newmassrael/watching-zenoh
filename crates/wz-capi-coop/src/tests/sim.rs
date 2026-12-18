@@ -133,7 +133,10 @@ use super::redial_heap::uncounted;
     wz_initial_final
 ))]
 use super::ROUTER_TX_SLOTS;
-use super::{client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_ZID};
+use super::{
+    client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_LEASE_MS,
+    ROUTER_ZID,
+};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Where the router stand-in accepts, which the session under test dials.
@@ -3626,6 +3629,25 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
+        self.stand_in_of(at, stand_in_node(zid, whatami, catch_all))
+    }
+
+    /// [`Self::stand_in`] whose session advertises `lease_ms`: an acceptor that keeps its own lease
+    /// under `link-lease` = `dialler-adopts` paces its keep-alives by it, so a session of a shorter
+    /// lease hears a silent router in time only from a router of a lease no longer than its own.
+    pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
+        self.stand_in_of(
+            STAND_IN_AT,
+            StandInNode {
+                lease_ms,
+                ..stand_in_node(ROUTER_ZID, WhatAmI::Router, catch_all)
+            },
+        )
+    }
+
+    /// The stand-in `node`, accepting at `at`.
+    fn stand_in_of(&self, at: SocketAddr, node: StandInNode) -> StandIn {
+        let zid = node.zid;
         let opened = self
             .net
             .bind_open::<OneTask>(Claim::At(at), None, false)
@@ -3635,7 +3657,7 @@ impl Sim {
         let link = unsafe { opened.pump().reference() };
         let session = StandInSession::start(
             opened,
-            stand_in_node(zid, whatami, catch_all),
+            node,
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
             self.clock(),
@@ -3749,6 +3771,7 @@ impl Sim {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all,
+                lease_ms: ROUTER_LEASE_MS,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -3795,6 +3818,7 @@ impl Sim {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
+                lease_ms: ROUTER_LEASE_MS,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -5053,6 +5077,7 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         whatami,
         role: SessionRole::Acceptor,
         catch_all,
+        lease_ms: ROUTER_LEASE_MS,
     }
 }
 
@@ -5821,7 +5846,7 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// session waits: the answer ends that wait, and the reads bring the session back with the clock
 /// standing where it was when the dial began, every wait at rest spending its bound. The CONTROL
 /// is the one dial. Turned red by a wait that leaves the dial's answer out
-/// (`LinkSupervisor::idle_wait`), whose reads find the answer only at the dial's paced look, a
+/// (`LinkSupervisor::put_session_waits`), whose reads find the answer only at the dial's paced look, a
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never.
 #[cfg(feature = "dial-in-flight")]
 #[test]
@@ -5862,7 +5887,7 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
 /// A face the session dials beside its own after the open (`Session::attach_face`), over a dial
 /// the network answers while a read waits, comes up by the reads with the clock standing where it
 /// was when the dial began, every wait at rest spending its bound: the answer ends the read's wait
-/// and the read looks at the face's life at once (`LinkSupervisor::dials_answered`), where its
+/// and the read looks at the face's life at once (`Session::dial_answered`), where its
 /// own look at a dial under way is a look of the clock away. The CONTROL is the one dial. Turned
 /// red by a read that leaves the face of an answered dial unlooked at: a face new beside the
 /// session's is stepped with no look until its life's time comes, so each read after the answer

@@ -50,7 +50,7 @@ import tool_memory  # noqa: E402  (a sibling: the budgets, and what holds a tool
 from tool_memory import (  # noqa: E402
     _HELD, _descendants, _group_kb, _group_parts, _named, _read, _started, _status_kb, GRANT_ENV, HELD_ENV,
     KILLED, LEDGER_ENV, OVER_BUDGET, SHARE_ENV, SITES_ENV, Budget, Malformed, budget_of, ceiling_mb, death_signal,
-    die_with_parent, limit_mb, parse, pool_size, read_table, render, room_for,
+    die_with_parent, held_room_mb, limit_mb, parse, pool_size, read_table, render, room_for,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -853,6 +853,17 @@ def selftest() -> int:
             _HELD.clear()
         expect("a held tool has room for no more workers where its room holds none", 7 <= more[0] <= 10
                and more[1] == 0 and room_for(5, 1 << 20) == 5, more)
+        # Red if held_room_mb said a room where no budget holds the tool (jobs.limits would bound its
+        # memory by 0), or none where one does.
+        try:
+            _HELD.clear()
+            unheld = held_room_mb()
+            _HELD.update(limit_mb=_group_kb(os.getpid()) // 1024 + 10 * 64, owner=os.getpid())
+            room = held_room_mb()
+        finally:
+            _HELD.clear()
+        expect("a tool that is not held says no room of a budget, a held one its budget less what it holds",
+               unheld is None and room is not None and 7 * 64 <= room <= 11 * 64, (unheld, room))
         if sys.platform.startswith("linux"):
             probe = os.fork()
             if probe == 0:

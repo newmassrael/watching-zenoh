@@ -114,163 +114,165 @@ fn a_group_to_listen_on_that_names_no_interface_is_no_link() {
     );
 }
 
-/// Skip the zenoh int at the start of `bytes`: its value and what follows it.
-fn zint(bytes: &[u8]) -> (u64, &[u8]) {
-    let mut value = 0u64;
-    for (at, byte) in bytes.iter().enumerate() {
-        value |= u64::from(byte & 0x7f) << (7 * at);
-        if byte & 0x80 == 0 {
-            return (value, &bytes[at + 1..]);
-        }
-    }
-    (value, &[])
-}
+/// Readers of the bytes the recorded links were handed, as zenoh 1.x writes them; only the
+/// liveliness tests read them.
+#[cfg(feature = "liveliness")]
+mod wire {
+    use crate::streams::{Handed, Streams};
 
-/// Skip the chain of extensions at the start of `bytes`: what follows its last.
-fn after_extensions(mut bytes: &[u8]) -> &[u8] {
-    while let [header, rest @ ..] = bytes {
-        bytes = match (header >> 5) & 0x3 {
-            1 => zint(rest).1,
-            2 => {
-                let (len, body) = zint(rest);
-                let len = usize::try_from(len).unwrap_or(usize::MAX);
-                &body[len.min(body.len())..]
+    /// Skip the zenoh int at the start of `bytes`: its value and what follows it.
+    pub(super) fn zint(bytes: &[u8]) -> (u64, &[u8]) {
+        let mut value = 0u64;
+        for (at, byte) in bytes.iter().enumerate() {
+            value |= u64::from(byte & 0x7f) << (7 * at);
+            if byte & 0x80 == 0 {
+                return (value, &bytes[at + 1..]);
             }
-            _ => rest,
-        };
-        if header & 0x80 == 0 {
-            break;
         }
+        (value, &[])
     }
-    bytes
-}
 
-/// A key expression on the wire: its scope, the text after it where `named`, and what follows.
-fn wire_expr(bytes: &[u8], named: bool) -> (u64, String, &[u8]) {
-    let (scope, rest) = zint(bytes);
-    if !named {
-        return (scope, String::new(), rest);
-    }
-    let (len, rest) = zint(rest);
-    let len = usize::try_from(len).unwrap_or(usize::MAX).min(rest.len());
-    let (text, rest) = rest.split_at(len);
-    (scope, String::from_utf8_lossy(text).into_owned(), rest)
-}
-
-/// What the dialler told its peer of each key expression, subscriber, token and liveliness
-/// Interest whose key begins with `demo/ek`, in order, each key as it named it: a key expression
-/// declaration as `keyexpr <key>`, a subscriber and a token as `<kind> <key>` where the key goes
-/// whole and `<kind> [<declared key>]<rest>` where it goes by a declaration, and an Interest as
-/// `interest <header> <options> <key>`, its two bytes in hex. The bytes are the batches of the
-/// recorded transport, each behind its length in two bytes, little-endian; a batch of no frame
-/// tells no key. Read by hand, as zenoh 1.x writes the messages
-/// (`commons/zenoh-codec/src/network/interest.rs` @ `self.write(&mut *writer, x.options())?;`), so
-/// that the bytes are the wire's and not a decoder's reading of them.
-fn keys_told(streams: &Streams) -> Vec<String> {
-    let mut bytes = Vec::new();
-    for (_, handed) in streams.handed() {
-        if let Handed::Bytes(sent) = handed {
-            bytes.extend_from_slice(&sent);
-        }
-    }
-    let mut declared = std::collections::HashMap::new();
-    let mut told = Vec::new();
-    let mut rest = &bytes[..];
-    while let [low, high, tail @ ..] = rest {
-        let length = usize::from(u16::from_le_bytes([*low, *high]));
-        let (batch, after) = tail.split_at(length.min(tail.len()));
-        rest = after;
-        let Some((&header, body)) = batch.split_first() else {
-            continue;
-        };
-        if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
-            continue;
-        }
-        let mut message = zint(body).1;
-        if header & 0x80 != 0 {
-            message = after_extensions(message);
-        }
-        while let [header, body @ ..] = message {
-            let (named, next) = match header & 0x1f {
-                // Declare: an Interest's id where I, its extensions, then the declaration.
-                0x1e => {
-                    let mut body = body;
-                    if header & 0x20 != 0 {
-                        body = zint(body).1;
-                    }
-                    if header & 0x80 != 0 {
-                        body = after_extensions(body);
-                    }
-                    let Some((&inner, body)) = body.split_first() else {
-                        break;
-                    };
-                    let (id, body) = zint(body);
-                    let kind = match inner & 0x1f {
-                        0x00 => "keyexpr",
-                        0x02 => "subscriber",
-                        0x06 => "token",
-                        // A Final or a retraction: no key the tests read, and no more of the
-                        // frame is read past it.
-                        _ => break,
-                    };
-                    let (scope, suffix, body) = wire_expr(body, inner & 0x20 != 0);
-                    let body = if inner & 0x80 != 0 {
-                        after_extensions(body)
-                    } else {
-                        body
-                    };
-                    let key = match declared.get(&scope) {
-                        Some(prefix) if scope != 0 => format!("[{prefix}]{suffix}"),
-                        _ => suffix.clone(),
-                    };
-                    if kind == "keyexpr" {
-                        declared.insert(id, suffix.clone());
-                        (format!("keyexpr {suffix}"), body)
-                    } else {
-                        (format!("{kind} {key}"), body)
-                    }
+    /// Skip the chain of extensions at the start of `bytes`: what follows its last.
+    pub(super) fn after_extensions(mut bytes: &[u8]) -> &[u8] {
+        while let [header, rest @ ..] = bytes {
+            bytes = match (header >> 5) & 0x3 {
+                1 => zint(rest).1,
+                2 => {
+                    let (len, body) = zint(rest);
+                    let len = usize::try_from(len).unwrap_or(usize::MAX);
+                    &body[len.min(body.len())..]
                 }
-                // Interest: its id, then its options and the key it restricts to, unless Final.
-                0x19 => {
-                    let body = zint(body).1;
-                    if header & 0x60 == 0 {
-                        break;
-                    }
-                    let Some((&options, body)) = body.split_first() else {
-                        break;
-                    };
-                    let (key, body) = if options & 0x10 != 0 {
-                        let (scope, suffix, body) = wire_expr(body, options & 0x20 != 0);
+                _ => rest,
+            };
+            if header & 0x80 == 0 {
+                break;
+            }
+        }
+        bytes
+    }
+
+    /// A key expression on the wire: its scope, the text after it where `named`, and what follows.
+    fn wire_expr(bytes: &[u8], named: bool) -> (u64, String, &[u8]) {
+        let (scope, rest) = zint(bytes);
+        if !named {
+            return (scope, String::new(), rest);
+        }
+        let (len, rest) = zint(rest);
+        let len = usize::try_from(len).unwrap_or(usize::MAX).min(rest.len());
+        let (text, rest) = rest.split_at(len);
+        (scope, String::from_utf8_lossy(text).into_owned(), rest)
+    }
+
+    /// What the dialler told its peer of each key expression, subscriber, token and liveliness
+    /// Interest whose key begins with `demo/ek`, in order, each key as it named it: a key
+    /// expression declaration as `keyexpr <key>`, a subscriber and a token as `<kind> <key>`
+    /// where the key goes whole and `<kind> [<declared key>]<rest>` where it goes by a
+    /// declaration, and an Interest as `interest <header> <options> <key>`, its two bytes in hex.
+    /// The bytes are the batches of the recorded transport, each behind its length in two bytes,
+    /// little-endian; a batch of no frame tells no key. Read by hand, as zenoh 1.x writes the
+    /// messages (`commons/zenoh-codec/src/network/interest.rs` @
+    /// `self.write(&mut *writer, x.options())?;`), so that the bytes are the wire's and not a
+    /// decoder's reading of them.
+    pub(super) fn keys_told(streams: &Streams) -> Vec<String> {
+        let mut bytes = Vec::new();
+        for (_, handed) in streams.handed() {
+            if let Handed::Bytes(sent) = handed {
+                bytes.extend_from_slice(&sent);
+            }
+        }
+        let mut declared = std::collections::HashMap::new();
+        let mut told = Vec::new();
+        let mut rest = &bytes[..];
+        while let [low, high, tail @ ..] = rest {
+            let length = usize::from(u16::from_le_bytes([*low, *high]));
+            let (batch, after) = tail.split_at(length.min(tail.len()));
+            rest = after;
+            let Some((&header, body)) = batch.split_first() else {
+                continue;
+            };
+            if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
+                continue;
+            }
+            let mut message = zint(body).1;
+            if header & 0x80 != 0 {
+                message = after_extensions(message);
+            }
+            while let [header, body @ ..] = message {
+                let (named, next) = match header & 0x1f {
+                    // Declare: an Interest's id where I, its extensions, then the declaration.
+                    0x1e => {
+                        let mut body = body;
+                        if header & 0x20 != 0 {
+                            body = zint(body).1;
+                        }
+                        if header & 0x80 != 0 {
+                            body = after_extensions(body);
+                        }
+                        let Some((&inner, body)) = body.split_first() else {
+                            break;
+                        };
+                        let (id, body) = zint(body);
+                        let kind = match inner & 0x1f {
+                            0x00 => "keyexpr",
+                            0x02 => "subscriber",
+                            0x06 => "token",
+                            // A Final or a retraction: no key the tests read, and no more of the
+                            // frame is read past it.
+                            _ => break,
+                        };
+                        let (scope, suffix, body) = wire_expr(body, inner & 0x20 != 0);
+                        let body = if inner & 0x80 != 0 {
+                            after_extensions(body)
+                        } else {
+                            body
+                        };
                         let key = match declared.get(&scope) {
                             Some(prefix) if scope != 0 => format!("[{prefix}]{suffix}"),
-                            _ => suffix,
+                            _ => suffix.clone(),
                         };
-                        (key, body)
-                    } else {
-                        (String::new(), body)
-                    };
-                    let body = if header & 0x80 != 0 {
-                        after_extensions(body)
-                    } else {
-                        body
-                    };
-                    (format!("interest {header:#04x} {options:#04x} {key}"), body)
+                        if kind == "keyexpr" {
+                            declared.insert(id, suffix.clone());
+                            (format!("keyexpr {suffix}"), body)
+                        } else {
+                            (format!("{kind} {key}"), body)
+                        }
+                    }
+                    // Interest: its id, then its options and the key it restricts to, unless Final.
+                    0x19 => {
+                        let body = zint(body).1;
+                        if header & 0x60 == 0 {
+                            break;
+                        }
+                        let Some((&options, body)) = body.split_first() else {
+                            break;
+                        };
+                        let (key, body) = if options & 0x10 != 0 {
+                            let (scope, suffix, body) = wire_expr(body, options & 0x20 != 0);
+                            let key = match declared.get(&scope) {
+                                Some(prefix) if scope != 0 => format!("[{prefix}]{suffix}"),
+                                _ => suffix,
+                            };
+                            (key, body)
+                        } else {
+                            (String::new(), body)
+                        };
+                        let body = if header & 0x80 != 0 {
+                            after_extensions(body)
+                        } else {
+                            body
+                        };
+                        (format!("interest {header:#04x} {options:#04x} {key}"), body)
+                    }
+                    _ => break,
+                };
+                if named.contains("demo/ek") {
+                    told.push(named);
                 }
-                _ => break,
-            };
-            if named.contains("demo/ek") {
-                told.push(named);
+                message = next;
             }
-            message = next;
         }
+        told
     }
-    told
-}
-
-unsafe extern "C" fn no_sample(
-    _sample: *const wz_capi_pico::z_loaned_sample_t,
-    _ctx: *mut core::ffi::c_void,
-) {
 }
 
 /// A dialling peer declares a subscriber on a key with no wild chunk, one on a key with one, one on
@@ -385,6 +387,12 @@ fn entities_told(mut dialler: z_owned_config_t) -> Vec<String> {
         z_view_keyexpr_t,
     };
 
+    unsafe extern "C" fn no_sample(
+        _sample: *const wz_capi_pico::z_loaned_sample_t,
+        _ctx: *mut core::ffi::c_void,
+    ) {
+    }
+
     let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
@@ -448,11 +456,11 @@ fn entities_told(mut dialler: z_owned_config_t) -> Vec<String> {
         }
     }
     world.until("the listener to be told the liveliness subscriber", || {
-        keys_told(&streams)
+        wire::keys_told(&streams)
             .iter()
             .any(|told| told.starts_with("interest"))
     });
-    let told = keys_told(&streams);
+    let told = wire::keys_told(&streams);
 
     // SAFETY: each handle was declared above and is let go of once, here.
     unsafe {
@@ -597,9 +605,9 @@ fn retractions_told(streams: &Streams) -> Vec<bool> {
         if header & 0x1f != wz_codecs::wire_const::T_MID_FRAME {
             continue;
         }
-        let mut message = zint(body).1;
+        let mut message = wire::zint(body).1;
         if header & 0x80 != 0 {
-            message = after_extensions(message);
+            message = wire::after_extensions(message);
         }
         // Each Declare of the frame up to the first message of another kind, whose length this
         // reader does not take.
@@ -609,10 +617,10 @@ fn retractions_told(streams: &Streams) -> Vec<bool> {
             }
             let mut body = body;
             if header & 0x20 != 0 {
-                body = zint(body).1;
+                body = wire::zint(body).1;
             }
             if header & 0x80 != 0 {
-                body = after_extensions(body);
+                body = wire::after_extensions(body);
             }
             let Some((&inner, body)) = body.split_first() else {
                 break;
@@ -620,27 +628,27 @@ fn retractions_told(streams: &Streams) -> Vec<bool> {
             if inner & 0x1f != 0x07 {
                 break;
             }
-            let body = zint(body).1;
+            let body = wire::zint(body).1;
             let Some((&ext, body)) = body.split_first().filter(|_| inner & 0x80 != 0) else {
                 told.push(false);
                 message = body;
                 continue;
             };
-            let (length, body) = zint(body);
+            let (length, body) = wire::zint(body);
             let length = usize::try_from(length)
                 .unwrap_or(usize::MAX)
                 .min(body.len());
             let (value, body) = body.split_at(length);
             let named = match value.split_first() {
                 Some((_flags, scoped)) => {
-                    let (scope, suffix) = zint(scoped);
+                    let (scope, suffix) = wire::zint(scoped);
                     scope != 0 || !suffix.is_empty()
                 }
                 None => false,
             };
             told.push(named);
             message = if ext & 0x80 != 0 {
-                after_extensions(body)
+                wire::after_extensions(body)
             } else {
                 body
             };

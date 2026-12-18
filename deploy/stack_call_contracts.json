@@ -324,7 +324,7 @@
       "id": "lent-write",
       "where": {"file": "transport_tx.rs", "anchor": "write.write_lent("},
       "callees": "LentWrite>::write_lent$",
-      "why": "the writer of the one message or frame a lend puts into its slot or ring record (`TxRoute::send_lent_on`, `TxRoute::send_on_ring`, transport_tx.rs), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent) or a lean frame's (dispatch_network_message_in), or a put at rest's frame (`RestPut`); a fragment is written by its link's send place into the place's own lend (`LinkLend`, transport_tx/link_place.rs). An image whose lends have one writer may call it directly, and then this site has no call by register"
+      "why": "the writer of the one message or frame a lend puts into its slot or ring record (`TxRoute::send_lent_on`, `TxRoute::send_on_ring`, transport_tx.rs), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent) or a lean frame's (dispatch_network_message_in); a fragment is written by its link's send place into the place's own lend (`LinkLend`, transport_tx/link_place.rs). An image whose lends have one writer may call it directly, and then this site has no call by register"
     },
     {
       "id": "record",

@@ -32,14 +32,12 @@ use wz_capi_port::ScoutAsk;
 
 #[cfg(not(wz_on_use))]
 use crate::arena::LinkCellFlag;
-use crate::open_source::{as_written, EndpointReading};
 use wz_runtime_coop::faces::NodeZid;
 use wz_session_core::bounded::ARENA_ALIGN;
 #[cfg(not(wz_on_use))]
 use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
 use wz_session_core::caps;
 use wz_session_core::credential_identity::zid_from_wire;
-use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::hello_table::FirstHello;
 use wz_session_core::session_zid::SessionZid;
@@ -155,6 +153,33 @@ pub(crate) const fn cell_holding(look: Layout) -> usize {
     look.size().saturating_add(ARENA_ALIGN - 1)
 }
 
+/// Whether cells of `bytes` each hold the place of a look over `port` ([`cell_holding`]): what
+/// the open asks of the room its plan gives the looks before it takes anything ([`admit`]), and
+/// what a lookup's holder asks of the cells it is made over.
+#[cfg(not(wz_on_use))]
+const fn room_holds(port: &LookupPort, bytes: usize) -> bool {
+    bytes >= cell_holding(lookup_place(port))
+}
+
+/// Judge, before the open takes anything, the room its plan gives the looks of a session that
+/// looks its node up as `ask` says: cells of `room_bytes` (`ArenaPlan::lookup_room_bytes`)
+/// too short for a look's place, or none, are no memory for a look, and the open is refused with
+/// nothing to give back. A session that looks nothing up (`None`) is admitted.
+#[cfg(not(wz_on_use))]
+pub(crate) fn admit(
+    ask: Option<&LookAsk>,
+    room_bytes: usize,
+) -> Result<(), crate::arena::ArenaRefused> {
+    match ask {
+        Some(ask) if !room_holds(ask.port, room_bytes) => {
+            Err(crate::arena::ArenaRefused::NoMemory {
+                bytes: lookup_place(ask.port).size(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What gives a lookup the bytes of its looks' place: a table of cells of the session's arena, its
 /// links' transmit slots, or the one its plan lays out where those are too short to hold a look
 /// (`ArenaPlan::lay_lookup`).
@@ -232,9 +257,9 @@ struct PlaceHolder {
 #[cfg(not(wz_on_use))]
 impl PlaceHolder {
     /// The holder of the place of looks over `port` in a cell of `room`; `None` where it has no
-    /// cell, or cells too short for the place ([`cell_holding`]).
+    /// cell, or cells too short for the place ([`room_holds`]).
     fn over(port: &'static LookupPort, room: LookupRoom) -> Option<Self> {
-        (room.size() >= cell_holding(lookup_place(port))).then_some(Self {
+        room_holds(port, room.size()).then_some(Self {
             port,
             room,
             held: None,
@@ -322,9 +347,6 @@ impl PlaceHolder {
 pub(crate) struct Lookup {
     place: PlaceHolder,
     found: Option<NodeZid>,
-    /// How each locator a node answered with is read into the text the walk dials: the ABI's
-    /// reading of the endpoints it states (`OpenEndpoints::reading`).
-    reading: EndpointReading,
 }
 
 // SAFETY: the room and the place are the session's arena's or the allocator's, reached only
@@ -341,14 +363,7 @@ impl Lookup {
         Some(Self {
             place: PlaceHolder::over(port, room)?,
             found: None,
-            reading: as_written,
         })
-    }
-
-    /// Read each locator a node answers with as `reading` reads it: the ABI's reading of the
-    /// endpoints its open states, so a found locator is dialled as a stated one would be.
-    pub(crate) fn read_found_by(&mut self, reading: EndpointReading) {
-        self.reading = reading;
     }
 
     /// Begin a look as `ask` says at `now_us`, its Scouts naming `asker`: the node a look before
@@ -419,8 +434,9 @@ impl Lookup {
         self.place.let_go();
     }
 
-    /// Hand each locator of the node the last look found to `write`, read as the ABI reads its
-    /// endpoints ([`Self::read_found_by`]), in the order its Hello names them, as many as a
+    /// Hand each locator of the node the last look found to `write`, as far as the driver's one
+    /// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`), as a stated
+    /// endpoint's row is written, in the order its Hello names them, as many as a
     /// Hello's row holds: the number `write` took. The node is kept for each link dialled to it
     /// ([`Self::found`]), and the look is over, its place given back: the link the walk dials next
     /// may take the very bytes the answer lay in.
@@ -439,11 +455,10 @@ impl Lookup {
         else {
             return 0;
         };
-        let reading = self.reading;
         let mut written = 0usize;
         let Some(summary) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |_, text| {
-            let mut kept = LocatorText::new();
-            if write(reading(text, &mut kept)) {
+            let read = wz_runtime_coop::locator_text::endpoint_extent(text).unwrap_or(text);
+            if write(read) {
                 written = written.saturating_add(1);
             }
         }) else {

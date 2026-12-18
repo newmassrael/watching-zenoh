@@ -1,10 +1,14 @@
 title = "REST to its bound: the small bodies of no job"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
-status = "not-started"
+status = "withdrawn"
 families = ["rest"]
 cases = ["pico-api-coop-nostd"]
-owner = "ws-conn-1216"
+owner = "rx-deliver-1218"
 estimate = [1758, 1790]
 deletes = ["ResponseWriter::write_layout", "end_held", "end_with_links"]
-after = ["OL-2d"]
+after = ["OL-2a"]
+# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
+# branch and no worktree.
+# Read again 2026-12-18 at main 3123ff3d5f (docs/size/steps/sessions-rest-map.md section 7).
+reason = "the cell's thirteen bodies, 2,055 / 1,122 / 1,146 B, are the work of declare, read-turn, text, matching, connectivity and open-close, whose patterns now name them, leaving the cell 0 / 7 / 0 against zenoh-pico's 0; the write_layout pair it named are the codec area's"

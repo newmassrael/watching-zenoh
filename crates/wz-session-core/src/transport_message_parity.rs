@@ -26,7 +26,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{CodecError, SceCursor};
+use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::transport_close::TransportCloseView;
 use wz_codecs::transport_init::TransportInitView;
 use wz_codecs::transport_keep_alive::TransportKeepAliveView;
@@ -37,8 +37,7 @@ use wz_codecs::wire_const;
 
 use crate::ext_chain::ChainHeaders;
 use crate::handshake_encode::{
-    encode_close, encode_init, encode_keep_alive, encode_open, HANDSHAKE_CHAIN_MAX,
-    STAGED_CHAIN_MAX,
+    encode_close, encode_init, encode_keep_alive, encode_open, STAGED_CHAIN_MAX,
 };
 use crate::inbound::{parse_inbound, InboundFrame};
 use crate::parse_error::InboundParseError;
@@ -135,13 +134,6 @@ fn chains() -> [Vec<ExtEntryOwned>; 5] {
     .map(|len| past[..len].to_vec())
 }
 
-/// Whether the build writes a chain of `len` entries, as the encoders state it
-/// (`HANDSHAKE_CHAIN_MAX`): past it each refuses the chain with
-/// `CapacityExceeded`, and there is no frame to read.
-fn admitted(len: usize) -> bool {
-    HANDSHAKE_CHAIN_MAX.is_none_or(|max| len <= max)
-}
-
 /// The headers of the entries a view's chain yields, none when its header's Z
 /// flag is clear.
 macro_rules! view_chain_headers {
@@ -162,7 +154,7 @@ macro_rules! view_chain_headers {
 macro_rules! read_whole {
     ($view:ident, $frame:expr) => {{
         let frame: &[u8] = $frame;
-        let mut cursor = SceCursor::new(frame);
+        let mut cursor = SceCursor::new(frame).observing();
         let value = cursor
             .read_frame(|reader| $view::read_with(reader, &mut wz_codecs::Observer))
             .expect("the document reads the frame");
@@ -395,10 +387,6 @@ fn every_init_written_here_is_the_init_the_document_reads() {
                 for is_ack in [false, true] {
                     for cookie in [None, Some(&[0x77u8; 9][..])] {
                         let written = encode_init(&params, is_ack, &chain, cookie);
-                        if !admitted(chain.len()) {
-                            assert_eq!(written, Err(CodecError::CapacityExceeded));
-                            continue;
-                        }
                         assert_init_read_alike(&written.expect("encodes"));
                     }
                 }
@@ -407,20 +395,14 @@ fn every_init_written_here_is_the_init_the_document_reads() {
     }
 }
 
-/// Upstream's frame carries two entries, the QoS offer and the patch level: a
-/// build whose session stages the patch level alone (no QoS) and bounds the
-/// chain (`HANDSHAKE_CHAIN_MAX`) refuses to write it, and reads it as every
-/// build does.
+/// Upstream's frame carries two entries, the QoS offer and the patch level, which every build
+/// writes, a build whose session stages the patch level alone among them, and reads.
 #[test]
 fn the_init_written_here_for_upstreams_values_is_upstreams_frame() {
     let params = init_params(WhatAmI::Router, &[0xAA, 0xBB], 10_000);
     let chain = [unit(0x01), crate::extpatch::encode_patch_ext_at(1)];
     let written = encode_init(&params, true, &chain, None);
-    if admitted(chain.len()) {
-        assert_eq!(written.expect("encodes"), UPSTREAM_INIT_ACK);
-    } else {
-        assert_eq!(written, Err(CodecError::CapacityExceeded));
-    }
+    assert_eq!(written.expect("encodes"), UPSTREAM_INIT_ACK);
     assert_init_read_alike(&UPSTREAM_INIT_ACK);
 }
 
@@ -434,10 +416,6 @@ fn every_open_written_here_is_the_open_the_document_reads() {
             for is_ack in [false, true] {
                 for cookie in [None, Some(&[0x77u8; 9][..])] {
                     let written = encode_open(&params, is_ack, cookie, &chain);
-                    if !admitted(chain.len()) {
-                        assert_eq!(written, Err(CodecError::CapacityExceeded));
-                        continue;
-                    }
                     assert_open_read_alike(&written.expect("encodes"));
                 }
             }

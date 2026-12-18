@@ -2219,6 +2219,8 @@ struct Counting<'c, E> {
     ))
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
+    // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
+    #[inline(always)]
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
@@ -2308,6 +2310,8 @@ struct Admitting<'c, 'i, E> {
     )
 ))]
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
+    // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
+    #[inline(always)]
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
@@ -2419,24 +2423,6 @@ pub(crate) trait EachRecord<'f> {
         &mut self,
         one: WalkedRecord<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
-
-    /// [`Self::take_record`] in a body of its own, the one every kind of record whose read does not
-    /// hold it is handed through (`pull::LentView::HANDED_IN_PLACE`): what a consumer does of a
-    /// record is larger than the read of one, so a read that holds it is a copy of it.
-    #[cfg(any(
-        all(feature = "codec-push", feature = "rx-push"),
-        feature = "codec-request",
-        all(feature = "codec-response", feature = "rx-response"),
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ))]
-    #[inline(never)]
-    fn take_record_apart(
-        &mut self,
-        one: WalkedRecord<'_, 'f>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        self.take_record(one)
-    }
 
     /// The tag of the member of a group that sent the records, which a Declare's id is read under
     /// (`multicast_member_scope::scope`); `None` for a link's.
@@ -5503,6 +5489,46 @@ mod record_walk_tests {
                 "a transport message is no record"
             );
             assert_eq!(taken, vec![('s', 7), ('s', 7)], "one record each time");
+        }
+
+        /// A record the session's namespace drops is read and handed to `refuse_record`, not taken,
+        /// and the pull reads on to the records after it, which are taken. Turned red by a hand-over
+        /// that takes a dropped record, or refuses a kept one.
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        #[test]
+        fn a_record_the_namespace_drops_is_refused_and_the_pull_reads_on() {
+            #[derive(Default)]
+            struct DropsSecond {
+                asked: usize,
+                taken: Vec<(char, u64)>,
+                refused: Vec<(char, u64)>,
+            }
+            impl<'f> EachRecord<'f> for DropsSecond {
+                fn take_record(
+                    &mut self,
+                    one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    self.taken.push(tag(one));
+                    Ok(())
+                }
+                fn admit(
+                    &mut self,
+                    _ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
+                ) -> bool {
+                    self.asked += 1;
+                    self.asked != 2
+                }
+                fn refuse_record(&mut self, one: WalkedRecord<'_, 'f>) {
+                    self.refused.push(tag(one));
+                }
+            }
+            let payload = [subscriber(7), subscriber(8), subscriber(9)].concat();
+            let mut each = DropsSecond::default();
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut each);
+            assert_eq!(read.ok(), Some((payload.len(), false)), "read whole");
+            assert_eq!(each.asked, 3, "the namespace is asked of each record");
+            assert_eq!(each.taken, vec![('s', 7), ('s', 9)], "the kept ones");
+            assert_eq!(each.refused, vec![('s', 8)], "the dropped one");
         }
 
         /// A consumer is asked of each record that follows another and of each Request, the first

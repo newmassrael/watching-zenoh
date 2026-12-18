@@ -101,7 +101,7 @@ get	W	entry	*KeyText*
 get	W	entry	wz_capi_pico::abi::*
 get	W	entry	wz_capi_pico::pubsub::read_moved_bytes
 get	W	entry	wz_capi_pico::pubsub::take_moved_bytes
-get	W	entry	wz_capi_pico::get::get_family
+get	W	entry	wz_capi_pico::get::order_get
 get	W	entry	wz_capi_pico::get::session_source
 get	W	entry	*get::GetShape>::of
 get	W	entry	wz_capi_pico::option_defaults::*

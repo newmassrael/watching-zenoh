@@ -1,0 +1,10 @@
+title = "one walk of the filter rows: the put's word and the listeners' answer from one judge"
+design = "docs/size/steps/let-go-verdicts.md"
+section = "6"
+status = "not-started"
+families = ["matching"]
+cases = ["pico-peer-coop", "pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "driver-links"
+estimate = [295, 400]
+deletes = ["Session::read_matching", "WriteFilterRow::verdict"]
+after = ["LG-1"]

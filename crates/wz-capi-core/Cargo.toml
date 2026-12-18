@@ -120,6 +120,9 @@ default = [
     # connect schedule (deploy/wz-config.toml, `reconnect-pace`, `peer-close-final`).
     "reconnect-pace",
     "peer-close-final",
+    # A client's open held on the endpoint it retries, as zenoh's client connects
+    # (deploy/wz-config.toml, `connect-holds-endpoint`).
+    "connect-holds-endpoint",
     # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
     # face owed (deploy/wz-config.toml, `get-legs-by-face`).
     "get-legs-by-face",
@@ -501,6 +504,14 @@ declaration-refusal-excludes = []
 # this engine's runtime takes the session core with its defaults, which tell it, so the feature
 # only carries the capability's name.
 unheld-token-retraction = []
+# A peer's entity under a second id told once, a token declared by its keyexpr held for each
+# keyexpr and a retraction of an id not held counted (`wz-capi-pico/declaration-repeats-once`,
+# `wz-capi-pico/sourced-tokens`, `wz-capi-pico/unknown-retraction-count`): this engine's runtime
+# takes the session core with its defaults, which do each, so each feature only carries the
+# capability's name.
+declaration-repeats-once = []
+sourced-tokens = []
+unknown-retraction-count = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []
@@ -641,6 +652,9 @@ handshake-sieve = ["wz-session-core/carries-handshake-sieve"]
 # run; the carriers put the policies' other values in the domain its plan reads.
 reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
 peer-close-final = ["wz-session-core/carries-peer-close-final"]
+# A client's open held on the endpoint it retries (`connect-holds-endpoint`): read by this
+# engine's connect phase, and the carrier puts the policy's `on` in the domain its plan reads.
+connect-holds-endpoint = ["wz-session-core/carries-connect-holds-endpoint"]
 # A get's legs named by the faces that owe them (`get-legs-by-face`): this engine's gets keep their
 # own column, so the feature only carries the capability's name.
 get-legs-by-face = ["query"]
@@ -659,14 +673,6 @@ face-send-places = ["reader-never-waits"]
 # runtime writes each link through a writer of its own whatever is named, so the feature only carries
 # the capability's name.
 reader-never-waits = []
-# A put of the program's batch window appended to its link's open frame
-# (`wz-capi-pico/window-joins`): this engine's runtime writes each link through a writer of its own
-# whatever is named, so the feature only carries the capability's name.
-window-joins = []
-# A publisher's put on a link at rest sent in one step (`wz-capi-pico/rest-puts`): this engine's
-# runtime writes each link through a writer of its own whatever is named, so the feature only
-# carries the capability's name.
-rest-puts = []
 # A bare put to the groups kept for the puts after it (`wz-capi-pico/prepared-group-puts`): this
 # engine's runtime keeps its own send path, which reads no kept put of the cooperative engine's,
 # so the feature only carries the capability's name.

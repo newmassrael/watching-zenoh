@@ -104,7 +104,7 @@ use wz_codecs::ext_zint::ExtZint;
 use crate::ext_nodeid;
 use crate::ext_nodeid::EXT_ENC_Z64;
 use crate::policy::DeclareQosExt;
-use crate::policy_binding::PolicyValue;
+use crate::policy_binding::{in_build, PolicyValue};
 use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 
@@ -127,14 +127,6 @@ pub const QOS_EXT_HEADER: u8 = QOS_EXT_ID | EXT_ENC_Z64;
 /// stays owned by one place; the byte itself is pinned by a test.
 pub const QOS_DECLARE: QosLevel =
     QosLevel::from_parts(Priority::Control, CongestionControl::Block, false);
-
-/// `form` as a writer or a reader of this build takes it: the build's one form where its
-/// domain allows one (the generated policy's own fold, `Bound::get`), so such a build is
-/// compiled for that form alone and keeps no branch for the other, whatever reaches it at run
-/// time; `form` itself where the domain allows both.
-pub(crate) const fn written_form(form: DeclareQosExt) -> DeclareQosExt {
-    DeclareForm::of(form).get()
-}
 
 /// The form of a session's Declares as a holder keeps it between calls: as a snapshot holds a
 /// policy's value (`policy_binding::Bound`), in no byte where the build's domain is one form.
@@ -165,7 +157,7 @@ impl DeclareForm {
 /// field.
 #[cfg(feature = "codec-declare")]
 pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
-    match written_form(form) {
+    match in_build(form) {
         DeclareQosExt::Stamped => {
             wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z
         }
@@ -177,7 +169,7 @@ pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
 /// zenoh's decoder leaves under `stamped`, and under `implied` the declaration's QoS
 /// zenoh-pico sends its own Declares at, which is what a Declare of that form means.
 pub const fn unstamped_declare_qos(form: DeclareQosExt) -> QosLevel {
-    match written_form(form) {
+    match in_build(form) {
         DeclareQosExt::Stamped => QosLevel::DEFAULT,
         DeclareQosExt::Implied => QOS_DECLARE,
     }
@@ -228,7 +220,7 @@ pub fn declare_envelope_extensions<
 >(
     form: DeclareQosExt,
 ) -> Maybe<Bounded<L, MAX, MIN>> {
-    match written_form(form) {
+    match in_build(form) {
         DeclareQosExt::Stamped => Some(crate::held_list::one_entry(qos_ext(QOS_DECLARE))),
         DeclareQosExt::Implied => None,
     }
@@ -743,25 +735,31 @@ mod tests {
         assert_eq!(carried_declare_qos(&stamped), QOS_DECLARE);
     }
 
-    /// A session of an ABI that stands in for zenoh-pico opens at the `implied` form where the
-    /// build's domain holds it and the environment states no form, and one that stands in for
-    /// zenoh or zenoh-c at the build default. Turned red by an original value of
-    /// `declare-qos-ext` other than `implied` for zenoh-pico (`deploy/wz-config.toml`).
+    /// A session of an ABI that stands in for an original opens at that original's own form
+    /// where the build's domain holds it and the environment states no form, and at the build
+    /// default otherwise: `implied` for zenoh-pico, `stamped` for zenoh and zenoh-c, whose
+    /// sessions make each Declare at `QoSType::DECLARE` (`zenoh/src/api/session.rs` @
+    /// `ext_qos: declare::ext::QoSType::DECLARE,`), which their codec writes because it is not
+    /// the default. Turned red by an original value of `declare-qos-ext` in
+    /// `deploy/wz-config.toml` that is not the original's own.
     #[test]
-    fn a_pico_session_opens_at_the_implied_form() {
+    fn a_session_of_an_original_opens_at_its_own_declare_form() {
         use crate::policy::{Original, SessionPolicy};
-        let pico = SessionPolicy::of_original(Original::ZenohPico).declare_qos_ext();
-        if !DeclareQosExt::STATED
-            && <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied)
-        {
-            assert_eq!(pico, DeclareQosExt::Implied);
-        } else {
-            assert_eq!(pico, <DeclareQosExt as PolicyValue>::DEFAULT);
-        }
-        for original in [Original::Zenoh, Original::ZenohC] {
+        for (original, own) in [
+            (Original::ZenohPico, DeclareQosExt::Implied),
+            (Original::Zenoh, DeclareQosExt::Stamped),
+            (Original::ZenohC, DeclareQosExt::Stamped),
+        ] {
+            let expected =
+                if !DeclareQosExt::STATED && <DeclareQosExt as PolicyValue>::DOMAIN.contains(own) {
+                    own
+                } else {
+                    <DeclareQosExt as PolicyValue>::DEFAULT
+                };
             assert_eq!(
                 SessionPolicy::of_original(original).declare_qos_ext(),
-                <DeclareQosExt as PolicyValue>::DEFAULT
+                expected,
+                "{original:?}"
             );
         }
     }

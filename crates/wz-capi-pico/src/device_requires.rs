@@ -174,7 +174,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let reading = read_open(cfg, &mut stated).map_err(refused)?;
-    let reads_files = !tls_files_named(cfg, &reading.open).is_empty();
+    let port_zero = reading.policy.listen_port_zero();
+    let reads_files = !tls_files_named(cfg, &reading.open, port_zero).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
         reads_addresses: reading.policy.dial_address_reader(),
@@ -197,10 +198,16 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // Beside a group the open binds nothing else and dials nothing.
     let (listened, dials) = match group {
         Some(_) => (None, None),
-        None => (
-            crate::session::listened_endpoint(listen),
-            Some(crate::session::dialled_endpoints(connect)),
-        ),
+        None => {
+            let listened = crate::session::listened_endpoint(listen, port_zero);
+            (
+                listened,
+                Some(crate::session::dialled_endpoints(
+                    connect,
+                    listened.is_some(),
+                )),
+            )
+        }
     };
     let dials = dials.into_iter().flatten();
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
@@ -231,8 +238,8 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
 }
 
 /// The cooperative engine's reading of one endpoint, which pico's reading already admitted
-/// (`read_open`): a unicast endpoint is the text that reading keeps (`engine_text`,
-/// the one the engine is handed), read by the engine's own grammar (`locator_text`), which
+/// (`read_open`): a unicast endpoint as written, read by the engine's own grammar
+/// (`locator_text`), which reads it as it reads the text the engine keeps of it, and which
 /// dials an address or a host name (by the reader `dial_reader` picks for the open's dial, over
 /// the same network and under the same `dial-address-reader` policy), listens on an address,
 /// and refuses a config or metadata part and a port it cannot use (a scheme the build has no link
@@ -249,12 +256,10 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
     use wz_session_core::locator::Proto;
     // A name is read where the engine reads it, and the link it opens at any address of the host
     // is its kind; the address a resolver answers is no part of what the open asks for.
-    let mut kept = wz_session_core::locator_directory::LocatorText::new();
     let parsed = match role {
         Role::Dial { reads_addresses } => {
-            let text = crate::endpoint::engine_text(endpoint, &mut kept);
             let resolves = resolves::<HostLinks>();
-            dial_reader(resolves, reads_addresses)(text).map(|target| match target {
+            dial_reader(resolves, reads_addresses)(endpoint).map(|target| match target {
                 DialTarget::At(at) => (at, false),
                 DialTarget::Named(name) => (
                     name.locator(core::net::SocketAddr::from(([0, 0, 0, 0], name.port()))),
@@ -262,8 +267,7 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
                 ),
             })
         }
-        Role::Listen => parse_listen_locator(crate::endpoint::engine_text(endpoint, &mut kept))
-            .map(|at| (at, false)),
+        Role::Listen => parse_listen_locator(endpoint).map(|at| (at, false)),
         Role::Group => return read_group(endpoint),
     };
     let (locator, named) = parsed.map_err(refused_reading)?;
@@ -322,7 +326,10 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
 fn read_group(endpoint: &str) -> Result<EndpointReading, Refused> {
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
-    match wz_session_core::group_locator::parse_group_locator(endpoint) {
+    match wz_session_core::group_locator::parse_group_locator(
+        endpoint,
+        wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+    ) {
         Ok(group) if group.udp().is_some() => Ok(Ok(Endpoint::Ip {
             proto: Proto::Udp,
             named: false,
@@ -496,19 +503,33 @@ mod tests {
         }
     }
 
-    /// A group endpoint is read off its bytes: the config span is all after the first `#`, the
-    /// interface may be any of its `;` pairs, a character of several bytes before or among them
-    /// moves nothing, and an `iface=` that is not a pair of the config span names no group.
-    /// Turned red by a config span cut at a later `#`, or by a pair read off the locator.
+    /// A group endpoint is read off its bytes as zenoh-pico's parser reads it: the config span is
+    /// all after the first `#`, the interface is read in any pair before the first key the link
+    /// does not know (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), a
+    /// character of several bytes in a value moves nothing, and an `iface=` that is not a pair
+    /// of the config span names no group. `ttl` is a key the link knows only with
+    /// `multicast-locator-keys`. Turned red by a config span cut at a later `#`, by a pair read
+    /// off the locator, or by a pair read past a key the link does not know.
     #[test]
     fn a_group_endpoint_is_read_off_its_bytes() {
         use crate::session::is_group_endpoint;
+        let reads_ttl = cfg!(feature = "multicast-locator-keys");
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
-        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"));
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#tout=4;iface=lo"));
+        assert_eq!(
+            is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"),
+            reads_ttl
+        );
         assert!(is_group_endpoint(
+            "udp/224.0.0.224:7447#tout=\u{e9};iface=lo"
+        ));
+        assert!(!is_group_endpoint(
             "udp/224.0.0.224:7447#n\u{e9}=\u{e9};iface=lo"
         ));
-        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"));
+        assert_eq!(
+            is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"),
+            reads_ttl
+        );
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#ifacex=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#"));
         assert!(!is_group_endpoint("udp/iface=lo"));
@@ -669,7 +690,7 @@ mod tests {
     #[test]
     fn a_listener_on_an_address_requires_its_socket() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
-        let got = requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")])).unwrap();
+        let got = requirement_of(&config(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")])).unwrap();
         assert!(
             got.starts_with("{\"requires\": [\"entropy\", \"sockets-tcp\", \"threads\"]"),
             "{got}"
@@ -885,9 +906,11 @@ mod against_the_open {
     #[test]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
-        let taken = [(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")];
-        assert_eq!(open(&taken), Z_OK);
-        assert_eq!(door(&taken), Z_OK);
+        assert_eq!(
+            crate::session::on_a_free_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
+            Z_OK
+        );
+        assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]), Z_OK);
         let refused = [(Z_CONFIG_LISTEN_KEY, "vsock/2:0")];
         let opened = open(&refused);
         assert_ne!(opened, Z_OK);

@@ -477,8 +477,6 @@
 #define ZEXT_FEATURE_INTERFACE_LIST_NO_HEAP 0
 #define ZEXT_FEATURE_FACE_SEND_PLACES 0
 #define ZEXT_FEATURE_READER_NEVER_WAITS 0
-#define ZEXT_FEATURE_WINDOW_JOINS 0
-#define ZEXT_FEATURE_REST_PUTS 0
 #define ZEXT_FEATURE_PREPARED_GROUP_PUTS 0
 #define ZEXT_FEATURE_RX_KEY_PLANS 0
 #define ZEXT_FEATURE_PUSH_RUNS 0
@@ -495,6 +493,9 @@
 #define ZEXT_FEATURE_DECLARATION_REFUSAL_EXCLUDES 0
 #define ZEXT_FEATURE_GET_LEGS_BY_FACE 0
 #define ZEXT_FEATURE_UNHELD_TOKEN_RETRACTION 0
+#define ZEXT_FEATURE_DECLARATION_REPEATS_ONCE 0
+#define ZEXT_FEATURE_SOURCED_TOKENS 0
+#define ZEXT_FEATURE_UNKNOWN_RETRACTION_COUNT 0
 
 /* The value of each limit in this build. A config can lower one a session reads when the
  * session opens and never raises it, and a limit no config states is this value. A program

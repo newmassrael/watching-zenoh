@@ -28,7 +28,7 @@ pub(super) enum Besides {
     /// is up or held.
     Owed,
     /// The dial role's face is up or held: the endpoints besides the one it settled on are owed
-    /// their faces now, dialled where the session's own entry is served (`Session::dial_besides`).
+    /// their faces now, dialled by the look that found it so (`Session::look`).
     Due,
     /// They were dialled, every endpoint but the one in row `settled`, of whose faces those whose
     /// rows `up` holds came up.
@@ -80,15 +80,19 @@ impl Besides {
         let Self::Dialled { settled, up } = self else {
             return false;
         };
-        let reached = (0..dials)
-            .filter(|&row| {
-                row != usize::from(settled)
-                    && up
-                        .get(row / 8)
-                        .is_some_and(|bits| bits & 1 << (row % 8) != 0)
+        // A byte of rows at a time: the rows below `dials` but the settled one are owed a face, and
+        // one owed whose bit is clear is short; a row past the bits can never be counted up.
+        let settled = usize::from(settled);
+        let owed_past = dials > up.len().wrapping_mul(8);
+        owed_past
+            || up.iter().enumerate().any(|(at, &bits)| {
+                let owed = dials.saturating_sub(at.wrapping_mul(8)).min(8);
+                let mut want = (1u16 << owed).wrapping_sub(1) as u8;
+                if settled / 8 == at {
+                    want &= !(1 << (settled % 8));
+                }
+                bits & want != want
             })
-            .count();
-        reached < dials.saturating_sub(1)
     }
 
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
@@ -244,6 +248,11 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     ///
     /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
     fn hold_ports_while_handshaking(&mut self);
+
+    /// Whether the ports are to be held as the handshakes under way stand
+    /// (`Self::hold_ports_while_handshaking`), read where the session's due asks whether the
+    /// reader's seat still holds them as they are (`Timing::seat_moved`).
+    fn ports_held_wanted(&self) -> bool;
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
@@ -512,9 +521,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(never)]
     fn hold_ports_while_handshaking(&mut self) {
-        let held = self.engine.config.whatami == WhatAmI::Client
-            || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
+        let held = self.ports_held_wanted();
         self.engine.transport.links.hold_ports(held);
+    }
+
+    fn ports_held_wanted(&self) -> bool {
+        self.engine.config.whatami == WhatAmI::Client
+            || (self.handshakes_full() && !self.engine.policy.accept_pending_close())
     }
 
     // A place whose face went keeps it, its departure untold, until the watchers are told: no
@@ -702,28 +715,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
-    /// a face of its own, under the session's lock, once the look found that face up or held
-    /// ([`Besides::Due`]): called once a pass whose session's entry said so has turned its rows
-    /// (`Session::session_turn`), and by the open. One past `max_faces`, or not reached, is passed
-    /// over, as pico's peer open goes on past a peer it could not add.
-    pub(super) fn dial_besides(&self) {
-        // Asked once for the pass, ahead of the lock: a closing session dials none of them.
-        if !self.begins_dials() {
-            return;
-        }
-        let Some(mut live) = self.live() else {
-            return;
-        };
-        let core = &mut live.0;
-        let Some((settled, retry)) = core.besides_dialled() else {
-            return;
-        };
-        for row in (0..core.engine.transport.endpoints.dials()).filter(|row| *row != settled) {
-            let _ = self.dial_face(core, Beside::Row { row, retry });
-        }
-    }
-
     /// Have the read turn the face at `at`, whose dial was just begun under the session's lock,
     /// from its next turn on, its life looked at once: the dial holds the session's lock and not
     /// the face's read slot, so only a look notes when the dial is next asked and given up, and
@@ -761,6 +752,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn faces_full_now(&self) -> bool {
         self.live().is_some_and(|mut core| core.0.faces_full())
+    }
+
+    /// Whether the endpoints besides the one the dial role's face settled on were dialled
+    /// ([`Besides::Dialled`]), as the tests of the dial set read it.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn besides_were_dialled(&self) -> bool {
+        self.live()
+            .is_some_and(|core| matches!(core.0.engine.besides, Besides::Dialled { .. }))
     }
 }
 

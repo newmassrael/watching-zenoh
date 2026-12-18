@@ -1574,17 +1574,22 @@ impl core::fmt::Debug for KeyLoan {
 pub const FILTER_FACTS_WORDS: usize = 1;
 
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, as plain
-/// words: what each write of the entity is sent with (a publisher's QoS and the encoding it was
-/// declared with), written once as the entity is declared and read where they lie while the row
-/// stands, so the ABI keeps no record of the entity of its own. The core neither reads nor writes
-/// them, but zeroes them when the row is put; they hold nothing to let go of.
+/// words, read where they lie while the row stands, so the ABI keeps no record of the entity of
+/// its own: the entity's id, written as the row is put by the entity's one declaration
+/// ([`SessionTables::declare`]), zero for a filter declared apart from an entity. The core never
+/// reads them; they hold nothing to let go of.
 #[repr(transparent)]
 pub struct FilterFacts(core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>);
 
 impl FilterFacts {
     /// No fact written yet: every word zero.
     pub const fn zero() -> Self {
-        Self(core::cell::UnsafeCell::new([0; FILTER_FACTS_WORDS]))
+        Self::of(0)
+    }
+
+    /// The facts of the entity numbered `entity`.
+    const fn of(entity: EntityId) -> Self {
+        Self(core::cell::UnsafeCell::new([entity as usize]))
     }
 
     /// The words, where they lie.
@@ -2150,6 +2155,41 @@ pub struct PlainWay {
     pub head: Option<crate::lent_push::PutHead>,
 }
 
+#[cfg(feature = "alloc")]
+impl PlainWay {
+    /// The way a write of an entity on `key` is sent the plain way from `params`, named by the
+    /// declaration `named`: the one making of a way, whether the entity's declaration keeps it as
+    /// its row is put ([`SessionTables::declare`]) or its entity states it again
+    /// ([`SessionTables::keep_write_filter_plain`]). Out of line: the declaration's one body
+    /// would otherwise make the way inline, beside every other kind it declares.
+    #[inline(never)]
+    fn of(params: crate::publish_options::PlainPutParams, named: KeyexprRef, key: &str) -> Self {
+        // A key named by no declaration is named by its id in the build's key table on a link
+        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
+        // written for that id here, once, so a put planned for links that all name it so reads the
+        // table no more. The key whole has no head, so a link that names it whole is sent the
+        // plain Put, as without the table.
+        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
+        let named = match named.id {
+            0 => KeyexprRef::by_id(crate::static_key_ids::BUILT.id_of(key).unwrap_or(0)),
+            _ => named,
+        };
+        #[cfg(not(all(feature = "static-key-ids", feature = "codec-push")))]
+        let _ = key;
+        // A build with no Push codec writes no head, and reads nothing of the declaration.
+        #[cfg(not(feature = "codec-push"))]
+        let _ = named;
+        Self {
+            params,
+            #[cfg(feature = "codec-push")]
+            head: crate::lent_push::PutHead::new(
+                named.id,
+                params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
+            ),
+        }
+    }
+}
+
 /// A plain put of a write filter's way as its plan holds it ([`WriteFilterRow::planned_put`]):
 /// the filter's key named by the head's declaration alone, the head and the facts it is sent from.
 /// Made by the row alone, from a plan it checked, so no holder pairs a key with a head of its own.
@@ -2588,7 +2628,7 @@ impl GetEnd {
     /// its rows go back with its retirement ([`SessionTables::cancel_get`]).
     pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
         !matches!(
-            (self, at_deadline),
+            (self, crate::policy_binding::in_build(at_deadline)),
             (
                 GetEnd::TimedOut,
                 crate::policy::HeldRepliesAtDeadline::Discard
@@ -3365,6 +3405,9 @@ pub struct Declared<K> {
     pub id: EntityId,
     /// Its key as the row keeps it, read where the row was put.
     pub key: RowKey,
+    /// The words its declaring ABI keeps the loan of its key in ([`KeyLoan`]), where they lie,
+    /// read where the row was put, so a door lends the key with no second look at the row.
+    pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
 impl<K> Declared<K> {
@@ -3375,6 +3418,7 @@ impl<K> Declared<K> {
             handle: self.handle.tag(),
             id: self.id,
             key: self.key,
+            loan: self.loan,
         }
     }
 }
@@ -3386,6 +3430,7 @@ impl<K: DeclaredKind> Declared<K> {
             row: DeclaredRow::of(self.handle),
             id: self.id,
             key: self.key,
+            loan: self.loan,
         }
     }
 }
@@ -3400,6 +3445,9 @@ pub struct DeclaredEntity {
     pub id: EntityId,
     /// Its key as the row keeps it, read where the row was put.
     pub key: RowKey,
+    /// The words its declaring ABI keeps the loan of its key in ([`KeyLoan`]), where they lie,
+    /// read where the row was put, so a door lends the key with no second look at the row.
+    pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
 /// An entity's key as its row keeps it: where its text lies, and the declaration the row holds
@@ -4065,6 +4113,50 @@ impl GetBegun {
     }
 }
 
+/// A get's row reserved by [`SessionTables::reserve_get`]: its slot, taken and judged, which
+/// [`Self::fill`] writes the get's callback into, once, where the row stays. Dropped unfilled, the
+/// slot is free again and nothing of the get is kept.
+pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
+    vacant: Vacant<'a, kind::PendingGet, PendingGet<F, P>>,
+    get_due: &'a mut u64,
+    begun: GetBegun,
+    gate: Option<P::Key>,
+    mode: crate::query_mode::ConsolidationMode,
+    until: u64,
+    told: crate::reply_sink::DeadlineTold,
+    #[cfg(feature = "liveliness-get")]
+    interest: crate::wire_id::InterestId,
+}
+
+impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
+    /// What the get will be once filled: its row, and the id each leg's ask carries.
+    pub fn begun(&self) -> GetBegun {
+        self.begun
+    }
+
+    /// The get begun, `callback` written into its row where the row stays, and the gets' due time
+    /// lowered to its deadline: what was begun, and the row as it lies.
+    pub fn fill(self, callback: F::Reply) -> (GetBegun, &'a PendingGet<F, P>) {
+        let (_, row) = self.vacant.insert(PendingGetRow {
+            gate: self.gate,
+            mode: self.mode,
+            owed: Default::default(),
+            until: self.until,
+            end: GetEnd::Standing,
+            told: self.told,
+            #[cfg(feature = "liveliness-get")]
+            interest: self.interest,
+            #[cfg(feature = "storage-profile")]
+            held: crate::reply_hold::HeldChain::default(),
+            #[cfg(feature = "addressed-gets")]
+            answerer: None,
+            callback: Latched::new(callback),
+        });
+        lower_due(self.get_due, self.until);
+        (self.begun, row)
+    }
+}
+
 /// Which ids a key expression declaration of the session's own may take
 /// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
 /// own, one type for every caller of the engine so the key step is one body whichever asks it.
@@ -4220,14 +4312,29 @@ fn includes(superset: &str, subset: &str) -> bool {
 
 /// A key a table refused to keep, as the declaration's refusal.
 /// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
-/// on, whether the session's own entities and the peers' count, and the schema of its entity's
-/// encoding.
+/// on, whether the session's own entities and the peers' count, the schema of its entity's
+/// encoding, and what its row keeps of the entity from its put: its id (`0` for none) and how a
+/// write of it that brings nothing of its own is sent plain, with the declaration that names its
+/// key (`None` for the general way), the way made as the row is written ([`PlainWay::of`]).
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
     count_local: bool,
     count_peers: bool,
     schema: Option<&'a [u8]>,
+    entity: EntityId,
+    #[cfg(feature = "alloc")]
+    plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
+}
+
+/// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
+/// filled while its table is still borrowed (`GetSlot::fill`).
+fn lower_due(get_due: &mut u64, deadline: u64) {
+    // A deadline of `u64::MAX` is none, and so is its count past by one.
+    let due = deadline.wrapping_add(1);
+    if due != 0 && (*get_due == 0 || due < *get_due) {
+        *get_due = due;
+    }
 }
 
 fn unkept(why: KeyUnkept) -> RegisterError {
@@ -4237,11 +4344,27 @@ fn unkept(why: KeyUnkept) -> RegisterError {
     }
 }
 
+impl RegisterError {
+    /// A key whose canon form was not kept, refused as a key: a text with no form is held as no
+    /// key of any length, so it is refused as one past the bound, and a form is refused as its key
+    /// is. A named conversion, not a `From`: a `?` that converts into `RegisterError` infers
+    /// its source from the one conversion there is, and a second would leave it unread.
+    pub fn of_canon_unkept(why: crate::bounded::CanonUnkept) -> Self {
+        match why {
+            crate::bounded::CanonUnkept::Refused(_) => RegisterError::KeyexprTooLong,
+            crate::bounded::CanonUnkept::Unkept(why) => unkept(why),
+        }
+    }
+}
+
 /// What the row of a declaration says of its key: what the one insert of every kind reads off the
 /// row it wrote ([`EntityPlace::put`]), a write filter's as an entity's.
 trait KeyedRow {
     /// The key as the row keeps it, lent with its declaration ([`EntityKey::lent`]).
     fn row_key(&self) -> RowKey;
+
+    /// The words the declaring ABI keeps the loan of the key in ([`KeyLoan`]), where they lie.
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>;
 }
 
 /// A write filter's key is lent with the one declaration its row holds, the one it is named by.
@@ -4249,11 +4372,19 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
     fn row_key(&self) -> RowKey {
         RowKey::of(self.key.as_str(), self.own)
     }
+
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
 }
 
 impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
     fn row_key(&self) -> RowKey {
         self.key.lent()
+    }
+
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
     }
 }
 
@@ -4644,6 +4775,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             handle,
             id,
             key: row.row_key(),
+            loan: row.loan_words(),
         };
         (declared, core::ptr::NonNull::from(row))
     }
@@ -4805,6 +4937,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             },
             id: declared.id,
             key: declared.key,
+            loan: declared.loan,
         })
     }
 }
@@ -5752,6 +5885,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     count_local,
                     count_peers,
                     schema,
+                    entity: 0,
+                    #[cfg(feature = "alloc")]
+                    plain: None,
                 };
                 return self
                     .put_entity_filter(filter, ask, form, links)
@@ -6293,6 +6429,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local: false,
             count_peers: true,
             schema: None,
+            entity: 0,
+            #[cfg(feature = "alloc")]
+            plain: None,
         };
         self.put_filter(
             filter,
@@ -6325,6 +6464,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             count_peers: true,
             schema: None,
+            entity: 0,
+            #[cfg(feature = "alloc")]
+            plain: None,
         };
         self.put_filter(ask, number, own, owner, RowLinks::ANY)
             .map(|declared| Watching {
@@ -6360,6 +6502,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             count_peers,
             schema,
+            entity,
+            #[cfg(feature = "alloc")]
+            plain,
         } = ask;
         #[cfg(not(any(
             feature = "carries-local-subscriber",
@@ -6407,6 +6552,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: spends.then_some(&mut self.next_entity),
         }
         .admit(filters, filters_lend, key, form)?;
+        #[cfg(feature = "alloc")]
+        let plain = plain.map(|(params, named)| PlainWay::of(params, named, key));
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
             named: match name {
@@ -6430,7 +6577,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             owner,
             listeners: 0,
             loan: KeyLoan::zero(),
-            facts: FilterFacts::zero(),
+            facts: FilterFacts::of(entity),
             schema,
             #[cfg(feature = "filter-room")]
             room: FilterRoom::none(),
@@ -6444,7 +6591,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "alloc")]
             lifted: Cell::new(false),
             #[cfg(feature = "alloc")]
-            plain: Cell::new(None),
+            plain: Cell::new(plain),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
             planned: Cell::new(false),
         });
@@ -7018,36 +7165,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
-        // A key named by no declaration is named by its id in the build's key table on a link
-        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
-        // written for that id here, once, so a put planned for links that all name it so reads the
-        // table no more. The key whole has no head, so a link that names it whole is sent the
-        // plain Put, as without the table.
-        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
-        let plain = plain.map(|(params, key)| match key.id {
-            0 => (
-                params,
-                KeyexprRef::by_id(
-                    crate::static_key_ids::BUILT
-                        .id_of(row.key.as_str())
-                        .unwrap_or(0),
-                ),
-            ),
-            _ => (params, key),
-        });
-        row.plain.set(plain.map(|(params, key)| {
-            // A build with no Push codec writes no head, and reads nothing of the declaration.
-            #[cfg(not(feature = "codec-push"))]
-            let _ = key;
-            PlainWay {
-                params,
-                #[cfg(feature = "codec-push")]
-                head: crate::lent_push::PutHead::new(
-                    key.id,
-                    params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
-                ),
-            }
-        }));
+        row.plain
+            .set(plain.map(|(params, named)| PlainWay::of(params, named, row.key.as_str())));
     }
 
     /// The next write filter at or after `cursor` that has a listener and whose status changed,
@@ -7129,6 +7248,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         ask: PendingGetAsk<'_>,
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
+        match self.reserve_get(ask) {
+            Ok(slot) => Ok(slot.fill(callback).0),
+            Err(why) => Err(Refused::new(why, callback)),
+        }
+    }
+
+    /// The row of the get `ask` names, reserved: everything [`Self::begin_get`] refuses is judged
+    /// here, before any callback is handed, so a refused get's callback is never moved from where
+    /// its caller holds it, as zenoh-pico registers a query's record before it writes the callback
+    /// into it (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`). The slot is freed again
+    /// where the reservation is dropped unfilled.
+    pub fn reserve_get(
+        &mut self,
+        ask: PendingGetAsk<'_>,
+    ) -> Result<GetSlot<'_, F, P>, RegisterError> {
         let PendingGetAsk {
             kind,
             accept,
@@ -7137,51 +7272,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
         } = ask;
         if !self.has_room_for_get(kind) {
-            return Err(Refused::new(RegisterError::TableFull, callback));
+            return Err(RegisterError::TableFull);
         }
         let gate = match accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
             crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
-                match KeyMaker::key(&self.keys, key) {
-                    Ok(key) => Some(key),
-                    Err(why) => return Err(Refused::new(unkept(why), callback)),
-                }
+                Some(KeyMaker::key(&self.keys, key).map_err(unkept)?)
             }
         };
-        // The row is built in the slot it is kept in, once one is found: a refusal hands back the
-        // callback it would have held, and no row is moved out of a refused insert.
         let lend = self.pending_gets_lend();
-        let Some(vacant) =
+        let vacant =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.vacant_in(lend))
-        else {
-            return Err(Refused::new(RegisterError::TableFull, callback));
-        };
+                .ok_or(RegisterError::TableFull)?;
         // Taken once the row has room, so a refused get spends no id.
         #[cfg(feature = "liveliness-get")]
         let interest = match kind {
             GetKind::Query => 0,
-            GetKind::Snapshot => match self.next_entity.take() {
-                Some(id) => id,
-                None => return Err(Refused::new(RegisterError::IdsExhausted, callback)),
-            },
+            GetKind::Snapshot => self.next_entity.take().ok_or(RegisterError::IdsExhausted)?,
         };
-        let (handle, _) = vacant.insert(PendingGetRow {
-            gate,
-            mode,
-            owed: Default::default(),
-            until: deadline,
-            end: GetEnd::Standing,
-            told,
-            #[cfg(feature = "liveliness-get")]
-            interest,
-            #[cfg(feature = "storage-profile")]
-            held: crate::reply_hold::HeldChain::default(),
-            #[cfg(feature = "addressed-gets")]
-            answerer: None,
-            callback: Latched::new(callback),
-        });
-        self.lower_get_due(deadline);
+        let handle = vacant.handle();
         #[cfg(feature = "liveliness-get")]
         let asked = match kind {
             GetKind::Query => request_of(handle),
@@ -7189,7 +7299,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         #[cfg(not(feature = "liveliness-get"))]
         let asked = request_of(handle);
-        Ok(GetBegun { handle, asked })
+        Ok(GetSlot {
+            vacant,
+            get_due: &mut self.get_due,
+            begun: GetBegun { handle, asked },
+            gate,
+            mode,
+            until: deadline,
+            told,
+            #[cfg(feature = "liveliness-get")]
+            interest,
+        })
     }
 
     /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
@@ -7730,11 +7850,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A standing get due at `deadline` began: the gets' due time is that, if earlier.
     fn lower_get_due(&mut self, deadline: u64) {
-        // A deadline of `u64::MAX` is none, and so is its count past by one.
-        let due = deadline.wrapping_add(1);
-        if due != 0 && (self.get_due == 0 || due < self.get_due) {
-            self.get_due = due;
-        }
+        lower_due(&mut self.get_due, deadline);
     }
 
     // ---- delivery --------------------------------------------------------------------------

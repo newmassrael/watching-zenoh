@@ -1485,7 +1485,7 @@ where
 
     // A source a read took off the socket first waits in the book, where no wait on the socket
     // finds it: the port names no wait until a take finds none, and is looked at again as a port
-    // that names none is (`LinkSupervisor::idle_wait`), not waited on for a datagram gone.
+    // that names none is (`LinkSupervisor::put_session_waits`), not waited on for a datagram gone.
     fn input_wait(&self) -> Option<WaitOn> {
         if self.port.holds_fresh() {
             None
@@ -3357,7 +3357,11 @@ mod tests {
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn group_of(endpoint: &str) -> wz_session_core::group_locator::GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// Links of an atomic kind lent a table of group buffers of their kind's flag hand each group
@@ -5639,8 +5643,7 @@ mod tests {
         /// A new source whose `InitSyn` a peer's link read off the socket it shares with the port
         /// waits in the port's book, where no wait on the socket finds it: until the listener's
         /// take finds none, the port names no wait and is asked at every step, and the peer's link
-        /// waits as a link waits for a buffer, which gives its owner's wait on its kept set way to
-        /// one gathered anew. CONTROL: before the source came and once it is taken, the port names
+        /// waits as a link waits for a buffer, which its owner's next wait reads off the link's row. CONTROL: before the source came and once it is taken, the port names
         /// its socket and is asked once a wait finds it, and the link waits for nothing. Turned red
         /// by a port that names its socket while a source waits (`DatagramPort::input_wait`), one
         /// asked only when ready meanwhile (`DatagramPort::asked_when_ready`), or a link that does

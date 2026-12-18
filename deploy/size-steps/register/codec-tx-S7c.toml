@@ -1,0 +1,14 @@
+title = "a Frame's and a Fragment's head written by hand, no entry list sent"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "branch"
+branch = "codec-tx-s7-1218"
+change = "I15dd4b2e17f71cf2429c23e4f89f52a3290a1f0a"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+# Read at ebc5c4a84d against its merge-base with main, S4 to S7c together: api -6,840,
+# pdef -6,576, nostd -4,464, RAM 0. S7a, S7b and S7c were not read apart.
+estimate = [300, 1200]
+deletes = ["TransportFrameHeaderWire::write_printed_in", "TransportFragmentHeaderWire::write_printed_in", "ExtEntryWire::write_printed_in over ExtEntryParts", "frame_encode::qos_value", "frame_encode::qos_entry over ExtEntryParts"]
+after = ["codec-tx-S7b"]

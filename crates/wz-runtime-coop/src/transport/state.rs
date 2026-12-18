@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::SeqsGrow;
 #[cfg(feature = "group")]
-use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
@@ -47,7 +47,7 @@ use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
-use crate::faces::FoundPorts;
+use crate::faces::PortsFound;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
@@ -843,8 +843,9 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
-    /// the statement made for that node read inside it ([`LinkStatements::of_node`]); one that
-    /// states nothing when neither does, or for a link of no endpoint.
+    /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with what
+    /// the endpoint's own config states where neither does ([`LinkSettings::with_endpoint_config`]);
+    /// one that states nothing when none does, or for a link of no endpoint.
     #[cfg(feature = "link-settings")]
     pub fn link_settings_of(
         &self,
@@ -866,7 +867,9 @@ impl<T: TransportFaces> TransportState<T> {
         node: Option<&crate::faces::NodeZid>,
     ) -> LinkSettings {
         let node: &[u8] = node.map_or(&[], |node| node);
-        self.link_settings.of_node(Some(endpoint), node)
+        self.link_settings
+            .of_node(Some(endpoint), node)
+            .with_endpoint_config(endpoint)
     }
 
     /// The rule the tries of the port in `row` are paced by, where the session's ports' is
@@ -933,7 +936,8 @@ impl<T: TransportFaces> TransportState<T> {
         endpoint: &str,
         options: crate::group_transport::GroupOptions,
     ) -> Result<GroupPlan, Refusal> {
-        let locator = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
+            .map_err(Refusal::GroupEndpoint)?;
         Ok(GroupPlan {
             locator,
             options,
@@ -1221,6 +1225,8 @@ impl<T: TransportFaces> TransportState<T> {
         };
         #[cfg(feature = "link-times")]
         let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
+        #[cfg(feature = "link-times")]
+        let no_progress_us = stated.no_progress_us();
         #[cfg(feature = "link-settings")]
         let params = SessionInitParams {
             seq_num_res: stated.width(params.seq_num_res),
@@ -1231,6 +1237,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(feature = "link-times")]
             tx_queue: wz_session_core::session_init_params::TxQueueConf {
                 wait_before_close_us: send_wait_us.unwrap_or(params.tx_queue.wait_before_close_us),
+                no_progress_us: no_progress_us.or(params.tx_queue.no_progress_us),
                 ..params.tx_queue
             },
             keep_alive: wz_session_core::session_init_params::KeepAliveConf {
@@ -1268,10 +1275,17 @@ impl<T: TransportFaces> TransportState<T> {
             if let Some(crossing) = stated.crossing() {
                 actions.state_crossing(crossing);
             }
+            if stated.unbatched() {
+                actions.state_unbatched();
+            }
         }
         #[cfg(feature = "link-times")]
         if let Some(wait_us) = send_wait_us {
             actions.state_send_wait(wait_us);
+        }
+        #[cfg(feature = "link-times")]
+        if let Some(window_us) = no_progress_us {
+            actions.state_no_progress(window_us);
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);
@@ -1389,7 +1403,7 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The next connection that waits on the ports the session listens on: first on the ports
-    /// `found` names, each asked until it holds none, then from port `*at` on,
+    /// `found` marks, the lowest row first, each asked until it holds none, then from port `*at` on,
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
@@ -1403,7 +1417,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn next_accepted<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
         &mut self,
         at: &mut usize,
-        found: &mut FoundPorts<'_>,
+        found: &mut PortsFound,
         hold: &mut H,
     ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
         loop {

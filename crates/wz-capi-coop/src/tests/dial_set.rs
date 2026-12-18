@@ -88,6 +88,28 @@ fn a_session_stepped_from_its_first_dial_adds_the_others_once_its_link_is_up() {
     });
 }
 
+/// The read whose look brings the dial role's link up dials the endpoints beside it in that same
+/// read, under the look's hold: the step that first finds a face up finds the others dialled, with
+/// no read after it owed for them. Turned red by a look that leaves them to a later read (the dial
+/// at the dial role's edge in `Session::look`).
+#[test]
+fn the_read_that_brings_the_dial_role_up_dials_the_endpoints_beside_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open_begun(both(&sim, DialSet::Every));
+        assert!(
+            !engine.besides_were_dialled(),
+            "CONTROL: seed {seed:#x}: nothing is dialled besides before a face is up"
+        );
+        sim.steps_until(&engine, 0, "the dial role's face up", || {
+            engine.faces_up() >= 1
+        });
+        assert!(engine.besides_were_dialled(), "seed {seed:#x}");
+    });
+}
+
 /// A session that admits no face beside its dial role's opens to the first endpoint that answers
 /// and passes the others over: the face each would take is refused as one past `max_faces`, and
 /// the open goes on. Turned red by an open that fails on a face it could not add.
@@ -121,6 +143,22 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
         ..config(&router)
     });
     assert_eq!(engine.faces_up(), 1);
+}
+
+/// The dial role's link of alternatives whose first refuses its dial is to the endpoint that
+/// answered, and that is the text the session lends as its dialled endpoint: what its admin space
+/// reports as its transport's link, as zenoh-pico's reports the connect locator its transport
+/// opened on. Turned red by the dialled text read from the first endpoint stated.
+#[test]
+fn the_dialled_endpoint_is_the_one_that_answered() {
+    let refused = refused_port();
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(CoopConfig {
+        endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
+        ..config(&router)
+    });
+    assert_eq!(engine.faces_up(), 1);
+    assert_eq!(engine.read_dialled(str::to_owned), Some(router.endpoint()));
 }
 
 /// A loopback port nothing listens on while it is held: a TCP dial to it is refused by the host at

@@ -1455,7 +1455,7 @@ pub(crate) mod laid_out {
         use sce_forge_runtime::codec::SceCursor;
         use wz_codecs::request::{RequestView, RequestViewVariant};
         let bytes = literal(1, "demo/q");
-        let mut cursor = SceCursor::new(&bytes);
+        let mut cursor = SceCursor::new(&bytes).observing();
         let view = cursor
             .read_frame(|reader| RequestView::read_with(reader, &mut wz_codecs::Observer))
             .expect("the Request reads");

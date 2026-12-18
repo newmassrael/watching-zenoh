@@ -84,7 +84,7 @@ extern crate alloc;
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
 // with no host compiles, beside the typed lock over them (`in_place::Mutex`).
 mod raw;
-pub use raw::{ConstRawMutex, Flag, RawMutex};
+pub use raw::{ConstRawMutex, Flag, NotedRawMutex, RawMutex, NOTE_BITS};
 
 // The atomics of a protocol the model checker searches: `core`'s, or with the model the same in a
 // wrapper whose accesses it judges.
@@ -276,10 +276,17 @@ const HANDED: u32 = 2;
 /// lock was handed sleeps on the lock's `taken` count, so the sleeper's take wakes it there.
 #[cfg(any(unix, windows))]
 const AWAITED: u32 = 4;
-/// [`RawLock`]'s word: one thread asleep on it, counted in the bits above [`AWAITED`]. A word
-/// that counts one is held or handed, never free.
+/// Where [`RawLock`]'s word keeps the notes left to its holder ([`NotedRawMutex`]): the bits above
+/// [`AWAITED`], set only while the lock is held or handed.
 #[cfg(any(unix, windows))]
-const SLEEPER: u32 = 8;
+const NOTE_SHIFT: u32 = 3;
+/// [`RawLock`]'s word, the bits of the notes left to its holder.
+#[cfg(any(unix, windows))]
+const NOTED: u32 = (NOTE_BITS as u32) << NOTE_SHIFT;
+/// [`RawLock`]'s word: one thread asleep on it, counted in the bits above [`NOTED`]. A word that
+/// counts one is held or handed, never free.
+#[cfg(any(unix, windows))]
+const SLEEPER: u32 = 64;
 /// How many times a lock held with nobody waiting is read again before the thread sleeps: a step
 /// under a lock ends sooner than a sleep and a wake, which are two calls of the system and a
 /// switch of threads.
@@ -302,6 +309,11 @@ const SPINS: u32 = 100;
 /// taken and the lock handed again, after a release whose one wake found it not yet asleep, and
 /// then no release is left to wake it; one asleep on `state` uncounted could take the wake a
 /// release meant for a counted sleeper.
+///
+/// A thread that finds the lock held or handed may leave its holder a note in the same word
+/// ([`NotedRawMutex::leave`]): the release's exchange from held to free fails on it, and the
+/// holder takes the note out instead and makes it; a sleeper that takes a handed word takes the
+/// notes left to it with it.
 #[cfg(any(unix, windows))]
 pub struct RawLock {
     state: AtomicU32,
@@ -326,17 +338,34 @@ impl RawLock {
     pub fn lock(&self) {
         preempt();
         if !self.take_free() {
-            self.lock_contended();
+            let notes = self.lock_contended();
+            debug_assert!(
+                notes == 0,
+                "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
+            );
+        }
+    }
+
+    /// [`Self::lock`], answering the notes left to the hold the take was handed
+    /// ([`NotedRawMutex::lock_noted`]): none for a take of a free word.
+    #[inline(never)]
+    pub fn lock_noted(&self) -> u8 {
+        preempt();
+        if self.take_free() {
+            0
+        } else {
+            self.lock_contended()
         }
     }
 
     /// The lock was held when it was tried: spin a little while its holder has it and nobody
     /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
     /// a release hands it the lock; while it is handed to a sleeper, wait for that sleeper's take
-    /// first. Out of line, so a take inlines its exchange alone.
+    /// first. Out of line, so a take inlines its exchange alone. The notes left to a handed word
+    /// are answered, taken out with it.
     #[cold]
     #[inline(never)]
-    fn lock_contended(&self) {
+    fn lock_contended(&self) -> u8 {
         let mut state = self.spin();
         // Take a free word, or count this thread in one that is held. A thread is counted only in
         // a held word, so a count above zero always finds the lock taken by someone, whom its
@@ -355,7 +384,7 @@ impl RawLock {
                 .state
                 .compare_exchange(state, next, Ordering::Acquire, Ordering::Relaxed)
             {
-                Ok(_) if state == UNLOCKED => return,
+                Ok(_) if state == UNLOCKED => return 0,
                 Ok(_) => {
                     state = next;
                     break;
@@ -368,7 +397,7 @@ impl RawLock {
         loop {
             sys::wait(&self.state, state, None);
             match self.take_handed(self.state.load(Ordering::Relaxed)) {
-                Ok(()) => return,
+                Ok(notes) => return notes,
                 Err(now) => state = now,
             }
         }
@@ -401,13 +430,13 @@ impl RawLock {
 
     /// Take a handed word as a sleeper counted in it: clear the hand-over and its mark, count
     /// this thread out and hold the lock, and wake the threads that await the take if the word
-    /// was marked. `Err` is the word as last read once it is not handed, which the sleeper
-    /// sleeps on again.
-    fn take_handed(&self, mut state: u32) -> Result<(), u32> {
+    /// was marked. `Ok` is the notes left to the handed word, taken out of it for this holder;
+    /// `Err` is the word as last read once it is not handed, which the sleeper sleeps on again.
+    fn take_handed(&self, mut state: u32) -> Result<u8, u32> {
         while state & HANDED != 0 {
             match self.state.compare_exchange(
                 state,
-                (state & !AWAITED) - HANDED - SLEEPER + LOCKED,
+                (state & !(AWAITED | NOTED)) - HANDED - SLEEPER + LOCKED,
                 Ordering::Acquire,
                 Ordering::Relaxed,
             ) {
@@ -416,7 +445,7 @@ impl RawLock {
                         self.taken.fetch_add(1, Ordering::Relaxed);
                         sys::wake_all(&self.taken);
                     }
-                    return Ok(());
+                    return Ok(notes_of(state));
                 }
                 Err(now) => state = now,
             }
@@ -426,12 +455,12 @@ impl RawLock {
 
     /// Read the word while a holder that nobody sleeps on has it, at most [`SPINS`] times: the
     /// word as last read. A word with a sleeper counted is not spun on: its release goes to that
-    /// sleeper.
+    /// sleeper. A note left to the holder is spun past: the holder makes it and lets go.
     fn spin(&self) -> u32 {
         let mut left = SPINS;
         loop {
             let state = self.state.load(Ordering::Relaxed);
-            if state != LOCKED || left == 0 {
+            if state & !NOTED != LOCKED || left == 0 {
                 return state;
             }
             core::hint::spin_loop();
@@ -461,10 +490,10 @@ impl RawLock {
     }
 
     /// Whether a thread sleeps on the hold the calling thread has. One that still spins is not
-    /// counted yet, for no longer than its spin.
+    /// counted yet, for no longer than its spin; a note left to the hold is no thread waiting.
     #[inline]
     fn is_awaited(&self) -> bool {
-        self.state.load(Ordering::Relaxed) != LOCKED
+        self.state.load(Ordering::Relaxed) & !NOTED != LOCKED
     }
 
     /// Let the lock go, and hand it to a thread asleep on it if one is counted. Out of line: the
@@ -472,7 +501,8 @@ impl RawLock {
     /// where a site keeps a call, as a release of the host's mutex is a call.
     ///
     /// # Safety
-    /// The calling thread holds the lock.
+    /// The calling thread holds the lock, and no note is left to it ([`Self::unlock_noted`] lets
+    /// go of one that may have been).
     #[inline(never)]
     pub unsafe fn unlock(&self) {
         preempt();
@@ -485,6 +515,132 @@ impl RawLock {
         }
     }
 
+    /// [`Self::unlock`] where a note may have been left to the hold ([`NotedRawMutex::unlock_noted`]):
+    /// zero once the lock is let go, else the notes, taken out with the lock still held. The free
+    /// word's exchange fails on a note as it does on a sleeper, so a release that finds neither is
+    /// the one exchange it is without notes.
+    ///
+    /// # Safety
+    /// The calling thread holds the lock.
+    #[inline(never)]
+    pub unsafe fn unlock_noted(&self) -> u8 {
+        preempt();
+        if self
+            .state
+            .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
+        {
+            return 0;
+        }
+        self.release_noted()
+    }
+
+    /// A release that found the word other than held alone: take out the notes left to the hold
+    /// and keep it, or, with none, free the word or hand it to a sleeper as [`Self::unlock`] does.
+    /// Out of line, so a release inlines its exchange alone.
+    #[cold]
+    #[inline(never)]
+    fn release_noted(&self) -> u8 {
+        let mut state = self.state.load(Ordering::Relaxed);
+        loop {
+            debug_assert!(
+                state & LOCKED != 0 && state & (HANDED | AWAITED) == 0,
+                "a lock is let go of only by its holder"
+            );
+            if state & NOTED != 0 {
+                // Acquire: the leaver's writes before its note are the holder's to read as it
+                // makes it.
+                match self.state.compare_exchange(
+                    state,
+                    state & !NOTED,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return notes_of(state),
+                    Err(now) => state = now,
+                }
+                continue;
+            }
+            if state == LOCKED {
+                match self.state.compare_exchange(
+                    LOCKED,
+                    UNLOCKED,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return 0,
+                    Err(now) => state = now,
+                }
+                continue;
+            }
+            match self.state.compare_exchange(
+                state,
+                state - LOCKED + HANDED,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    sys::wake_one(&self.state);
+                    return 0;
+                }
+                Err(now) => state = now,
+            }
+        }
+    }
+
+    /// Leave the note `notes` to the lock's holder, or take the lock where none holds it
+    /// ([`NotedRawMutex::leave`]): whether this call took it. A word handed to a sleeper is held:
+    /// the sleeper's take is handed the note.
+    pub fn leave(&self, notes: u8) -> bool {
+        preempt();
+        let note = u32::from(notes & NOTE_BITS) << NOTE_SHIFT;
+        let mut state = self.state.load(Ordering::Relaxed);
+        loop {
+            // A word that is neither held nor handed counts no sleeper and keeps no note: free.
+            let free = state & (LOCKED | HANDED) == 0;
+            let (next, order) = if free {
+                (LOCKED, Ordering::Acquire)
+            } else {
+                // Release: what the leaver wrote before is the holder's to read as it makes it.
+                (state | note, Ordering::Release)
+            };
+            match self
+                .state
+                .compare_exchange(state, next, order, Ordering::Relaxed)
+            {
+                Ok(_) => return free,
+                Err(now) => state = now,
+            }
+        }
+    }
+
+    /// The notes left to the hold so far, taken out of the word, the lock still held
+    /// ([`NotedRawMutex::take_notes`]).
+    ///
+    /// # Safety
+    /// The calling thread holds the lock.
+    pub unsafe fn take_notes(&self) -> u8 {
+        preempt();
+        let mut state = self.state.load(Ordering::Relaxed);
+        while state & NOTED != 0 {
+            match self.state.compare_exchange(
+                state,
+                state & !NOTED,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return notes_of(state),
+                Err(now) => state = now,
+            }
+        }
+        0
+    }
+
+    /// The notes left to the lock now ([`NotedRawMutex::noted`]).
+    pub fn noted(&self) -> u8 {
+        notes_of(self.state.load(Ordering::Acquire))
+    }
+
     /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
     /// takes it next, and wake one. The word stays taken, so neither the releaser nor a thread
     /// that comes later takes it before a sleeper does. Out of line, so a release inlines its
@@ -495,8 +651,8 @@ impl RawLock {
         let mut state = self.state.load(Ordering::Relaxed);
         loop {
             debug_assert!(
-                state & LOCKED != 0 && state & (HANDED | AWAITED) == 0 && state >= SLEEPER,
-                "a lock is handed over only by its holder, with a sleeper counted"
+                state & LOCKED != 0 && state & (HANDED | AWAITED | NOTED) == 0 && state >= SLEEPER,
+                "a lock is handed over only by its holder, with a sleeper counted and no note left"
             );
             match self.state.compare_exchange(
                 state,
@@ -555,6 +711,50 @@ unsafe impl RawMutex for RawLock {
 #[cfg(any(unix, windows))]
 unsafe impl ConstRawMutex for RawLock {
     const INIT: Self = Self::new();
+}
+
+/// The notes [`RawLock`]'s word `state` keeps.
+#[cfg(any(unix, windows))]
+#[inline(always)]
+const fn notes_of(state: u32) -> u8 {
+    // The note's bits alone, shifted to the low end: they fit a byte.
+    ((state & NOTED) >> NOTE_SHIFT) as u8
+}
+
+// SAFETY: a note is written only into a held or handed word, by an exchange that reads the word
+// held (`RawLock::leave`), so a free word keeps none and a take of one is handed none; it leaves
+// the word only by the holder's exchange that takes it out (`RawLock::release_noted`,
+// `RawLock::take_notes`) or by the sleeper's take of a handed word (`RawLock::take_handed`),
+// each an acquire of the leaver's release; and the release that frees the word is an exchange from
+// held alone, which fails on a note.
+#[cfg(any(unix, windows))]
+unsafe impl NotedRawMutex for RawLock {
+    #[inline]
+    fn lock_noted(&self) -> u8 {
+        RawLock::lock_noted(self)
+    }
+
+    #[inline]
+    fn leave(&self, notes: u8) -> bool {
+        RawLock::leave(self, notes)
+    }
+
+    #[inline]
+    unsafe fn unlock_noted(&self) -> u8 {
+        // SAFETY: the caller holds the lock (the trait's contract).
+        unsafe { RawLock::unlock_noted(self) }
+    }
+
+    #[inline]
+    unsafe fn take_notes(&self) -> u8 {
+        // SAFETY: the caller holds the lock (the trait's contract).
+        unsafe { RawLock::take_notes(self) }
+    }
+
+    #[inline]
+    fn noted(&self) -> u8 {
+        RawLock::noted(self)
+    }
 }
 
 /// [`RawCondvar`]'s word: the low bit says a thread waits; the rest counts notifications.
@@ -1796,7 +1996,7 @@ mod tests {
         );
         assert_eq!(
             lock.take_handed(HANDED + AWAITED + SLEEPER),
-            Ok(()),
+            Ok(0),
             "the counted sleeper takes the handed word"
         );
         assert_eq!(lock.taken.load(Ordering::SeqCst), 1, "the take was counted");
@@ -1819,7 +2019,7 @@ mod tests {
     fn a_take_of_a_handed_word_nobody_awaits_wakes_nobody() {
         let lock = RawLock::new();
         lock.state.store(HANDED + SLEEPER, Ordering::SeqCst);
-        assert_eq!(lock.take_handed(HANDED + SLEEPER), Ok(()));
+        assert_eq!(lock.take_handed(HANDED + SLEEPER), Ok(0));
         assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED);
         assert_eq!(
             lock.taken.load(Ordering::SeqCst),
@@ -1834,6 +2034,60 @@ mod tests {
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
         assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A take of a handed word a note was left to is handed the note, taken out of the word it
+    /// holds; the release then finds the word held alone and frees it. Turned red by a take that
+    /// drops the note or leaves it in the word (`RawLock::take_handed`).
+    #[test]
+    fn a_take_of_a_handed_word_is_handed_its_notes() {
+        let lock = RawLock::new();
+        let noted = HANDED + SLEEPER + (0b101 << NOTE_SHIFT);
+        lock.state.store(noted, Ordering::SeqCst);
+        assert_eq!(lock.noted(), 0b101, "the note kept in the handed word");
+        assert_eq!(lock.take_handed(noted), Ok(0b101), "and handed to the take");
+        assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED, "taken out of it");
+        // SAFETY: this thread took the handed word.
+        assert_eq!(unsafe { lock.unlock_noted() }, 0);
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A note left to a held lock is kept in its word, past a spin and a look for waiters, and a
+    /// release of the hold is handed it with the lock still held; a note left to a free lock takes
+    /// it. Turned red by a leave that takes a held lock or notes a free one (`RawLock::leave`), a
+    /// release that frees a word with a note in it (`RawLock::unlock_noted`), or a note read as a
+    /// thread waiting (`RawLock::is_awaited`).
+    #[test]
+    fn a_note_left_to_a_held_lock_is_handed_to_its_release() {
+        let lock = RawLock::new();
+        assert!(lock.leave(0b001), "a free lock is taken by the leave");
+        assert!(!lock.leave(0b100), "a held one keeps the note");
+        assert_eq!(lock.noted(), 0b100);
+        assert!(!lock.is_awaited(), "a note is no thread waiting");
+        assert_eq!(lock.spin(), LOCKED + (0b100 << NOTE_SHIFT), "spun past");
+        // SAFETY: this thread holds the lock, here and below.
+        assert_eq!(
+            unsafe { lock.unlock_noted() },
+            0b100,
+            "handed to the release"
+        );
+        assert!(!lock.try_lock(), "which keeps the lock held");
+        assert!(!lock.leave(0b010));
+        assert_eq!(
+            unsafe { lock.take_notes() },
+            0b010,
+            "taken out under the hold"
+        );
+        assert_eq!(
+            unsafe { lock.unlock_noted() },
+            0,
+            "a release with none left"
+        );
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            UNLOCKED,
+            "frees the word"
+        );
     }
 
     /// A spin ends at once on a lock that is free or has a sleeper counted, and on one held with

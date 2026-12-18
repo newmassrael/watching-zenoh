@@ -1,0 +1,13 @@
+title = "a kept query one copy, its marshal written over its block by the dispatch's constructor"
+design = "docs/size/steps/query-path.md"
+section = "6"
+status = "branch"
+branch = "qp2-1218"
+change = "Iaf9a31cba90031048094ec5cf004e7e15f164c7c"
+families = ["doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "reds-1215"
+# The dispatch and the keep write the marshal through one out-of-line body that binds it where it
+# lies (QueryMarshal::write_at); a kept copy shows its bytes from its block (write_kept).
+estimate = [400, 700]
+deletes = ["write_deferred_copy", "clone_query_marshal's bind of the copy", "marshal_query's own construct and bind"]

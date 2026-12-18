@@ -23,7 +23,7 @@
 use crate::bounded::{
     BoundedVec, Profile, SeqBacking, SeqGrow, SeqsGrow, Storage, VecColumn, VecRows,
 };
-use crate::byte_run::RunRef;
+use crate::byte_run::ReplyRun;
 use crate::caps;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
@@ -220,7 +220,7 @@ pub struct HeldReply<P: Storage> {
 #[inline(never)]
 fn append<const N: usize, S: SeqsGrow>(
     bytes: &mut BoundedVec<u8, N, S>,
-    part: RunRef<'_>,
+    part: ReplyRun<'_>,
 ) -> Result<usize, HoldRefused> {
     let len = part.len();
     let into = bytes
@@ -274,14 +274,18 @@ impl<P: Storage> HeldReply<P> {
         let key = reply.keyexpr.as_bytes();
         let encoding = reply.encoding;
         let schema = encoding.and_then(|(_, schema)| schema);
-        let payload = if whole { reply.payload } else { RunRef::EMPTY };
+        let payload = if whole {
+            reply.payload
+        } else {
+            ReplyRun::EMPTY
+        };
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
         let shared = reply
             .payload_shared
             .filter(|bytes| whole && bytes.is_shared_memory());
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
         let payload = if shared.is_some() {
-            RunRef::EMPTY
+            ReplyRun::EMPTY
         } else {
             payload
         };
@@ -290,10 +294,10 @@ impl<P: Storage> HeldReply<P> {
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
-        append(&mut self.bytes, RunRef::of(key))?;
+        append(&mut self.bytes, ReplyRun::of(key))?;
         let payload_len = append(&mut self.bytes, payload)?;
-        let schema_len = append(&mut self.bytes, schema.unwrap_or(RunRef::EMPTY))?;
-        let attachment_len = append(&mut self.bytes, attachment.unwrap_or(RunRef::EMPTY))?;
+        let schema_len = append(&mut self.bytes, schema.unwrap_or(ReplyRun::EMPTY))?;
+        let attachment_len = append(&mut self.bytes, attachment.unwrap_or(ReplyRun::EMPTY))?;
         self.stamp = match reply.timestamp {
             Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),
             None => None,
@@ -384,7 +388,7 @@ impl<P: Storage> HeldReply<P> {
                 (
                     id,
                     self.schema_len
-                        .map(|len| RunRef::of(self.part(self.after_payload(), len))),
+                        .map(|len| ReplyRun::of(self.part(self.after_payload(), len))),
                 )
             }),
         };
@@ -392,7 +396,7 @@ impl<P: Storage> HeldReply<P> {
             encoding,
             attachment: self
                 .attachment_len
-                .map(|len| RunRef::of(self.part(self.after_schema(), len))),
+                .map(|len| ReplyRun::of(self.part(self.after_schema(), len))),
             source_info: self.source_info.as_ref(),
             timestamp: self.stamp(),
             qos: self.qos,
@@ -858,8 +862,8 @@ mod tests {
     ) -> ReplyRef<'a> {
         let put = kind == ReplyKind::Put;
         ReplyRef {
-            encoding: put.then_some((0x0B, Some(RunRef::from(b"json")))),
-            attachment: put.then_some(RunRef::from(b"att")),
+            encoding: put.then_some((0x0B, Some(ReplyRun::from(b"json")))),
+            attachment: put.then_some(ReplyRun::from(b"att")),
             timestamp: time.map(|time| TimestampParts { time, zid: &[1, 2] }),
             ..ReplyRef::new(9, key, kind, payload)
         }
@@ -921,10 +925,10 @@ mod tests {
                 let got = row.record();
                 assert_eq!(
                     (got.keyexpr, got.payload, got.rid),
-                    ("a", RunRef::from(b"new"), 9)
+                    ("a", ReplyRun::from(b"new"), 9)
                 );
-                assert_eq!(got.encoding, Some((0x0B, Some(RunRef::from(b"json")))));
-                assert_eq!(got.attachment, Some(RunRef::from(b"att")));
+                assert_eq!(got.encoding, Some((0x0B, Some(ReplyRun::from(b"json")))));
+                assert_eq!(got.attachment, Some(ReplyRun::from(b"att")));
                 assert_eq!(
                     got.timestamp,
                     Some(TimestampParts {
@@ -970,7 +974,7 @@ mod tests {
         unsafe {
             lent.each(|row| {
                 let got = row.record();
-                assert_eq!((got.keyexpr, got.payload), ("a", RunRef::from(b"one")));
+                assert_eq!((got.keyexpr, got.payload), ("a", ReplyRun::from(b"one")));
             });
         }
         assert_eq!(hold.len(), 1, "the row lent out is not free");
@@ -1000,7 +1004,7 @@ mod tests {
                 let got = row.record();
                 assert_eq!(
                     (got.keyexpr, got.payload, got.attachment),
-                    ("c", RunRef::from(b"three"), Some(RunRef::from(b"att"))),
+                    ("c", ReplyRun::from(b"three"), Some(ReplyRun::from(b"att"))),
                     "the row lent out holds its last reply"
                 );
             });
@@ -1343,7 +1347,7 @@ mod tests {
         unsafe {
             lent.each(|row| {
                 let held = row.record();
-                assert_eq!((held.keyexpr, held.payload), ("a", RunRef::from(b"one")));
+                assert_eq!((held.keyexpr, held.payload), ("a", ReplyRun::from(b"one")));
                 read += 1;
             });
         }

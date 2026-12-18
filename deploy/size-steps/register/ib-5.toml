@@ -1,0 +1,9 @@
+title = "the delivery's, replies' and queries' branches on a policy read by the build's domain"
+design = "docs/size/steps/in-build.md"
+section = "5.5"
+status = "branch"
+branch = "ib5-1218"
+change = "Ib31d3aa8b5cc964ee68c728675118268dbb96cb0"
+families = ["publish-tx", "query", "inbound", "lease"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"

@@ -1157,6 +1157,29 @@ declaration-refusal-excludes = [
 unheld-token-retraction = [
     "wz-capi-coop?/unheld-token-retraction",
 ]
+# `declaration-repeats-once`: a peer that declares one subscriber or queryable entity under a
+# second id is told once, and told gone when its last declaration goes, as zenoh's session tells
+# it. Off in the zenoh-pico preset, whose session holds a declaration by its id and kind and tells
+# each id (`vendor/zenoh-pico/src/session/interest.c` @ `prev_decl->_complete = msg.is_complete;`).
+# The session core's feature of the same name, through the cooperative engine's.
+declaration-repeats-once = [
+    "wz-capi-coop?/declaration-repeats-once",
+]
+# `sourced-tokens`: a token a peer declares by its keyexpr (id `0`) is held for each keyexpr and
+# found again by it, as zenoh's session holds it. Off in the zenoh-pico preset, whose session keeps a
+# token by the id it came by (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). The session
+# core's feature of the same name, through the cooperative engine's.
+sourced-tokens = [
+    "wz-capi-coop?/sourced-tokens",
+]
+# `unknown-retraction-count`: a peer's retraction of a subscriber or queryable id the session does
+# not hold is counted. Off in the zenoh-pico preset, whose session answers it with an error alone
+# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`). The
+# session core's feature of the same name, through the cooperative engine's.
+unknown-retraction-count = [
+    "wz-capi-coop?/unknown-retraction-count",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
@@ -1171,11 +1194,13 @@ unheld-token-retraction = [
 config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read, and an `#iface=` that is an address, a scouting locator's among
-# them, which zenoh-pico compares with the interfaces' names. Off, each of the three is refused by
-# name when the group's endpoint is read, a group's sockets keep the host's hop limit and carry no
-# traffic class, and an address names no interface.
+# them, which zenoh-pico compares with the interfaces' names. Off, a group's endpoint is read as
+# zenoh-pico's link reads it, which stops at the first of the three (`group_locator::udp_link`),
+# a group's sockets keep the host's hop limit and carry no traffic class, and an address names no
+# interface.
 multicast-locator-keys = [
     "wz-capi-coop?/multicast-locator-keys",
+    "wz-session-core/multicast-locator-keys",
 ]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
@@ -1466,22 +1491,6 @@ face-send-places = [
 # in its call and waits there up to the session's wait before close, the read task's answers among
 # them, and the library links none of those bodies (docs/design/reader-stops-for-room.md, section 7).
 reader-never-waits = ["wz-capi-coop?/reader-never-waits"]
-# `window-joins`: a put sent while the program's batch window (`zp_batch_start`) is open appended
-# to the frame its peer's link holds open, with nothing asked of the link (`wz-capi-coop`'s
-# `window-joins`); what reaches the peer is the same either way. Off, as zenoh-pico writes each put
-# of a batch through its transport's serialization of a message
-# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), each put of the
-# window is sent as any send is and the library links none of the join's bodies. A build that sends
-# no put with its face's place alone (no peer, or one thread with every face under the session's
-# lock) joins nothing whatever is named.
-window-joins = ["wz-capi-coop?/window-joins"]
-# `rest-puts`: a publisher's plain put on a link at rest written and handed over in one step
-# (`wz-capi-coop`'s `rest-puts`); what reaches the peer is the same either way. Off, as zenoh-pico
-# sends each put through its transport's serialization of a message
-# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), each such put is
-# sent as any send is and the library links none of the step's bodies. A build whose faces share one
-# send place (no `face-send-places`) sends none so whatever is named.
-rest-puts = ["wz-capi-coop?/rest-puts"]
 # `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
 # (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
 # place it is sent under: each group row's own with `face-send-places`, the session's send lock in
@@ -2063,8 +2072,6 @@ pinning-lock = [
     "transport-qos",
     "face-send-places",
     "reader-never-waits",
-    "window-joins",
-    "rest-puts",
     "prepared-group-puts",
     "rx-key-plans",
     "push-runs",
@@ -2090,6 +2097,9 @@ pinning-lock = [
     "close-keep-closing",
     "declaration-refusal-excludes",
     "unheld-token-retraction",
+    "declaration-repeats-once",
+    "sourced-tokens",
+    "unknown-retraction-count",
     "link-peer",
     "link-facts",
     "link-loss-detail",

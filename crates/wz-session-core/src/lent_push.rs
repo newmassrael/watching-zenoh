@@ -18,38 +18,21 @@
 //! keyexpr is `id == 0` with the suffix inline, there is no extension, and the body
 //! is the bare Put header, no optional field, then the payload.
 
-#[cfg(any(
-    all(feature = "pubsub-qos", feature = "storage-profile"),
-    all(feature = "storage-profile", feature = "alloc")
-))]
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+use crate::declare_ext_qos::QOS_EXT_HEADER;
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+use crate::lent_layout::{chained, Layout};
+#[cfg(all(feature = "pubsub-qos", feature = "storage-profile"))]
 use sce_forge_runtime::codec::Bounded;
 use sce_forge_runtime::codec::CodecError;
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-use sce_forge_runtime::codec::{Bytes, FrameSlice, SceSink};
+use sce_forge_runtime::codec::SceSink;
 #[cfg(all(feature = "pubsub-qos", feature = "storage-profile"))]
 use wz_codecs::ext_zint::ExtZint;
 #[cfg(all(feature = "pubsub-qos", feature = "storage-profile"))]
 use wz_codecs::lent::{ExtEntry, ExtEntryVariant};
 use wz_codecs::lent::{MsgPut, Push, PushVariant, Wireexpr, WireexprLocal, WireexprVariant};
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-use wz_codecs::{
-    encoding::EncodingParts,
-    ext_entry::{ExtEntryParts, ExtEntryPartsBody},
-    ext_zbuf::ExtZbufParts,
-    ext_zint::ExtZintParts,
-    msg_del::MsgDelParts,
-    msg_put::MsgPutParts,
-    push::{PushEnvelopeParts, PushWire},
-    timestamp::TimestampParts,
-    wireexpr::{WireexprParts, WireexprPartsBody},
-    wireexpr_local::WireexprLocalParts,
-};
-
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-use crate::declare_ext_qos::QOS_EXT_HEADER;
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-use crate::lent_layout::Layout;
 
 /// The `N` flag of the Push header: a keyexpr suffix rides inline.
 const FLAG_PUSH_N: u8 = 0x20;
@@ -58,10 +41,6 @@ const FLAG_PUSH_N: u8 = 0x20;
 /// Put composed here names it. Its writer writes the flag from the arm, so the header that carries
 /// it is the header the bytes carry.
 const FLAG_PUSH_M: u8 = 0x40;
-
-/// The `Z` flag of the Push header: an outer extension chain follows the key expression.
-#[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const FLAG_PUSH_Z: u8 = 0x80;
 
 use crate::codec_owned::sent_suffix as suffix_field;
 
@@ -234,7 +213,7 @@ pub fn put_with_qos<'a>(
 /// The bytes of [`put_with_qos`] stored into `sink`, without composing the codec's lent `Push`
 /// and walking its variants: the Push header, the key (the id, and a suffix with its length),
 /// the QoS extension when it rides, the Put header, the payload's length and the payload, laid
-/// out by the codec's generated writer from the Put's parts (`lay_push`). The two are the same
+/// out from the Put's parts (`lay_push`). The two are the same
 /// bytes for every input (see the equality test), and it refuses what [`put_with_qos`] refuses,
 /// with the same `LengthOutOfRange` and nothing kept in the sink. It is [`write_publication`]
 /// for a Put with no body field.
@@ -522,24 +501,41 @@ fn store_push(
     })
 }
 
-/// The entries a Push's outer chain holds at most: the QoS, then the timestamp stack.
+/// The bytes of a key's suffix at most: its length is the protocol's `u16`.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const OUTER_ENTRIES: usize = 2;
+const SUFFIX_MAX: usize = u16::MAX as usize;
 
-/// The entries a Put's or a Del's chain holds at most: the source info, then the attachment.
+/// The bytes of a timestamp's identity at most.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-const BODY_ENTRIES: usize = 2;
+const TIMESTAMP_ZID_MAX: usize = 16;
 
-/// The one layout of a Push of a Put (`put`) or a Del from its parts: the envelope as the codec's
-/// `PushEnvelopeParts` and the body as a `MsgPutParts` or a `MsgDelParts`, written by the entry
-/// of `PushWire` for that arm into `out`, which derives each header's flags and each entry's
-/// chain bit from what the parts hold. `LengthOutOfRange`,
-/// with nothing laid out, for a field past its protocol bound: the key's `u16` length, a
-/// payload's and an attachment's `u32`, a timestamp's identity past 16 bytes, a schema past 255.
+/// The bytes of an encoding's schema at most: its length is the protocol's `u8`.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const SCHEMA_MAX: usize = u8::MAX as usize;
+
+/// The `T` bit of a Put's and a Del's header: a timestamp follows.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+const FLAG_BODY_T: u8 = 0x20;
+
+/// Whether a length is past the protocol's `u32`, the bound of a payload, an attachment and an
+/// extension's body.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+fn past_u32(len: usize) -> bool {
+    u32::try_from(len).is_err()
+}
+
+/// The one layout of a Push of a Put (`put`) or a Del from its parts, each extension written from
+/// the field that states it, its `Z` bit set while another is left: the envelope (the key, then
+/// the QoS and the timestamp stack) and the body (its header, the timestamp, a Put's encoding, the
+/// source info and the attachment, and a Put's payload). `LengthOutOfRange`, with nothing laid
+/// out, for a field past its protocol bound: the key's `u16` length, a payload's and an
+/// attachment's `u32`, a timestamp's identity past 16 bytes, a schema past 255.
 ///
-/// Out of line, so the count, the store into a slot and the store in turn are one compiled body,
-/// and each arm's generated writer is compiled once, over the layout, for every sender of a Push;
-/// the writer of the arm a tag no arm names is read as is called by no sender and compiled nowhere.
+/// Out of line, so the count, the store into a slot and the store in turn are one compiled body.
+/// Written by hand until the codec writes a chain's known extensions from typed fields (SCE request
+/// SR30), as zenoh-pico's `_z_push_encode` and `_z_push_body_encode` write them; the codec's writer
+/// replaces it then (size register step `codec-tx-W`), and the tests that hold these bytes to the
+/// owned builders', which are the generated codec's, hold that writer.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 #[inline(never)]
 fn lay_push(
@@ -551,59 +547,22 @@ fn lay_push(
     qos: crate::sample::QosLevel,
     body: &BodyParts<'_>,
 ) -> Result<(), CodecError> {
-    // The key: the id in the sender's space (the `M` flag), and the suffix when one rides (the
-    // `N` flag), held here for the parts to lend it.
-    let suffix = suffix.map(suffix_field).transpose()?;
-    let local = WireexprLocalParts {
-        id: mapping_id,
-        suffix: suffix.as_ref().map(Bounded::lent).into(),
-    };
-    let keyexpr = WireexprParts {
-        body: WireexprPartsBody::WireexprLocal(local),
-    };
-    // The outer chain: the QoS unless it is the default byte, then the timestamp stack.
-    let qos_body = ExtZintParts {
-        value: u64::from(qos.raw),
-    };
-    let qos_entry = qos_rides(qos).then_some(ExtEntryParts {
-        header: QOS_EXT_HEADER,
-        body: ExtEntryPartsBody::CodecZenohExtZint(qos_body),
-    });
-    // The stack's body is described as its bytes: a field of the codec is a slice, and the
-    // stack is a list of interceptions held apart.
+    // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused Push,
+    // in the order the owned builders refuse them.
     #[cfg(feature = "pubsub-ts-stack")]
     let stack_bytes = body.stack.map(crate::ts_stack::TsStack::encode);
     #[cfg(feature = "pubsub-ts-stack")]
-    let stack_body: Option<Bytes<'_, 4294967295>> = stack_bytes
-        .as_deref()
-        .map(crate::codec_owned::sent)
-        .transpose()?;
-    #[cfg(feature = "pubsub-ts-stack")]
-    let stack_entry = stack_body.as_ref().map(|stack| ExtEntryParts {
-        header: crate::ts_stack::TS_STACK_EXT_HEADER,
-        body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-            value: Bounded::lent(stack),
-        }),
-    });
+    let stack = stack_bytes.as_deref();
     #[cfg(not(feature = "pubsub-ts-stack"))]
-    let stack_entry = None;
-    let mut outer =
-        crate::lent_layout::EntrySlots::new([crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES]);
-    outer.push(qos_entry);
-    outer.push(stack_entry);
-    let stamp_zid: Option<Bytes<'_, 16>> = body
-        .timestamp
-        .map(|stamp| crate::codec_owned::sent(stamp.zid_prefix()))
-        .transpose()?;
-    let timestamp = || {
-        body.timestamp
-            .zip(stamp_zid.as_ref())
-            .map(|(stamp, zid)| TimestampParts {
-                time: stamp.time,
-                zid: Bounded::lent(zid),
-            })
-    };
-    // The body's chain: the source info, then the attachment.
+    let stack: Option<&[u8]> = None;
+    if suffix.is_some_and(|text| text.len() > SUFFIX_MAX)
+        || stack.is_some_and(|stack| past_u32(stack.len()))
+        || body
+            .timestamp
+            .is_some_and(|stamp| stamp.zid_prefix().len() > TIMESTAMP_ZID_MAX)
+    {
+        return Err(CodecError::LengthOutOfRange);
+    }
     #[cfg(feature = "pubsub-source-info")]
     let identity = body
         .source_info
@@ -612,78 +571,84 @@ fn lay_push(
         })
         .transpose()?;
     #[cfg(feature = "pubsub-source-info")]
-    let source_info: Option<Bytes<'_, 4294967295>> = identity
+    let source_info = identity
         .as_ref()
-        .map(|identity| crate::codec_owned::sent(identity.value()))
-        .transpose()?;
-    #[cfg(feature = "pubsub-source-info")]
-    let source_info_entry = source_info.as_ref().map(|source_info| ExtEntryParts {
-        header: crate::ext_header::body_eid::SOURCE_INFO,
-        body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-            value: Bounded::lent(source_info),
-        }),
-    });
+        .map(crate::lent_layout::IdentityBody::value);
     #[cfg(not(feature = "pubsub-source-info"))]
-    let source_info_entry = None;
-    let attachment = body
+    let source_info: Option<&[u8]> = None;
+    // A Del carries no encoding.
+    let encoding = body.encoding.filter(|_| put);
+    if body
         .attachment
-        .map(|(id, bytes)| {
-            let bytes: Bytes<'_, 4294967295> = crate::codec_owned::sent(bytes)?;
-            Ok::<_, CodecError>((id, bytes))
-        })
-        .transpose()?;
-    let attachment_entry = attachment.as_ref().map(|(id, attachment)| ExtEntryParts {
-        header: crate::ext_header::EXT_ENC_ZBUF | *id,
-        body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-            value: Bounded::lent(attachment),
-        }),
-    });
-    let mut chain =
-        crate::lent_layout::EntrySlots::new([crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES]);
-    chain.push(source_info_entry);
-    chain.push(attachment_entry);
-    let envelope = PushEnvelopeParts {
-        // The flags its writer writes: `M` for the sender's space, `N` when a suffix rides, `Z`
-        // when the outer chain holds an entry.
-        header: wz_codecs::wire_const::N_MID_PUSH
-            | FLAG_PUSH_M
-            | if suffix.is_some() { FLAG_PUSH_N } else { 0 }
-            | if outer.is_empty() { 0 } else { FLAG_PUSH_Z },
-        keyexpr,
-        // A chain of no entry is none: the bounds of a chain hold one entry or more.
-        extensions: Bounded::new(FrameSlice::new(outer.as_slice())).into(),
-    };
-    if put {
-        let schema: Option<Bytes<'_, 255>> = body
-            .encoding
+        .is_some_and(|(_, bytes)| past_u32(bytes.len()))
+        || encoding
             .and_then(|encoding| encoding.schema)
-            .map(crate::codec_owned::sent)
-            .transpose()?;
-        let encoding = body.encoding.map(|encoding| EncodingParts {
-            packed_id: encoding.packed_id,
-            schema: schema.as_ref().map(Bounded::lent).into(),
-        });
-        let mut held_payload = None;
-        let payload = crate::byte_run::frame_run::<4294967295>(value, &mut held_payload)?;
-        let message = MsgPutParts {
-            header: PUT_HEADER,
-            timestamp: timestamp().into(),
-            encoding: encoding.into(),
-            extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
-                // `None` for a chain of no entry.
-                extensions: sce_forge_runtime::codec::Chain::new(chain.as_slice()),
-                payload,
-            },
-        };
-        let Ok(()) = PushWire::encode_codec_zenoh_msg_put(&envelope, &message, out);
-    } else {
-        // A Del carries no encoding.
-        let message = MsgDelParts {
-            header: DEL_HEADER,
-            timestamp: timestamp().into(),
-            extensions: Bounded::new(FrameSlice::new(chain.as_slice())).into(),
-        };
-        let Ok(()) = PushWire::encode_codec_zenoh_msg_del(&envelope, &message, out);
+            .is_some_and(|schema| schema.len() > SCHEMA_MAX)
+        || (put && past_u32(value.len()))
+    {
+        return Err(CodecError::LengthOutOfRange);
+    }
+
+    // The envelope: the key in the sender's space (`M`), its suffix when one rides (`N`), then
+    // the QoS unless it is the default byte and the timestamp stack.
+    let with_qos = qos_rides(qos);
+    let mut left = usize::from(with_qos).saturating_add(usize::from(stack.is_some()));
+    let mut header = wz_codecs::wire_const::N_MID_PUSH | FLAG_PUSH_M;
+    if suffix.is_some() {
+        header |= FLAG_PUSH_N;
+    }
+    out.byte(chained(header, left));
+    out.vle(u64::from(mapping_id));
+    if let Some(text) = suffix {
+        out.zbuf(text.as_bytes());
+    }
+    if with_qos {
+        left = left.saturating_sub(1);
+        out.byte(chained(QOS_EXT_HEADER, left));
+        out.vle(u64::from(qos.raw));
+    }
+    #[cfg(feature = "pubsub-ts-stack")]
+    if let Some(stack) = stack {
+        out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
+        out.zbuf(stack);
+    }
+
+    // The body.
+    let mut left =
+        usize::from(source_info.is_some()).saturating_add(usize::from(body.attachment.is_some()));
+    let mut header = if put { PUT_HEADER } else { DEL_HEADER };
+    if body.timestamp.is_some() {
+        header |= FLAG_BODY_T;
+    }
+    if encoding.is_some() {
+        header |= wz_codecs::wire_const::FLAG_Z_PUT_E;
+    }
+    out.byte(chained(header, left));
+    if let Some(stamp) = body.timestamp {
+        out.vle(stamp.time);
+        out.zbuf(stamp.zid_prefix());
+    }
+    if let Some(encoding) = encoding {
+        // The id's low bit is the schema's flag.
+        out.vle(u64::from(
+            (encoding.packed_id & !1) | u32::from(encoding.schema.is_some()),
+        ));
+        if let Some(schema) = encoding.schema {
+            out.zbuf(schema);
+        }
+    }
+    if let Some(info) = source_info {
+        left = left.saturating_sub(1);
+        out.byte(chained(crate::ext_header::body_eid::SOURCE_INFO, left));
+        out.zbuf(info);
+    }
+    // The attachment is last, under the id of the arm it rides.
+    if let Some((id, bytes)) = body.attachment {
+        out.byte(crate::ext_header::EXT_ENC_ZBUF | id);
+        out.zbuf(bytes);
+    }
+    if put {
+        out.zbuf_run(value);
     }
     Ok(())
 }
@@ -842,35 +807,6 @@ impl PutHead {
             }
         });
         written.map_err(CodecError::from)
-    }
-
-    /// The Put carrying `value` into `room` from `at`: where it ends. The room of the longest head
-    /// and length is asked once, so each store of them lands where it lies, with no buffer between.
-    ///
-    /// # Errors
-    ///
-    /// `BufferOverflow` for a room that does not hold that much from `at`, or the Put, and
-    /// `LengthOutOfRange` for a payload past the protocol's `u32` length. What was written of
-    /// `room` is then no message.
-    #[cfg(wz_rest_puts)]
-    #[inline(always)]
-    pub(crate) fn lay(
-        &self,
-        room: &mut [u8],
-        at: usize,
-        value: &crate::byte_run::RunRef<'_>,
-    ) -> Result<usize, CodecError> {
-        let front = room
-            .get_mut(at..)
-            .and_then(<[u8]>::first_chunk_mut)
-            .ok_or(CodecError::BufferOverflow)?;
-        let payload = at.saturating_add(self.write_front(front, value)?);
-        let end = payload.saturating_add(value.len());
-        value.copy_into(
-            room.get_mut(payload..end)
-                .ok_or(CodecError::BufferOverflow)?,
-        );
-        Ok(end)
     }
 
     /// What the Put carrying `value` starts with, the head and the payload's length, into the
@@ -1575,15 +1511,6 @@ mod tests {
         };
         assert_eq!(headed(&walked), headed(&whole), "from the head");
         assert_eq!(head.len_with(&walked), headed(&whole).len());
-        #[cfg(wz_rest_puts)]
-        {
-            let laid = |value: &RunRef<'_>| {
-                let mut room = [0u8; 64];
-                let end = head.lay(&mut room, 2, value).expect("a room that holds it");
-                room[..end].to_vec()
-            };
-            assert_eq!(laid(&walked), laid(&whole), "laid in a room");
-        }
     }
 
     /// A key past the protocol's `u16` length is refused with `LengthOutOfRange` by every

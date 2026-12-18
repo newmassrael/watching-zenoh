@@ -27,6 +27,7 @@ use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::interfaces::MulticastInterface;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
 use wz_session_core::policy::MulticastLoopback;
+use wz_session_core::policy_binding::PolicyValue;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
@@ -41,8 +42,8 @@ use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_M
 
 pub use crate::scout_port::AskSockets;
 pub use wz_session_core::scouting_host::{
-    parse_multicast_locator, ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT,
-    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+    ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
+    SCOUTING_WHAT_DEFAULT,
 };
 
 /// A window's members and the clock it is timed by, as a survey's loop reads them.
@@ -143,12 +144,13 @@ pub fn scout_window<S, C: ClockSource>(
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
 /// take its options left out: one for each interface `sockets` names, as
 /// zenoh's `scouting/multicast/interface` names them and zenoh-pico's `#iface=` names one;
-/// else one for each interface that is up, can carry multicast and holds an address of the
-/// group's family, as
-/// zenoh's `auto` asks by (`commons/zenoh-util/src/net/mod.rs` @
-/// `pub fn get_multicast_interfaces() -> Vec<IpAddr> {`) and zenoh-pico's scout opens a link on
-/// each interface its iterator walks (`vendor/zenoh-pico/src/session/scout.c` @
-/// `ret = _z_scout_add_link(scout, locator, iface_name);`), and the family's wildcard where
+/// else one for each interface that holds an address of the group's family and that the
+/// session's `scout-multicast-interfaces` policy takes: on, those that are up, running and can
+/// carry multicast, as zenoh's `auto` asks by (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_multicast_interfaces() -> Vec<IpAddr> {`); off, every one that is up, as
+/// zenoh-pico's scout opens a link on each interface its iterator walks
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `ret = _z_scout_add_link(scout, locator, iface_name);`); and the family's wildcard where
 /// [`asks_by_the_wildcard`] rules. An interface is asked by its address of the group's family
 /// alone: a group leaves by no address of the other, where zenoh's socket of the other family fails
 /// its send (`zenoh/src/net/runtime/orchestrator.rs` @
@@ -158,11 +160,10 @@ fn members_by<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
 ) -> ScoutMembers<S> {
-    members_walked(
-        ask,
-        sockets,
-        wz_runtime_posix::interfaces::walk_multicast_interfaces,
-    )
+    let rule = wz_runtime_posix::interfaces::InterfaceRule::of(ask.multicast_interfaces);
+    members_walked(ask, sockets, |v6, each| {
+        wz_runtime_posix::interfaces::walk_interfaces(rule, v6, each)
+    })
 }
 
 /// [`members_by`] over the walk `walk` makes of the host's interfaces, told whether the group is an
@@ -244,17 +245,23 @@ pub fn survey<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 
 /// [`survey`] that ends as well once `stop` answers true, looked at every [`STOP_LOOK_MS`] at
 /// least, between windows as within one: a survey for a session's life (its autoconnect), whose
-/// budget is none and which ends with the session.
+/// budget is none and which ends with the session. `asking_from` is handed the address each
+/// socket the Scouts leave by is bound to ([`ScoutMembers::each_asking_from`]) before the first
+/// Scout leaves, so a session that answers its group as well can pass over its own.
 #[cfg(feature = "scout-survey")]
 pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
     buffer: &mut [u8],
+    asking_from: impl FnOnce(&[core::net::SocketAddr]),
     on_hello: impl FnMut(&ScoutedHello) -> bool,
     stop: &dyn Fn() -> bool,
 ) {
     let members = members_by::<S>(&ask, &sockets);
+    let mut askers = alloc::vec::Vec::new();
+    members.each_asking_from(|at| askers.push(at));
+    asking_from(&askers);
     survey_over_until::<true, _>(&mut HostIo { members, clock }, ask, buffer, on_hello, stop);
 }
 
@@ -295,7 +302,7 @@ fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bo
     let hops = sockets.ttl.is_none_or(|ttl| {
         u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
     });
-    let looped = match sockets.loopback {
+    let looped = match sockets.loopback.in_build() {
         MulticastLoopback::OsDefault => true,
         MulticastLoopback::On => socket.set_multicast_loopback(true).is_ok(),
         MulticastLoopback::Off => socket.set_multicast_loopback(false).is_ok(),

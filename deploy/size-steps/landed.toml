@@ -842,3 +842,270 @@ change = "I8f7046e71e755ebf0c21b53ddd793e3737033ba1"
 [[landed]]
 step = "edge-PX1"
 change = "I3523b91c8a89b7757c7c0301035fb737258d48ba"
+
+[[landed]]
+step = "WS-2a"
+change = "Ic0ec6fcc8884b9f87edcc2c0275ac214bf4f5165"
+
+[[landed]]
+step = "RXD-R1"
+change = "I431c8195cdf7cba375d5484ed13437ec5f516601"
+
+[[landed]]
+step = "codec-tx-S4"
+change = "I8596e51a68a327826660b3d91eec4ff6d6bc5fbf"
+
+[[landed]]
+step = "codec-tx-S5"
+change = "I09cff7b291f409d36b6ce61119fc7effd8657351"
+
+[[landed]]
+step = "codec-tx-S6"
+change = "I950e8f600182fdc8c8394cda444f7713d86c9a93"
+
+[[landed]]
+step = "codec-tx-S7a"
+change = "Idbfbfa9a80f7c94d57edcbc56689e58611e9097d"
+
+[[landed]]
+step = "codec-tx-S7b"
+change = "I1750272a52dcaeafc41b685282b8f65c99af4a7d"
+
+[[landed]]
+step = "codec-tx-S7c"
+change = "I15dd4b2e17f71cf2429c23e4f89f52a3290a1f0a"
+
+[[landed]]
+step = "WS-2c"
+change = "I032b7f9780c6c3428bad4c7143faa1509f3f0b40"
+commit = "f58b3b3619"
+
+[[landed]]
+step = "D1-a"
+change = "I8b5616862b7a1f9a7eb7a2367ea0991cce279619"
+
+[[landed]]
+step = "DS-5"
+change = "I402949cd89a939943a7467a1bba768182bee666e"
+
+[[landed]]
+step = "DS-6"
+change = "Idc1cc4e03a35c419eb3036abb6fa13ea64ac9ba5"
+
+[[landed]]
+step = "FD-1"
+change = "I1d9d45a41cbfb47111537bf113fdd2f0d6bb781e"
+
+[[landed]]
+step = "FD-2"
+change = "I4a0c5bbc8f5afb31bdb7792aca649aac4cbcc235"
+
+[[landed]]
+step = "FD-3"
+change = "I2592fb92103849ed15f22f57ec16494180ab64ff"
+
+[[landed]]
+step = "OI-1a"
+change = "I7f5f4d83ed7f8907ced8e5c3fad48e4f9ac33211"
+commit = "d7cfd4a248"
+
+[[landed]]
+step = "OI-1b"
+change = "If23706b252dc83a8c46a1e1dd326e113155146b1"
+commit = "6dbb3d8e93"
+
+[[landed]]
+step = "OI-1c"
+change = "I0a8b4d64990a635fd3b15ee3e361728167d583aa"
+commit = "42dd8d8af2"
+
+[[landed]]
+step = "OI-2"
+change = "I94a604850c408e4ec30ad9b0d40b1cb0f72e9a30"
+commit = "6041393bd8"
+
+[[landed]]
+step = "OI-3"
+change = "Ia44d50cc4bf21b1dd4743ddc43cff95f724e296e"
+commit = "295310e2e6"
+
+[[landed]]
+step = "OI-4"
+change = "I94c9e3ba87d950b861b9860d4d046fc0f16e89e5"
+commit = "ba345137b5"
+
+[[landed]]
+step = "OI-6"
+change = "I869fc9a779837cac32e60425d88acb746fd05b1a"
+commit = "b4e3119f54"
+
+[[landed]]
+step = "RXD-C2"
+change = "If37798c088acf318469bb16bf83d6bd49e873598"
+
+[[landed]]
+step = "RXU-1"
+change = "I1e054ab803a8f7490865af970de073fe7d9a78d0"
+
+[[landed]]
+step = "RXU-2"
+change = "Ic4c1c394dd3efe57191c3e2c54fcec348ee42768"
+
+[[landed]]
+step = "G0-o2"
+change = "Idab8c4555dfa011515182a75edb51def3f4ceffa"
+
+[[landed]]
+step = "G0-o3"
+change = "Ic13d55a5040868d43c133af6d1659521dae6e4a3"
+
+[[landed]]
+step = "OI-9"
+change = "I6395a7f6175a22bf0507e92bea06bfcf52d489f1"
+
+[[landed]]
+step = "lopen-4"
+change = "I9c3673e1bbaced2b426c61752091aceaeee085c4"
+
+[[landed]]
+step = "QP-1"
+change = "I046bac1afba1ba82b9dcc34d0efd0daad19f6362"
+
+[[landed]]
+step = "QP-2"
+change = "I5277a0b0297d17e633e0186c5672ea8a503a1115"
+
+[[landed]]
+step = "QP-3"
+change = "Iaf9a31cba90031048094ec5cf004e7e15f164c7c"
+
+[[landed]]
+step = "QP-4"
+change = "Ibb0b5a5e2af2eb6e7051a9156c33249bcb4dadfd"
+
+[[landed]]
+step = "l3-W2-PW1"
+change = "I5c2afdb38695e5f3a577bf8da0391e957d7c4aeb"
+
+[[landed]]
+step = "l3-W2-a2B2"
+change = "If25253f9cfe7503da0e88a60df4bcc8522f2e001"
+
+[[landed]]
+step = "l3-W2-a2B3"
+change = "I3735eb646fe6cbcb6ff55a76b6e4e7fb3933a4d5"
+
+[[landed]]
+step = "l3-W2-a2B4"
+change = "If35654e1f2d2383a50449de8d1b6a1d252f36cc5"
+
+[[landed]]
+step = "OI-10a"
+change = "I8e7a7f98294a960640aab78b4150598a1f269c8b"
+
+[[landed]]
+step = "OI-10b"
+change = "I87760f42a5de04ebb0b6df6ada49575b1bb7fedf"
+
+[[landed]]
+step = "OI-10c"
+change = "I56fc51a56bf39f203d71e88d110bb59717de322e"
+
+[[landed]]
+step = "OI-10e"
+change = "I4221823f898d59740633f26cd4757e5c6b03f0f5"
+
+[[landed]]
+step = "OI-7a"
+change = "I6785305c3954a98ea7e906de999688329b9a1d0f"
+
+[[landed]]
+step = "GI-1"
+change = "Ic3184c42dae0d6170052fab92b45219ffb0df7f3"
+
+[[landed]]
+step = "GI-4"
+change = "I760e2934ee9eff1f2202701b6ada77397c5cbbc9"
+
+[[landed]]
+step = "ib-3"
+change = "I6656ce6d0e96275fd48dcba52617703467266173"
+
+[[landed]]
+step = "ib-4"
+change = "I76cddf647b494ad283a4d9e5a2a5edb0cec5740d"
+
+[[landed]]
+step = "ib-5"
+change = "Ib31d3aa8b5cc964ee68c728675118268dbb96cb0"
+
+[[landed]]
+step = "ib-5b"
+change = "I2a4ff34768bc1cc7416ccabc21146af97574b1e9"
+
+[[landed]]
+step = "ib-6"
+change = "I449ecc8424def9ce50dab780a64060964a1e9b4f"
+
+[[landed]]
+step = "ib-7"
+change = "Id02fb47b5bf6a0670cb296a57e3acbd8b8bfa3d9"
+
+[[landed]]
+step = "S3-5c"
+change = "Ib7edd44f482e516e9cda021b60d09933dffc758a"
+
+[[landed]]
+step = "S3-6-1c"
+change = "I49502263a122b5287e9ad9f609f38b0de002709d"
+
+[[landed]]
+step = "S3-6-2"
+change = "Ica4ae54922cae764c2754622c3a81e7724ad00c5"
+
+[[landed]]
+step = "RXD-G1"
+change = "I647046c10f073bbd8f7e414db0b0c2306a6f674c"
+
+[[landed]]
+step = "AX-6"
+change = "Ifac0ed8f8c404ed2adf9238b0f665943fae250eb"
+
+[[landed]]
+step = "l3-W2-PW3"
+change = "I6347bc3429fa1206d4e72ef33b580e4571acb211"
+
+[[landed]]
+step = "ADV-1"
+change = "I3682713eae3afff6842df1bfeb9949ab245056ea"
+commit = "bc4f6310a4"
+unmeasured = "landed unfiled with ADV-2 and ADV-3; the three are measured together by the coordinator once the size verdict runs again"
+
+[[landed]]
+step = "ADV-2"
+change = "Ib4408d2b6e4ccc6be7602f32b25176a4e0a0d56e"
+commit = "1d9dc53e53"
+unmeasured = "landed unfiled with ADV-1 and ADV-3; the three are measured together by the coordinator once the size verdict runs again"
+
+[[landed]]
+step = "C9-fin-a"
+change = "I975f335071758c07d3a597f9b099e7f755d890cd"
+commit = "5430dd2c46"
+
+[[landed]]
+step = "codec-C6"
+change = "I1c31dcd533350eaf3e9e247ac5fd5e3237ffbc35"
+commit = "570f2c56c3"
+
+[[landed]]
+step = "codec-C9"
+change = "I533f8583cf816fe2d04323e226f8a668bf63d68c"
+commit = "16b98f94ba"
+
+[[landed]]
+step = "GO-1"
+change = "I81fb811a0c56cb8a717bb9f3f71f7e65ff511e61"
+
+[[landed]]
+step = "GO-2"
+change = "If4a089f9e6b166f5db1bd915c5cdec3c6eddb0f7"

@@ -1138,7 +1138,6 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-control",
  "wz-session-core",
- "wz-session-mcu",
 ]
 
 [[package]]

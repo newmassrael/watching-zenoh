@@ -42,6 +42,8 @@
 
 use core::num::NonZeroU64;
 
+use crate::policy_binding::in_build;
+
 #[path = "policy_generated.rs"]
 mod generated;
 
@@ -126,7 +128,7 @@ impl QueryForm {
 
     /// Whether a Request written in this form carries the target its asker states.
     pub const fn carries_target(self) -> bool {
-        matches!(self.target, RequestTarget::Carry)
+        matches!(in_build(self.target), RequestTarget::Carry)
     }
 }
 
@@ -141,7 +143,7 @@ impl SendWithoutLink {
     /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), and under `accept` no
     /// session's is, as zenoh's put answers nothing of its push.
     pub fn fails_unsent(self, whatami: crate::WhatAmI) -> bool {
-        matches!(self, Self::Refuse) && whatami == crate::WhatAmI::Client
+        matches!(in_build(self), Self::Refuse) && whatami == crate::WhatAmI::Client
     }
 
     /// Whether a write a session makes while it holds no transport at all is answered as the
@@ -153,7 +155,7 @@ impl SendWithoutLink {
     /// peer that lost its last peer still holds its transport and is not asked. Under `accept`
     /// such a write is answered as sent, as zenoh's put is.
     pub fn refuses_unlinked(self) -> bool {
-        matches!(self, Self::Refuse)
+        matches!(in_build(self), Self::Refuse)
     }
 
     /// Whether a session of this build may refuse a write for want of a transport
@@ -235,7 +237,7 @@ impl LeaseExpiry {
     /// only there is lost at the first, as zenoh-pico's first turn right after the open clears the
     /// mark its handshake left. A lease of zero, which the wire carries, is judged each millisecond.
     pub fn lost_at(self, open_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
-        match self {
+        match in_build(self) {
             Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
             Self::OnceALease => {
                 let lease = NonZeroU64::new(lease_ms).unwrap_or(NonZeroU64::MIN);
@@ -287,7 +289,7 @@ impl Droppable {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
     pub const fn drops(self, reliable: bool, congestion: crate::qos::CongestionControl) -> bool {
         let by_congestion = matches!(congestion, crate::qos::CongestionControl::Drop);
-        match self {
+        match in_build(self) {
             Self::CongestionControl => by_congestion,
             Self::BestEffortOrDrop => !reliable || by_congestion,
         }
@@ -304,7 +306,7 @@ impl InitialPushRemote {
     /// adds none; zenoh's peer pushes to the north-bound peer alone
     /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
     pub const fn pushes_to(self, mode: crate::WhatAmI, peer_hat: Option<bool>) -> bool {
-        match self {
+        match in_build(self) {
             Self::AnyRole => matches!(mode, crate::WhatAmI::Peer) && peer_hat.is_some(),
             Self::NorthBoundPeer => matches!(peer_hat, Some(true)),
         }
@@ -319,7 +321,7 @@ impl LivelinessInterestKeyexprs {
     /// under either value whatever the forms: a link that names keys otherwise reads the peer's
     /// answers named whole.
     pub const fn admitted(self, every_link_shared: bool) -> bool {
-        match self {
+        match in_build(self) {
             Self::Ask => true,
             Self::Omit => every_link_shared,
         }
@@ -850,6 +852,7 @@ mod tests {
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(HandshakeSieve, "carries-handshake-sieve");
+        carried!(ClientConnectHoldsEndpoint, "carries-connect-holds-endpoint");
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(ConcurrentReads, "carries-concurrent-reads");
@@ -1005,8 +1008,9 @@ mod tests {
 
     /// Under `congestion-control` only a message whose congestion control is `Drop` may be
     /// dropped, whatever its reliability; under `best-effort-or-drop` a best-effort one may be too.
-    /// A reliable message that blocks is dropped under neither. Turned red by a `Droppable::drops`
-    /// that reads the reliability under `congestion-control`, or ignores it under the other.
+    /// A reliable message that blocks is dropped under neither. A value the build's domain leaves
+    /// out is read as the build's. Turned red by a `Droppable::drops` that reads the reliability
+    /// under `congestion-control`, or ignores it under the other.
     #[test]
     fn a_message_may_be_dropped_as_the_droppable_policy_reads_it() {
         use crate::qos::CongestionControl::{Block, BlockFirst, Drop};
@@ -1018,23 +1022,24 @@ mod tests {
             (true, BlockFirst, false, false),
             (true, Drop, true, true),
         ] {
-            assert_eq!(
-                Droppable::CongestionControl.drops(reliable, congestion),
-                by_congestion,
-                "congestion-control, reliable {reliable}, {congestion:?}"
-            );
-            assert_eq!(
-                Droppable::BestEffortOrDrop.drops(reliable, congestion),
-                by_either,
-                "best-effort-or-drop, reliable {reliable}, {congestion:?}"
-            );
+            let column = |policy| match crate::policy_binding::in_build(policy) {
+                Droppable::CongestionControl => by_congestion,
+                Droppable::BestEffortOrDrop => by_either,
+            };
+            for policy in [Droppable::CongestionControl, Droppable::BestEffortOrDrop] {
+                assert_eq!(
+                    policy.drops(reliable, congestion),
+                    column(policy),
+                    "{policy:?}, reliable {reliable}, {congestion:?}"
+                );
+            }
         }
     }
 
     /// Under `any-role` a peer pushes to every remote whose role arrived, a router and a client
     /// too; under `north-bound-peer` to the peer it meets as the peer hat's alone. A client and a
-    /// router push to none under either, nor does a peer whose remote's role has not arrived.
-    /// Turned red by an `InitialPushRemote::pushes_to` that reads the remote's role under
+    /// router push to none under either, nor does a peer whose remote's role has not arrived. A
+    /// value the build's domain leaves out is read as the build's. Turned red by an `InitialPushRemote::pushes_to` that reads the remote's role under
     /// `any-role`, or pushes from a session that is no peer.
     #[test]
     fn a_push_reaches_the_remotes_the_initial_push_remote_policy_names() {
@@ -1047,16 +1052,20 @@ mod tests {
             (Client, None, false, false),
             (Router, Some(false), false, false),
         ] {
-            assert_eq!(
-                InitialPushRemote::AnyRole.pushes_to(mode, peer_hat),
-                by_any_role,
-                "any-role, {mode:?} meeting {peer_hat:?}"
-            );
-            assert_eq!(
-                InitialPushRemote::NorthBoundPeer.pushes_to(mode, peer_hat),
-                by_north_bound_peer,
-                "north-bound-peer, {mode:?} meeting {peer_hat:?}"
-            );
+            let column = |policy| match crate::policy_binding::in_build(policy) {
+                InitialPushRemote::AnyRole => by_any_role,
+                InitialPushRemote::NorthBoundPeer => by_north_bound_peer,
+            };
+            for policy in [
+                InitialPushRemote::AnyRole,
+                InitialPushRemote::NorthBoundPeer,
+            ] {
+                assert_eq!(
+                    policy.pushes_to(mode, peer_hat),
+                    column(policy),
+                    "{policy:?}, {mode:?} meeting {peer_hat:?}"
+                );
+            }
         }
     }
 
@@ -1790,56 +1799,71 @@ mod tests {
     /// spoke after the open is lost a lease after it. The peer is lost at least a lease and less
     /// than two after it was heard. A lease of zero is judged each millisecond, and one past the
     /// clock loses no peer and overflows nothing. The CONTROL is zenoh's rule over the same
-    /// receipts, lost a lease after each. Turned red by judgments off a lease apart or not counted
+    /// receipts, lost a lease after each. A rule the build's domain leaves out is read as the
+    /// build's. Turned red by judgments off a lease apart or not counted
     /// from the open, by one that keeps a peer heard at or before the last, or by a sum that wraps.
     #[test]
     fn once_a_lease_loses_a_peer_at_the_second_judgment_after_it_was_heard() {
+        use crate::policy_binding::PolicyValue;
         const PICO: LeaseExpiry = LeaseExpiry::OnceALease;
         const ZENOH: LeaseExpiry = LeaseExpiry::AfterLastReceipt;
-        assert_eq!(ZENOH.lost_at(0, 10, 100), 111, "CONTROL");
-        assert_eq!(PICO.lost_at(0, 10, 100), 200);
-        assert_eq!(
-            PICO.lost_at(0, 99, 100),
-            200,
-            "the same lease moves nothing"
-        );
-        assert_eq!(
-            PICO.lost_at(0, 100, 100),
-            200,
-            "one at the judgment counts for that judgment"
-        );
-        assert_eq!(PICO.lost_at(0, 101, 100), 300, "and one after it does not");
-        assert_eq!(PICO.lost_at(0, 100, 40), 160, "the lease judged by");
-        assert_eq!(
-            PICO.lost_at(1_000, 9_000, 10_000),
-            21_000,
-            "the judgments count from the open"
-        );
-        assert_eq!(
-            PICO.lost_at(1_000, 1_000, 10_000),
-            11_000,
-            "a peer that never spoke after the open is lost a lease after it"
-        );
-        assert_eq!(ZENOH.lost_at(1_000, 1_000, 10_000), 11_001, "CONTROL");
-        for heard_ms in [1_000, 1_001, 1_039, 1_040, 1_041, 1_099, 5_000] {
-            let lost = PICO.lost_at(1_000, heard_ms, 40);
-            assert_eq!((lost - 1_000) % 40, 0, "{lost}: a judgment");
-            assert!(
-                lost >= heard_ms + 40 && lost < heard_ms + 2 * 40,
-                "{lost}: at least a lease and less than two after {heard_ms}"
+        for rule in [PICO, ZENOH] {
+            if !LeaseExpiry::DOMAIN.contains(rule) {
+                assert_eq!(
+                    rule.lost_at(1_000, 1_041, 40),
+                    LeaseExpiry::DEFAULT.lost_at(1_000, 1_041, 40),
+                    "{rule:?}: read as the build's"
+                );
+            }
+        }
+        if LeaseExpiry::DOMAIN.contains(ZENOH) {
+            assert_eq!(ZENOH.lost_at(0, 10, 100), 111, "CONTROL");
+            assert_eq!(ZENOH.lost_at(1_000, 1_000, 10_000), 11_001, "CONTROL");
+            assert_eq!(ZENOH.lost_at(7, 7, 0), 8, "CONTROL");
+        }
+        if LeaseExpiry::DOMAIN.contains(PICO) {
+            assert_eq!(PICO.lost_at(0, 10, 100), 200);
+            assert_eq!(
+                PICO.lost_at(0, 99, 100),
+                200,
+                "the same lease moves nothing"
+            );
+            assert_eq!(
+                PICO.lost_at(0, 100, 100),
+                200,
+                "one at the judgment counts for that judgment"
+            );
+            assert_eq!(PICO.lost_at(0, 101, 100), 300, "and one after it does not");
+            assert_eq!(PICO.lost_at(0, 100, 40), 160, "the lease judged by");
+            assert_eq!(
+                PICO.lost_at(1_000, 9_000, 10_000),
+                21_000,
+                "the judgments count from the open"
+            );
+            assert_eq!(
+                PICO.lost_at(1_000, 1_000, 10_000),
+                11_000,
+                "a peer that never spoke after the open is lost a lease after it"
+            );
+            for heard_ms in [1_000, 1_001, 1_039, 1_040, 1_041, 1_099, 5_000] {
+                let lost = PICO.lost_at(1_000, heard_ms, 40);
+                assert_eq!((lost - 1_000) % 40, 0, "{lost}: a judgment");
+                assert!(
+                    lost >= heard_ms + 40 && lost < heard_ms + 2 * 40,
+                    "{lost}: at least a lease and less than two after {heard_ms}"
+                );
+            }
+            assert_eq!(
+                PICO.lost_at(u64::MAX, 250, 100),
+                399,
+                "judged at 99, 199, 299 and 399 from the instant before the clock's first"
+            );
+            assert_eq!(
+                PICO.lost_at(7, 7, 0),
+                8,
+                "no lease is judged each millisecond"
             );
         }
-        assert_eq!(
-            PICO.lost_at(u64::MAX, 250, 100),
-            399,
-            "judged at 99, 199, 299 and 399 from the instant before the clock's first"
-        );
-        assert_eq!(ZENOH.lost_at(7, 7, 0), 8, "CONTROL");
-        assert_eq!(
-            PICO.lost_at(7, 7, 0),
-            8,
-            "no lease is judged each millisecond"
-        );
         for rule in [PICO, ZENOH] {
             assert_eq!(rule.lost_at(7, 9, u64::MAX), u64::MAX, "{rule:?}");
         }
@@ -1899,6 +1923,8 @@ mod tests {
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
+        pico!(ScoutMulticastInterfaces, ScoutMulticastInterfaces::Off);
+        pico!(ClientConnectHoldsEndpoint, ClientConnectHoldsEndpoint::Off);
         pico!(DeclareQosExt, DeclareQosExt::Implied);
         pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
@@ -1937,6 +1963,7 @@ mod tests {
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
         pico!(LeaseExpiry, LeaseExpiry::OnceALease);
+        pico!(EndpointPairRule, EndpointPairRule::Pico);
     }
 }
 

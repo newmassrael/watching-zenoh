@@ -1,0 +1,14 @@
+title = "a port taken by one accept body, a listen endpoint a row of the one open"
+design = "docs/size/steps/peer-as-pico.md"
+section = "3"
+status = "not-started"
+families = ["open-close", "peers", "links"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "unit-receive"
+estimate = [2050, 3850]
+deletes = ["StreamPort::accept_in", "LinkPort::accept_in", "LinkSupervisor::accept_at", "PosixTcpListener::accept", "TransportState::listen_row", "LinkPlan::open_ports", "LinkPlan::port_refused", "Ports::settle", "Session::open_besides", "AddedFaces::hold_ports_while_handshaking", "locator_text::socket_addr"]
+after = ["PF-2"]
+# B1 accept_one of the design's section 3. It takes WP-2's bodies, folded into it and PF-2, and
+# AC-1, AC-2 and AC-4's (the stack's accept to the row's place, 3.1), folded into it 2026-12-18.
+# The listener's endpoint readers other rows name (read_socket_addr: OL-8g and WP-6;
+# EndpointView::link_config: WS-2) and the accept's share of session_turn (l3-W1) stay theirs.

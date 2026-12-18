@@ -9,4 +9,4 @@ owner = "group-one"
 # 2.4, body by body); the low end leaves the three switched bodies of section 5 where they are.
 estimate = [5200, 6950]
 deletes = ["TransportState::open_group", "Session::settle_groups", "GroupFaces::join_group", "LinkPlan::laid", "leaving_by"]
-after = ["G0-L"]
+after = ["G0-f6"]

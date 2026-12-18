@@ -37,7 +37,7 @@ link:
 
 | body | what it does | nostd | pdef | api |
 |---|---|---:|---:|---:|
-| `SessionLinkActions::dispatch_network_message_in` | unpacks the `OutboundMessage` its sender packed, reads the deferral, the plan, the gate, the stats, the block-first schedule, the control barrier, makes the `DeadlineAsk` and the `ConduitTake`, packs `PushOn` and `FrameEmit`, reads the answer | 648 | 1,044 | 1,044 |
+| `SessionLinkActions::dispatch_network_message_in` | unpacks the `OutboundMessage` its sender packed, reads the deferral, the plan, the gate, the stats, the block-first schedule, the control barrier, makes the `PushDeadline` and the `ConduitTake`, packs `PushOn` and `FrameEmit`, reads the answer | 648 | 1,044 | 1,044 |
 | `TxRoute::push` (inlined into its callers) | takes the conduit's lock as `ConduitTake` says | - | - | - |
 | `TxRoute::write` | unpacks `PushOn` and `FrameEmit`, builds `PlaceMessage`, reads the windows, flushes a frame the message does not join, calls the place | 3,372 (the place inlined) | 375 | 375 |
 | `TxRoute::send_lent_on` | the same for a lent frame | 695 | 302 | 302 |

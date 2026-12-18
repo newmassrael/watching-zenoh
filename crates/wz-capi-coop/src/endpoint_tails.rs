@@ -24,9 +24,17 @@ use wz_session_core::locator::config_span_keys;
 /// What upstream does with a key of an IP endpoint's `#` config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reads {
-    /// How the endpoint's dial or listen phase is judged and paced, read by the runtime for every
+    /// Whether the endpoint's dial or listen phase fails the open, read by the runtime for every
     /// endpoint.
     Connection,
+    /// The waits between the tries of the endpoint, read by the runtime for every endpoint, and
+    /// by the endpoint's own link here (`LinkSettings::with_endpoint_config`), each link its own,
+    /// where the build states the times of a link (`link-times`).
+    Retry,
+    /// The times of the endpoint's link, keys of wz's own that no upstream reads: its dial after a
+    /// loss, a message's total wait for room and its wait with no progress, read as
+    /// [`Self::Retry`]'s are.
+    LinkTimes,
     /// The kernel buffers of a stream link's socket, which the engine's locator reader reads.
     SocketBuffers,
     /// Where a link's socket is bound and how its packets are marked.
@@ -41,22 +49,44 @@ enum Reads {
     Expiry,
     /// How a QUIC connection sizes and sends its datagrams.
     QuicTuning,
+    /// How the endpoint's links batch, keys of wz's own that no link of upstream's reads: their
+    /// batch (`wz_session_core::locator_grammar::BATCH_SIZE_KEY`) and whether they batch at all
+    /// (`wz_session_core::locator_grammar::BATCHING_KEY`). The engine states them for the
+    /// endpoint's links where the build states links apart from the session (`link-settings`).
+    LinkBatch,
 }
 
 impl Reads {
-    /// Whether this engine's links act on the keys: the connection keys, read into the open's
-    /// phases (`crate::open_plan::PlannedOpen::of`), and a stream's socket buffers and a `udp/`
-    /// socket's interface, which the engine reads itself ([`Self::handed`]).
-    const fn acted_on(self) -> bool {
-        matches!(
-            self,
-            Self::Connection | Self::SocketBuffers | Self::Interface
-        )
+    /// Whether this engine's links of `scheme` act on the keys: the connection keys, read into the
+    /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers and a `udp/`
+    /// socket's interface, which the engine reads itself ([`Self::handed`]), an endpoint's batch
+    /// where the build states links apart from the session, its waits and its link's times where
+    /// the build states those, and a `tls/` endpoint's own material, which the open lays over the
+    /// session's (`crate::secure_material::endpoint_tls`), where the build has the link, with its
+    /// close at the peer's expiry where the build closes a link at it. A `quic/` link is made of
+    /// the session's material alone, so its endpoint's keys are refused by their name, as is any
+    /// key of a build without its link.
+    fn acted_on(self, scheme: &str) -> bool {
+        match self {
+            Self::Connection | Self::SocketBuffers | Self::Interface => true,
+            Self::Retry | Self::LinkTimes => cfg!(feature = "link-times"),
+            Self::LinkBatch => cfg!(feature = "link-settings"),
+            Self::Tls => {
+                scheme == "tls" && cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"))
+            }
+            Self::Expiry => {
+                scheme == "tls" && cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")))
+            }
+            Self::SocketPlace | Self::QuicTuning => false,
+        }
     }
 
     /// Whether the keys stay in the text the engine is handed, for its locator reader to read.
     const fn handed(self) -> bool {
-        matches!(self, Self::SocketBuffers | Self::Interface)
+        matches!(
+            self,
+            Self::SocketBuffers | Self::Interface | Self::LinkBatch
+        ) || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
     }
 }
 
@@ -73,6 +103,9 @@ const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
 const BOUND_BUT_UDP: &[&str] = &["tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
+/// The schemes whose links the engine opens with the batch their endpoint states and its batching:
+/// every IP link.
+const BATCHED: &[&str] = IP;
 
 /// The keys of an IP endpoint's `#` config upstream acts on, what each asks for and the schemes
 /// whose links read it. The TLS keys are those of `io/zenoh-link-commons/src/tls.rs` @
@@ -81,9 +114,34 @@ const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
 /// `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`.
 const KEYS: &[(&str, Reads, &[&str])] = &[
     ("exit_on_failure", Reads::Connection, IP),
-    ("retry_period_init_ms", Reads::Connection, IP),
-    ("retry_period_max_ms", Reads::Connection, IP),
-    ("retry_period_increase_factor", Reads::Connection, IP),
+    ("retry_period_init_ms", Reads::Retry, IP),
+    ("retry_period_max_ms", Reads::Retry, IP),
+    ("retry_period_increase_factor", Reads::Retry, IP),
+    (
+        wz_session_core::locator_grammar::RECONNECT_ATTEMPT_TIMEOUT_KEY,
+        Reads::LinkTimes,
+        IP,
+    ),
+    (
+        wz_session_core::locator_grammar::WAIT_BEFORE_CLOSE_KEY,
+        Reads::LinkTimes,
+        IP,
+    ),
+    (
+        wz_session_core::locator_grammar::TX_NO_PROGRESS_WINDOW_KEY,
+        Reads::LinkTimes,
+        IP,
+    ),
+    (
+        wz_session_core::locator_grammar::BATCH_SIZE_KEY,
+        Reads::LinkBatch,
+        BATCHED,
+    ),
+    (
+        wz_session_core::locator_grammar::BATCHING_KEY,
+        Reads::LinkBatch,
+        BATCHED,
+    ),
     ("so_rcvbuf", Reads::SocketBuffers, STREAM),
     ("so_sndbuf", Reads::SocketBuffers, STREAM),
     ("iface", Reads::Interface, &["udp"]),
@@ -175,7 +233,7 @@ pub fn uncarried_key(endpoint: &str) -> Option<&'static str> {
     config_span_keys(config).find_map(|key| {
         KEYS.iter()
             .find(|(name, _, schemes)| *name == key && schemes.contains(&scheme))
-            .filter(|(_, reads, _)| !reads.acted_on())
+            .filter(|(_, reads, _)| !reads.acted_on(scheme))
             .map(|(name, _, _)| *name)
     })
 }
@@ -185,12 +243,12 @@ mod tests {
     use super::*;
 
     /// An IP endpoint is handed to the engine up to its `#` config, its `?` metadata kept, with
-    /// the stream buffers of a `tcp/` or `tls/` config and the interface of a `udp/` one alone
-    /// after it; the CONTROL is one with no
+    /// the stream buffers of a `tcp/` or `tls/` config, the interface of a `udp/` one and the retry
+    /// waits of any IP config after it, each link reading its own; the CONTROL is one with no
     /// config, handed as written, as is an empty config, which no reader takes, and an endpoint of
     /// another scheme, whose link reads its own config. Turned red by a text cut elsewhere than at
-    /// the first `#`, a pair the engine's reader refuses handed to it, a buffer cut away from a
-    /// stream's text, or a `serial/` config cut away.
+    /// the first `#`, a pair the engine's reader refuses handed to it, a buffer, an interface or a
+    /// wait cut away from its link's text, or a `serial/` config cut away.
     #[test]
     fn an_ip_endpoint_is_handed_to_the_engine_with_the_pairs_its_reader_reads() {
         assert_eq!(
@@ -202,15 +260,30 @@ mod tests {
             engine_text("tcp/127.0.0.1:7447#so_rcvbuf=65536"),
             "tcp/127.0.0.1:7447#so_rcvbuf=65536"
         );
+        // A build that carries a link's times hands an IP link its retry waits, each link reading
+        // its own; one that does not leaves them to the open's phases.
+        let retry = |handed: &'static str, cut: &'static str| {
+            if cfg!(feature = "link-times") {
+                handed
+            } else {
+                cut
+            }
+        };
         assert_eq!(
             engine_text(
                 "tls/127.0.0.1:7447?prio=1#retry_period_init_ms=250;so_sndbuf=4096;so_rcvbuf"
             ),
-            "tls/127.0.0.1:7447?prio=1#so_sndbuf=4096;so_rcvbuf"
+            retry(
+                "tls/127.0.0.1:7447?prio=1#retry_period_init_ms=250;so_sndbuf=4096;so_rcvbuf",
+                "tls/127.0.0.1:7447?prio=1#so_sndbuf=4096;so_rcvbuf"
+            )
         );
         assert_eq!(
             engine_text("tcp/127.0.0.1:7447#retry_period_init_ms=250;exit_on_failure=true"),
-            "tcp/127.0.0.1:7447"
+            retry(
+                "tcp/127.0.0.1:7447#retry_period_init_ms=250",
+                "tcp/127.0.0.1:7447"
+            )
         );
         assert_eq!(
             engine_text("udp/127.0.0.1:7447#so_rcvbuf=65536"),
@@ -218,7 +291,10 @@ mod tests {
         );
         assert_eq!(
             engine_text("udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo"),
-            "udp/127.0.0.1:7447#iface=lo"
+            retry(
+                "udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo",
+                "udp/127.0.0.1:7447#iface=lo"
+            )
         );
         assert_eq!(
             engine_text("tcp/127.0.0.1:7447#iface=lo"),
@@ -258,19 +334,15 @@ mod tests {
             ("udp/127.0.0.1:7447#bind=127.0.0.1:0", "bind"),
             ("udp/127.0.0.1:7447#iface=lo;bind=127.0.0.1:0", "bind"),
             ("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo", "dscp"),
+            ("quic/127.0.0.1:7447#enable_mtls=true", "enable_mtls"),
             (
-                "tls/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
+                "quic/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
                 "root_ca_certificate_file",
             ),
             (
-                "tls/127.0.0.1:7447#tls_handshake_timeout_ms=500",
-                "tls_handshake_timeout_ms",
-            ),
-            (
-                "tls/127.0.0.1:7447#close_link_on_expiration=true",
+                "quic/127.0.0.1:7447#close_link_on_expiration=true",
                 "close_link_on_expiration",
             ),
-            ("quic/127.0.0.1:7447#enable_mtls=true", "enable_mtls"),
             ("quic/127.0.0.1:7447#initial_mtu=1300", "initial_mtu"),
         ] {
             assert_eq!(uncarried_key(endpoint), Some(key), "{endpoint}");
@@ -283,6 +355,109 @@ mod tests {
             "tcp/127.0.0.1:7447#tout=5",
         ] {
             assert_eq!(uncarried_key(passed), None, "{passed}");
+        }
+    }
+
+    /// A `tls/` endpoint's TLS keys are the material its own link is made of where the build has a
+    /// `tls/` link (`crate::secure_material::endpoint_tls`), each of zenoh's spellings, and the
+    /// close at its peer's expiry where the build closes a link at it; a build without either
+    /// refuses the key by its name. Turned red by a `tls/` key refused where the link reads it, or
+    /// one passed where nothing does.
+    #[test]
+    fn a_tls_endpoints_own_material_is_carried_where_the_build_has_the_link() {
+        let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
+        let expiry = cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls")));
+        for (endpoint, key, carried) in [
+            (
+                "tls/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
+                "root_ca_certificate_file",
+                tls,
+            ),
+            (
+                "tls/127.0.0.1:7447#listen_certificate_raw=x;listen_private_key_base64=eA==",
+                "listen_certificate_raw",
+                tls,
+            ),
+            (
+                "tls/127.0.0.1:7447#connect_certificate_base64=eA==;enable_mtls=true",
+                "connect_certificate_base64",
+                tls,
+            ),
+            (
+                "tls/127.0.0.1:7447#verify_name_on_connect=false",
+                "verify_name_on_connect",
+                tls,
+            ),
+            (
+                "tls/127.0.0.1:7447#tls_handshake_timeout_ms=500",
+                "tls_handshake_timeout_ms",
+                tls,
+            ),
+            (
+                "tls/127.0.0.1:7447#close_link_on_expiration=true",
+                "close_link_on_expiration",
+                expiry,
+            ),
+        ] {
+            assert_eq!(
+                uncarried_key(endpoint),
+                (!carried).then_some(key),
+                "{endpoint}"
+            );
+        }
+    }
+
+    /// An endpoint's batch is handed to the engine beside the stream's buffers, in the order
+    /// written, on every IP endpoint, a `quic/` one's TLS material left out of it; it refuses the
+    /// open by its name in a build that states no link apart from the session. Turned red by a
+    /// batch cut from the text the engine reads (`BATCHED`), or one let through a build that drops
+    /// it.
+    #[test]
+    fn an_endpoints_batch_is_handed_where_the_engine_states_it_and_named_where_not() {
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#so_rcvbuf=1;exit_on_failure=true;batch_size=1024"),
+            "tcp/127.0.0.1:7447#so_rcvbuf=1;batch_size=1024"
+        );
+        let named = (!cfg!(feature = "link-settings")).then_some("batch_size");
+        for endpoint in [
+            "tcp/127.0.0.1:7447#batch_size=1024",
+            "udp/127.0.0.1:7447#batch_size=1024",
+            "tls/127.0.0.1:7447#batch_size=1024",
+            "ws/127.0.0.1:7447#batch_size=1024",
+            "quic/127.0.0.1:7447#batch_size=1024",
+            "quic-datagram/127.0.0.1:7447#batch_size=1024",
+        ] {
+            assert_eq!(engine_text(endpoint), endpoint);
+            assert_eq!(uncarried_key(endpoint), named, "{endpoint}");
+        }
+        assert_eq!(
+            engine_text("quic/127.0.0.1:7447#root_ca_certificate_file=ca.pem;batch_size=1024"),
+            "quic/127.0.0.1:7447#batch_size=1024",
+            "the material reaches the dial apart"
+        );
+    }
+
+    /// An endpoint's `batching=off` is handed to the engine as its batch is, beside it in the order
+    /// written, on every IP endpoint; it refuses the open by its name in a build that states no
+    /// link apart from the session. Turned red by the key left out of `KEYS`, or read as a key of
+    /// another row.
+    #[test]
+    fn an_endpoints_batching_is_handed_as_its_batch_is() {
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#batching=off;exit_on_failure=true;batch_size=1024"),
+            "tcp/127.0.0.1:7447#batching=off;batch_size=1024"
+        );
+        let named = (!cfg!(feature = "link-settings")).then_some("batching");
+        for endpoint in [
+            "tcp/127.0.0.1:7447#batching=off",
+            "udp/127.0.0.1:7447#batching=off",
+            "tls/127.0.0.1:7447#batching=off",
+            "ws/127.0.0.1:7447#batching=off",
+            "quic/127.0.0.1:7447#batching=off",
+            "quic-datagram/127.0.0.1:7447#batching=off",
+        ] {
+            assert_eq!(engine_text(endpoint), endpoint);
+            assert_eq!(uncarried_key(endpoint), named, "{endpoint}");
         }
     }
 }

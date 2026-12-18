@@ -1,0 +1,9 @@
+title = "the rules kept for their every-value tests read by the build's domain, their tests read by it too"
+design = "docs/size/steps/in-build.md"
+section = "5.7"
+status = "branch"
+branch = "ib8-1218"
+change = "Id02fb47b5bf6a0670cb296a57e3acbd8b8bfa3d9"
+families = ["inbound"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"

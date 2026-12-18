@@ -23,8 +23,7 @@
 //! zid (`ZID_MAX`), the longest cookie a session keeps (`COOKIE_MAX`), and chains
 //! by boundary value on the longest a session stages (`STAGED_CHAIN_MAX`, one
 //! entry per place of the staged chain): none, one, one under it, it, and one
-//! past it, which each form refuses unwritten where the build bounds the chain
-//! (`HANDSHAKE_CHAIN_MAX`) and writes where it does not.
+//! past it, which every form writes, a chain being read where it is held.
 //!
 //! Compiles empty without the lend-only profile and the three message codecs,
 //! so no other leg of this crate's suite counts it, and without `alloc`, whose
@@ -57,7 +56,7 @@ use wz_session_core::accept_cookie::{
 use wz_session_core::accept_state::NegotiatedExtensions;
 use wz_session_core::handshake_encode::{
     encode_close, encode_close_into, encode_init, encode_init_into, encode_open, encode_open_into,
-    ChainRef, InitCaps, HANDSHAKE_CHAIN_MAX, STAGED_CHAIN_MAX,
+    ChainRef, InitCaps, STAGED_CHAIN_MAX,
 };
 use wz_session_core::session_init_params::{
     session_bytes, LinkRxConf, SessionInitParams, TxQueueConf, COOKIE_MAX, ZID_MAX,
@@ -119,12 +118,6 @@ fn chains(past: &[ExtEntryOwned]) -> [&[ExtEntryOwned]; 5] {
         STAGED_CHAIN_MAX + 1,
     ]
     .map(|len| &past[..len])
-}
-
-/// Whether the build writes a chain of `len` entries, as it states it
-/// (`HANDSHAKE_CHAIN_MAX`).
-fn admitted(len: usize) -> bool {
-    HANDSHAKE_CHAIN_MAX.is_none_or(|max| len <= max)
 }
 
 /// The chain as the heap encoders built it: each entry's own encoding, the
@@ -228,27 +221,6 @@ fn into_fixed(
     Ok(buf.as_slice().to_vec())
 }
 
-/// A chain past the build's bound is refused with `CapacityExceeded` by the
-/// buffer form before a byte is written, even into a buffer as long as the
-/// message it would make: the refusal is the chain's, not the room's.
-fn assert_refuses_the_chain_unwritten(
-    what: &str,
-    expected: &[u8],
-    write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<(), CodecError>,
-) {
-    let mut storage = vec![0u8; expected.len()];
-    let mut buf = SliceTxBuf::new(&mut storage);
-    assert_eq!(
-        write(&mut EncodeBuf::from(&mut buf)),
-        Err(CodecError::CapacityExceeded),
-        "{what}: a chain past the build's bound is refused"
-    );
-    assert!(
-        buf.as_slice().is_empty(),
-        "{what}: nothing is written before the refusal"
-    );
-}
-
 /// Every buffer shorter than the message refuses it, and the one exactly its
 /// length holds it.
 fn assert_refuses_every_shorter_buffer(
@@ -297,17 +269,6 @@ fn an_init_message_written_into_a_buffer_is_the_message_the_heap_encoder_builds(
                         exts.len(),
                         override_cookie.is_some()
                     );
-                    if !admitted(exts.len()) {
-                        assert_eq!(
-                            encode_init(&p, is_ack, exts, override_cookie),
-                            Err(CodecError::CapacityExceeded),
-                            "{what}: the heap form refuses a chain past the build's bound"
-                        );
-                        assert_refuses_the_chain_unwritten(&what, &expected, |buf| {
-                            encode_init_into(buf, &p, caps, is_ack, exts.into(), override_cookie)
-                        });
-                        continue;
-                    }
                     assert_eq!(
                         encode_init(&p, is_ack, exts, override_cookie).expect("heap"),
                         expected,
@@ -364,17 +325,6 @@ fn an_open_message_written_into_a_buffer_is_the_message_the_heap_encoder_builds(
                     // parameters, so it is given a copy that says 1234.
                     let mut heap = p.clone();
                     heap.initial_sn = 1234;
-                    if !admitted(exts.len()) {
-                        assert_eq!(
-                            encode_open(&heap, is_ack, cookie, exts),
-                            Err(CodecError::CapacityExceeded),
-                            "{what}: the heap form refuses a chain past the build's bound"
-                        );
-                        assert_refuses_the_chain_unwritten(&what, &expected, |buf| {
-                            encode_open_into(buf, &p, 1234, is_ack, cookie, exts.into())
-                        });
-                        continue;
-                    }
                     assert_eq!(
                         encode_open(&heap, is_ack, cookie, exts).expect("heap"),
                         expected,

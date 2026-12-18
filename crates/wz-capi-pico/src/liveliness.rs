@@ -475,23 +475,21 @@ pub struct z_liveliness_get_options_t {
     pub cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t,
 }
 
-/// What `z_liveliness_get_options_t` moves into a get ([`crate::get::GetMoved::of`]): its
-/// cancellation token alone. R311y575 -- taken before the null-callback refusal, which is a path
-/// it must also be freed on: upstream drops it unconditionally once the call is made
-/// (`src/api/liveliness.c:146`), so taking it later would leak one token per
-/// `z_liveliness_get(zs, ke, NULL, &opts)`.
 #[cfg(feature = "liveliness-get")]
-pub(crate) static LIVELINESS_GET_MOVED: crate::get::GetFacts = crate::get::GetFacts {
-    payload: None,
-    encoding: None,
-    attachment: None,
-    source_info: None,
-    #[cfg(feature = "unstable-api")]
-    token: Some(crate::option_fields::field_at!(
-        z_liveliness_get_options_t,
-        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
-    )),
-};
+impl z_liveliness_get_options_t {
+    /// Where these options hold what they move into a get: the cancellation token alone, beside how
+    /// long the snapshot stands. R311y575 -- taken before the null-callback refusal, which is a path
+    /// it must also be freed on: upstream drops it unconditionally once the call is made
+    /// (`src/api/liveliness.c:146`), so taking it later would leak one token per
+    /// `z_liveliness_get(zs, ke, NULL, &opts)`.
+    pub(crate) fn moved_at(&self) -> crate::get::MovedAt {
+        crate::get::MovedAt {
+            #[cfg(feature = "unstable-api")]
+            token: self.cancellation_token,
+            ..crate::get::MovedAt::NONE
+        }
+    }
+}
 
 /// The upstream layout this struct must match, measured against the reference
 /// build's header. Pinned by OFFSET as well as size, because a
@@ -581,45 +579,16 @@ pub unsafe extern "C" fn z_liveliness_get(
     options: *mut z_liveliness_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        crate::get::get_family(
+        crate::get::order_get(
             crate::get::GetFrom::Liveliness {
                 on: crate::get::OnSession::of(zs, keyexpr),
                 options,
             },
-            core::ptr::null(),
-            0,
+            &[],
             callback,
             crate::get_end::GetExt::NONE,
         )
     })
-}
-
-/// Ask `get`, a liveliness snapshot, on the session `on` names, as every get a session asks is asked
-/// (`crate::get::session_get`), with how long the snapshot stands.
-///
-/// # Safety
-/// The session and the key of `on` are null or live loans; `options` is null or valid.
-#[cfg(feature = "liveliness-get")]
-pub(crate) unsafe fn get_tokens(
-    on: &crate::get::OnSession,
-    options: *mut z_liveliness_get_options_t,
-    closure: crate::get::CReplyClosure,
-    get: &mut crate::get::Getting<'_>,
-) -> Result<ZResult, ZResult> {
-    // A NULL options pointer is pico's "defaults", not an error.
-    let timeout_ms = if options.is_null() {
-        0
-    } else {
-        (*options).timeout_ms
-    };
-    // wz's field is a `u32`; saturate rather than wrap, for the reason
-    // `crate::get::get_timeout_ms` records — a wrapped huge timeout becomes
-    // a tiny one and expires the snapshot immediately.
-    let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
-    // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
-    // construction from a peer that keeps the protocol; zenoh-pico judges each token all the
-    // same, and so do the snapshot's rows, in the dialect the pico ABI opens its sessions in.
-    crate::get::session_get(on, &crate::get::Asks::Tokens { timeout_ms }, closure, get)
 }
 
 /// The kind of the sample a wz liveliness event is handed as: a token appearing is a Put, one going

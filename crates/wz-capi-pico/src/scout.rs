@@ -63,11 +63,11 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
+use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
 use wz_session_core::integer_text::read_u32;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
-    parse_multicast_locator, ScoutingLocator, MULTICAST_LOCATOR_DEFAULT,
-    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+    MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
 
 use wz_session_core::policy::SessionPolicy;
@@ -112,7 +112,7 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 /// group socket, its verdicts and how it reads a Hello's chain), and the two snapshots of the
 /// scout's config. The tokio engine opens its sockets under its policies; the cooperative engine's
 /// windows read each datagram into the bytes of their table, where the Hello it carries is kept
-/// (`SCOUT_RECORD_BYTES`, by default the multicast batch zenoh-pico reads a scout into).
+/// (`SCOUT_RECORD_BYTES`, by default the unicast batch zenoh-pico reads a scout into).
 mod window {
     use wz_capi_port::ScoutAsk;
 
@@ -436,7 +436,8 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     if str_out.is_null() {
         return crate::result::Z_EINVAL;
     }
-    let idx = whatami as usize;
+    // zenoh-pico's index is the value's low byte (`api.c` @ `uint8_t idx = (uint8_t)whatami;`).
+    let idx = usize::from(whatami as u8);
     let (text, res) = match WHATAMI_STRINGS.get(idx) {
         Some(text) if idx != 0 => (*text, crate::result::Z_OK),
         _ => (WHATAMI_STRINGS[0], crate::result::Z_EINVAL),
@@ -730,16 +731,26 @@ pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
     wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());
 
-/// The group and the interface a scout's `locator` names, or `Z_EINVAL` for one the scout refuses,
-/// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).
-fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
-    parse_multicast_locator(locator).map_err(|refused| {
-        // Its cause in a word and the key it names, so the log takes no `Debug` form of it.
-        let (why, at) = refused.cause();
-        let gap = if at.is_empty() { "" } else { " " };
-        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}{gap}{at}");
-        crate::result::Z_EINVAL
-    })
+/// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
+/// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
+/// (`wz_session_core::group_locator::read_udp_endpoint`), or `None` for one the reader refuses,
+/// the refusal named in the log. A refused locator is a scout that finds nobody, as zenoh-pico's scout that cannot open a link on its
+/// locator sends nothing and returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
+/// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`): its callers answer what zenoh-pico's
+/// answer for no Hello, never a code of their own.
+fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
+    read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
+        .map_err(|refused| {
+            // Its cause in a word, so the log takes no `Debug` form of it.
+            let why = refused.as_str();
+            wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}");
+        })
+        .ok()
+}
+
+/// The address a scout asks, as its ask names it.
+fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
+    (locator.address.ip(), locator.address.port())
 }
 
 /// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
@@ -750,18 +761,26 @@ fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
 /// zid and leaving by the interface the group's `#iface=` names, or by every interface. Under `policy`'s `lookup-after-loss` it looks again each time the walk starts again after
 /// a loss, as pico's reopen runs the whole open again (`vendor/zenoh-pico/src/net/session.c` @
 /// `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`). A group this crate cannot
-/// scout on is `Z_EINVAL`, as `z_scout` answers it.
+/// scout on finds nobody, and the open answers `_Z_ERR_SCOUT_NO_RESULTS` at once, as zenoh-pico's
+/// open answers a lookup that returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
+/// `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
 pub(crate) fn look_ask(
     cfg: &ConfigState,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
-    let locator = scouting_locator(read.locator)?;
+    let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     Ok(wz_capi_coop::look_up::LookAsk {
         port: &LOOKUP,
-        scout: ScoutAsk::under(locator.group, read.what, None, read.budget_ms, policy),
+        scout: ScoutAsk::under(
+            scouted_address(&locator),
+            read.what,
+            None,
+            read.budget_ms,
+            policy,
+        ),
         sockets: wz_capi_coop::look_up::LookSockets {
-            interface: locator.iface.map(alloc::string::String::from),
+            interface: locator.iface().map(alloc::string::String::from),
             ttl: None,
             loopback: policy.multicast_loopback(),
         },
@@ -970,12 +989,14 @@ unsafe fn scout_for(
         None => (read.what, read.budget_ms),
     };
     let ScoutConfig { locator, zid, .. } = read;
-    let scouting = match scouting_locator(locator) {
-        Ok(scouting) => scouting,
-        Err(code) => return code,
+    // zenoh-pico's `z_scout` answers `Z_OK` whatever its scout found, a scout whose locator opens
+    // no link included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`), and returns at
+    // once, its window never opened.
+    let Some(scouting) = scouting_locator(locator) else {
+        return crate::result::Z_OK;
     };
-    let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
-    let leaving = window::leaving(scouting.iface, &policy);
+    let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, &policy);
+    let leaving = window::leaving(scouting.iface(), &policy);
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
@@ -1024,24 +1045,113 @@ mod tests {
         // reads uninitialised stack.
         assert!(render(0).starts_with("-8:Other") || render(0).ends_with(":Other"));
         assert!(render(99).ends_with(":Other"));
+        // zenoh-pico indexes the map by the value's low byte
+        // (`vendor/zenoh-pico/src/api/api.c` @ `uint8_t idx = (uint8_t)whatami;`): a
+        // value past it renders as that byte does.
+        assert_eq!(render(0x101), "0:Router");
+        assert_eq!(render(0x107), "0:Router|Peer|Client");
+        assert!(render(0x100).ends_with(":Other"));
+        assert!(
+            !render(0x100).starts_with("0:"),
+            "a low byte of 0 is an error"
+        );
     }
 
-    /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
-    /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
-    /// on. Turned red by a scout that refuses one of zenoh-pico's keys or reads past another.
+    /// A scout takes its interface by the build's `endpoint-pair-rule`, `tout` and `join` read
+    /// beside it and joining nothing, a key after it never refusing the locator, and any
+    /// `udp/` address, a unicast one as zenoh-pico's scout dials it
+    /// (`vendor/zenoh-pico/src/session/scout.c` @ `_z_endpoint_from_string`). Turned red by a
+    /// scout that refuses one of zenoh-pico's keys, takes a repeated key's other value, or refuses
+    /// a unicast address.
     #[test]
-    fn a_scout_takes_picos_locator_keys_and_refuses_any_other() {
-        let iface = |locator| scouting_locator(locator).map(|read| read.iface);
+    fn a_scout_takes_its_interface_by_the_builds_rule() {
+        use wz_session_core::locator_grammar::RepeatedKey;
+        let iface = |locator| scouting_locator(locator).map(|read| read.iface());
         assert_eq!(
             iface("udp/224.0.0.224:7446#iface=lo;tout=100;join=224.0.0.225"),
-            Ok(Some("lo"))
+            Some(Some("lo"))
         );
-        assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Ok(None));
+        assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Some(None));
+        assert_eq!(iface("udp/224.0.0.224:7446#iface="), Some(None));
         assert_eq!(
             iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),
-            Err(crate::result::Z_EINVAL)
+            Some(Some("lo"))
         );
-        assert_eq!(iface("tcp/224.0.0.224:7446"), Err(crate::result::Z_EINVAL));
+        assert_eq!(iface("udp/192.0.2.9:7446#iface=lo"), Some(Some("lo")));
+        let repeated = match PairRule::OF_THE_BUILD.repeated {
+            RepeatedKey::First => "eth0",
+            RepeatedKey::Last => "lo",
+        };
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=eth0;iface=lo"),
+            Some(Some(repeated))
+        );
+        assert_eq!(iface("tcp/224.0.0.224:7446"), None);
+    }
+
+    /// A scout reads its locator as a session reads the group it joins: zenoh-pico's scout reads
+    /// its locator by the reader its group link reads one by (`vendor/zenoh-pico/src/session/scout.c`
+    /// @ `_z_endpoint_from_string(&endpoint, &cfg_locator);`), and the group reader is held to that
+    /// reader on the same texts (`wz-integration-tests`, `layer3_udp_endpoint_keys`). Turned red by
+    /// a scout that refuses a locator the group reader takes, takes one it refuses, or names
+    /// another group or interface.
+    #[test]
+    fn a_scout_reads_its_locator_as_a_group_is_read() {
+        use wz_session_core::group_locator::parse_group_locator;
+        let texts = [
+            "udp/224.0.0.224:7446",
+            "udp/224.0.0.224:7446#",
+            "udp/224.0.0.224:7446#iface=lo",
+            "udp/224.0.0.224:7446#iface=eth0;iface=lo",
+            "udp/224.0.0.224:7446#iface=lo;join=224.0.0.1|224.0.0.2",
+            "udp/224.0.0.224:7446#tout=100;iface=lo",
+            "udp/224.0.0.224:7446#other=1;iface=lo",
+            "udp/224.0.0.224:7446#iface=lo;other=1",
+            "udp/224.0.0.224:7446#iface=lo;bare",
+            "udp/224.0.0.224:7446#iface=lo;bare;join=224.0.0.1",
+            "udp/224.0.0.224:7446#;iface=lo",
+            "udp/224.0.0.224:7446?rel=1#iface=lo",
+            "udp/224.0.0.224:7446?bare#iface=lo",
+            "udp/[ff02::1]:7446#iface=lo",
+            "tcp/224.0.0.224:7446",
+        ];
+        for text in texts {
+            let scout = scouting_locator(text)
+                .map(|read| (scouted_address(&read), read.iface().map(String::from)));
+            let group = parse_group_locator(text, PairRule::OF_THE_BUILD)
+                .ok()
+                .map(|group| {
+                    let udp = group.udp().expect("a udp text reads as a udp group");
+                    (
+                        (udp.group().ip(), udp.group().port()),
+                        udp.iface().map(String::from),
+                    )
+                });
+            assert_eq!(scout, group, "{text}: the scout's reading, the group's");
+        }
+    }
+
+    /// An open's lookup on a group it cannot scout on finds nobody, and the open answers
+    /// zenoh-pico's `_Z_ERR_SCOUT_NO_RESULTS`, which zenoh-pico's open answers when its scout
+    /// opened no link and returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
+    /// `ret = _Z_ERR_SCOUT_NO_RESULTS;`), and which its reopen takes as one to try again. Turned
+    /// red by a lookup that answers a code zenoh-pico's open never does for it, as `Z_EINVAL`.
+    #[test]
+    fn a_lookup_on_a_group_it_cannot_scout_on_finds_nobody() {
+        for locator in ["tcp/224.0.0.224:7446", "udp/224.0.0.224"] {
+            let mut cfg = ConfigState::default();
+            cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
+            assert_eq!(
+                look_ask(&cfg, &SessionPolicy::defaults()).err(),
+                Some(crate::result::Z_ERR_SCOUT_NO_RESULTS),
+                "{locator}"
+            );
+        }
+        let cfg = ConfigState::default();
+        assert!(
+            look_ask(&cfg, &SessionPolicy::defaults()).is_ok(),
+            "the control: the default group is looked up on"
+        );
     }
 
     /// The scout's default is written by its own row through the one writer: the configuration's
@@ -1354,11 +1464,13 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on answers `Z_EINVAL` before it scouts:
-    /// the closure is never called and its drop runs once. Turned red by a refusal that skips the
-    /// closure's drop, or that scouts the default group instead of refusing.
+    /// `z_scout` with a group no UDP window can scout on finds nobody and answers `Z_OK`, as
+    /// zenoh-pico's `z_scout` answers whatever its scout found, one whose locator opens no link
+    /// included (`vendor/zenoh-pico/src/api/api.c` @ `return _Z_RES_OK;`): the closure is never
+    /// called and its drop runs once. Turned red by a code zenoh-pico's `z_scout` never answers, a
+    /// refusal that skips the closure's drop, or one that scouts the default group instead.
     #[test]
-    fn a_scout_refuses_a_group_it_cannot_scout_on() {
+    fn a_scout_of_a_group_it_cannot_scout_on_finds_nobody() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         struct Seen {
@@ -1399,7 +1511,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_EINVAL);
+        assert_eq!(rc, crate::result::Z_OK);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,

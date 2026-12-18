@@ -798,7 +798,7 @@ impl PlacedNodeHlc {
             #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
             drop_future_timestamp: false,
             trusted_only: matches!(
-                stamping,
+                wz_session_core::policy_binding::in_build(stamping),
                 wz_session_core::policy::ClockQualityStamping::TrustedOnly
             ),
             clock_refused,

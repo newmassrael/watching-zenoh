@@ -1245,11 +1245,6 @@
         "querier-get",
         "matching-listener"
       ]
-    },
-    "window-joins": {
-      "families": [
-        "put-window"
-      ]
     }
   }
 }

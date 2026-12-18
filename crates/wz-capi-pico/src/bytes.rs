@@ -246,9 +246,9 @@ pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) ->
 // one body.
 #[cfg(any(feature = "query", feature = "advanced"))]
 #[inline(never)]
-pub(crate) fn lend_runs(
-    payload: &RunRef<'_>,
-    others: [&RunRef<'_>; 3],
+pub(crate) fn lend_runs<const R: usize>(
+    payload: &wz_session_core::byte_run::Run<'_, R>,
+    others: [&wz_session_core::byte_run::Run<'_, R>; 3],
     whole: bool,
     then: &mut dyn FnMut(&ByteBuf, [&[u8]; 3]),
 ) -> bool {
@@ -856,7 +856,14 @@ impl ByteBuf {
     /// `run` stays at its address, valid and unchanged with the bytes it lends, until this payload
     /// is dropped.
     #[cfg(any(test, feature = "query", feature = "advanced"))]
-    pub(crate) unsafe fn lent_run(run: &RunRef<'_>) -> Self {
+    pub(crate) unsafe fn lent_run<const R: usize>(
+        run: &wz_session_core::byte_run::Run<'_, R>,
+    ) -> Self {
+        // A run that can lie past its first slice is a put's, read back as one (`Self::run`); a
+        // reply's run holds a rest only in a build where it is the same run.
+        const {
+            assert!(R == 0 || R == wz_session_core::byte_run::PUT_REST);
+        }
         match run.flat() {
             // SAFETY: the caller's.
             Some(bytes) => unsafe { Self::lent(bytes) },
@@ -1079,7 +1086,7 @@ impl ByteBuf {
     /// lender's bytes a clone may outlive, a copy.
     // Out of line where more than one door clones: the door that clones a payload, and each that
     // keeps a moved value that only borrows one (`MovedBytes::kept`).
-    #[cfg_attr(any(feature = "query", feature = "queryable"), inline(never))]
+    #[cfg_attr(feature = "query", inline(never))]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
             Some(block) => Some(block.share().ok_or(NoRoom)?),
@@ -1621,7 +1628,7 @@ impl Flat {
     }
 
     /// A holder of its own ([`ByteBuf::try_clone`]): one piece, a lent one's a copy.
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(feature = "query")]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         self.0.try_clone().map(Self)
     }

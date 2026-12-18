@@ -1,10 +1,14 @@
 title = "GROUP to its bound: the group's reads, notes and settling"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["G0-f", "G0-g", "G0-L", "G0-lt", "G0-o", "G0-r"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
 estimate = [9779, 9798]
 deletes = ["StepReads::take", "settle_groups", "GroupNotes::answer_owed", "note_member"]
 after = ["OL-6c"]
+# Read on the job multicast (docs/size/steps/group-one-face.md section 0.7): 29,505 B to 10,701,
+# G0's rows its steps and G0-r the job's lines in no named body; folded by the coordinating
+# session's decision of 2026-12-18, it is the measure those rows are judged by.

@@ -126,7 +126,10 @@ The night dispatcher (`night_dispatch.py`) serves one run at a time: an asked ru
 candidate's, a culprit search's), then a change run owed at the head of main (`change_owed`: no run
 of the workflow judged the head as it would), then a night that is due; a night that has been due
 `AGING_H` hours goes before the change runs, and every run yields to a push run in flight for at
-most `AGING_H`. When landings come faster than the change runs, the commits between are not run.
+most `AGING_H`. A change run's wait counts from the oldest landing its workflow has not judged
+(`change_since`), so landings that keep coming do not start it again and it runs at the head within
+`AGING_H` of that landing; the push verdicts it goes before come later for it. When landings come
+faster than the change runs, the commits between are not run.
 For a lane red at the newest commit a change run reached, `hosted_ranges.py --culprits --change
 <title>` reads the change runs of that workflow in first-parent order, takes the span between the
 newest commit that passed the lane and the oldest red one after it, keeps the commits that moved

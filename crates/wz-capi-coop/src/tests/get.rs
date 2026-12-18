@@ -461,6 +461,197 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
     });
 }
 
+/// A get whose door read its key out of canon form is asked under the key's canon form, named
+/// whole; one the door read in canon form is asked as the door wrote it. The CONTROL is the second.
+/// Turned red by `Session::issue_get` asking an order's key as given where the order states a form
+/// (`in_canon_form` passed over), or by a rewritten key named by the order's wire.
+#[test]
+fn an_order_is_asked_in_the_form_its_door_read() {
+    use wz_session_core::keyexpr_canon::KeyexprDialect;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let opts = remote_get();
+        let query = opts.ask();
+        for (keyexpr, canon) in [
+            ("demo/g/a", None),
+            ("demo/g/**/*", Some(KeyexprDialect::Pico)),
+        ] {
+            let leg = Arc::new(Mutex::new(Leg::default()));
+            let ends = Ends::mint(&leg);
+            let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                ends.0.lock().unwrap().replies.push((
+                    view.kind,
+                    view.keyexpr.to_owned(),
+                    view.payload.to_vec(),
+                ));
+            });
+            let order = wz_capi_port::GetOrder {
+                keyexpr,
+                canon,
+                wire: WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&query),
+                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                filter: None,
+            };
+            assert_eq!(engine.issue_get(&order, None, callback), Ok(1), "{keyexpr}");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+        }
+        assert_eq!(
+            router.seen(|s| s.request_wire.clone()),
+            vec![
+                (0, Some("demo/g/a".to_owned())),
+                (0, Some("demo/g/*/**".to_owned()))
+            ],
+            "the CONTROL as the door wrote it, the other under its canon form"
+        );
+    });
+}
+
+/// A get whose door asks a key in a canon form the build's bound has no room for is refused as a key
+/// no row holds, and its callback let go once within the call, nothing asked. The CONTROL is a key
+/// whose form fits, asked in it and ended. Turned red by an issue that answers such a key as asked,
+/// or that keeps or lets go twice the callback of a get it refused.
+#[test]
+fn an_order_with_no_form_within_the_bound_is_refused_and_let_go() {
+    use wz_session_core::keyexpr_canon::KeyexprDialect;
+    /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    each_seed(|seed| {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let callback = || {
+            let dropped = Dropped(Arc::clone(&drops));
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &dropped;
+            })
+        };
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let opts = remote_get();
+        let query = opts.ask();
+        let long = format!("demo/g/{}", "x".repeat(64 * 1024));
+        let order = |keyexpr| wz_capi_port::GetOrder {
+            keyexpr,
+            canon: Some(KeyexprDialect::Pico),
+            wire: WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&query),
+            links: wz_session_core::link_restriction::LinkRestriction::Any,
+            filter: None,
+        };
+        assert_eq!(
+            engine.issue_get(&order("demo/g/**/*"), None, callback()),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: a form within the bound is asked"
+        );
+        sim.reads_until(&engine, "the get to end", || {
+            drops.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(
+            engine.issue_get(&order(&long), None, callback()),
+            Err(Refusal::KeyTooLong),
+            "seed {seed:#x}: no canon form within the bound"
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "let go once, within the call"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// The engine's issue of a get reads its session's life first: a session held for its start
+/// refuses it as not started and one whose close has begun as closed, and a query on a session its
+/// program drives with no link up yet asks nobody and is counted, over at once. Each lets the get's
+/// callback go within the call. The CONTROL is the open session, which asks the get and lets its
+/// callback go at its end. Turned red by an issue that reads no life (`Session::issue_get` asking a
+/// prepared or a closing session) or that asks a driven session with no link up.
+#[test]
+fn an_order_is_refused_by_the_life_of_its_session() {
+    use crate::{AfterStart, OpenUntil};
+    /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    each_seed(|seed| {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let callback = || {
+            let dropped = Dropped(Arc::clone(&drops));
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &dropped;
+            })
+        };
+        let opts = remote_get();
+        let query = opts.ask();
+        let order = wz_capi_port::GetOrder {
+            keyexpr: "demo/g/a",
+            canon: None,
+            wire: WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&query),
+            links: wz_session_core::link_restriction::LinkRestriction::Any,
+            filter: None,
+        };
+
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        assert_eq!(
+            engine.issue_get(&order, None, callback()),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the open session asks the get"
+        );
+        sim.reads_until(&engine, "the get to end", || {
+            drops.load(Ordering::SeqCst) == 1
+        });
+        SessionDrive::close(&*engine);
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let held = sim.assembled(sim.config());
+        held.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        assert_eq!(
+            held.issue_get(&order, None, callback()),
+            Err(Refusal::NotStarted),
+            "seed {seed:#x}: the session held for its start"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        held.mark_closing();
+        assert_eq!(
+            held.issue_get(&order, None, callback()),
+            Err(Refusal::Closed),
+            "seed {seed:#x}: the session whose close began"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        SessionDrive::close(&*held);
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let driven = sim.open_begun(CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..sim.config()
+        });
+        assert_eq!(
+            driven.issue_get(&order, None, callback()),
+            Ok(0),
+            "seed {seed:#x}: the driven session with no link up asks nobody"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            driven.take_writes_not_sent(),
+            1,
+            "seed {seed:#x}: counted once"
+        );
+        SessionDrive::close(&*driven);
+    });
+}
+
 /// A get's leg carries the request id of the get's row in the session's tables, and a get asked
 /// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
 /// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets
@@ -1088,7 +1279,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
 /// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a link that names a row other than its own get's (`Session::begin_issue`),
+/// Turned red by a link that names a row other than its own get's (`Session::ask_legs`),
 /// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
@@ -1122,7 +1313,7 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
 /// One token reaches the gets of two sessions, each link naming its get by its own session: the
 /// cancel ends both gets, which lie in the same row of their sessions' tables. The CONTROL is a
 /// get of the second session under no token, open after the cancel. Turned red by a link that
-/// names a session other than the one its get was asked of (`Session::begin_issue`), which leaves
+/// names a session other than the one its get was asked of (`Session::ask_legs`), which leaves
 /// one of the two gets open.
 #[test]
 fn a_token_over_two_sessions_ends_the_get_of_each() {
@@ -2629,7 +2820,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 /// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
 /// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
 /// the same. Turned red by the issue dropping a callback its cancelled token never let stand
-/// without noting it (`Session::begin_issue`), by a get that reached nobody let go of with no
+/// without noting it (`Session::ask_legs`), by a get that reached nobody let go of with no
 /// end noted (`Session::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
 fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {

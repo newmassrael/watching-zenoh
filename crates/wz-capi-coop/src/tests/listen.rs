@@ -1174,6 +1174,53 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
     });
 }
 
+/// A port the session holds while a handshake is under way is left out of the waits the reads
+/// that sit next make on the reader's seat: the hold the session owes once the read whose pass
+/// took the connection hands the seat on moves the seat (`Timing::seat_moved` reading
+/// `LinkSupervisor::hold_owed`), so the next read writes it anew under the lock with no entry of
+/// the held port, and a connection waiting on that port names no wait. CONTROL: before the dial
+/// the reads waited on the seat with the port named, and the handshake is under way. Turned red
+/// by a seat that reads no owed hold, whose stale port entry the waiting connection ends every
+/// wait at. Run under each seed of `SEEDS`.
+#[cfg(feature = "threads")]
+#[test]
+fn a_port_held_right_after_the_seat_is_handed_on_is_left_out_of_the_next_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 60_000;
+        });
+        sim.turns_to_rest();
+        assert!(
+            listener.takes.seat_port_waits.load(Ordering::SeqCst) > 0,
+            "CONTROL: the reads waited on the seat with the port named"
+        );
+        let pending = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&pending),
+            "CONTROL: the handshake is under way"
+        );
+        let named = listener.takes.seat_port_waits.load(Ordering::SeqCst);
+        let waiting = raw_dial(&endpoint, 4);
+        let mut turns = 0;
+        sim.turns_until("a run of turns with a connection on the held port", || {
+            turns += 1;
+            turns > 50
+        });
+        assert_eq!(
+            listener.takes.seat_port_waits.load(Ordering::SeqCst),
+            named,
+            "a wait named the held port"
+        );
+        assert!(
+            !closed_by_peer(&waiting),
+            "the connection waits on its port"
+        );
+    });
+}
+
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
 /// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
@@ -1820,12 +1867,13 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 }
 
 /// A listener's reads of a client's puts, each found by the read's wait and read by the face's
-/// step with no look, run no turn of the session's own for the wait in a build where a wait has
-/// nothing to tell under the session's lock (`Session::TELLS_WAITS`): the session's entry is
-/// served where it came alone, and the session's clock stands. CONTROL: every put heard. Turned red
-/// by a pass that runs the session's turn for a wait no look told (`Session::end_pass`), which takes
-/// the session's lock once a read. Run under each seed of `SEEDS`.
-#[cfg(all(feature = "threads", feature = "push", not(feature = "scout-answer")))]
+/// step with no look, run no turn of the session's own for the wait: what the wait found is marked
+/// where its readers read it (`Session::mark_found`), and the session's entry is served where it
+/// came alone, a port or the scouting group's input found, and the session's clock stands. CONTROL:
+/// every put heard. Turned red by a pass that runs the session's turn for a wait that found only a
+/// face's input (`Session::end_pass`), which takes the session's lock once a read. Run under each
+/// seed of `SEEDS`.
+#[cfg(all(feature = "threads", feature = "push"))]
 #[test]
 fn a_read_whose_wait_no_look_told_runs_no_session_turn_for_it() {
     each_seed(|seed| {
@@ -2972,16 +3020,19 @@ const FILL_AT_MOST: usize = 8;
 /// each of which takes nothing more until that wait: the droppable put's answer, and how many
 /// times each client heard it. The listener is in the send-lock form (zenoh-pico's transmit lock
 /// for every face), where the faces the blocking put waits on are the faces a droppable put is
-/// dropped on (`BehindWaiters`) under the pico profile the tests' sessions open with.
+/// dropped on (`BehindWaiters`) under the pico profile the tests' sessions open with. It opens
+/// under `held-publish-drop = publish_drop`, which says whether the put is dropped on those faces
+/// alone.
 #[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 fn behind_a_wait_on(
     seed: u64,
     withheld: &[usize],
+    publish_drop: wz_session_core::policy::HeldPublishDrop,
 ) -> (Option<Result<usize, wz_capi_port::FanoutError>>, Vec<usize>) {
     use super::sim::room_again;
 
     let sim = Sim::new(seed);
-    let (listener, endpoint) = world_listening(&sim, |config| {
+    let tune = |config: &mut CoopConfig| {
         config.max_faces = 4;
         // Each message written as it is sent, so a link whose room is withheld owes its stream
         // and a blocking put waits on that stream's room; the session kept past an expiry.
@@ -2991,7 +3042,15 @@ fn behind_a_wait_on(
         config.tx_queue.batching = false;
         config.tx_queue.no_progress_us = None;
         config.tx_queue.expiry_keeps_session = true;
+    };
+    let (listener, endpoint) = world_listener_under(&sim, SESSION_HOST, tune, |config| {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_held_publish_drop(publish_drop)
+            .expect("the build's domain holds both values");
+        policy
     });
+    let listener = sim.hand(listener);
     let clients: Vec<HandedSession> = (0..4u8)
         .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
         .collect();
@@ -3058,20 +3117,24 @@ fn behind_a_wait_on(
 }
 
 /// In the send-lock form, a droppable put made while a blocking put waits for the room of one of
-/// the listener's four faces is dropped on that face alone and sent to the other three, each of
-/// which hears it once, and its caller is answered as sent, as zenoh-pico's put fails only where
-/// it wrote the message to no peer: a caller told of a failure sends again and hands those three
-/// faces a second copy. Made while the blocking put waits on all four faces, it is dropped on
-/// each, heard by none, and its caller told (`FanoutError::HeldConduit`). In a build whose sends
-/// end in their calls the blocking put waits under the one send lock, as zenoh-pico's under its
-/// transmit lock, so a droppable put behind it is dropped on every face either way, and its caller
-/// told. Turned red by the
-/// put's answer read off the last face's drop alone (`SendWait::answer` not asked where the put's
-/// passes end, `Session::put_on_links`), or by one that reads a face that took nothing as one that
-/// took the put. Run under each seed of `SEEDS`, every session handed to the world.
+/// the listener's four faces is dropped on that face alone and sent to the other three under
+/// `held-publish-drop = held-faces`, each of which hears it once, and its caller is answered as
+/// sent: a caller told of a failure sends again and hands those three faces a second copy. Under
+/// `every-face`, zenoh-pico's value, whose peers share one transmit lock, it is dropped on every
+/// face, heard by none, and its caller told (`FanoutError::HeldConduit`). Made while the blocking
+/// put waits on all four faces, it is dropped on each and its caller told under either value. In
+/// a build whose sends end in their calls the blocking put waits under the one send lock, as
+/// zenoh-pico's under its transmit lock, so a droppable put behind it is dropped on every face
+/// under either value, and its caller told. Turned red by the put's answer read off the last
+/// face's drop alone (`SendWait::answer` not asked where the put's passes end,
+/// `Session::put_on_links`), by one that reads a face that took nothing as one that took the put,
+/// or by a put dropped on every face under `held-faces` (`wz_drops_whole`). Run under each seed
+/// of `SEEDS`, every session handed to the world.
 #[cfg(all(feature = "push", all(feature = "std", wz_send_lock)))]
 #[test]
 fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::policy::HeldPublishDrop;
     use wz_session_core::session_init_params::HeldDrop;
 
     assert_eq!(
@@ -3079,32 +3142,278 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
         HeldDrop::DropAtOnce,
         "CONTROL: the tests' sessions drop at once"
     );
-    each_seed(|seed| {
-        let (answer, heard) = behind_a_wait_on(seed, &[0]);
-        #[cfg(not(wz_in_place))]
-        assert_eq!(
-            (answer, heard),
-            (Some(Ok(0)), vec![0, 1, 1, 1]),
-            "dropped on the face waited on alone, and answered as sent"
-        );
-        #[cfg(wz_in_place)]
-        assert_eq!(
-            (answer, heard),
-            (
-                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
-                vec![0; 4]
-            ),
-            "dropped behind the send lock, and told"
-        );
+    let told = (Some(Err(FanoutError::HeldConduit)), vec![0; 4]);
+    for publish_drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+        // What the put behind a wait on the first face alone comes to under `publish_drop`.
+        let one_face = if cfg!(wz_in_place) || publish_drop == HeldPublishDrop::EveryFace {
+            told.clone()
+        } else {
+            (Some(Ok(0)), vec![0, 1, 1, 1])
+        };
+        each_seed(|seed| {
+            assert_eq!(
+                behind_a_wait_on(seed, &[0], publish_drop),
+                one_face,
+                "behind a wait on one face under {publish_drop:?}"
+            );
+            assert_eq!(
+                behind_a_wait_on(seed, &[0, 1, 2, 3], publish_drop),
+                told,
+                "dropped on every face and told under {publish_drop:?}"
+            );
+        });
+    }
+}
 
-        let (answer, heard) = behind_a_wait_on(seed, &[0, 1, 2, 3]);
+/// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
+/// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
+/// is: heard by no client and its caller told (`FanoutError::HeldConduit`), with its filter's
+/// word not read (`Session::put_prepared` asks for the prepared put first). Where sends end in
+/// their calls the waiting put holds the send lock, and the prepared put is dropped as it finds it
+/// held, before anything kept is read; elsewhere it takes the lock and is dropped behind the
+/// waiters. CONTROL: of the three bare puts before the wait the first plans, the second prepares
+/// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
+/// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
+/// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
+/// session handed to the world.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+#[test]
+fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
+    use super::sim::room_again;
+    use wz_capi_port::{BareWrite, FanoutError, FilteredPut, FilteredWrite};
+
+    const KEY: &str = "demo/behind/prepared";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 4;
+            // As `behind_a_wait_on`'s: a link whose room is withheld owes its stream and a
+            // blocking put waits on that stream's room.
+            config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
+            config.tx_queue.batching = false;
+            config.tx_queue.no_progress_us = None;
+            config.tx_queue.expiry_keeps_session = true;
+        });
+        let clients: Vec<HandedSession> = (0..4u8)
+            .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
+            .collect();
+        let heard: Vec<Arc<AtomicUsize>> =
+            clients.iter().map(|client| counting(client, KEY)).collect();
+        let heard_each =
+            || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+        sim.turns_until("four faces", || listener.faces_up() == 4);
+        let hold = listener
+            .acquire_keyexpr(KEY)
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &wire,
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the filter to open", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Drop)
+            .plain_put_params()
+            .expect("a plain put");
+        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.turns_to_rest();
+        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
+        let ways = || listener.takes.ways.load(Ordering::SeqCst);
+
+        let ready = prepared();
+        for _ in 0..3 {
+            assert_eq!(
+                listener.publish_filtered(filter, b"v", bare),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            answer,
-            Some(Err(wz_capi_port::FanoutError::HeldConduit)),
+            prepared() - ready,
+            1,
+            "CONTROL: the third is sent as prepared"
+        );
+        sim.turns_until("CONTROL: every client to hear the three", || {
+            heard_each() == [3; 4]
+        });
+        sim.turns_to_rest();
+
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let waited: Vec<SocketAddr> = (0..4u8)
+            .map(|n| {
+                sim.dialled_from(host(3 + n), at)
+                    .expect("the client dialled the listener")
+            })
+            .collect();
+        for &peer in &waited {
+            sim.withhold_room(peer);
+        }
+        let (ready, read) = (prepared(), ways());
+        let answer = Arc::new(Mutex::new(None));
+        {
+            let answer = Arc::clone(&answer);
+            let publisher = EngineHold::clone(listener.holder());
+            sim.beside_withheld_room(move || {
+                let dropped = publisher.publish_filtered(filter, b"v", bare);
+                *answer.lock().unwrap() = Some(dropped);
+                for peer in waited {
+                    room_again(peer);
+                }
+            });
+        }
+        let mut fills = 0;
+        for n in 0..FILL_AT_MOST {
+            let key = format!("demo/behind/fill/{n}");
+            fills += 1;
+            let _ = listener.publish_on_wire_all(
+                &key,
+                &WireKey::literal(),
+                b"blocking",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            if answer.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            answer.lock().unwrap().take(),
+            Some(FilteredPut::Sent(Err(FanoutError::HeldConduit))),
             "dropped on every face and told"
         );
-        assert_eq!(heard, [0, 0, 0, 0], "no face heard it");
+        assert_eq!(heard_each(), [3; 4], "heard by no client");
+        assert_eq!(
+            ways() - read,
+            fills,
+            "the blocking puts' ways alone: the prepared put's word is not read"
+        );
+        assert_eq!(
+            prepared() - ready,
+            usize::from(!cfg!(wz_in_place)),
+            "read as prepared only where it takes the lock"
+        );
     });
+}
+
+/// A publisher's bare put its plan prepared, on a listener of one client and of four in the
+/// send-lock form, is written to every face its take reached, each face once and marked as the
+/// send's (`SendingOn`), from the head the plan kept, and every client hears it once: a lane of one
+/// face read off its set once, one of four walked. CONTROL: of the three bare puts before it the
+/// third is sent as prepared, each heard by every client. Turned red by a prepared put's lane that
+/// stops at a face before the set's last (`Session::write_lane` walking one face), sends a face
+/// twice, or writes a face unmarked or from no head. Run under each seed of `SEEDS`, every session
+/// handed to the world.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+#[test]
+fn a_prepared_put_is_written_to_every_face_of_its_lane_once() {
+    each_seed(|seed| {
+        for faces in [1u8, 4] {
+            prepared_lane_of(seed, faces);
+        }
+    });
+}
+
+/// The run of `a_prepared_put_is_written_to_every_face_of_its_lane_once` with `faces` clients.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+fn prepared_lane_of(seed: u64, faces: u8) {
+    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+
+    const KEY: &str = "demo/lane/prepared";
+    let every = usize::from(faces);
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 4);
+    let clients: Vec<HandedSession> = (0..faces)
+        .map(|n| world_client(&sim, &endpoint, 3 + n, 0xd1 + n))
+        .collect();
+    let heard: Vec<Arc<AtomicUsize>> = clients.iter().map(|client| counting(client, KEY)).collect();
+    let heard_each = || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+    sim.turns_until("every face", || listener.faces_up() == every);
+    let hold = listener
+        .acquire_keyexpr(KEY)
+        .expect("a session with ids left declares");
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let filter = listener
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &wire,
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    sim.turns_until("the filter to open", || {
+        !listener.write_filter_active(filter)
+    });
+    let params = PublishOptions::put()
+        .with_congestion_control(CongestionControl::Block)
+        .plain_put_params()
+        .expect("a plain put");
+    listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    sim.turns_to_rest();
+    let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let takes = &listener.takes;
+
+    let ready = read(&takes.prepared);
+    for _ in 0..3 {
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        read(&takes.prepared) - ready,
+        1,
+        "CONTROL: the third is sent as prepared, {faces} faces"
+    );
+    sim.turns_until("CONTROL: every client to hear the three", || {
+        heard_each() == vec![3; every]
+    });
+    sim.turns_to_rest();
+
+    let (ready, marks, planned) = (
+        read(&takes.prepared),
+        read(&takes.face_marks),
+        read(&takes.planned),
+    );
+    assert_eq!(
+        listener.publish_filtered(filter, b"v", bare),
+        FilteredPut::Sent(Ok(0))
+    );
+    assert_eq!(
+        read(&takes.prepared) - ready,
+        1,
+        "sent as prepared, {faces} faces"
+    );
+    assert_eq!(
+        read(&takes.face_marks) - marks,
+        every,
+        "each of {faces} faces written once, marked as the send's"
+    );
+    assert_eq!(
+        read(&takes.planned) - planned,
+        every,
+        "each of {faces} faces written from the head its plan kept"
+    );
+    sim.turns_until("every client to hear it", || heard_each() == vec![4; every]);
+    sim.turns_to_rest();
+    assert_eq!(heard_each(), vec![4; every], "and once, {faces} faces");
 }
 
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face
@@ -3872,6 +4181,106 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
     });
 }
 
+/// The id of the first message of each batch `stream` carries, in order.
+#[cfg(feature = "push")]
+fn batch_heads(stream: &[u8]) -> Vec<u8> {
+    let mut heads = Vec::new();
+    let mut at = 0;
+    while let Some(head) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+        if let Some(&id) = stream.get(at + 2) {
+            heads.push(id & 0x1f);
+        }
+        at += 2 + len;
+    }
+    heads
+}
+
+/// Each side of a link sends one KeepAlive as the link comes up, for its opening keep-alive tick,
+/// which ends at the establishment, and the listener's leaves ahead of the declaration its
+/// bring-up replays to the client: with the clock standing still, the listener's stream carries
+/// after its Open one KeepAlive and then the Frame of its declaration, and each side counts one
+/// KeepAlive sent; the next comes only once the clock moved on. CONTROL: the listener answered
+/// the Open, and its declaration was replayed after the KeepAlive. Turned red by a walk that
+/// leaves the deadlines its establishing unit moved to the face's wait
+/// (`face_read::walk::run_rx`), whose next pass serves them after the bring-up's replay, which
+/// holds the opening KeepAlive back, or by an opening tick that ends a tick after the
+/// establishment. Run under each seed of `SEEDS`, both sessions handed to the world.
+#[test]
+#[cfg(feature = "push")]
+fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
+    use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE, T_MID_OPEN};
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let (listener, endpoint) = world_listening(&sim, |config| config.lease_ms = 60_000);
+        listener
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+        let client = sim.open_handed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        );
+        sim.turns_until("the client's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        sim.turns_to_rest();
+        let heads = sim
+            .recorded_writes()
+            .first()
+            .map(|stream| batch_heads(stream))
+            .unwrap_or_default();
+        let opened = heads
+            .iter()
+            .position(|&id| id == T_MID_OPEN)
+            .unwrap_or_else(|| panic!("CONTROL seed {seed:#x}: no Open answered: {heads:?}"));
+        let after = &heads[opened + 1..];
+        assert_eq!(
+            after.first(),
+            Some(&T_MID_KEEP_ALIVE),
+            "seed {seed:#x}: the batch after the Open is the opening KeepAlive: {heads:?}"
+        );
+        assert!(
+            after[1..].contains(&T_MID_FRAME),
+            "CONTROL seed {seed:#x}: the declaration replayed after it: {heads:?}"
+        );
+        assert_eq!(
+            after.iter().filter(|&&id| id == T_MID_KEEP_ALIVE).count(),
+            1,
+            "seed {seed:#x}: one KeepAlive as the link came up: {heads:?}"
+        );
+        assert_eq!(
+            (keep_alives(&listener), keep_alives(&client)),
+            (1, 1),
+            "seed {seed:#x}: one KeepAlive a side"
+        );
+        sim.advance_ms(1_000);
+        sim.turns_to_rest();
+        assert_eq!(
+            (keep_alives(&listener), keep_alives(&client)),
+            (1, 1),
+            "seed {seed:#x}: none more within the tick"
+        );
+        sim.turns_with_time(1_000, "the next tick's KeepAlives", || {
+            keep_alives(&listener) >= 2 && keep_alives(&client) >= 2
+        });
+    });
+}
+
 /// A face an owner of the read team holds sends its KeepAlives at their due: a listener whose
 /// lease is short and whose wait bound is long keeps its client's link up across eight
 /// KeepAlives with the face owned throughout, and no owner's wait is bounded past the lease
@@ -4108,34 +4517,33 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
 }
 
 /// A read of the read task that begins after a stop ended its run reads nothing: it holds the run
-/// its thread was made in (`ReaderBody::run`), so it neither waits on the kept set nor takes the
-/// run the stop began for its own, which would have it pass again on the set for as long as input
-/// keeps coming and the stop's join wait on it. The stop is its mark on the engine's run alone,
-/// made between the task's look at its run and its read, where a thread's stop lands when the read
-/// task's thread is slow to begin its read. CONTROL: the face is found quiet and a read of the run
-/// still going waits on the kept set. Turned red by a read that marks the kept set with the
-/// engine's run as it begins (`KeptWaits::resume` given a reading of `reader_run`) and does not
-/// read its run over once seated (`Session::run_over`). Run under each seed of `SEEDS`.
+/// its thread was made in (`ReaderBody::run`), so it neither waits on the seat nor takes the run
+/// the stop began for its own, which would have it pass again for as long as input keeps coming
+/// and the stop's join wait on it. The stop is its mark on the engine's run alone, made between
+/// the task's look at its run and its read, where a thread's stop lands when the read task's
+/// thread is slow to begin its read. CONTROL: the face is found quiet and a read of the run still
+/// going waits on the seat. Turned red by a read that does not read its run over once seated
+/// (`Session::run_over` unread by `Session::read_on_task`). Run under each seed of `SEEDS`.
 #[test]
 fn a_read_of_the_task_begun_after_its_stop_reads_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let going = listener.takes.kept_waits.load(Ordering::SeqCst);
+        let going = listener.takes.seat_waits.load(Ordering::SeqCst);
         listener.read_as_task().expect("the session is open");
         assert!(
-            listener.takes.kept_waits.load(Ordering::SeqCst) > going,
-            "CONTROL: a read of the run going waits on the kept set"
+            listener.takes.seat_waits.load(Ordering::SeqCst) > going,
+            "CONTROL: a read of the run going waits on the seat"
         );
         let ended = listener.end_reader_run();
-        let stopped = listener.takes.kept_waits.load(Ordering::SeqCst);
+        let stopped = listener.takes.seat_waits.load(Ordering::SeqCst);
         listener
             .read_as_task_of(ended)
             .expect("the session is open");
         assert_eq!(
-            listener.takes.kept_waits.load(Ordering::SeqCst),
+            listener.takes.seat_waits.load(Ordering::SeqCst),
             stopped,
-            "a read of the run the stop ended waited on the kept set"
+            "a read of the run the stop ended waited on the seat"
         );
     });
 }
@@ -4252,6 +4660,45 @@ fn the_rows_bound_stands_under_each_links_due() {
     });
 }
 
+/// A step of an established face arms its pump at the instant its link's clock reaches the
+/// link's due, the instant the row's word holds: a wait the word ends finds the pump due, and
+/// turns the face for what came. The step's reading lies 437 us into a millisecond of the
+/// session's epoch (the CONTROL), where a due counted from the reading lies that much past the
+/// word's. Turned red by a pump's due counted from the step's reading (`Session::walk`'s
+/// `due_us` from `now_us` and the milliseconds left), which leaves each wait the word ends
+/// before it a turn that serves nothing. Run under each seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn a_faces_pump_is_due_where_its_links_word_is() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
+        put(&client, "demo/quiet/x", b"q");
+        let (since_us, _) = listener.rows_pump_and_link_dues_us();
+        sim.advance_us(1000 - since_us % 1000 + 437);
+        let mut reads = 0;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(reads < READS, "CONTROL: the put heard");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        let (since_us, dues) = listener.rows_pump_and_link_dues_us();
+        assert_eq!(
+            since_us % 1000,
+            437,
+            "CONTROL: the step read the clock inside a millisecond"
+        );
+        assert!(
+            dues.iter().any(|(_, word_us)| *word_us != u64::MAX),
+            "CONTROL: an established link's due, {dues:?}"
+        );
+        for (pump_us, word_us) in dues {
+            assert_eq!(pump_us, word_us, "the pump due where the link's word is");
+        }
+    });
+}
+
 /// A link's due word is lent with the one bound a wait reads, the rows': the lend's first write
 /// lowers it to be read at once, so a wait that reads the bound alone wakes for a link's due as
 /// for a row's entry. CONTROL: a walk of the rows left the bound at a due. Turned red by a link's
@@ -4277,8 +4724,8 @@ fn a_lent_link_word_lowers_the_rows_bound() {
 }
 
 /// The session's own due, which every hold leaves in a word the read task reads with no take of
-/// the lock, reads back as the instant it was left at, to the microsecond: a wait on the kept set
-/// that the word bounds ends at the due and not up to a millisecond short of it, which would cost
+/// the lock, reads back as the instant it was left at, to the microsecond: a wait on the seat that
+/// the word bounds ends at the due and not up to a millisecond short of it, which would cost
 /// a pass that finds nothing owed. The due is a periodic job's, on whole milliseconds of the
 /// clock, and the session opened 300 us past one, so the job's time lies off a millisecond of
 /// the epoch the word counts from (the CONTROL), with no look owed at once. Turned red by a word
@@ -4366,18 +4813,17 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     });
 }
 
-/// A link whose peer closes it while the listener's reads are served by the kept set is looked at
-/// by the read whose step took the close: no read returns with a face whose link it ended and did
-/// not look at, and the face is let go. CONTROL: the face was found quiet, and the kept set
-/// served a read of the close. Turned red by a pass on the kept set that steps
-/// its faces by a body of its own, with no look after a step that ended the link
-/// (`Session::kept_turn` not turning the face by `Session::row_turn`). Run under each seed of
+/// A link whose peer closes it while the listener's reads wait on the seat is looked at by the
+/// read whose step took the close: no read returns with a face whose link it ended and did not
+/// look at, and the face is let go. CONTROL: the face was found quiet, and a read of the close
+/// waited on the seat. Turned red by a turn with no look after a step that ended the link
+/// (`Session::row_turn` reading only the life's due before it looks). Run under each seed of
 /// `SEEDS`.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(not(wz_owners))]
 #[test]
-fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
+fn a_close_a_read_on_the_seat_reads_is_looked_at_by_that_read() {
     const READS: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -4385,7 +4831,7 @@ fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
         assert_eq!(listener.quiet_faces(), 1, "CONTROL: the face found quiet");
         SessionDrive::close(&*client);
         let mut reads = 0;
-        let kept_before = listener.takes.kept_turns.load(Ordering::SeqCst);
+        let seat_before = listener.takes.seat_waits.load(Ordering::SeqCst);
         while listener.faces_up() != 0 {
             assert!(
                 reads < READS,
@@ -4400,8 +4846,8 @@ fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
             );
         }
         assert!(
-            listener.takes.kept_turns.load(Ordering::SeqCst) > kept_before,
-            "CONTROL: the kept set served a read of the close (seed {seed:#x})"
+            listener.takes.seat_waits.load(Ordering::SeqCst) > seat_before,
+            "CONTROL: a read of the close waited on the seat (seed {seed:#x})"
         );
     });
 }
@@ -4664,14 +5110,15 @@ fn looks_of(session: &IpEngine) -> usize {
         + session.takes.walk_looks.load(Ordering::Relaxed)
 }
 
-/// A read of the read task on a quiet world ends where its wait on the kept set spent the
-/// session's bound of 10 s with nothing found and nothing due by then, as zenoh-pico's read returns
-/// at its socket's timeout, with no look at the face: the read task's body reads again. CONTROL:
-/// the face found quiet, its life's entry at no time. Turned red by a pass that goes on past the
-/// bound (`Session::pass_on_kept`'s `ends_at_bound`), whose read never returns on a quiet
-/// world. Run under each seed of `SEEDS`.
+/// A read of the read task on a quiet world ends where its wait ran the read's whole bound and
+/// found nothing, as zenoh-pico's read returns at its socket's timeout, with no look at the face:
+/// the read task's body reads again. A wait bounded short of that bound, by a due or at nothing,
+/// does not end it. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
+/// pass that goes on past a wait that spent the bound (`Waited::spent` unread by
+/// `Session::turn_rows`), whose read never returns on a quiet world, or by one that ends at a
+/// poll, whose wait spends none of the clock. Run under each seed of `SEEDS`.
 #[test]
-fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
+fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
@@ -4683,7 +5130,7 @@ fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
         assert_eq!(
             listener.takes.bound_ends.load(Ordering::Relaxed),
             ends + 1,
-            "the read ended at the session's bound"
+            "the read ended at a wait that found nothing"
         );
         assert!(
             sim.clock().now_us() > before,

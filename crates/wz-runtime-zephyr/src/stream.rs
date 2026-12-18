@@ -114,7 +114,9 @@ fn set_reuseaddr(fd: c_int) -> Result<(), ZephyrNetError> {
 /// build hands this crate as `wz_net_tcp_keepalive`; an image without it has no keep-alive to turn on and every socket
 /// keeps the stack's, as zenoh-pico's Zephyr port, which sets none, leaves them.
 fn keep_alive(fd: c_int, keepalive: TcpKeepalive) -> Result<(), ZephyrNetError> {
-    if keepalive == TcpKeepalive::OsDefault || !cfg!(any(wz_net_tcp_keepalive, test)) {
+    if wz_session_core::policy_binding::in_build(keepalive) == TcpKeepalive::OsDefault
+        || !cfg!(any(wz_net_tcp_keepalive, test))
+    {
         return Ok(());
     }
     let one: c_int = 1;
@@ -677,11 +679,18 @@ mod tests {
 
     /// `tcp-keepalive` at each of its values, on a stack that takes the option (a host's, as an
     /// image built with `CONFIG_NET_TCP_KEEPALIVE` is): `on` keeps the connection alive and
-    /// `os-default` leaves the stack's own, which keeps none. Turned red by a `keep_alive` that
-    /// sets nothing, or one that sets the option at `os-default`.
+    /// `os-default` leaves the stack's own, which keeps none; a value the build's domain leaves
+    /// out is read as the build's. Turned red by a `keep_alive` that sets nothing, or one that
+    /// sets the option at `os-default`.
     #[test]
     fn a_stream_keeps_alive_as_the_value_it_was_given() {
+        use wz_session_core::policy_binding::PolicyValue;
         for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
+            let on = if TcpKeepalive::DOMAIN.contains(keepalive) {
+                on
+            } else {
+                TcpKeepalive::DEFAULT == TcpKeepalive::On
+            };
             let (socket, _peer) = pair();
             assert_eq!(keep_alive(socket.fd, keepalive), Ok(()), "{keepalive:?}");
             assert_eq!(keepalive_of(socket.fd), on, "{keepalive:?}");

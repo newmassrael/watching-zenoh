@@ -77,7 +77,7 @@ wz-cdylib-build = { path = "../wz-cdylib-build" }
 # The host's TCP, for the dial against a peer in another thread.
 wz-runtime-posix = { path = "../wz-runtime-posix" }
 # The peer zenohd 1.10.1 is: rustls 0.23 with webpki's client verifier.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { workspace = true, features = ["ring", "std"] }
 # The peer's self-signed certificate, as a zenoh router's operator makes one.
 rcgen = "0.13"
 # The cooperative engine, listening and dialling over the channel: two sessions of it meet over

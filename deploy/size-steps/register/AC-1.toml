@@ -1,11 +1,14 @@
 title = "a connection taken off a port in one outcome, from the socket to the walk"
 design = "docs/size/steps/accept-one-outcome.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["PF-4"]
 families = ["read-turn", "links"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "sz-get"
 estimate = [250, 400]
 # TransportState::next_accepted stays: it hands the ports' walk the place a face's row holds
 # (WW-ROW), into which a port's accept writes its link.
-deletes = ["accept_failure", "StreamPort::accept", "LinkPort::accept"]
+# Folded into PF-4 (peer-as-pico.md 3.1) by the coordinator, 2026-12-18: one accept body on one
+# seam. The bodies it was to delete (StreamPort::accept, now accept_in, and LinkPort::accept_in;
+# accept_failure is gone from main) are PF-4's.

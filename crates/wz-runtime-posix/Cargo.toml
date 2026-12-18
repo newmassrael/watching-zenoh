@@ -99,6 +99,10 @@ features = [
 # any object it takes, reached or not.
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
+# The tests open sockets at every value of a policy (`tcp-keepalive`), which `policy-selection`
+# keeps in its domain for the test build; a build without it holds the build's value alone
+# (`PolicyValue::in_build`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
 # The network a group test enters for itself (`enter_network`): the group tests of `multicast` need
 # a multicast route, which a network of their own gives them wherever they run.
 wz-codegen-build = { path = "../wz-codegen-build" }
@@ -161,6 +165,12 @@ group-destinations = ["host-multicast"]
 # interface is named by its name alone, as zenoh-pico compares `iface` with the interfaces' names,
 # and no code looks an address up.
 interface-by-address = []
+# A word of a group link's `#iface=` that names a rule instead of an interface
+# (`multicast::IfaceRule`): steps a deployment hands in, each read in order until one finds an
+# interface on the host (one that carries multicast by an address that is no loopback's, the
+# loopback, or the system's choice). Without it every word is an interface's name, as zenoh-pico
+# reads `iface`, and no code of a rule is linked.
+interface-rule = []
 # A group link's `#ttl=` and `#bind=` read into its plan (`multicast::SocketConfig`): the hop limit of
 # both sockets and the address the send socket binds. Without it neither is a field of the config,
 # and a link's plan is laid on its interface alone, as zenoh-pico's open binds the interface's

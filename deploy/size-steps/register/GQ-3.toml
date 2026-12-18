@@ -1,7 +1,10 @@
 title = "the groups sent the request beside the links as a put's are"
 design = "docs/size/steps/one-get-method.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["GI-4"]
+# Carried by the get's issue's GI-4 (docs/size/steps/get-issue.md section 6.2): the one group
+# of a session asked in the hold that decides the get.
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"

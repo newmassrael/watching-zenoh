@@ -59,7 +59,9 @@ fn put(engine: &SimEngine) {
 fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
+        // The router is silent here, so the session hears it by its keep-alives alone: a router of
+        // the session's lease paces them for it under either `link-lease` rule.
+        let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         // Dialled again once lost, so the session stays open past its one face.
         let engine = sim.open(CoopConfig {
             lease_ms: LEASE_MS,
@@ -105,7 +107,9 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
 fn a_link_that_speaks_every_tick_sends_no_keep_alive_and_a_quiet_one_does() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
+        // A quiet router of the session's lease, whose keep-alives come in time under either
+        // `link-lease` rule.
+        let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(CoopConfig {
             lease_ms: LEASE_MS,
             ..sim.config()
@@ -139,7 +143,8 @@ fn a_link_that_speaks_every_tick_sends_no_keep_alive_and_a_quiet_one_does() {
     });
 }
 
-/// The KeepAlive leaves one interval after the line last spoke, wherever the send fell: a put
+/// Under `keep-alive-pace = after-last-send`, zenoh's value, the KeepAlive leaves one interval
+/// after the line last spoke, wherever the send fell: a put
 /// half an interval after a KeepAlive holds the next back past the instant an interval after that
 /// KeepAlive, and the next leaves an interval after the put, so the line is never silent for more
 /// than an interval and no KeepAlive follows a send closer than one. The interval is read off the
@@ -147,15 +152,24 @@ fn a_link_that_speaks_every_tick_sends_no_keep_alive_and_a_quiet_one_does() {
 /// its own, which sends the next one two intervals after the KeepAlive, an interval and a half
 /// after the put (`wz_session_core::drive::keepalive_deadlines` not reading the line's last
 /// send).
+#[cfg(feature = "keep-alive-after-send")]
 #[test]
 fn a_keep_alive_leaves_one_interval_after_the_last_send() {
+    use wz_session_core::policy::KeepAlivePace;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        // A quiet router of the session's lease, whose keep-alives come in time under either
+        // `link-lease` rule.
+        let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
+        let config = CoopConfig {
             lease_ms: LEASE_MS,
             ..sim.config()
-        });
+        };
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_keep_alive_pace(KeepAlivePace::AfterLastSend)
+            .expect("a build of keep-alive-after-send holds after-last-send");
+        let engine = sim.open_under(config, policy);
         // The instant of each KeepAlive, at the step that sees it leave.
         let mut sent_at = Vec::new();
         let mut seen = keep_alives(&engine);

@@ -621,6 +621,10 @@ pub struct LinkWait {
     /// list of the faces kept beside the wait. Held in the same room as `port`, and wide enough
     /// for every row of a session's faces (`FACE_ROWS`).
     pub face: u16,
+    /// Whether the entry's input is read by the session's own turn and by no face's step or port
+    /// (`Self::for_turn`): a wait that finds it ready owes the session that turn, named so with
+    /// no search of what the session waits on. Held in the room the flags leave, as `port` is.
+    pub owes_turn: bool,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -633,6 +637,16 @@ impl LinkWait {
             room: false,
             port: 0,
             face: 0,
+            owes_turn: false,
+        }
+    }
+
+    /// A wait for the input of `on` that the session's own turn reads, a wait that finds it
+    /// ready owing that turn (`Self::owes_turn`): a socket of the session's own, read by no face.
+    pub const fn for_turn(on: WaitOn) -> Self {
+        Self {
+            owes_turn: true,
+            ..Self::input(on)
         }
     }
 
@@ -644,6 +658,7 @@ impl LinkWait {
             room: true,
             port: 0,
             face: 0,
+            owes_turn: false,
         }
     }
 
@@ -656,6 +671,7 @@ impl LinkWait {
             room: true,
             port: 0,
             face: 0,
+            owes_turn: false,
         }
     }
 
@@ -669,6 +685,7 @@ impl LinkWait {
             room,
             port: port_tag(row),
             face: 0,
+            owes_turn: false,
         }
     }
 
@@ -4927,6 +4944,10 @@ impl<
 
     fn established(&self) -> bool {
         self.session.handshake_completed()
+    }
+
+    fn stands(&self) -> bool {
+        self.session.is_established()
     }
 }
 

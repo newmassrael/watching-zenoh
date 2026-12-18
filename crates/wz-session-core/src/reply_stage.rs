@@ -23,7 +23,7 @@
 //!   for it would spend the application's work on an answer nobody can be told is complete.
 
 use crate::bounded::Storage;
-use crate::byte_run::RunRef;
+use crate::byte_run::ReplyRun;
 use crate::caps;
 use crate::limit_binding::Quota;
 use crate::query_sink::ReplyError;
@@ -37,13 +37,13 @@ use crate::sample::{QosLevel, SourceInfo};
 pub type EncodingParts<'a> = crate::sample::EncodingRef<'a>;
 
 /// A reply's encoding as it goes out: the wire `packed_id` and the schema, read where the
-/// responder keeps it, in one slice or in several it walks ([`RunRef`]).
+/// responder keeps it, in one slice or in several it walks ([`ReplyRun`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplyEncoding<'a> {
     /// The packed wire word.
     pub packed_id: u32,
     /// The schema's bytes.
-    pub schema: Option<RunRef<'a>>,
+    pub schema: Option<ReplyRun<'a>>,
 }
 
 impl<'a> ReplyEncoding<'a> {
@@ -52,7 +52,7 @@ impl<'a> ReplyEncoding<'a> {
         Self {
             packed_id: encoding.packed_id,
             schema: match encoding.schema {
-                Some(schema) => Some(RunRef::of(schema)),
+                Some(schema) => Some(ReplyRun::of(schema)),
                 None => None,
             },
         }
@@ -158,7 +158,7 @@ pub enum PartsKind<'a> {
         /// The value's timestamp, if any.
         timestamp: Option<TimestampParts<'a>>,
         /// The opaque attachment, if any.
-        attachment: Option<RunRef<'a>>,
+        attachment: Option<ReplyRun<'a>>,
         /// The sample's source info, if any.
         source_info: Option<&'a SourceInfo>,
     },
@@ -228,10 +228,10 @@ impl<'a> ReplyParts<'a> {
         let mut parts = self;
         #[cfg(feature = "query-reply-err")]
         if matches!(parts.kind, PartsKind::Err { .. }) {
-            if form.key == crate::policy::ReplyErrKey::Empty {
+            if crate::policy_binding::in_build(form.key) == crate::policy::ReplyErrKey::Empty {
                 parts.keyexpr = "";
             }
-            if form.qos == crate::policy::ReplyErrQos::DataBlock {
+            if crate::policy_binding::in_build(form.qos) == crate::policy::ReplyErrQos::DataBlock {
                 parts.qos = Self::DATA_BLOCK_ERR_QOS;
             }
         }
@@ -539,7 +539,7 @@ mod tests {
             responder,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -550,7 +550,8 @@ mod tests {
 
     /// An Err goes at the QoS its form states: under `data-block` at the data priority, blocking
     /// and not express whatever the query asked, under `query` at the query's; a reply that is not
-    /// an Err goes at the query's under either. Turned red by `with_err_form` leaving an Err's QoS
+    /// an Err goes at the query's under either. A value the build's domain leaves out is read as
+    /// the build's. Turned red by `with_err_form` leaving an Err's QoS
     /// under `data-block`, or setting it on a reply.
     #[cfg(feature = "query-reply-err")]
     #[test]
@@ -572,11 +573,16 @@ mod tests {
             key: ReplyErrKey::QueryKey,
             qos,
         };
-        let pinned = err.with_err_form(form(ReplyErrQos::DataBlock)).qos;
-        assert_eq!(pinned.priority(), Priority::DEFAULT);
-        assert_eq!(pinned.congestion(), CongestionControl::Block);
-        assert!(!pinned.is_express());
-        assert_eq!(err.with_err_form(form(ReplyErrQos::Query)).qos, asked);
+        for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
+            let went = err.with_err_form(form(qos)).qos;
+            if crate::policy_binding::in_build(qos) == ReplyErrQos::DataBlock {
+                assert_eq!(went.priority(), Priority::DEFAULT, "{qos:?}");
+                assert_eq!(went.congestion(), CongestionControl::Block, "{qos:?}");
+                assert!(!went.is_express(), "{qos:?}");
+            } else {
+                assert_eq!(went, asked, "{qos:?}");
+            }
+        }
         let reply = ReplyParts {
             qos: asked,
             ..put(b"ok", None)

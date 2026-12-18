@@ -1,0 +1,10 @@
+title = "a put's lane kept in its row in the form it is sent in"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [0, 800]
+deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words", "Session::prepared_body", "Session::send_prepared", "put_options", "SendParts::fold"]
+after = ["S3-6-2"]

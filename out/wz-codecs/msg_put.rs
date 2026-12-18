@@ -686,17 +686,14 @@ impl MsgPutExtensionsHas0x12Key {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// The forms of `MsgPut` its printed body writes, each read through these
-/// accessors and written by the form the build gives the codec. A length,
-/// a count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`MsgPutSource`], by filling the
-/// parts ([`MsgPutParts::of`]).
-#[doc(hidden)]
-pub trait MsgPutForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `MsgPut` says: its presented fields.
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait MsgPutSource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `timestamp` field.
@@ -706,11 +703,18 @@ pub trait MsgPutForm: ::sce_forge_runtime::__private::Form {
     /// The fields `extensions.has(0x12)` decides, held together (docs/adr/0065 §6 R4).
     fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        MsgPutWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::MsgPutSource as MsgPutForm;
 
 impl<T: MsgPutForm + ?Sized> MsgPutForm for &T {
     fn header(&self) -> u8 {
@@ -731,24 +735,6 @@ impl<T: MsgPutForm + ?Sized> MsgPutForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `MsgPut` says: its presented fields, each in the type
-/// its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`MsgPutParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait MsgPutSource {
-    /// The `header` field.
-    fn header(&self) -> u8;
-    /// The `timestamp` field.
-    fn timestamp(&self) -> Option<super::timestamp::TimestampParts<'_>>;
-    /// The `encoding` field.
-    fn encoding(&self) -> Option<super::encoding::EncodingParts<'_>>;
-    /// The fields `extensions.has(0x12)` decides, held together (docs/adr/0065 §6 R4).
-    fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12Parts<'_>;
-}
-
 /// The group `MsgPutExtensionsHas0x12` as `MsgPutParts` holds it.
 #[allow(dead_code)]
 pub type MsgPutExtensionsHas0x12Parts<'a> = MsgPutExtensionsHas0x12<&'a [super::ext_entry::ExtEntryParts<'a>], ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::zbuf_slice::ZbufSliceParts<'a>>, 4294967295>, ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 4294967295>>;
@@ -756,8 +742,9 @@ pub type MsgPutExtensionsHas0x12Parts<'a> = MsgPutExtensionsHas0x12<&'a [super::
 /// A value of `MsgPut` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -771,8 +758,6 @@ pub struct MsgPutParts<'a> {
     /// The fields `extensions.has(0x12)` decides, held together (docs/adr/0065 §6 R4).
     pub extensions_has_0x12: MsgPutExtensionsHas0x12Parts<'a>,
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for MsgPutParts<'a> {}
 
 impl<'a> MsgPutForm for MsgPutParts<'a> {
     fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
@@ -790,26 +775,10 @@ impl<'a> MsgPutForm for MsgPutParts<'a> {
     fn encoding(&self) -> Option<&impl super::encoding::EncodingForm> {
         self.encoding.as_option()
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        MsgPutWire::write_printed(self, w)
-    }
 }
 
 #[allow(dead_code)]
 impl<'a> MsgPutParts<'a> {
-    /// The parts of what `src` says, each accessor of [`MsgPutSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: MsgPutSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            timestamp: src.timestamp().into(),
-            encoding: src.encoding().into(),
-            extensions_has_0x12: src.extensions_has_0x12(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
@@ -817,8 +786,6 @@ impl<'a> MsgPutParts<'a> {
         MsgPutWire::encode_form(self, w)
     }
 }
-
-impl<S: MsgPutWrite> ::sce_forge_runtime::__private::Form for MsgPutOwned<S> {}
 
 impl<S: MsgPutWrite> MsgPutForm for MsgPutOwned<S> {
     fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
@@ -836,13 +803,7 @@ impl<S: MsgPutWrite> MsgPutForm for MsgPutOwned<S> {
     fn encoding(&self) -> Option<&impl super::encoding::EncodingForm> {
         self.encoding.as_option()
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        MsgPutWire::write_printed(self, w)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for MsgPutView<'a> {}
 
 impl<'a> MsgPutForm for MsgPutView<'a> {
     fn extensions_has_0x12(&self) -> MsgPutExtensionsHas0x12<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }>, ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::zbuf_slice::ZbufSliceForm> + Clone, 4294967295>, ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 4294967295>> {
@@ -859,10 +820,6 @@ impl<'a> MsgPutForm for MsgPutView<'a> {
     }
     fn encoding(&self) -> Option<&impl super::encoding::EncodingForm> {
         self.encoding.as_option()
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        MsgPutWire::write_printed(self, w)
     }
 }
 
@@ -1044,6 +1001,7 @@ impl MsgPutWire {
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: false,
     refuse_unread_body: false,
     bodies: &[],
@@ -1054,6 +1012,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 /// bytes a known body leaves unread refused.
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: true,
     refuse_unread_body: true,
     bodies: &[],
@@ -1068,26 +1027,6 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait MsgPutHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::timestamp::TimestampHook<'f> + super::encoding::EncodingHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::timestamp::TimestampHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::encoding::EncodingHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::zbuf_slice::ZbufSliceHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -1112,62 +1051,17 @@ pub trait MsgPutHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_e
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::timestamp::TimestampHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::encoding::EncodingHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::zbuf_slice::ZbufSliceHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::timestamp::TimestampHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::encoding::EncodingHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::zbuf_slice::ZbufSliceHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> MsgPutHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::timestamp::TimestampHook<'f> + super::encoding::EncodingHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
 
 /// A `MsgPutHook` as the hook the table of `MsgPutView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct MsgPutTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + MsgPutHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for MsgPutTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as MsgPutHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -1175,24 +1069,6 @@ impl<'f, H: ?Sized + MsgPutHook<'f>> ::sce_forge_runtime::table::TableHook<'f> f
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as MsgPutHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as MsgPutHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as MsgPutHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1288,25 +1164,13 @@ const MSG_PUT_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce
 /// entry mandatory. A participant's read judges each entry by it before its
 /// hook is shown the entry.
 static MSG_PUT_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[#[cfg(feature = "shm")] (0x12, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last)],
+    &[(0x12, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last)],
     ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
     ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(MSG_PUT_EXTENSIONS_RULES);
+).lacking(&[#[cfg(not(feature = "shm"))] 0x12]).ruled(MSG_PUT_EXTENSIONS_RULES);
 
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth and the bits of its entry's carrier that end it, as data the
-/// runtime's one scan reads, handed beside the site its entries are shown to a
-/// hook at.
-static MSG_PUT_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-).admitting(&MSG_PUT_EXTENSIONS_ADMIT);
+// The chain `extensions` is scanned by the rule other chains of its set state
+// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
 /// How `slices` reads its entries: the walk of every list of `ZbufSliceView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
@@ -1433,16 +1297,10 @@ impl<'a> MsgPutView<'a> {
         let mut _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::<1>::new();
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
-            struct Noted<'n> {
-                notes: &'n mut ::sce_forge_runtime::codec::ChainNotes<1>,
-            }
-            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n> {
-                fn judge(&mut self, _e: &super::ext_entry::ExtEntryView<'v>) {
-                    self.notes.note([(u64::from(_e.header) & 127u64) == 18u64]);
-                }
-            }
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_PUT_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x41, 0), (0x43, 1)]) }, &mut _slots_extensions), Some(&mut Noted { notes: &mut _notes_extensions }));
+            let mut _noted_kinds = [None::<usize>; 1];
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &MSG_PUT_EXTENSIONS_ADMIT, &MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_PUT_EXTENSIONS_ADMIT.kept_by_rank::<3>(&[(0x41, 0), (0x43, 1)]) }, &mut _slots_extensions).noting(&const { MSG_PUT_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x12, 0)]) }, &mut _noted_kinds), None);
+            _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::scanned(_count, _noted_kinds);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1555,16 +1413,10 @@ impl<'a> MsgPutView<'a> {
         let mut _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::<1>::new();
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
-            struct Noted<'n> {
-                notes: &'n mut ::sce_forge_runtime::codec::ChainNotes<1>,
-            }
-            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n> {
-                fn judge(&mut self, _e: &super::ext_entry::ExtEntryView<'v>) {
-                    self.notes.note([(u64::from(_e.header) & 127u64) == 18u64]);
-                }
-            }
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_PUT_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x41, 0), (0x43, 1)]) }, &mut _slots_extensions), Some(&mut Noted { notes: &mut _notes_extensions }));
+            let mut _noted_kinds = [None::<usize>; 1];
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &MSG_PUT_EXTENSIONS_ADMIT, &MSG_PUT_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_PUT_EXTENSIONS_ADMIT.kept_by_rank::<3>(&[(0x41, 0), (0x43, 1)]) }, &mut _slots_extensions).noting(&const { MSG_PUT_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x12, 0)]) }, &mut _noted_kinds), None);
+            _notes_extensions = ::sce_forge_runtime::codec::ChainNotes::scanned(_count, _noted_kinds);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

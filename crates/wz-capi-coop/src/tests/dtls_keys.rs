@@ -55,6 +55,8 @@ fn own(role: TlsRole, row: usize, endpoint: &str, tls: CapiTlsConfig) -> Endpoin
         row,
         role,
         tls,
+        dials: true,
+        handshake_timeout_ms: None,
     }
 }
 

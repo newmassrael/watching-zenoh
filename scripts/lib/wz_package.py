@@ -2019,10 +2019,14 @@ def strip_debug(built: pathlib.Path, shipped: pathlib.Path, debug: pathlib.Path 
 
 
 def library_ship_rule(platform: dict, cross: bool, row: dict,
-                      remap=build_normalization.ship_remap) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
-    """The ship rule (`build_normalization.ship_remap`) of the C library `row` built for `platform`."""
-    return remap(ROOT / "Cargo.toml", build_package(row), platform["triple"],
-                 target_dir=build_target_dir(row, platform), std_source=builds_std(platform, cross))
+                      remap=None) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
+    """The ship rule (`build_normalization.ship_remap`, or `remap` given in its place) of the C
+    library `row` built for `platform`. The rule is named in the body, not as the default: a
+    default is evaluated when this file loads, so every mode of the script would reach the rule and
+    what it reads of the environment (`lane_digest`), the ones that build nothing too."""
+    return (build_normalization.ship_remap if remap is None else remap)(
+        ROOT / "Cargo.toml", build_package(row), platform["triple"],
+        target_dir=build_target_dir(row, platform), std_source=builds_std(platform, cross))
 
 
 def shipped_library_findings(platform: dict, row: dict, path: pathlib.Path, root: pathlib.Path,
@@ -2618,7 +2622,7 @@ def profile_door_findings(decl: dict, row: dict, path: pathlib.Path, scratch: pa
     linked = ship_image.link(packager, library, named, None, scratch)
 
     def build_of(plan: dict) -> tuple[list[str], dict[str, str]]:
-        return wz_config.cargo_args_of(plan["features"]).split(), plan["env"]
+        return wz_config.cargo_args_of(plan["features"]).split() + plan["patches"], plan["env"]
 
     said = {"pico_windows_package.py": (build_of(windows), windows["profile_file"]),
             "wz_package.py": (artifact_build(decl, row, profile),

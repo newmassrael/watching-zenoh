@@ -39,11 +39,12 @@
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_codecs::whatami::WhatAmIMatcher;
 use wz_node_time::node_clock::TimestampingEnabled;
-use wz_platform::tls_material::CapiTlsConfig;
+use wz_platform::tls_material::{CapiTlsConfig, TlsRole};
 use wz_session_core::ext_member;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::limits::{RuntimeLimits, SessionLimits};
+use wz_session_core::locator::{LinkTlsMaterial, PemSource};
 use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
 use wz_session_core::policy_document::Resolved;
 use wz_session_core::process_limits::ProcessStatement;
@@ -824,15 +825,24 @@ pub enum OpenRefusal {
     /// does not have, two keys that cannot both be nested, a value out of range). Reported after
     /// every refusal that needs no document, which is where the C ABI has always reported it.
     DocumentUnreadable,
-    /// An authentication or traffic-policy mechanism the document names cannot be held: a
-    /// credential file that cannot be read or holds no user, a user without a password, an
-    /// identity that cannot be loaded, a policy the compiler refuses, or a build without the
-    /// mechanism. A node told to demand credentials that starts and admits everyone is worse than
-    /// one that does not start.
+    /// An authentication or traffic-policy mechanism the document names is one this build cannot
+    /// hold, or one it states in a way only wz refuses: a build without the mechanism, a user
+    /// without a password, a dictionary that holds no user. A node told to demand credentials that
+    /// starts and admits everyone is worse than one that does not start. Upstream, which carries
+    /// every mechanism and opens the last two without authentication, refuses none of them.
     Security,
-    /// A certificate or key file `transport/link/tls` names cannot be read, or the document
-    /// states `transport/link/tls` in a build with neither a `tls/` nor a `quic/` link.
+    /// The material of an authentication or traffic-policy mechanism the document names cannot be
+    /// made: a credential file that cannot be read or parsed, an identity that cannot be loaded, a
+    /// policy the compiler refuses. Upstream's open fails on each as it makes the mechanism
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self = self.authenticator(Auth::from_config(config).await?);`).
+    SecurityMaterial,
+    /// A certificate or key file `transport/link/tls` names cannot be read, or what it holds
+    /// makes no channel. Upstream's open fails on it as its link reads the material.
     TlsMaterial,
+    /// The document states `transport/link/tls` in a build with neither a `tls/` nor a `quic/`
+    /// link.
+    TlsNotInBuild,
     /// `id` is not text zenoh accepts as an identity. A config that named an identity and got
     /// another would be a silent fallback.
     ZenohId,
@@ -866,8 +876,10 @@ pub enum OpenRefusal {
     /// A client with no endpoint to dial and no scouting to find one (zenoh's `start_client` bails
     /// "No peer specified and multicast scouting deactivated!").
     NothingToDial,
-    /// A peer or a router is told to dial a multicast group, which upstream refuses
-    /// (`Forbidden multicast endpoint in connect list!`).
+    /// A peer or a router is told to dial a multicast group on an arm that fails the open on it,
+    /// or that retries it in the background, which upstream refuses
+    /// (`Forbidden multicast endpoint in connect list!`). On an arm that tries once and goes on,
+    /// the group is left out, as upstream's unicast open of it fails and the node goes on.
     GroupInConnect,
     /// A client's only endpoints are multicast groups, which no unicast link can dial.
     NoDialableEndpoint,
@@ -960,10 +972,10 @@ impl OpenRefusal {
     pub const fn key(self) -> &'static str {
         match self {
             Self::DocumentUnreadable => "(the configuration document)",
-            Self::Security => {
+            Self::Security | Self::SecurityMaterial => {
                 "transport/auth, access_control, low_pass_filter, downsampling, qos/network"
             }
-            Self::TlsMaterial => "transport/link/tls",
+            Self::TlsMaterial | Self::TlsNotInBuild => "transport/link/tls",
             Self::ZenohId => "id",
             Self::QosWithLowlatency => "transport/unicast/qos, transport/unicast/lowlatency",
             Self::Scouting => "scouting/multicast",
@@ -1202,7 +1214,8 @@ fn zenoh_group_profile(
 
 /// The authentication and the traffic policy a config asks the node to hold, or an
 /// [`OpenRefusal::Security`] for a config that names a security mechanism (authentication or
-/// access control) the engine `E` cannot hold.
+/// access control) the engine `E` cannot hold, and an [`OpenRefusal::SecurityMaterial`] for one
+/// whose material cannot be made.
 ///
 /// A config that names a security mechanism is never opened as if it did not.
 ///
@@ -1254,19 +1267,24 @@ fn node_security_of<E: EngineBuild>(
             node.usrpwd_user.as_deref(),
             node.usrpwd_password.as_ref(),
         )
-        .map_err(|_| OpenRefusal::Security)?
+        .map_err(|error| match error {
+            crate::auth_statement::AuthStatementError::Dictionary(_) => {
+                OpenRefusal::SecurityMaterial
+            }
+            _ => OpenRefusal::Security,
+        })?
     } else {
         auth
     };
     #[cfg(feature = "access-extauth-pubkey")]
     let auth = if pubkey {
         AuthStatement::with_pubkey_config(auth, node.pubkey_pem_config())
-            .map_err(|_| OpenRefusal::Security)?
+            .map_err(|_| OpenRefusal::SecurityMaterial)?
     } else {
         auth
     };
     let policy = if E::CARRIES.interceptors {
-        PolicyStatement::from_node_config(node).map_err(|_| OpenRefusal::Security)?
+        PolicyStatement::from_node_config(node).map_err(|_| OpenRefusal::SecurityMaterial)?
     } else if !node.low_pass_filter.is_empty()
         || !node.downsampling.is_empty()
         || !node.qos_network.is_empty()
@@ -1286,7 +1304,7 @@ fn node_security_of<E: EngineBuild>(
 /// could not hold its mechanism gives, so the open answers the same code whichever half is missing.
 /// The traffic policy's keys are [`OpenRefusal::Security`], as [`node_security_of`] refuses them;
 /// the certificate material of a build with no `tls/` or `quic/` link is
-/// [`OpenRefusal::TlsMaterial`]; a south kept apart in a build with no region hat is
+/// [`OpenRefusal::TlsNotInBuild`]; a south kept apart in a build with no region hat is
 /// [`OpenRefusal::GatewayNotCarried`], as [`OpenPlan::refuse_uncarried_south`] refuses it; the
 /// configuration of a part of the links the build does not have is
 /// [`OpenRefusal::LinkNotInBuild`]; an aggregate in a build with no inclusion test is
@@ -1296,7 +1314,7 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
     match path {
         "low_pass_filter" | "downsampling" | "qos/network" => OpenRefusal::Security,
         _ if path.starts_with("access_control/") => OpenRefusal::Security,
-        _ if path.starts_with("transport/link/tls/") => OpenRefusal::TlsMaterial,
+        _ if path.starts_with("transport/link/tls/") => OpenRefusal::TlsNotInBuild,
         _ if path.starts_with("transport/link/unixpipe/") => OpenRefusal::LinkNotInBuild,
         "transport/link/rx/buffer_size" => OpenRefusal::LinkNotInBuild,
         "plugins_loading/enabled" => OpenRefusal::PluginHostNotInBuild,
@@ -1423,6 +1441,152 @@ pub struct TlsUnread {
     pub listen_certificate: Option<TlsFileUnread>,
     /// `listen_private_key`.
     pub listen_private_key: Option<TlsFileUnread>,
+}
+
+/// The material of one endpoint the open dials or listens on whose `#` config states TLS keys of
+/// its own, laid over the session's: what a link of that endpoint is made of.
+///
+/// zenoh lays an endpoint's keys over those its link kind renders from the session's
+/// `transport/link/tls`, key by key, before the link reads them
+/// (`io/zenoh-transport/src/unicast/manager.rs` @
+/// `config.extend_from_iter(endpoint.config().iter());`), and the link takes a material's inline
+/// spellings before its file (`io/zenoh-link-commons/src/quic/utils.rs` @
+/// `if let Some(value) = config.get(tls_private_key_raw_config_key) {`). The session's keys name
+/// files alone ([`INLINE_CERTIFICATE_KEYS`] are refused), so each material the endpoint states, in
+/// any spelling, wins over the session's, and each it leaves out is the session's.
+#[derive(Clone, Debug)]
+pub struct EndpointMaterial {
+    /// Whether the endpoint is dialled (`connect`) or listened on (`listen`).
+    pub role: TlsRole,
+    /// The endpoint's row in the plan's list of its role.
+    pub row: usize,
+    /// The material laid over the session's.
+    pub tls: CapiTlsConfig,
+    /// The files of it the open did not read, as [`OpenPlan::tls_unread`] holds the session's:
+    /// the session's own for a material the endpoint leaves out, the endpoint's where it states one.
+    pub unread: TlsUnread,
+    /// `tls_handshake_timeout_ms`: how long a listener of the endpoint gives a peer to finish the
+    /// handshake, where the endpoint states it.
+    pub handshake_timeout_ms: Option<u64>,
+}
+
+/// The TLS keys `endpoint`'s `#` config states, read by the one reading of a locator's TLS keys
+/// ([`LinkTlsMaterial::from_config_span`]): `None` for an endpoint of another scheme than `tls/`,
+/// whose keys the open refuses where its link would read them, and for one that states none. A
+/// value that reading refuses is refused as an unreadable file is.
+fn endpoint_tls_keys(endpoint: &str) -> std::io::Result<Option<LinkTlsMaterial>> {
+    let tls = endpoint
+        .split_once('/')
+        .is_some_and(|(scheme, _)| scheme == "tls");
+    let Some((_, config)) = endpoint.split_once('#').filter(|_| tls) else {
+        return Ok(None);
+    };
+    let keys = LinkTlsMaterial::from_config_span(config).map_err(|refused| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{refused:?}"))
+    })?;
+    Ok((!keys.is_empty()).then_some(keys))
+}
+
+/// The PEM `source` gives: its text, its base64 decoded, or its file read as [`tls_of`] reads the
+/// session's, at the open, or where `at_link`, kept unread in `kept` with why it was not.
+fn pem_of_source(
+    source: &PemSource,
+    at_link: bool,
+    kept: &mut Option<TlsFileUnread>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    match source {
+        PemSource::Raw(pem) => Ok(Some(pem.clone().into_bytes())),
+        PemSource::Base64(token) => wz_tls_pem::decode_base64_pem(token).map(Some),
+        PemSource::File(path) if at_link => match read_at_link(path) {
+            Ok(pem) => Ok(Some(pem)),
+            Err(why) => {
+                *kept = Some(why);
+                Ok(None)
+            }
+        },
+        PemSource::File(path) => read_pem_file(path).map(Some),
+    }
+}
+
+/// The material of each endpoint of `connect` and `listen` whose `#` config states TLS keys of its
+/// own ([`EndpointMaterial`]), laid over the session's `tls` and the files of it left `unread`,
+/// and the files those keys name, which the open reads; an engine without a `tls/` link reads
+/// none. A file is read as [`tls_of`] reads the session's: at the open, or kept unread for the link
+/// where `at_link` and the engine reads it there.
+fn endpoint_material_of<E: EngineBuild>(
+    tls: &CapiTlsConfig,
+    unread: &TlsUnread,
+    connect: &[String],
+    listen: &[String],
+    at_link: bool,
+) -> std::io::Result<(Vec<EndpointMaterial>, Vec<String>)> {
+    let mut materials = Vec::new();
+    let mut files = Vec::new();
+    if !E::CARRIES.tls {
+        return Ok((materials, files));
+    }
+    let at_link = at_link && E::CARRIES.tls_at_link;
+    for (role, endpoints) in [(TlsRole::Dial, connect), (TlsRole::Listen, listen)] {
+        for (row, endpoint) in endpoints.iter().enumerate() {
+            let Some(keys) = endpoint_tls_keys(endpoint)? else {
+                continue;
+            };
+            let mut own = EndpointMaterial {
+                role,
+                row,
+                tls: tls.clone(),
+                unread: unread.clone(),
+                handshake_timeout_ms: keys.handshake_timeout_ms,
+            };
+            for (source, pem, kept) in [
+                (
+                    &keys.root_ca,
+                    &mut own.tls.root_ca_pem,
+                    &mut own.unread.root_ca_certificate,
+                ),
+                (
+                    &keys.listen_certificate,
+                    &mut own.tls.listen_cert_pem,
+                    &mut own.unread.listen_certificate,
+                ),
+                (
+                    &keys.listen_private_key,
+                    &mut own.tls.listen_key_pem,
+                    &mut own.unread.listen_private_key,
+                ),
+                (
+                    &keys.connect_certificate,
+                    &mut own.tls.connect_cert_pem,
+                    &mut own.unread.connect_certificate,
+                ),
+                (
+                    &keys.connect_private_key,
+                    &mut own.tls.connect_key_pem,
+                    &mut own.unread.connect_private_key,
+                ),
+            ] {
+                let Some(source) = source else {
+                    continue;
+                };
+                if let PemSource::File(path) = source {
+                    files.push(path.clone());
+                }
+                *kept = None;
+                *pem = pem_of_source(source, at_link, kept)?;
+            }
+            if let Some(mtls) = keys.enable_mtls {
+                own.tls.require_client_auth = mtls;
+            }
+            if let Some(verify) = keys.verify_name_on_connect {
+                own.tls.verify_name_on_connect = verify;
+            }
+            if let Some(close) = keys.close_link_on_expiration {
+                own.tls.close_link_on_expiration = E::CARRIES.link_expiry && close;
+            }
+            materials.push(own);
+        }
+    }
+    Ok((materials, files))
 }
 
 /// The files [`tls_of`] and [`node_security_of`] read, for what the engine carries as they read
@@ -1656,6 +1820,9 @@ pub struct OpenPlan {
     /// The files of that material the open did not read, under the `tls-material-at-link`
     /// policy, for the link made of each to fail when it is made.
     pub tls_unread: TlsUnread,
+    /// The material of each endpoint whose `#` config states TLS keys of its own, laid over
+    /// [`Self::tls`] ([`EndpointMaterial`]): those of [`Self::connect`], then of [`Self::listen`].
+    pub endpoint_tls: Vec<EndpointMaterial>,
     /// The files [`Self::resolve`] read for the material above and for the authentication, in the
     /// order of their keys: what the open asks of the file system, and cannot go on without, since
     /// an unreadable one is refused (`crate::open_facilities`).
@@ -2037,7 +2204,7 @@ impl OpenPlan {
         // Whether a dial refuses roots that hold no certificate, as zenoh-pico's does and zenoh's
         // does not.
         tls.refuse_empty_roots = session_policy.tls_empty_roots_refused();
-        let read_files = node
+        let mut read_files = node
             .as_ref()
             .map_or_else(Vec::new, files_read_by_resolve::<E>);
 
@@ -2172,11 +2339,15 @@ impl OpenPlan {
         // Open-debt item 913 — the multicast groups among the endpoints, as zenoh's runtime
         // sorts them. A listened group is a multicast transport, in every role
         // (`io/zenoh-transport/src/manager.rs` @ `self.add_listener_multicast(endpoint).await`).
-        // A group to dial is refused by a peer or a router, which fails the open
+        // A peer or a router dials a group on the arm of its endpoint
         // (`zenoh/src/net/runtime/orchestrator.rs` @
-        // `bail!("Forbidden multicast endpoint in connect list!")`), and a client tries it as a
-        // unicast link it never establishes, so it opens only when another endpoint does: a
-        // client with nothing else to dial fails the open, and one with something else dials that.
+        // `async fn connect_peers_multiply_links(&self, peers: &[EndPoints]) -> ZResult<()> {`):
+        // an arm that tries once and goes on opens it as a unicast transport, which fails, and
+        // goes on without it; one that fails the open on its endpoint fails it; one that retries
+        // in the background refuses it (`bail!("Forbidden multicast endpoint in connect list!")`).
+        // A client tries it as a unicast link it never establishes, so it opens only when another
+        // endpoint does: a client with nothing else to dial fails the open, and one with something
+        // else dials that.
         let (listen, group_endpoints): (Vec<String>, Vec<String>) = listen
             .into_iter()
             .partition(|endpoint| !names_a_group(endpoint));
@@ -2190,16 +2361,32 @@ impl OpenPlan {
         }
         let connect = if connect.iter().any(|endpoint| names_a_group(endpoint)) {
             if role != WhatAmI::Client {
-                return Err(OpenRefusal::GroupInConnect);
+                connect
+                    .into_iter()
+                    .filter_map(|endpoint| {
+                        if !names_a_group(&endpoint) {
+                            return Some(Ok(endpoint));
+                        }
+                        let arm =
+                            crate::startup_phase::endpoint_policy(dial.policy, &endpoint).arm(
+                                crate::startup_phase::endpoint_schedule(dial.schedule, &endpoint),
+                            );
+                        match arm {
+                            crate::startup_phase::PhaseArm::OnceThenSkip => None,
+                            _ => Some(Err(OpenRefusal::GroupInConnect)),
+                        }
+                    })
+                    .collect::<Result<Vec<String>, OpenRefusal>>()?
+            } else {
+                let dialable: Vec<String> = connect
+                    .into_iter()
+                    .filter(|endpoint| !names_a_group(endpoint))
+                    .collect();
+                if dialable.is_empty() {
+                    return Err(OpenRefusal::NoDialableEndpoint);
+                }
+                dialable
             }
-            let dialable: Vec<String> = connect
-                .into_iter()
-                .filter(|endpoint| !names_a_group(endpoint))
-                .collect();
-            if dialable.is_empty() {
-                return Err(OpenRefusal::NoDialableEndpoint);
-            }
-            dialable
         } else {
             connect
         };
@@ -2291,6 +2478,14 @@ impl OpenPlan {
             _ => Vec::new(),
         };
 
+        // The material each `tls/` endpoint's own keys state, laid over the session's and read as
+        // the session's is: a file that cannot be read refuses the open unless it is read at the
+        // link, and so does a value the reading of the keys refuses.
+        let (endpoint_tls, endpoint_files) =
+            endpoint_material_of::<E>(&tls, &tls_unread, &connect, &listen, at_link)
+                .map_err(|_| OpenRefusal::TlsMaterial)?;
+        read_files.extend(endpoint_files);
+
         Ok(Self {
             role,
             carries: E::CARRIES,
@@ -2322,6 +2517,7 @@ impl OpenPlan {
             gateway_south,
             tls,
             tls_unread,
+            endpoint_tls,
             read_files,
             ignored,
             session,
@@ -2602,6 +2798,47 @@ mod tests {
     /// The offer for a config document, read by the one reader an open uses.
     fn offer_for(document: &str) -> Result<SessionOffer, OpenRefusal> {
         session_offer(&node_of(document))
+    }
+
+    /// A peer's or a router's connect treats a group on the arm its endpoint runs on, as zenoh's
+    /// `connect_peers_multiply_links` does: an arm that tries once and goes on without the
+    /// endpoint (`connect/timeout_ms: 0` with `exit_on_failure` off) opens it as a unicast
+    /// transport, which fails (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `"Can not open a unicast transport with a multicast endpoint"`), and goes on without it; an
+    /// arm that fails the open on it fails the open, and one that retries in the background is
+    /// refused (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `bail!("Forbidden multicast endpoint in connect list!")`). Turned red by a group refused
+    /// whatever its arm.
+    #[test]
+    fn a_group_to_dial_is_refused_only_where_its_arm_ends_the_open() {
+        let doc = |connect: &str| {
+            format!(r#"{{ scouting: {{ multicast: {{ enabled: false }} }}, connect: {connect} }}"#)
+        };
+        let skips = doc("{ timeout_ms: 0 }");
+        let fails = doc("{ timeout_ms: 0, exit_on_failure: true }");
+        let retries_then_fails = doc("{ timeout_ms: 1000, exit_on_failure: true }");
+        let background = doc("{}");
+        let tail_fails = format!("{GROUP};exit_on_failure=true");
+        for role in [WhatAmI::Peer, WhatAmI::Router] {
+            let plan = plan_of::<Everything>(role, &[GROUP, "tcp/127.0.0.1:1"], &[], &skips)
+                .unwrap_or_else(|refused| panic!("{role:?}: {refused:?}"));
+            assert_eq!(plan.connect, ["tcp/127.0.0.1:1"], "{role:?}");
+            let alone = plan_of::<Everything>(role, &[GROUP], &[], &skips)
+                .unwrap_or_else(|refused| panic!("{role:?}: {refused:?}"));
+            assert!(alone.connect.is_empty(), "{role:?}");
+            for (document, connect) in [
+                (&fails, GROUP),
+                (&retries_then_fails, GROUP),
+                (&background, GROUP),
+                (&skips, tail_fails.as_str()),
+            ] {
+                assert_eq!(
+                    refusal_of::<Everything>(role, &[connect], &[], document),
+                    OpenRefusal::GroupInConnect,
+                    "{role:?} {connect} {document}"
+                );
+            }
+        }
     }
 
     /// A key of a link kind's socket buffers is acted on by an engine that gives the buffers and
@@ -3198,9 +3435,9 @@ mod tests {
             ("access_control/rules", OpenRefusal::Security),
             (
                 "transport/link/tls/root_ca_certificate",
-                OpenRefusal::TlsMaterial,
+                OpenRefusal::TlsNotInBuild,
             ),
-            ("transport/link/tls/so_rcvbuf", OpenRefusal::TlsMaterial),
+            ("transport/link/tls/so_rcvbuf", OpenRefusal::TlsNotInBuild),
             (
                 "transport/link/unixpipe/file_access_mask",
                 OpenRefusal::LinkNotInBuild,
@@ -4113,6 +4350,90 @@ mod tests {
         .is_err());
     }
 
+    /// A `tls/` endpoint's own keys are laid over the session's material: each material the
+    /// endpoint states, in any spelling, wins, each it leaves out is the session's, and its flags
+    /// and its handshake bound are its own, a row of each role apart; an endpoint of another scheme
+    /// or with no TLS key has none, and an engine without a `tls/` link reads none. A file that
+    /// cannot be read, or a value the reading refuses, refuses the open, unless the file is read at
+    /// the link, where it is kept unread under the endpoint in place of the session's. Turned red
+    /// by a key of the endpoint lost, the session's material kept where the endpoint states its
+    /// own, a row counted across the roles, or a file not listed as read.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_tls_endpoints_own_keys_are_laid_over_the_sessions_material() {
+        let session_root = file_of("SESSION");
+        let own_root = file_of("OWN");
+        let own_path = own_root.path().to_str().expect("a utf-8 path").to_owned();
+        let (tls, unread) = tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", session_root.path())),
+            false,
+        )
+        .expect("a readable file");
+        let connect = vec![
+            "tcp/127.0.0.1:7447#root_ca_certificate_file=/nonexistent/wz-tls.pem".to_owned(),
+            format!("tls/127.0.0.1:7447#root_ca_certificate_file={own_path};verify_name_on_connect=false"),
+            "tls/127.0.0.1:7448#retry_period_init_ms=10".to_owned(),
+        ];
+        let listen = vec![
+            "tls/127.0.0.1:7449#listen_certificate_base64=Q0hBSU4=;listen_private_key_raw=KEY;enable_mtls=true;tls_handshake_timeout_ms=500"
+                .to_owned(),
+        ];
+        let (own, files) =
+            endpoint_material_of::<Everything>(&tls, &unread, &connect, &listen, false)
+                .expect("every file is readable");
+        assert_eq!(files, [own_path]);
+        let [dial, listener] = own.as_slice() else {
+            panic!("one endpoint of each role states keys: {own:?}");
+        };
+        assert_eq!((dial.role, dial.row), (TlsRole::Dial, 1));
+        assert_eq!(dial.tls.root_ca_pem.as_deref(), Some(&b"OWN"[..]));
+        assert!(!dial.tls.verify_name_on_connect);
+        assert!(!dial.tls.require_client_auth);
+        assert_eq!(dial.handshake_timeout_ms, None);
+        assert_eq!((listener.role, listener.row), (TlsRole::Listen, 0));
+        assert_eq!(listener.tls.root_ca_pem.as_deref(), Some(&b"SESSION"[..]));
+        assert_eq!(listener.tls.listen_cert_pem.as_deref(), Some(&b"CHAIN"[..]));
+        assert_eq!(listener.tls.listen_key_pem.as_deref(), Some(&b"KEY"[..]));
+        assert!(listener.tls.require_client_auth);
+        assert!(listener.tls.verify_name_on_connect);
+        assert_eq!(listener.handshake_timeout_ms, Some(500));
+
+        let (none, files) =
+            endpoint_material_of::<Nothing>(&tls, &unread, &connect, &listen, false)
+                .expect("nothing is read");
+        assert!(none.is_empty() && files.is_empty());
+
+        let missing =
+            vec!["tls/127.0.0.1:7447#root_ca_certificate_file=/nonexistent/wz-tls.pem".to_owned()];
+        assert!(endpoint_material_of::<Everything>(&tls, &unread, &missing, &[], false).is_err());
+        let (kept, _) = endpoint_material_of::<Everything>(&tls, &unread, &missing, &[], true)
+            .expect("kept for the link");
+        let [kept] = kept.as_slice() else {
+            panic!("the endpoint states its roots: {kept:?}");
+        };
+        assert!(
+            kept.tls.root_ca_pem.is_none(),
+            "the session's roots are not its own"
+        );
+        assert!(matches!(
+            kept.unread.root_ca_certificate,
+            Some(TlsFileUnread::Failed(_))
+        ));
+        assert!(endpoint_material_of::<NoTlsAtLink>(&tls, &unread, &missing, &[], true).is_err());
+        let malformed = vec!["tls/127.0.0.1:7447#enable_mtls=yes".to_owned()];
+        assert!(endpoint_material_of::<Everything>(&tls, &unread, &malformed, &[], true).is_err());
+        // And the open names it.
+        assert_eq!(
+            refusal_of::<NoTlsAtLink>(
+                WhatAmI::Client,
+                &["tls/127.0.0.1:7447#root_ca_certificate_file=/nonexistent/wz-tls.pem"],
+                &[],
+                "{}"
+            ),
+            OpenRefusal::TlsMaterial
+        );
+    }
+
     /// Where a session reads its certificate files is its policy's: a session of an original whose
     /// snapshot holds `tls-material-at-link` on opens past a file it cannot read and keeps it
     /// unread, one whose snapshot holds off is refused. The zenoh and zenoh-c presets hold on and
@@ -4247,6 +4568,40 @@ mod tests {
         );
         assert_eq!(
             node_security_of::<Everything>(&node).err(),
+            Some(if cfg!(feature = "access-extauth-pubkey") {
+                OpenRefusal::SecurityMaterial
+            } else {
+                OpenRefusal::Security
+            })
+        );
+    }
+
+    /// A credential only wz refuses, a user without a password or a dictionary that holds no
+    /// user, which upstream opens without authentication, is refused as a setting; a dictionary
+    /// the open cannot read is refused as material, as upstream's open fails on it
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+    /// `.map_err(|e| zerror!("{S} Invalid user-password dictionary file: {}.", e))?;`). Turned red
+    /// by a refusal that answers the two alike (`node_security_of`).
+    #[cfg(feature = "access-extauth-usrpwd")]
+    #[test]
+    fn a_credential_only_wz_refuses_is_a_setting_and_an_unreadable_dictionary_material() {
+        let refusal = |document: &str| node_security_of::<Everything>(&node_of(document)).err();
+        assert_eq!(
+            refusal(
+                r#"{ transport: { auth: { usrpwd: { dictionary_file: "/nonexistent/wz-usrpwd" } } } }"#
+            ),
+            Some(OpenRefusal::SecurityMaterial)
+        );
+        assert_eq!(
+            refusal(r#"{ transport: { auth: { usrpwd: { user: "someone" } } } }"#),
+            Some(OpenRefusal::Security)
+        );
+        let empty = tempfile::NamedTempFile::new().expect("a temp file");
+        let path = empty.path().to_str().expect("a UTF-8 path");
+        assert_eq!(
+            refusal(&format!(
+                "{{ transport: {{ auth: {{ usrpwd: {{ dictionary_file: {path:?} }} }} }} }}"
+            )),
             Some(OpenRefusal::Security)
         );
     }

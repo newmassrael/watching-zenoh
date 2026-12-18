@@ -75,12 +75,12 @@ pub struct ReplyRef<'a> {
     pub kind: ReplyKind,
     /// The payload: the value of a Put, the error's bytes of an Err, empty for a Del. A reply of
     /// this session's own cache hands it as its chunks hold it, in several slices.
-    pub payload: crate::byte_run::RunRef<'a>,
+    pub payload: crate::byte_run::ReplyRun<'a>,
     /// The encoding of `payload` as its packed id and its schema's bytes: the value's for a Put,
     /// the error's for an Err, none for a Del, whose body carries none on the wire.
-    pub encoding: Option<(u32, Option<crate::byte_run::RunRef<'a>>)>,
+    pub encoding: Option<(u32, Option<crate::byte_run::ReplyRun<'a>>)>,
     /// The attachment a Put or a Del carried (an Err has no slot for one).
-    pub attachment: Option<crate::byte_run::RunRef<'a>>,
+    pub attachment: Option<crate::byte_run::ReplyRun<'a>>,
     /// The source a Put or a Del carried, `(zid, eid, sn)`: what an advanced subscriber re-keys a
     /// recovered sample by.
     #[cfg(feature = "storage-profile")]
@@ -133,7 +133,7 @@ impl<'a> ReplyRef<'a> {
             keyexpr,
             held: None,
             kind,
-            payload: crate::byte_run::RunRef::of(payload),
+            payload: crate::byte_run::ReplyRun::of(payload),
             encoding: None,
             attachment: None,
             #[cfg(feature = "storage-profile")]
@@ -617,7 +617,7 @@ impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
     /// delivers after its caller lets go of the session knows the leg timed out. A session that
     /// discards what a get held at its deadline, as zenoh-pico does, lets the cache go unread.
     fn on_timeout(&mut self, rid: crate::wire_id::RequestId) {
-        match self.at_deadline {
+        match crate::policy_binding::in_build(self.at_deadline) {
             crate::policy::HeldRepliesAtDeadline::Deliver => self.flush_latest(),
             crate::policy::HeldRepliesAtDeadline::Discard => {
                 crate::reply_hold::flush_latest(self.mode, &mut self.cache, &mut |_| {})
@@ -777,14 +777,14 @@ mod tests {
     #[test]
     fn err_reply_view_surfaces_encoding_through_contract() {
         let view = ReplyRef {
-            encoding: Some((4, Some(crate::byte_run::RunRef::from(b"text/plain")))),
+            encoding: Some((4, Some(crate::byte_run::ReplyRun::from(b"text/plain")))),
             ..ReplyRef::new(3, "svc/q", ReplyKind::Err, b"boom")
         };
         assert_eq!(view.kind, ReplyKind::Err);
         assert_eq!(view.payload, b"boom");
         assert_eq!(
             view.encoding,
-            Some((4, Some(crate::byte_run::RunRef::from(b"text/plain"))))
+            Some((4, Some(crate::byte_run::ReplyRun::from(b"text/plain"))))
         );
     }
 
@@ -867,7 +867,16 @@ mod tests {
             sink.on_reply(&ReplyRef::new(3, "a/b", ReplyKind::Put, b"held"));
             sink.on_timeout(3);
         }
-        assert_eq!(*held.lock().unwrap(), ["held", "end"]);
+        // A build whose domain leaves `deliver` out discards what was held at the deadline.
+        let handed: &[&str] =
+            if crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+                == crate::policy::HeldRepliesAtDeadline::Deliver
+            {
+                &["held", "end"]
+            } else {
+                &["end"]
+            };
+        assert_eq!(*held.lock().unwrap(), handed);
     }
 }
 
@@ -1181,12 +1190,16 @@ mod consolidating_sink_tests {
             );
             sink.on_timeout(1);
         }
+        // A build whose domain leaves `deliver` out discards what was held at the deadline.
+        let mut delivered = alloc::vec![("a/b".to_string(), b"new".to_vec())];
+        if !(crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+            == crate::policy::HeldRepliesAtDeadline::Deliver)
+        {
+            delivered.clear();
+        }
+        delivered.push((String::new(), b"Timeout".to_vec()));
         assert_eq!(
-            rec.delivered,
-            alloc::vec![
-                ("a/b".to_string(), b"new".to_vec()),
-                (String::new(), b"Timeout".to_vec()),
-            ],
+            rec.delivered, delivered,
             "the cached data must arrive BEFORE the Timeout error, not after"
         );
         assert_eq!(rec.finals, alloc::vec![1], "the final still fires, last");
@@ -1320,9 +1333,16 @@ mod consolidating_sink_tests {
             sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
             sink.on_timeout(1);
         }
+        // A build whose domain leaves `deliver` out discards what was held at the deadline.
+        let mut flushed = alloc::vec![("lent", b"held".to_vec())];
+        if !(crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+            == crate::policy::HeldRepliesAtDeadline::Deliver)
+        {
+            flushed.clear();
+        }
+        flushed.push(("timeout", Vec::new()));
         assert_eq!(
-            timed.events,
-            alloc::vec![("lent", b"held".to_vec()), ("timeout", Vec::new())],
+            timed.events, flushed,
             "the flush first, then the inner sink's own timeout"
         );
         let mut passed = Keeper::default();
@@ -1751,7 +1771,7 @@ mod link_peer_tests {
     fn a_reply_record_carries_the_link_peer_its_engine_states() {
         let base = ReplyRef {
             encoding: Some((3, None)),
-            attachment: Some(crate::byte_run::RunRef::from(b"att")),
+            attachment: Some(crate::byte_run::ReplyRun::from(b"att")),
             ..ReplyRef::new(7, "a/b", ReplyKind::Put, b"answer")
         };
         assert_eq!(base.link_peer, None, "the tables name no link's peer");
@@ -1766,12 +1786,12 @@ mod link_peer_tests {
                 7,
                 "a/b",
                 ReplyKind::Put,
-                crate::byte_run::RunRef::from(b"answer")
+                crate::byte_run::ReplyRun::from(b"answer")
             )
         );
         assert_eq!(
             linked.attachment,
-            Some(crate::byte_run::RunRef::from(b"att"))
+            Some(crate::byte_run::ReplyRun::from(b"att"))
         );
         assert_eq!(linked.encoding, Some((3, None)));
     }

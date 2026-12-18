@@ -1,0 +1,12 @@
+title = "a group's session opened by its join where the transport answered at once"
+design = "docs/size/steps/group-one-face.md"
+section = "2.8"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# The seat at a look serves a program's transport alone (app-link); every stack answers at the
+# join. Basis: GroupPump::seat 1,042 B whole at 7fa31a59d7 and the seat's parts of group_life,
+# whose line read is asked for; built with app-link the seat stays until G0-s1b.
+estimate = [1000, 2500]
+after = ["G0-f6"]

@@ -108,8 +108,9 @@ macro_rules! numbers {
 }
 
 /// The waits between the tries of one endpoint ([`LinkSettings::retry`]): the first, each next
-/// twice the last, as zenoh-pico's backoff grows them, up to the longest. One whose longest is its
-/// first waits the same before every try.
+/// grown from the last by the session's rule (twice it, as zenoh-pico's backoff grows them, where
+/// the session states no schedule), up to the longest. One whose longest is its first waits the
+/// same before every try.
 #[cfg(feature = "link-times")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkRetry {
@@ -119,24 +120,27 @@ pub struct LinkRetry {
     pub most_ms: u64,
 }
 
+/// What a statement states of the waits between the tries of its endpoint, each apart: the first,
+/// the longest and what each next is the last one times, as an `f64`'s bits. A wait it leaves out
+/// is its session's, as upstream lays an endpoint's `#retry_period_*` over its session's
+/// `connect/retry` (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`);
+/// [`LinkSettings::with_retry`] states the first and the longest, grown by the session's rule.
 #[cfg(feature = "link-times")]
-impl LinkRetry {
-    /// The wait after `round` waits, in milliseconds.
-    pub const fn wait_ms(self, round: u32) -> u64 {
-        let grown = match 1u64.checked_shl(round) {
-            Some(times) => self.first_ms.saturating_mul(times),
-            None => u64::MAX,
-        };
-        let most_ms = if self.most_ms > self.first_ms {
-            self.most_ms
-        } else {
-            self.first_ms
-        };
-        if grown < most_ms {
-            grown
-        } else {
-            most_ms
-        }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetryStated {
+    /// The first wait, in milliseconds.
+    pub first_ms: Option<u64>,
+    /// The longest wait, in milliseconds.
+    pub most_ms: Option<u64>,
+    /// The bits of the `f64` each next wait is the last one times.
+    pub factor_bits: Option<u64>,
+}
+
+#[cfg(feature = "link-times")]
+impl RetryStated {
+    /// Whether it states any wait.
+    pub const fn states(self) -> bool {
+        self.first_ms.is_some() || self.most_ms.is_some() || self.factor_bits.is_some()
     }
 }
 
@@ -146,9 +150,12 @@ impl LinkRetry {
 pub struct LifeTimes {
     /// [`LinkSettings::handshake_ms`].
     pub handshake_ms: Option<u64>,
-    /// [`LinkSettings::retry`].
+    /// [`LinkSettings::retry_stated`].
     #[cfg(feature = "link-times")]
-    pub retry: Option<LinkRetry>,
+    pub retry: RetryStated,
+    /// [`LinkSettings::attempt_ms`].
+    #[cfg(feature = "link-times")]
+    pub attempt_ms: Option<u64>,
 }
 
 /// A member of a statement: its place in the statement's table, and how a refusal names it. The
@@ -194,9 +201,20 @@ pub enum LinkMember {
     Carrier,
     /// [`LinkSettings::crossing`].
     Crossing,
+    /// [`LinkSettings::unbatched`].
+    Unbatched,
     /// [`LinkSettings::first_open_ms`].
     #[cfg(feature = "link-times")]
     FirstOpen,
+    /// [`LinkSettings::attempt_ms`].
+    #[cfg(feature = "link-times")]
+    Attempt,
+    /// [`LinkSettings::no_progress_us`].
+    #[cfg(feature = "link-times")]
+    NoProgress,
+    /// [`LinkSettings::retry_factor_bits`].
+    #[cfg(feature = "link-times")]
+    RetryFactor,
 }
 
 /// How many members a statement has.
@@ -227,8 +245,15 @@ impl LinkMember {
         Self::Origin,
         Self::Carrier,
         Self::Crossing,
+        Self::Unbatched,
         #[cfg(feature = "link-times")]
         Self::FirstOpen,
+        #[cfg(feature = "link-times")]
+        Self::Attempt,
+        #[cfg(feature = "link-times")]
+        Self::NoProgress,
+        #[cfg(feature = "link-times")]
+        Self::RetryFactor,
     ];
 
     /// The members of a link's kind, which no group states.
@@ -236,12 +261,15 @@ impl LinkMember {
         Self::KeepAlive,
         Self::Handshake,
         Self::Crossing,
+        Self::Unbatched,
         #[cfg(feature = "link-times")]
         Self::InitPhase,
         #[cfg(feature = "link-times")]
         Self::OpenPhase,
         #[cfg(feature = "link-times")]
         Self::FirstOpen,
+        #[cfg(feature = "link-times")]
+        Self::Attempt,
     ]);
 
     /// The members of a group's kind, which no link states.
@@ -257,6 +285,7 @@ impl LinkMember {
     const OF_NO_NODE: u32 = Self::OF_A_GROUP
         | Self::bits(&[
             Self::Carrier,
+            Self::Unbatched,
             #[cfg(feature = "link-times")]
             Self::FirstOpen,
         ]);
@@ -447,6 +476,21 @@ impl LinkSettings {
         /// the session's. A dialled link's alone, read before any link names its node.
         #[cfg(feature = "link-times")]
         first_open_ms, with_first_open_ms: u64 = FirstOpen;
+        /// How long each dial of the endpoint after its link was lost may take with its
+        /// handshake, in milliseconds; `None` for the session's `RECONNECT_ATTEMPT_TIMEOUT_MS`.
+        /// A dialled link's alone.
+        #[cfg(feature = "link-times")]
+        attempt_ms, with_attempt_ms: u64 = Attempt;
+        /// How long, in microseconds, a message that may not be dropped waits on the link or the
+        /// group with nothing of it going out; `None` for the session's window, which its
+        /// `tx-no-progress-deadline` turns on. A window stated here bounds the link's messages
+        /// whatever that policy.
+        #[cfg(feature = "link-times")]
+        no_progress_us, with_no_progress_us: u64 = NoProgress;
+        /// What each wait between the tries of the endpoint is the last one times, as an `f64`'s
+        /// bits; `None` for the session's rule.
+        #[cfg(feature = "link-times")]
+        retry_factor_bits, with_retry_factor_bits: u64 = RetryFactor;
     }
 
     /// The width of the sequence numbers the link offers; `None` for the session's.
@@ -499,6 +543,19 @@ impl LinkSettings {
         self
     }
 
+    /// Whether the link writes each message as a frame of its own, at once, opening none of the
+    /// windows the session batches in; `false` for the session's batching. A link's alone, read
+    /// as its endpoint names it, before the link names its node.
+    pub fn unbatched(&self) -> bool {
+        self.get(LinkMember::Unbatched).is_some()
+    }
+
+    /// This statement with [`Self::unbatched`] as `unbatched`.
+    pub fn with_unbatched(mut self, unbatched: bool) -> Self {
+        self.put(LinkMember::Unbatched, unbatched.then_some(1));
+        self
+    }
+
     /// How long the session waits between its tries of the endpoint; `None` for the session's
     /// own pace. Whether it tries again, and until when, stays the session's.
     #[cfg(feature = "link-times")]
@@ -519,6 +576,52 @@ impl LinkSettings {
             LinkMember::RetryMost,
             stated.map(|retry| retry.most_ms.max(retry.first_ms)),
         );
+        self
+    }
+
+    /// What the statement states of the waits between the tries of its endpoint, each apart.
+    #[cfg(feature = "link-times")]
+    pub fn retry_stated(&self) -> RetryStated {
+        RetryStated {
+            first_ms: self.get(LinkMember::Retry),
+            most_ms: self.get(LinkMember::RetryMost),
+            factor_bits: self.get(LinkMember::RetryFactor),
+        }
+    }
+
+    /// This statement with the times `words` states of the endpoint's links where it states none
+    /// of its own: the waits between the dials of the endpoint upstream reads off its config, laid
+    /// over the session's as upstream lays them (`commons/zenoh-config/src/connection_retry.rs` @
+    /// `pub fn get_retry_config(`), each a value upstream parses or none, as its
+    /// `zparse_default!` leaves the session's; and wz's own bound of a dial after a loss, total
+    /// wait for room and window with no progress, each refused at the open where it is no number
+    /// ([`Self::admit_endpoint_config`]). A statement that states any wait of its own keeps all
+    /// of its own.
+    #[cfg(feature = "link-times")]
+    fn with_endpoint_times(mut self, words: &crate::locator_grammar::LinkWords<'_>) -> Self {
+        use crate::locator_grammar::LinkKey;
+        let number = |key| words.get(key).and_then(|word| word.parse::<u64>().ok());
+        if !self.retry_stated().states() {
+            self.put(LinkMember::Retry, number(LinkKey::RetryPeriodInitMs));
+            self.put(LinkMember::RetryMost, number(LinkKey::RetryPeriodMaxMs));
+            // Only a schedule grows a wait by a factor other than two.
+            #[cfg(feature = "retry-schedule")]
+            {
+                let factor = words
+                    .get(LinkKey::RetryPeriodIncreaseFactor)
+                    .and_then(|word| word.parse::<f64>().ok());
+                self.put(LinkMember::RetryFactor, factor.map(f64::to_bits));
+            }
+        }
+        for (member, key) in [
+            (LinkMember::Attempt, LinkKey::ReconnectAttemptTimeoutMs),
+            (LinkMember::Send, LinkKey::WaitBeforeCloseMs),
+            (LinkMember::NoProgress, LinkKey::TxNoProgressWindowUs),
+        ] {
+            if self.get(member).is_none() {
+                self.put(member, number(key).filter(|value| *value != 0));
+            }
+        }
         self
     }
 
@@ -620,6 +723,79 @@ impl LinkSettings {
         self.batch_size().unwrap_or(outer)
     }
 
+    /// This statement with what the config of `endpoint`, the text a link is made by, states of
+    /// the members the statement leaves to the session: its batch
+    /// (`crate::locator_grammar::BATCH_SIZE`) and whether it batches at all
+    /// (`crate::locator_grammar::BATCHING`). Read here, with the rest of what the link reads of
+    /// its endpoint; a member the statement made for the endpoint through the door states keeps
+    /// the statement's value, and a value the open refused states nothing.
+    pub fn with_endpoint_config(self, endpoint: &str) -> Self {
+        use crate::locator_grammar::{endpoint_config, read_link_config, PairRule};
+        let read = read_link_config(
+            endpoint_config(endpoint),
+            Self::ENDPOINT_KEYS,
+            PairRule::OF_THE_BUILD,
+        );
+        let written = read.row;
+        let read_batch = self
+            .with_batch_size(self.batch_size().or(written.batch))
+            .with_unbatched(self.unbatched() || written.unbatched);
+        #[cfg(feature = "link-times")]
+        let read_batch = read_batch.with_endpoint_times(&read.words);
+        read_batch
+    }
+
+    /// The keys of an endpoint's config a link's statement reads ([`Self::with_endpoint_config`]):
+    /// its batch, and where the build states the times of a link (`link-times`) its waits.
+    #[cfg(feature = "link-times")]
+    const ENDPOINT_KEYS: crate::locator_grammar::LinkKeys = crate::locator_grammar::BATCH_KEYS
+        .and(crate::locator_grammar::RETRY_KEYS)
+        .and(crate::locator_grammar::LINK_TIME_KEYS);
+    #[cfg(not(feature = "link-times"))]
+    const ENDPOINT_KEYS: crate::locator_grammar::LinkKeys = crate::locator_grammar::BATCH_KEYS;
+
+    /// The first value the config of `endpoint` states that a link of a session whose links are
+    /// lent `session` bytes may not read, with its key: a batch outside 1 to `session`, or a
+    /// word none of its key's, or where the build states the times of a link (`link-times`) a
+    /// time of wz's own that is no number above 0. The open judges each endpoint by it before anything is
+    /// bound or dialled, so a link never offers a batch past the buffers it was lent, a value is
+    /// never cut to fit, and none is read as the session's.
+    pub fn admit_endpoint_config(
+        endpoint: &str,
+        session: u16,
+    ) -> Result<(), crate::locator_grammar::BadStreamBuffer<'_>> {
+        use crate::locator_grammar::{
+            endpoint_config, read_link_config, BadStreamBuffer, LinkKey, PairRule, BATCH_SIZE_KEY,
+        };
+        let config = endpoint_config(endpoint);
+        let read = read_link_config(config, Self::ENDPOINT_KEYS, PairRule::OF_THE_BUILD);
+        if let Some(bad) = read.bad {
+            return Err(bad);
+        }
+        #[cfg(feature = "link-times")]
+        for key in [
+            LinkKey::ReconnectAttemptTimeoutMs,
+            LinkKey::WaitBeforeCloseMs,
+            LinkKey::TxNoProgressWindowUs,
+        ] {
+            if let Some(value) = read.words.get(key) {
+                if !matches!(value.parse::<u64>(), Ok(1..)) {
+                    return Err(BadStreamBuffer {
+                        key: key.name(),
+                        value,
+                    });
+                }
+            }
+        }
+        match (read.row.batch, read.words.get(LinkKey::BatchSize)) {
+            (Some(batch), Some(value)) if batch > session => Err(BadStreamBuffer {
+                key: BATCH_SIZE_KEY,
+                value,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// The lease the link or the group advertises under an outer layer that advertises `outer`.
     pub fn lease(&self, outer: u64) -> u64 {
         self.lease_ms().unwrap_or(outer)
@@ -636,7 +812,9 @@ impl LinkSettings {
         LifeTimes {
             handshake_ms: self.handshake_ms(),
             #[cfg(feature = "link-times")]
-            retry: self.retry(),
+            retry: self.retry_stated(),
+            #[cfg(feature = "link-times")]
+            attempt_ms: self.attempt_ms(),
         }
     }
 
@@ -772,7 +950,10 @@ impl PathTasks {
     const fn states_dispatch_lane(&self) -> bool {
         self.dispatch_events.is_some()
             || self.dispatch_callbacks.is_some()
-            || !matches!(self.dispatch_overload, SubscriberOverload::Block)
+            || !matches!(
+                crate::policy_binding::in_build(self.dispatch_overload),
+                SubscriberOverload::Block
+            )
     }
 
     /// Whether the path runs any task apart from the session's read.
@@ -860,6 +1041,12 @@ pub enum PathRefused {
     /// A lane of more events than the build sizes a lane's event slots for
     /// (`caps::DELIVERY_LANE_EVENTS`).
     DispatchEventsPastSlots,
+    /// A lane's answer (`dispatch_overload`) the build's `subscriber-overload` domain leaves out,
+    /// as a subscriber's own is held to it: a build of one answer keeps no code of another.
+    OverloadOutsideDomain {
+        /// The answer stated.
+        overload: SubscriberOverload,
+    },
     /// The heap had no room to keep the path.
     NoRoom,
 }
@@ -973,6 +1160,11 @@ impl LinkStatements {
         }
         if tasks.dispatch_bytes.is_some() && !tasks.receive {
             return Err(PathRefused::UnreadDispatch);
+        }
+        if !SubscriberOverload::DOMAIN.contains(tasks.dispatch_overload) {
+            return Err(PathRefused::OverloadOutsideDomain {
+                overload: tasks.dispatch_overload,
+            });
         }
         if tasks.dispatch_bytes.is_none() && tasks.states_dispatch_lane() {
             return Err(PathRefused::DispatchLaneUnasked);
@@ -1276,6 +1468,206 @@ mod tests {
                     Err(LinkSettingsRefused::WidthOutsideDomain { width })
                 );
             }
+        }
+    }
+
+    /// A link reads the batch its endpoint's config states where the statement made for the
+    /// endpoint states none, and the statement's own where it does; an endpoint that states none,
+    /// or one the open refused, leaves the statement as it is. Turned red by an endpoint's batch
+    /// read over the statement's, or one not read at all.
+    #[test]
+    fn a_link_reads_its_endpoints_batch_where_its_statement_states_none() {
+        let none = LinkSettings::default();
+        assert_eq!(
+            none.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024"),
+            none.with_batch_size(Some(1024))
+        );
+        let stated = none.with_batch_size(Some(512));
+        assert_eq!(
+            stated.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024"),
+            stated
+        );
+        for endpoint in [
+            DIAL,
+            "tcp/192.0.2.7:7447#tout=5",
+            "tcp/192.0.2.7:7447#batch_size=0",
+        ] {
+            assert_eq!(none.with_endpoint_config(endpoint), none, "{endpoint}");
+        }
+    }
+
+    /// Two links of one session, one whose endpoint states its retry waits and its total send wait
+    /// and one whose endpoint states none, each read its own: the first the endpoint's values and
+    /// the second the session's, so neither is run under the other's. A value upstream's parse
+    /// refuses states nothing (`zparse_default!`), and a member the statement made for the
+    /// endpoint keeps the statement's. Turned red by a link that reads no time of its endpoint's,
+    /// or one read off another endpoint's text.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn two_links_each_read_the_times_their_own_endpoint_states() {
+        let none = LinkSettings::default();
+        let stated = "tcp/192.0.2.7:7447#retry_period_init_ms=250;retry_period_max_ms=4000;wait_before_close_ms=300";
+        let own = none.with_endpoint_config(stated);
+        assert_eq!(
+            own.retry(),
+            Some(LinkRetry {
+                first_ms: 250,
+                most_ms: 4000,
+            })
+        );
+        assert_eq!(own.send_ms(), Some(300));
+        let plain = none.with_endpoint_config("tcp/192.0.2.7:7448");
+        assert_eq!((plain.retry(), plain.send_ms()), (None, None));
+        let unread = none.with_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=soon");
+        assert_eq!(unread.retry(), None);
+        let made = none.with_send_ms(Some(90));
+        assert_eq!(made.with_endpoint_config(stated).send_ms(), Some(90));
+        let most = none.with_endpoint_config("tcp/192.0.2.7:7447#retry_period_max_ms=4000");
+        assert_eq!(
+            most.retry_stated(),
+            RetryStated {
+                most_ms: Some(4000),
+                ..RetryStated::default()
+            },
+            "one wait stated, the others the session's"
+        );
+        let own = none.with_endpoint_config(
+            "tcp/192.0.2.7:7447#reconnect_attempt_timeout_ms=40;tx_no_progress_window_us=900",
+        );
+        assert_eq!(
+            (own.attempt_ms(), own.no_progress_us()),
+            (Some(40), Some(900))
+        );
+        assert_eq!(own.life_times().attempt_ms, Some(40));
+    }
+
+    /// The open refuses an endpoint whose config states a time of wz's own that is no number above
+    /// 0, by its key, and admits one that states a number; an upstream wait that is no number is
+    /// admitted, as upstream's parse leaves it unread. Turned red by a time of wz's own read as the
+    /// session's, or an upstream wait refused.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn the_open_refuses_a_time_of_wz_own_that_is_no_number() {
+        use crate::locator_grammar::BadStreamBuffer;
+        for (endpoint, key, value) in [
+            (
+                "tcp/192.0.2.7:7447#reconnect_attempt_timeout_ms=soon",
+                "reconnect_attempt_timeout_ms",
+                "soon",
+            ),
+            (
+                "tcp/192.0.2.7:7447#wait_before_close_ms=0",
+                "wait_before_close_ms",
+                "0",
+            ),
+            (
+                "tcp/192.0.2.7:7447#tx_no_progress_window_us=-1",
+                "tx_no_progress_window_us",
+                "-1",
+            ),
+        ] {
+            assert_eq!(
+                LinkSettings::admit_endpoint_config(endpoint, 2048),
+                Err(BadStreamBuffer { key, value }),
+                "{endpoint}"
+            );
+        }
+        for endpoint in [
+            "tcp/192.0.2.7:7447#wait_before_close_ms=300;tx_no_progress_window_us=900",
+            "tcp/192.0.2.7:7447#retry_period_init_ms=soon",
+        ] {
+            assert_eq!(
+                LinkSettings::admit_endpoint_config(endpoint, 2048),
+                Ok(()),
+                "CONTROL: {endpoint}"
+            );
+        }
+    }
+
+    /// A link whose endpoint's config says `batching=off` is unbatched, beside the batch the same
+    /// config states; one whose config says nothing of it, or a word the open refused, batches as
+    /// the session does; a statement already unbatched stays so. Turned red by a key read off
+    /// another name, a refused word read as `off`, or an endpoint read over a statement.
+    #[test]
+    fn a_link_whose_endpoint_says_batching_off_is_unbatched() {
+        let none = LinkSettings::default();
+        assert!(!none.unbatched());
+        let off = none.with_endpoint_config("udp/192.0.2.7:7447#batching=off");
+        assert!(off.unbatched());
+        assert_eq!(off, none.with_unbatched(true));
+        let both = none.with_endpoint_config("tcp/192.0.2.7:7447#batch_size=1024;batching=off");
+        assert_eq!(both, none.with_batch_size(Some(1024)).with_unbatched(true));
+        for endpoint in [
+            DIAL,
+            "tcp/192.0.2.7:7447#batching=on",
+            "tcp/192.0.2.7:7447#xbatching=off",
+            "tcp/192.0.2.7:7447#batching",
+        ] {
+            assert!(
+                !none.with_endpoint_config(endpoint).unbatched(),
+                "{endpoint}"
+            );
+        }
+        let stated = none.with_unbatched(true);
+        assert_eq!(stated.with_endpoint_config(DIAL), stated);
+        assert!(!stated.with_unbatched(false).unbatched(), "cleared");
+    }
+
+    /// An unbatched link is a link's alone, read as its endpoint names it: a group refuses it and
+    /// so does a statement made for a node. Turned red by `Unbatched` left out of `OF_A_LINK` or
+    /// of `OF_NO_NODE`.
+    #[test]
+    fn an_unbatched_link_is_a_links_alone_and_no_nodes() {
+        let unbatched = LinkSettings::default().with_unbatched(true);
+        assert_eq!(
+            unbatched.admit_under(link_under(SnResolution::Bits32)),
+            Ok(())
+        );
+        assert_eq!(
+            unbatched.admit_under(group_under(None)),
+            Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Unbatched))
+        );
+        let mut statements = LinkStatements::new();
+        assert_eq!(
+            statements.state_node(&NODE, unbatched),
+            Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Unbatched))
+        );
+    }
+
+    /// The open admits an endpoint whose config states a batch from 1 to the session's, or none,
+    /// and `batching=off` or none, and refuses with the key and the value a batch past the
+    /// session's, 0, one that is no number, and a batching word other than `off`. Turned red by a
+    /// bound that lets the session's batch plus one through, a value that is no number read as
+    /// none, or a batching word left unjudged.
+    #[test]
+    fn the_open_admits_an_endpoints_batch_up_to_the_sessions() {
+        use crate::locator_grammar::{BadStreamBuffer, BATCHING_KEY, BATCH_SIZE_KEY};
+        for endpoint in [
+            DIAL,
+            "tcp/192.0.2.7:7447#tout=5",
+            "tcp/192.0.2.7:7447#batch_size=1",
+            "tcp/192.0.2.7:7447#batch_size=2048",
+            "tcp/192.0.2.7:7447#batching=off",
+            "udp/192.0.2.7:7447#batch_size=2048;batching=off",
+        ] {
+            assert_eq!(
+                LinkSettings::admit_endpoint_config(endpoint, BATCH),
+                Ok(()),
+                "{endpoint}"
+            );
+        }
+        for (endpoint, key, value) in [
+            ("tcp/192.0.2.7:7447#batch_size=2049", BATCH_SIZE_KEY, "2049"),
+            ("tcp/192.0.2.7:7447#batch_size=0", BATCH_SIZE_KEY, "0"),
+            ("tcp/192.0.2.7:7447#batch_size=2k", BATCH_SIZE_KEY, "2k"),
+            ("tcp/192.0.2.7:7447#batching=on", BATCHING_KEY, "on"),
+            ("tcp/192.0.2.7:7447#batching=", BATCHING_KEY, ""),
+        ] {
+            assert_eq!(
+                LinkSettings::admit_endpoint_config(endpoint, BATCH),
+                Err(BadStreamBuffer { key, value }),
+                "{endpoint}"
+            );
         }
     }
 
@@ -1645,9 +2037,9 @@ mod tests {
         assert_eq!(LinkSettings::default().send_wait_us(10_000), None);
     }
 
-    /// The waits between an endpoint's tries grow twofold from the first to the longest, hold at
-    /// the first where the longest is no longer, and never wrap; either kind states them. Turned
-    /// red by a wait that grows past the longest, one below the first, or a shift that wraps.
+    /// A statement of an endpoint's waits states its first and its longest, never below the
+    /// first, and leaves the rule they grow by to the session's; either kind states them, and none
+    /// clears them. Turned red by a longest kept below the first, or a wait left stated by none.
     #[cfg(feature = "link-times")]
     #[test]
     fn the_waits_between_tries_grow_to_the_longest_and_hold_there() {
@@ -1655,20 +2047,58 @@ mod tests {
             first_ms: 100,
             most_ms: 1_000,
         };
-        let waits = [0, 1, 2, 3, 4, 5, 63, 64, u32::MAX].map(|round| grown.wait_ms(round));
-        assert_eq!(
-            waits,
-            [100, 200, 400, 800, 1_000, 1_000, 1_000, 1_000, 1_000]
-        );
-        let held = LinkRetry {
-            first_ms: 250,
-            most_ms: 0,
-        };
-        assert_eq!([0, 1, 64].map(|round| held.wait_ms(round)), [250; 3]);
         let stated = LinkSettings::default().with_retry(Some(grown));
         assert_eq!(stated.admit_under(link_under(SnResolution::Bits32)), Ok(()));
         assert_eq!(stated.admit_under(group_under(None)), Ok(()));
-        assert_eq!(stated.life_times().retry, Some(grown));
+        assert_eq!(
+            stated.life_times().retry,
+            RetryStated {
+                first_ms: Some(100),
+                most_ms: Some(1_000),
+                factor_bits: None,
+            }
+        );
+        assert_eq!(stated.retry(), Some(grown));
+        let held = LinkSettings::default().with_retry(Some(LinkRetry {
+            first_ms: 250,
+            most_ms: 0,
+        }));
+        assert_eq!(held.retry_stated().most_ms, Some(250), "held at the first");
+        assert_eq!(
+            stated.with_retry(None).retry_stated(),
+            RetryStated::default()
+        );
+    }
+
+    /// A path's lane answer is one the build's `subscriber-overload` domain holds, as a
+    /// subscriber's own is, and a refused path leaves the statements as they were. Turned red by
+    /// a path that keeps an answer the build cannot honour.
+    #[test]
+    fn a_lane_answer_the_domain_leaves_out_is_refused() {
+        for overload in [
+            SubscriberOverload::Block,
+            SubscriberOverload::Reject,
+            SubscriberOverload::KeepLatest,
+        ] {
+            let mut statements = LinkStatements::new();
+            let tasks = PathTasks {
+                receive: true,
+                dispatch_bytes: NonZeroUsize::new(4096),
+                dispatch_overload: overload,
+                ..PathTasks::NONE
+            };
+            let stated = statements.state_path(PATH, &[LISTEN], LinkSettings::default(), tasks);
+            if SubscriberOverload::DOMAIN.contains(overload) {
+                assert_eq!(stated, Ok(()), "{overload:?}");
+            } else {
+                assert_eq!(
+                    stated,
+                    Err(PathRefused::OverloadOutsideDomain { overload }),
+                    "{overload:?}"
+                );
+                assert_eq!(statements, LinkStatements::new());
+            }
+        }
     }
 
     /// A crossing is one the build's `crossing-links` domain holds, as the session's own is.

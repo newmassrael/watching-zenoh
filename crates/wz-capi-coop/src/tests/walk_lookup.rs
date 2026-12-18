@@ -67,6 +67,34 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> CoopConfig {
     }
 }
 
+/// The open judges the room its plan gives the looks before it takes anything: cells that hold a
+/// look's place admit the session, cells a byte shorter, or none, refuse it as no memory of the
+/// place's bytes, and a session that looks nothing up is admitted with no room. Turned red by a
+/// judgment other than the one a lookup's holder is made by (`PlaceHolder::over`), whose make
+/// after the take would then find no room the open did not refuse.
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_looks_room_is_judged_before_the_open_takes_anything() {
+    use crate::arena::ArenaRefused;
+    use crate::look_up::{admit, cell_holding, lookup_place};
+
+    let sim = Sim::new(SEED);
+    let config = looking(&sim, false);
+    let ask = config.look_ask();
+    let holds = cell_holding(lookup_place(&SIM_LOOKUP));
+    assert_eq!(
+        admit(ask, holds),
+        Ok(()),
+        "CONTROL: a cell that holds the place"
+    );
+    let short = Err(ArenaRefused::NoMemory {
+        bytes: lookup_place(&SIM_LOOKUP).size(),
+    });
+    assert_eq!(admit(ask, holds - 1), short);
+    assert_eq!(admit(ask, 0), short);
+    assert_eq!(admit(None, 0), Ok(()), "a session that looks nothing up");
+}
+
 /// A session whose node is looked up holds a dial row for each endpoint its look asks for, not the
 /// build's count: the CONTROL is the look of the build's limits, and a look asking for one is held
 /// one row. Turned red by dial rows sized from the build whatever the look asks
@@ -203,7 +231,7 @@ fn a_walk_that_looks_its_node_up_opens_to_the_node_that_answers() {
     assert_eq!(engine.faces_up(), 1);
     assert_eq!(node.scouts(), 1, "one Scout, answered at once");
     assert_eq!(
-        engine.dialled_text(),
+        engine.read_dialled(str::to_owned),
         Some(format!("udp/{STAND_IN_AT}")),
         "the dial role's link is to where the node answered"
     );
@@ -265,7 +293,7 @@ fn a_lost_node_is_looked_up_again_under_the_policy() {
             );
             assert_eq!(engine.faces_up(), 0);
             assert_eq!(
-                engine.dialled_text(),
+                engine.read_dialled(str::to_owned),
                 None,
                 "no link of the dial role is up"
             );

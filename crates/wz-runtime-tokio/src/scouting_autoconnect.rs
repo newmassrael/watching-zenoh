@@ -277,9 +277,18 @@ mod tests {
         }
     }
 
-    /// The zenoh PEER default for `scouting/multicast/autoconnect`
-    /// (`DEFAULT_CONFIG.json5`: `peer: ["router", "peer"]`).
+    /// The zenoh PEER default for `scouting/multicast/autoconnect` (`DEFAULT_CONFIG.json5` @
+    /// `autoconnect: { router: [], peer: ["router", "peer", "client"], client: ["router", "peer", "client"] },`).
     fn peer_default(zid: &[u8]) -> AutoConnect {
+        AutoConnect::new(
+            Zid::from_slice(zid),
+            WhatAmIMatcher::empty().router().peer().client(),
+            AutoConnectStrategy::Always,
+        )
+    }
+
+    /// A peer whose config states `autoconnect: ["router", "peer"]`: one that dials no client.
+    fn routers_and_peers(zid: &[u8]) -> AutoConnect {
         AutoConnect::new(
             Zid::from_slice(zid),
             WhatAmIMatcher::empty().router().peer(),
@@ -310,7 +319,7 @@ mod tests {
     /// that fired rather than lumped into one "no".
     #[test]
     fn every_reason_not_to_dial_is_its_own_verdict() {
-        let policy = peer_default(&[0x01]);
+        let policy = routers_and_peers(&[0x01]);
         // Locator-less: checked BEFORE the policy, upstream's order. The role here
         // is one the policy would ALSO refuse (client), so a reader that asked the
         // policy first would answer `PolicyDeclined` and this pins the order.
@@ -318,8 +327,7 @@ mod tests {
             autoconnect_verdict(&policy, &hello(&[0xAA], WhatAmI::Client, &[])),
             AutoconnectVerdict::NoLocators
         );
-        // Outside the matcher: the zenoh peer default admits router|peer, never a
-        // client.
+        // Outside the matcher: a stated router|peer admits no client.
         assert_eq!(
             autoconnect_verdict(
                 &policy,

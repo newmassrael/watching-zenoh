@@ -17,7 +17,8 @@ pub(super) struct Ports<T, S: Storage> {
     /// Whether the ports are held (`LinkSupervisor::hold_ports`).
     held: bool,
     /// The earliest time a row's port is to be listened on again, `u64::MAX` for none, and that
-    /// row.
+    /// row: only the `listen-in-background` policy listens on a port again.
+    #[cfg(feature = "listen-in-background")]
     again: (u64, usize),
     /// Whether a port is to be asked at the next step (`LinkSupervisor::ports_to_ask`).
     asked: bool,
@@ -29,6 +30,7 @@ impl<T, S: Storage> Ports<T, S> {
         let mut ports = Self {
             rows,
             held: false,
+            #[cfg(feature = "listen-in-background")]
             again: (u64::MAX, 0),
             asked: false,
         };
@@ -47,13 +49,14 @@ impl<T, S: Storage> Ports<T, S> {
     }
 
     /// When the first port to be listened on again is, and its row: `u64::MAX` for none.
+    #[cfg(feature = "listen-in-background")]
     pub(super) fn again(&self) -> (u64, usize) {
         self.again
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
     /// step, unless the ports are held; one whose open is under way; and one whose refusal the
-    /// session has not judged yet. A port a wait found ready is asked off that wait (`FoundPorts`).
+    /// session has not judged yet. A port a wait found ready is asked off its mark (`PortsFound`).
     pub(super) fn asked(&self) -> bool {
         self.asked
     }
@@ -67,9 +70,13 @@ impl<T, S: Storage> Ports<T, S> {
     // Out of line: one walk for every change's end, each of which would repeat it inlined.
     #[inline(never)]
     fn settle(&mut self) {
+        #[cfg(feature = "listen-in-background")]
         let mut again = (u64::MAX, 0);
         let mut asked = false;
         for (row, port) in self.rows.iter().enumerate() {
+            // Only a port to be listened on again is read by its row.
+            #[cfg(not(feature = "listen-in-background"))]
+            let _ = row;
             let listening = match port {
                 PortRow::Free => continue,
                 PortRow::Held(listening) => listening,
@@ -84,6 +91,7 @@ impl<T, S: Storage> Ports<T, S> {
             asked |= match listening.state {
                 PortState::Listening => !self.held && listening.on.is_none() && !listening.asleep(),
                 PortState::UnderWay | PortState::Refused => true,
+                #[cfg(feature = "listen-in-background")]
                 PortState::Again(at_us) => {
                     if at_us < again.0 {
                         again = (at_us, row);
@@ -92,7 +100,10 @@ impl<T, S: Storage> Ports<T, S> {
                 }
             };
         }
-        self.again = again;
+        #[cfg(feature = "listen-in-background")]
+        {
+            self.again = again;
+        }
         self.asked = asked;
     }
 }
@@ -137,6 +148,7 @@ mod tests {
             #[cfg(any(feature = "quic", feature = "serial"))]
             asleep: false,
             state,
+            #[cfg(feature = "listen-in-background")]
             pace: None,
         })
     }
@@ -161,6 +173,7 @@ mod tests {
             table.asked(),
             "a port asked at every step, read as the ports are made"
         );
+        #[cfg(feature = "listen-in-background")]
         assert_eq!(table.again(), (u64::MAX, 0), "none to listen on again");
 
         table.edit().hold(true);
@@ -169,25 +182,35 @@ mod tests {
         table.edit().hold(false);
         assert!(table.asked(), "let go, it is asked again");
 
-        table.edit().rows()[1] = port(PortState::Again(100));
-        assert!(
-            !table.asked(),
-            "a port to be listened on again is not asked"
-        );
-        assert_eq!(table.again(), (100, 1), "its time and its row");
+        #[cfg(feature = "listen-in-background")]
+        {
+            table.edit().rows()[1] = port(PortState::Again(100));
+            assert!(
+                !table.asked(),
+                "a port to be listened on again is not asked"
+            );
+            assert_eq!(table.again(), (100, 1), "its time and its row");
 
-        table.edit().rows()[0] = port(PortState::Again(50));
-        assert_eq!(table.again(), (50, 0), "the earliest of two");
+            table.edit().rows()[0] = port(PortState::Again(50));
+            assert_eq!(table.again(), (50, 0), "the earliest of two");
+        }
+        #[cfg(not(feature = "listen-in-background"))]
+        {
+            table.edit().rows()[1] = PortRow::Free;
+            assert!(!table.asked(), "a port let go of is not asked");
+        }
 
         table.edit().rows()[0] = port(PortState::UnderWay);
         assert!(
             table.asked(),
             "a port whose open is under way is asked, held or not"
         );
+        #[cfg(feature = "listen-in-background")]
         assert_eq!(table.again(), (100, 1));
 
         table.edit().rows().clear();
         assert!(!table.asked(), "no port, none to ask");
+        #[cfg(feature = "listen-in-background")]
         assert_eq!(table.again(), (u64::MAX, 0));
     }
 
@@ -218,6 +241,7 @@ mod tests {
             "under way, held"
         );
         assert_eq!(ask(port(PortState::Refused), false), Ask::Not, "refused");
+        #[cfg(feature = "listen-in-background")]
         assert_eq!(
             ask(port(PortState::Again(10)), false),
             Ask::Not,

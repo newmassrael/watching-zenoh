@@ -272,6 +272,9 @@ where
     })
 }
 
+/// The lease a router stand-in's session advertises unless its node states another.
+const ROUTER_LEASE_MS: u64 = 10_000;
+
 pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
     SessionInitParams {
         whatami,
@@ -279,7 +282,7 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
         req_id_res: 2,
         batch_size: 1024,
-        lease_ms: 10_000,
+        lease_ms: ROUTER_LEASE_MS,
         keep_alive: KeepAliveConf::PICO,
         initial_sn: 0,
         cookie: Default::default(),
@@ -938,13 +941,44 @@ impl Router {
     }
 
     /// A stand-in that accepts on `port`, the node `zid` announcing itself as `whatami`.
-    fn start_at(port: u16, (zid, whatami): (u8, WhatAmI), catch_all: CatchAll) -> Self {
+    fn start_at(port: u16, node: (u8, WhatAmI), catch_all: CatchAll) -> Self {
+        Self::start_leasing_at(port, node, ROUTER_LEASE_MS, catch_all)
+    }
+
+    /// [`Self::start`] whose session advertises `lease_ms`: an acceptor keeps its own lease
+    /// under `link-lease` = `dialler-adopts` and paces its keep-alives by it, so a session of a
+    /// shorter lease hears a quiet router in time only from a router of a lease no longer than
+    /// its own.
+    #[cfg(feature = "push")]
+    fn start_leasing(lease_ms: u64, catch_all: CatchAll) -> Self {
+        Self::start_leasing_at(
+            router_port(),
+            (ROUTER_ZID, WhatAmI::Router),
+            lease_ms,
+            catch_all,
+        )
+    }
+
+    /// [`Self::start_at`] whose session advertises `lease_ms`.
+    fn start_leasing_at(
+        port: u16,
+        (zid, whatami): (u8, WhatAmI),
+        lease_ms: u64,
+        catch_all: CatchAll,
+    ) -> Self {
         let (commands, inbox) = channel();
         let (ready, bound) = channel();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let reported = seen.clone();
         let thread = std::thread::spawn(move || {
-            run_router(port, (zid, whatami), catch_all, inbox, reported, ready)
+            run_router(
+                port,
+                (zid, whatami),
+                (lease_ms, catch_all),
+                inbox,
+                reported,
+                ready,
+            )
         });
         bound.recv().expect("the router bound its port");
         Self {
@@ -1084,7 +1118,7 @@ fn answer_token_interests(
 fn run_router(
     port: u16,
     (zid, whatami): (u8, WhatAmI),
-    catch_all: CatchAll,
+    (lease_ms, catch_all): (u64, CatchAll),
     inbox: Receiver<Command>,
     seen: Arc<Mutex<Seen>>,
     ready: std::sync::mpsc::Sender<()>,
@@ -1105,6 +1139,7 @@ fn run_router(
             whatami,
             role: SessionRole::Acceptor,
             catch_all,
+            lease_ms,
         },
         seen,
         host::Entropy,
@@ -1157,12 +1192,14 @@ fn first_datagram(
 }
 
 /// Who a router stand-in is: its node (four bytes of `zid`), what it announces itself as, which
-/// end of its link its session holds, and whether it holds the router's catch-all subscriber.
+/// end of its link its session holds, whether it holds the router's catch-all subscriber, and the
+/// lease its session advertises.
 struct StandInNode {
     zid: u8,
     whatami: WhatAmI,
     role: SessionRole,
     catch_all: CatchAll,
+    lease_ms: u64,
 }
 
 /// The router stand-in's session wherever it runs: on a thread of its own over the host's links
@@ -1270,7 +1307,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
         let (_key, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
             opened,
-            params(node.whatami, node.zid),
+            SessionInitParams {
+                lease_ms: node.lease_ms,
+                ..params(node.whatami, node.zid)
+            },
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
@@ -5539,12 +5579,14 @@ fn a_session_whose_link_is_lost_holds_no_transport_until_it_dials_again() {
 
 /// A session keeps its lease while the program steps it: over three of its own leases with
 /// nothing published, the router keeps it and still reaches its subscriber. A session that sent
-/// no keep-alive would be expired by the router after one lease.
+/// no keep-alive would be expired by the router after one lease. The router is quiet, so the
+/// session hears it by its keep-alives alone: a router of the session's lease paces them for it
+/// under either `link-lease` rule.
 #[test]
 #[cfg(feature = "push")]
 fn a_stepped_session_keeps_its_lease() {
-    let router = Router::start(CatchAll::None);
     let lease_ms = 600;
+    let router = Router::start_leasing(lease_ms, CatchAll::None);
     let engine = open_with(CoopConfig {
         lease_ms,
         ..config(&router)
@@ -8499,32 +8541,14 @@ fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_th
     );
 }
 
-/// A put sent after its take joins the frame its link holds open in the program's batch window
-/// (`wz_window_joins`) in exactly the builds that name `window-joins` among those that send such a
-/// put with nothing of the session taken but its place (`wz_prepared_puts`): each face's own place's
-/// and the send-lock form. Turned red by a script that keeps the join in a build that does not name
-/// the switch, or leaves it out of one of the two forms.
+/// A put is sent after its take with nothing of the session taken but its place
+/// (`wz_prepared_puts`) in exactly the builds that give each face a send place of its own or hold
+/// the session's send lock. Turned red by a script that leaves either form out.
 #[test]
-fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
-    assert_eq!(
-        cfg!(wz_window_joins),
-        cfg!(feature = "window-joins") && cfg!(wz_prepared_puts)
-    );
+fn prepared_puts_are_sent_in_exactly_the_face_place_and_send_lock_builds() {
     assert_eq!(
         cfg!(wz_prepared_puts),
         cfg!(any(wz_face_places, wz_send_lock))
-    );
-}
-
-/// A put sent after its take on a link at rest is sent in one step (`wz_rest_puts`) in exactly the
-/// builds that name `rest-puts` among those that give each face a send place of its own. Turned red
-/// by a script that keeps the step in a build that does not name the switch, or asks for it under
-/// the session's send lock.
-#[test]
-fn puts_at_rest_are_sent_in_one_step_in_exactly_the_face_place_builds_that_name_them() {
-    assert_eq!(
-        cfg!(wz_rest_puts),
-        cfg!(all(feature = "push", feature = "rest-puts", wz_face_places))
     );
 }
 

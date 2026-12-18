@@ -80,14 +80,14 @@ pub mod whatami;
 /// analyzer, a test that reads a frame to compare it.
 ///
 /// A chain whose document states its admission refuses, in a participant's read, the entries a
-/// participant must refuse, and `()` is a participant's hook. An observer reports what the peer
-/// sent, so it reads every entry (`ChainHook::ADMITS`) and leaves the verdict to whoever asks it.
+/// participant must refuse. An observer reports what the peer sent, so it reads every entry and
+/// leaves the verdict to whoever asks it: what it admits is its cursor's
+/// (`SceCursor::observing`, or [`read_judged_by`] with no set), and this hook takes every entry
+/// it is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Observer;
 
 impl<'f, E: ?Sized> sce_forge_runtime::codec::ChainHook<'f, E> for Observer {
-    const ADMITS: bool = false;
-
     #[inline(always)]
     fn entry(
         &mut self,
@@ -96,6 +96,83 @@ impl<'f, E: ?Sized> sce_forge_runtime::codec::ChainHook<'f, E> for Observer {
         _bytes: &'f [u8],
     ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
         Ok(())
+    }
+}
+
+/// What `read` reads from `cursor` with the entries of every chain it reaches judged by `set`, or
+/// by none for an observer's read (`None`); the cursor then holds the admission it held before,
+/// and the entry the read's admission refused (`SceCursor::refused`).
+///
+/// The codec runtime carries a read's admission in its cursor, so a read by rules of its own from
+/// a cursor another reader goes on with is made here, and the reads after it are not judged by it.
+#[inline(always)]
+pub fn read_judged_by<'f, T>(
+    cursor: &mut sce_forge_runtime::codec::SceCursor<'f>,
+    set: Option<&'static sce_forge_runtime::codec::AdmissionSet>,
+    read: impl FnOnce(&mut sce_forge_runtime::codec::SceCursor<'f>) -> T,
+) -> T {
+    let held = cursor.admission();
+    let mut judged = admitting(*cursor, set);
+    let value = read(&mut judged);
+    *cursor = admitting(judged, held);
+    value
+}
+
+/// `cursor` judging by `set`, or observing where there is none.
+#[inline(always)]
+const fn admitting<'f>(
+    cursor: sce_forge_runtime::codec::SceCursor<'f>,
+    set: Option<&'static sce_forge_runtime::codec::AdmissionSet>,
+) -> sce_forge_runtime::codec::SceCursor<'f> {
+    match set {
+        Some(set) => cursor.admitting(set),
+        None => cursor.observing(),
+    }
+}
+
+/// A read by a set of its own from a cursor another reader goes on with is judged by that set,
+/// and the cursor holds its own after it.
+#[cfg(test)]
+mod judged_by {
+    use super::Observer;
+    use super::{read_judged_by, transport_frame_header::TransportFrameHeaderView, wire_const};
+    use sce_forge_runtime::codec::{AdmissionSet, CodecError, SceCursor};
+
+    /// A Frame's head whose chain holds an entry no document knows, marked mandatory.
+    const WIRE: [u8; 3] = [wire_const::T_MID_FRAME | wire_const::FLAG_T_Z, 0x05, 0x1f];
+
+    fn head(cursor: &mut SceCursor<'_>) -> Result<(), CodecError> {
+        cursor
+            .read_frame(|reader| TransportFrameHeaderView::read_with(reader, &mut Observer))
+            .map(|_| ())
+    }
+
+    /// Turned red by a `read_judged_by` that reads by the cursor's own set, or that leaves the
+    /// observer's on the cursor.
+    #[test]
+    fn an_observers_read_takes_the_entry_and_the_cursor_keeps_its_set() {
+        assert_eq!(
+            head(&mut SceCursor::new(&WIRE)),
+            Err(CodecError::ChainEntryRefused)
+        );
+        let mut cursor = SceCursor::new(&WIRE);
+        assert_eq!(read_judged_by(&mut cursor, None, head), Ok(()));
+        assert_eq!(cursor.remaining(), 0);
+        assert_eq!(cursor.admission(), Some(&AdmissionSet::DOCUMENT));
+    }
+
+    /// Turned red by a `read_judged_by` that reads by the cursor's own admission, or that drops
+    /// the entry the read refused.
+    #[test]
+    fn a_participants_read_from_an_observers_cursor_refuses_the_entry() {
+        let mut cursor = SceCursor::new(&WIRE).observing();
+        assert_eq!(
+            read_judged_by(&mut cursor, Some(&AdmissionSet::DOCUMENT), head),
+            Err(CodecError::ChainEntryRefused)
+        );
+        assert!(cursor.refused().is_some());
+        assert_eq!(cursor.admission(), None);
+        assert_eq!(head(&mut cursor), Ok(()));
     }
 }
 

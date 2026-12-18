@@ -45,7 +45,9 @@ pub(crate) fn read_push<'f>(
     out: &mut PushView<'f>,
 ) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
-    let read = PushView::decode_with(cursor, out, &mut hook);
+    let read = hook.judged(cursor, |cursor, hook| {
+        PushView::decode_with(cursor, out, hook)
+    });
     hook.admitted(read)
 }
 
@@ -67,7 +69,9 @@ pub(super) fn read_push_owned<'f>(
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
     let mut ahead = *cursor;
     let verdict = match (
-        PushView::decode_with(&mut ahead, &mut view, &mut hook),
+        hook.judged(&mut ahead, |cursor, hook| {
+            PushView::decode_with(cursor, &mut view, hook)
+        }),
         hook.refusal(),
     ) {
         (Ok(()), _) => {
@@ -75,7 +79,9 @@ pub(super) fn read_push_owned<'f>(
             ExtAdmission::Admissible
         }
         (Err(_), Some(refusal)) => {
-            PushView::decode_with(cursor, &mut view, &mut wz_codecs::Observer)?;
+            wz_codecs::read_judged_by(cursor, None, |cursor| {
+                PushView::decode_with(cursor, &mut view, &mut wz_codecs::Observer)
+            })?;
             refusal
         }
         (Err(error), None) => return Err(error),
@@ -142,7 +148,7 @@ mod tests {
     /// What the generated codec reads from `bytes` and the verdict the rule gives the view it
     /// reads, walking each chain where it lies: the reading the reader is held to.
     fn through_the_codec(bytes: &[u8]) -> Result<(PushView<'_>, usize, ExtAdmission), CodecError> {
-        let mut cursor = SceCursor::new(bytes);
+        let mut cursor = SceCursor::new(bytes).observing();
         let view =
             cursor.read_frame(|reader| PushView::read_with(reader, &mut wz_codecs::Observer))?;
         let consumed = bytes.len() - cursor.remaining();
@@ -522,7 +528,7 @@ mod tests {
     fn an_observers_read_keeps_what_a_delivery_reads() {
         let mut kept_any = 0usize;
         for shape in shapes() {
-            let mut cursor = SceCursor::new(&shape);
+            let mut cursor = SceCursor::new(&shape).observing();
             let view = cursor
                 .read_frame(|reader| PushView::read_with(reader, &mut wz_codecs::Observer))
                 .expect("an observer reads every shape");

@@ -190,6 +190,14 @@ where = "bx"
 mem_mb = 128
 where = "local"
 
+[tool."c_header_ascii_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."c_header_ascii_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."cache_prune.py"]
 mem_mb = 512
 where = "local"
@@ -341,6 +349,14 @@ mem_mb = 512
 where = "local"
 
 [tool."cargo_workspaces.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."cc_manifest.py"]
+mem_mb = 512
+where = "local"
+
+[tool."cc_manifest.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1292,6 +1308,14 @@ mem_mb = 512
 where = "local"
 
 [tool."platform_surface_matrix.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."policy_fold_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."policy_fold_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 

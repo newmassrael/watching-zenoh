@@ -658,9 +658,16 @@ impl ReplyCallback {
 }
 
 impl wz_session_core::callbacks::GetCallback for ReplyCallback {
+    /// Each form reads the reply itself: as it lies when it is shown the timestamp or the reply
+    /// carries none, else a reply of its own with no timestamp and every other part lent as it
+    /// lies.
     #[inline]
-    fn hand(&self, reply: &ReplyRef<'_>) {
-        self.call(reply);
+    fn hand(&self, reply: &ReplyRef<'_>, shows_timestamp: bool) {
+        if shows_timestamp || reply.timestamp.is_none() {
+            self.call(reply);
+        } else {
+            self.call(&reply.without_timestamp());
+        }
     }
 }
 
@@ -812,6 +819,40 @@ mod tests {
         counts.generations.fetch_add(
             usize::try_from(row.generation).unwrap_or(usize::MAX),
             Ordering::SeqCst,
+        );
+    }
+
+    /// A Rust closure, which reads the reply itself, is handed the session's reply when it is to
+    /// see the timestamp and one with none when it is not, and the session's reply keeps its own.
+    /// Turned red by `GetCallback::hand` handing the reply on without `shows_timestamp`.
+    #[test]
+    fn a_shared_reply_callback_sees_the_timestamp_only_when_it_is_shown() {
+        use wz_session_core::callbacks::GetCallback;
+        use wz_session_core::reply_sink::ReplyKind;
+        let seen = Arc::new(AtomicUsize::new(2));
+        let into = Arc::clone(&seen);
+        let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+            into.store(usize::from(reply.timestamp.is_some()), Ordering::SeqCst);
+        });
+        let reply = ReplyRef {
+            timestamp: Some(wz_session_core::reply_stage::TimestampParts {
+                time: 7,
+                zid: &[1, 2],
+            }),
+            ..ReplyRef::new(1, "demo/stamp", ReplyKind::Put, b"p")
+        };
+        for shows in [false, true] {
+            seen.store(2, Ordering::SeqCst);
+            callback.hand(&reply, shows);
+            assert_eq!(
+                seen.load(Ordering::SeqCst),
+                usize::from(shows),
+                "shown {shows}"
+            );
+        }
+        assert!(
+            reply.timestamp.is_some(),
+            "the session's reply keeps its own"
         );
     }
 

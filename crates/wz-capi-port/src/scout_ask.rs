@@ -47,6 +47,10 @@ pub struct ScoutAsk {
     /// nobody; on, as zenoh's, it asks on `[::]`. A build that cannot walk the interfaces asks
     /// on the wildcard whatever this says.
     pub wildcard: bool,
+    /// Whether a window that walks the host's interfaces asks only those that are up, running and
+    /// can carry multicast: the session's `scout-multicast-interfaces` policy. Off, as zenoh-pico's
+    /// scout, it asks every interface that is up, a loopback among them; on, as zenoh's.
+    pub multicast_interfaces: bool,
 }
 
 impl ScoutAsk {
@@ -55,9 +59,10 @@ impl ScoutAsk {
     /// under the session's `scout-group-socket` policy, a datagram it does not take for its
     /// verdict only under its `scout-rx-verdicts` policy, a Hello past an unknown mandatory
     /// extension only under its `scouting-ext-read-past` policy, and a Hello's chain by C33's rules
-    /// only under its `ext-body-rules` policy, and on the family wildcard with no interface to ask
-    /// on only under its `scout-wildcard-ask` policy, each of which zenoh-pico's scout leaves
-    /// off. zenoh-pico's scout takes the ask this makes on every engine, so its windows read one
+    /// only under its `ext-body-rules` policy, on the family wildcard with no interface to ask
+    /// on only under its `scout-wildcard-ask` policy, and on the interfaces that carry multicast
+    /// alone only under its `scout-multicast-interfaces` policy, each of which zenoh-pico's scout
+    /// leaves off. zenoh-pico's scout takes the ask this makes on every engine, so its windows read one
     /// way.
     pub fn under(
         (group, port): (IpAddr, u16),
@@ -77,6 +82,7 @@ impl ScoutAsk {
             chains: ScoutingExtRule::under(policy),
             chain_rules: ChainRules::under(policy),
             wildcard: policy.scout_wildcard_ask(),
+            multicast_interfaces: policy.scout_multicast_interfaces(),
         }
     }
 }
@@ -104,5 +110,9 @@ mod tests {
         assert_eq!(ask.chains, ScoutingExtRule::Refuse);
         assert!(!ask.chain_rules.adds_body_rules());
         assert_eq!(ask.wildcard, SessionPolicy::defaults().scout_wildcard_ask());
+        assert_eq!(
+            ask.multicast_interfaces,
+            SessionPolicy::defaults().scout_multicast_interfaces()
+        );
     }
 }

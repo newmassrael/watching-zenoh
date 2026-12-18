@@ -32,7 +32,7 @@ use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-locator-keys")]
 use wz_runtime_posix::multicast::mark_traffic_class;
 use wz_runtime_posix::multicast::{
-    bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
+    bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 #[cfg(feature = "multicast-loopback")]
@@ -132,12 +132,15 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         #[cfg(not(feature = "group-port-kept"))]
         let port = group.group().port();
         let loopback = self.loopback_for(options);
-        let joined = join::<S, L>(group, port, self, loopback, (rx, slots))?;
-        #[cfg(feature = "group-port-kept")]
-        if given.is_none() {
-            self.ports.keep(group, joined.transport.group().port());
-        }
-        Ok(joined)
+        join::<S, L>(
+            group,
+            port,
+            self,
+            loopback,
+            (rx, slots),
+            #[cfg(feature = "group-port-kept")]
+            given.is_none(),
+        )
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -163,13 +166,15 @@ const UNPINNED_LINKS: bool = <MulticastLinkRequiresIface as PolicyValue>::DOMAIN
 /// socket, which the send socket addresses the group by, as upstream's multicast link reads the
 /// port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
-/// `We may have bind to port 0, so we need to retrieve the actual port`).
+/// `We may have bind to port 0, so we need to retrieve the actual port`). Where `keeps_port`, the
+/// group's port is kept in `groups`' table of ports once the join cannot be refused any more.
 fn join<S: MulticastSocket + 'static, L: RxBytes>(
     group: &UdpGroup,
     port: u16,
     groups: &HostGroups<S>,
     loopback: Loopback,
     (rx, slots): (GroupRx<Vec<u8>, L>, usize),
+    #[cfg(feature = "group-port-kept")] keeps_port: bool,
 ) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let config = SocketConfig {
         iface: group.iface(),
@@ -180,6 +185,8 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         bind: group.bind(),
         loopback,
         link_requires_iface: groups.link_requires_iface || !UNPINNED_LINKS,
+        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
+        iface_rule: IfaceRule::NONE,
     };
     let link =
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
@@ -189,6 +196,12 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     if let Some(dscp) = group.dscp() {
         mark_traffic_class(&link.write, dscp)
             .map_err(|e| refused::<S>(group, MulticastError::Socket(e)))?;
+    }
+    // Kept here, before the halves are made, so they are made in the result the joiner answers
+    // and not moved out of one and into another.
+    #[cfg(feature = "group-port-kept")]
+    if keeps_port {
+        groups.ports.keep(group, link.group.port());
     }
     Ok(HostGroupTransport::halves(
         link.read,
@@ -266,7 +279,11 @@ mod tests {
 
     /// The group `endpoint` names, read as the transport reads it before it asks the joiner.
     fn read(endpoint: &str) -> GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// A buffer the session sized holds a burst of the group's batch, as the arena lays one out,

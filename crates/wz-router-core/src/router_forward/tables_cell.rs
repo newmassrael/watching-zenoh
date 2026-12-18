@@ -132,7 +132,7 @@ impl<F: FaceIo, L: RouterEngine> TablesCell<F, L> {
     /// The cell over `tables`, in the form `sharing` names.
     pub(crate) fn new(mut tables: Tables<F, L>, sharing: RoutingTableSharing) -> Self {
         tables.bring_route_memos();
-        let form = match sharing {
+        let form = match wz_session_core::policy_binding::in_build(sharing) {
             RoutingTableSharing::Rwlock => Form::Locked(L::rw_lock(tables)),
             RoutingTableSharing::Snapshot => Form::Snapshot(Snapshot {
                 published: ArcSwap::from_pointee(tables),

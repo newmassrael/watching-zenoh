@@ -434,6 +434,13 @@ config WZ_CAP_PEER_CLOSE_FINAL
 	  A peer's Close taken as final for the link it ended (peer-close-is-final). Off, the endpoint is dialled again after a Close as after any loss.
 	  Exported by: pico, c.
 
+config WZ_CAP_CONNECT_HOLDS_ENDPOINT
+	bool "connect-holds-endpoint"
+	default n
+	help
+	  A client's open held on the endpoint it retries until its retry is over (client-connect-holds-endpoint). Off, each round of the retry dials every endpoint.
+	  Exported by: c.
+
 config WZ_CAP_LOCALITY_OPTIONS_SUB
 	bool "locality-options-sub"
 	default n
@@ -1048,7 +1055,7 @@ config WZ_CAP_LINK_SETTINGS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf).
+	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf); and the batch a tcp/, udp/, tls/, ws/ or quic/ link offers, stated on its endpoint (batch_size, 1 to the session's batch, the smaller of the two offers used); and such a link that does not batch, stated on its endpoint (batching=off: each message a frame of its own, sent at once).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TIMES
@@ -1375,7 +1382,7 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	default n
 	help
 	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_GROUP_TX_COALESCE
 	bool "group-tx-coalesce"
@@ -1396,21 +1403,21 @@ config WZ_CAP_GROUP_OWN_SOURCE_FILTER
 	default n
 	help
 	  A group's joined socket is given a filter the kernel runs on each datagram before it is queued, which drops the member's own, so they never wake its reader, on a host whose sockets take one (Linux) (wz-own). Off, the member's own datagrams reach the joined socket and its receive drops each by its source address and port, as zenoh-pico's group read drops them.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_GROUP_PORT_KEPT
 	bool "group-port-kept"
 	default n
 	help
 	  The port a group named on port 0 was given at its first join is kept for its joins again, so the group is addressed by one port for as long as the session holds it (wz-own). Off, each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's, and the session keeps no table of its groups' ports.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_MULTICAST_LOOPBACK
 	bool "multicast-loopback"
 	default n
 	help
 	  The multicast-loopback policy's on and off, each set on the sockets of a session's groups (wz-own). Off, the policy holds os-default alone, as no socket of zenoh-pico's sets the loopback, and a document that states on or off is refused by name.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	bool "multicast-beside-unicast"
@@ -1499,20 +1506,6 @@ config WZ_CAP_READER_NEVER_WAITS
 	default n
 	help
 	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
-	  Exported by: pico.
-
-config WZ_CAP_WINDOW_JOINS
-	bool "window-joins"
-	default n
-	help
-	  A put sent while the program's batch window is open is appended to the frame its peer's link holds open, with nothing asked of the link: under each face's own send place, or under the session's send lock of a multi-threaded peer; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico writes each put of a batch through its transport's serialization of a message, each put of the window is sent as any send is, the link asked for its room, and the library links none of the join's bodies.
-	  Exported by: pico.
-
-config WZ_CAP_REST_PUTS
-	bool "rest-puts"
-	default n
-	help
-	  A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step, under its face's own send place; such a put to one face, and with `window-joins` one of the program's batch window, makes no walk of the session's faces; what reaches the peer is the same either way (wz-own). Off, as zenoh-pico sends each put through its transport's serialization of a message, each such put is sent as any send is and the library links none of the step's bodies.
 	  Exported by: pico.
 
 config WZ_CAP_PREPARED_GROUP_PUTS
@@ -1628,6 +1621,27 @@ config WZ_CAP_UNHELD_TOKEN_RETRACTION
 	default n
 	help
 	  A peer's retraction of a token the session does not hold is told to the liveliness subscribers as a Delete under the key the retraction carries, as zenoh's session tells it. Off, such a retraction tells nothing, as zenoh-pico's session drops a retraction of an id it does not hold; a held token's retraction is told either way.
+	  Exported by: pico.
+
+config WZ_CAP_DECLARATION_REPEATS_ONCE
+	bool "declaration-repeats-once"
+	default n
+	help
+	  A peer that declares one subscriber or queryable entity under a second id is told to the application once, and told gone when its last declaration goes, under the id it was told by, as zenoh's session tells it; each declaration and retraction then reads the peer's rows of the kind for the same keyexpr. Off, each id is an entity, told and retracted under its own id, as zenoh-pico's session holds a declaration by its id and kind.
+	  Exported by: pico.
+
+config WZ_CAP_SOURCED_TOKENS
+	bool "sourced-tokens"
+	default n
+	help
+	  A token a peer declares by its keyexpr (id 0, as a node that brokers tokens sends them) is held under an id of the session's own for each keyexpr, and a retraction by keyexpr finds it again, as zenoh's session holds it. Off, such a token is held under the id 0 it came by, as zenoh-pico's session keeps a token by its id: a second one is a repeat of the first, told nothing.
+	  Exported by: pico.
+
+config WZ_CAP_UNKNOWN_RETRACTION_COUNT
+	bool "unknown-retraction-count"
+	default n
+	help
+	  A peer's retraction of a subscriber or queryable id the session does not hold is counted for a reader of the session's tables; it is told to no one either way. Off, nothing is counted, as zenoh-pico's session answers such a retraction with an error alone.
 	  Exported by: pico.
 
 endmenu

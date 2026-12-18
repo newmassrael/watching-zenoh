@@ -3085,6 +3085,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
 /// reconnect orchestration; R311py moved that orchestration into the library
 /// `reconnect_endpoint` seam, restoring the dial/accept seam discipline).
 pub(crate) fn plan_endpoint(connect: &str) -> Result<AnyLocator, AnyLocatorError> {
+    refuse_keys_not_read(connect)?;
     match parse_any_locator(connect) {
         Ok(locator) => Ok(locator),
         // Scheme-less `HOST:PORT` = implicit `tcp` (the `--connect` convenience;
@@ -6915,8 +6916,27 @@ pub async fn open_session_at(
     max_iters: Option<usize>,
     tick_interval_ms: u64,
 ) -> Result<OpenedSession, OpenError> {
+    refuse_keys_not_read(locator).map_err(OpenError::BadLocator)?;
     let parsed = parse_any_locator(locator).map_err(OpenError::BadLocator)?;
     connect_and_open_session(parsed, params, cfg, clock, max_iters, tick_interval_ms).await
+}
+
+/// Refuses `endpoint` by the name of the first config key of wz's own it states that this engine
+/// reads on no link ([`LocatorParseError::KeyNotRead`]): the batch of an endpoint's links and
+/// whether they batch at all, which the cooperative engine states for them. The shared parse
+/// passes an unknown key over, as upstream does, and a link opened without what its endpoint asked
+/// of it would differ in silence.
+fn refuse_keys_not_read(endpoint: &str) -> Result<(), AnyLocatorError> {
+    use wz_session_core::locator_grammar::{
+        config_keys, endpoint_config, BATCHING_KEY, BATCH_SIZE_KEY,
+    };
+    const NOT_READ: [&str; 2] = [BATCH_SIZE_KEY, BATCHING_KEY];
+    match config_keys(endpoint_config(endpoint))
+        .find_map(|key| NOT_READ.iter().find(|not| **not == key))
+    {
+        Some(key) => Err(AnyLocatorError::Ip(LocatorParseError::KeyNotRead(key))),
+        None => Ok(()),
+    }
 }
 
 /// Open a session to the first reachable peer in a static `deploy.connect[]`
@@ -7454,6 +7474,67 @@ mod tests {
                 quic_streams: wz_session_core::locator::QuicStreams::DEFAULT,
             })
         );
+    }
+
+    /// An endpoint that states the batch of its links, a key of wz's own this engine reads on no
+    /// link, is refused by the key's name on every scheme, to dial and to listen; the CONTROL is
+    /// the same endpoint with a key the shared parse passes over, and one that holds the name
+    /// inside another key. Turned red by the key passed over as an unknown key is
+    /// (`refuse_keys_not_read`).
+    #[test]
+    fn an_endpoint_stating_its_links_batch_is_refused_by_the_keys_name() {
+        for passed in [
+            "tcp/127.0.0.1:7447#tout=5",
+            "tcp/127.0.0.1:7447#xbatch_size=5",
+        ] {
+            assert!(plan_endpoint(passed).is_ok(), "CONTROL: {passed}");
+        }
+        for endpoint in [
+            "tcp/127.0.0.1:7447#batch_size=1024",
+            "udp/127.0.0.1:7447#tout=5;batch_size=1024",
+            "tls/127.0.0.1:7447#batch_size=1024",
+            "ws/127.0.0.1:7447#batch_size=1024",
+            "quic/127.0.0.1:7447#batch_size=1024",
+            "tcp/example.org:7447#batch_size=1024",
+        ] {
+            let refused = plan_endpoint(endpoint).expect_err(endpoint);
+            assert_eq!(
+                format!("{refused:?}"),
+                "Ip(KeyNotRead(\"batch_size\"))",
+                "{endpoint}"
+            );
+        }
+    }
+
+    /// An endpoint that says its links do not batch, a key of wz's own this engine reads on no
+    /// link, is refused by the key's name as the batch is, the first such key written being the one
+    /// named; the CONTROL is a key that holds the name inside it. Turned red by `batching` left out
+    /// of the keys `refuse_keys_not_read` names.
+    #[test]
+    fn an_endpoint_turning_its_links_batching_off_is_refused_by_the_keys_name() {
+        assert!(
+            plan_endpoint("tcp/127.0.0.1:7447#xbatching=off").is_ok(),
+            "CONTROL"
+        );
+        for (endpoint, key) in [
+            ("tcp/127.0.0.1:7447#batching=off", "batching"),
+            ("udp/127.0.0.1:7447#tout=5;batching=off", "batching"),
+            (
+                "tcp/127.0.0.1:7447#batching=off;batch_size=1024",
+                "batching",
+            ),
+            (
+                "tcp/127.0.0.1:7447#batch_size=1024;batching=off",
+                "batch_size",
+            ),
+        ] {
+            let refused = plan_endpoint(endpoint).expect_err(endpoint);
+            assert_eq!(
+                format!("{refused:?}"),
+                format!("Ip(KeyNotRead({key:?}))"),
+                "{endpoint}"
+            );
+        }
     }
 
     #[test]

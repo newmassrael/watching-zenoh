@@ -1,0 +1,32 @@
+{
+  "about": "Every branch on a policy's value that does not read it by the build's domain (.in_build(), a Bound's get, a snapshot accessor), counted by <file>::<fn>::<policy>; held by scripts/lib/policy_fold_gate.py, only falling.",
+  "schema": "wz-policy-fold-ratchet/1",
+  "kept": {
+    "crates/wz-capi-coop/src/host_group.rs::host_loopback::MulticastLoopback": "a group's own loopback (zext_group_options_t), which a program states beside the session's multicast-loopback and no domain bounds; the session's own value reaches it through the snapshot's accessor",
+    "crates/wz-capi-pico/src/replay_publisher.rs::answer::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-capi-pico/src/replay_publisher.rs::can_send::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-capi-pico/src/replay_publisher.rs::put::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-capi-pico/src/replay_publisher.rs::zext_replay_publisher_serve::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-capi-pico/src/replay_subscriber.rs::zext_replay_subscriber_new::ReplayLiveBeforeAnswer": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-capi-pico/src/replay_subscriber.rs::zext_replay_subscriber_new::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-session-core/src/interest_build.rs::carries_qos::LivelinessInterestQos": "InterestForm also carries the fixed form zenoh's own builders write (build_interest_liveliness_subscriber, _get: carry, ask), which no domain bounds; the session's form reaches it through InterestForm::of, read by the snapshot's accessors",
+    "crates/wz-session-core/src/interest_build.rs::wire_kinds::LivelinessInterestKeyexprs": "InterestForm also carries the fixed form zenoh's own builders write (build_interest_liveliness_subscriber, _get: carry, ask), which no domain bounds; the session's form reaches it through InterestForm::of, read by the snapshot's accessors",
+    "crates/wz-session-core/src/link_admission.rs::by::LinkTieOrder": "generic over the package for its tests: the build's own caller reads the value by the domain before it hands it on (takeover, Ranks::of), and a test hands another package the value that package answers",
+    "crates/wz-session-core/src/link_admission.rs::takeover_by::LinkTakeover": "generic over the package for its tests: the build's own caller reads the value by the domain before it hands it on (takeover, Ranks::of), and a test hands another package the value that package answers",
+    "crates/wz-session-core/src/policy.rs::zenoh_name::SnResolution": "names each value in zenoh's spelling, for a configuration that states any of them; no behaviour of the session's",
+    "crates/wz-session-core/src/query_mode.rs::byte::ConsolidationNumbering": "the table's two columns: zenoh's own reading (wire_byte, from_wire_byte) takes the auto-at-zero column whatever the build's domain",
+    "crates/wz-session-core/src/query_mode.rs::mode_of::ConsolidationNumbering": "the table's two columns: zenoh's own reading (wire_byte, from_wire_byte) takes the auto-at-zero column whatever the build's domain",
+    "crates/wz-session-core/src/session_actions.rs::retraction_name::RetractionNaming": "generic over the package for its tests: the build's own caller reads the value by the domain before it hands it on (the retraction's send), and a test hands another package the value that package answers",
+    "crates/wz-session-core/src/shared_key_ids.rs::check_open::KeyWireForm": "the refusal of a stated form: it judges the form a program or a document stated, so folded it would judge the build's form in its place",
+    "crates/wz-session-core/src/shared_key_ids.rs::form_in_domain::KeyWireForm": "the domain check itself: what a form stated for one link is held to before any link takes it"
+  },
+  "sites": {
+    "crates/wz-capi-core/src/drive/router_node.rs::open_router_blocking::RoutingFaceDrive": 1,
+    "crates/wz-capi-core/src/faces.rs::put_filtered_plain::WriteFilterScope": 2,
+    "crates/wz-runtime-tokio-test-support/src/sessions.rs::close_the_peer_reads::EstablishmentFailure": 1,
+    "crates/wz-runtime-tokio/src/accept_loop.rs::peer_loop_shared::RoutingFaceDrive": 1,
+    "crates/wz-runtime-tokio/src/lib.rs::neutral::MulticastLoopback": 1,
+    "crates/wz-runtime-tokio/src/link_socket.rs::configure_stream::TcpKeepalive": 1,
+    "crates/wz-runtime-tokio/src/session/offload.rs::spawn::SubscriberOverload": 1
+  }
+}

@@ -268,7 +268,6 @@
         "wz-capi-coop::engine::direct::ReaderOwn",
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
-        "wz-capi-coop::engine::direct::kept::KeptWaits",
         "wz-capi-coop::engine::owed::OwesMark.refused",
         "wz-capi-coop::engine::EngineParts.taken",
         "wz-capi-coop::engine::push::repeats",
@@ -287,6 +286,7 @@
         "wz-runtime-coop::faces::wait::IdleWait",
         "wz-runtime-coop::faces::wait::WaitRoom",
         "wz-runtime-coop::faces::wait::FacesWaited",
+        "wz-runtime-coop::faces::wait::SeatWaits",
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
@@ -349,6 +349,7 @@
         "wz-capi-coop::tls",
         "wz-runtime-posix::scouting",
         "wz-capi-coop::look_up",
+        "wz-capi-coop::scout_answer::ScoutAnswer.own",
         "wz-runtime-posix::multicast::Burst"
       ],
       "basis": {

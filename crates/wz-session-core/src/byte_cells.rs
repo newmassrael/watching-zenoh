@@ -797,7 +797,7 @@ impl HeapByteCells {
     /// the table's count.
     pub fn try_new(size: usize, count: usize) -> Option<Self> {
         // The count holds two cells and two words, so its layout is of some bytes.
-        let at = crate::on_use::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
+        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
             .cast::<HeapCells>();
         // SAFETY: `at` was allocated for one `HeapCells`, written once here before any handle
         // reads it.
@@ -822,7 +822,7 @@ impl HeapByteCells {
     /// `if new_len > self.capacity {`).
     #[cfg(feature = "growing-chains")]
     pub fn try_growing(bound: usize, count: usize) -> Option<Self> {
-        let at = crate::on_use::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
+        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
             .cast::<HeapCells>();
         // SAFETY: as in `Self::try_new`.
         unsafe {
@@ -900,7 +900,7 @@ impl Drop for HeapByteCells {
             // `Self::try_new` for its layout and is given back once, here.
             unsafe {
                 core::ptr::drop_in_place(self.at.as_ptr());
-                crate::on_use::give_block(
+                wz_heap::give_block(
                     self.at.cast::<u8>(),
                     core::alloc::Layout::new::<HeapCells>(),
                 );

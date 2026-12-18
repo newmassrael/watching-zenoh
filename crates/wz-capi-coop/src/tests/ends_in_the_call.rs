@@ -197,6 +197,59 @@ fn a_put_that_waits_for_room_holds_no_reader_from_the_session() {
     });
 }
 
+/// A blocking put whose link takes nothing waits in the call that makes it, sent by the one body
+/// every put takes (`SessionLinkActions::send_put`), and each wait ends at a blocking send's bound;
+/// with the session kept, a put made once the peer reads again reaches it. CONTROL: a put waited,
+/// and the clock moved by no less than the bound. Turned red by a put answered at once with
+/// nothing sent, as a build whose reader never waits answers it, or by a wait with no bound.
+#[test]
+fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    /// The most blocking puts made before one waits: the stream takes the first's frame or owes
+    /// it, and the one after it asks for room.
+    const FILL_AT_MOST: usize = 4;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim, true);
+        let put = |payload: &[u8]| {
+            client.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+        };
+        sim.withhold_room(STAND_IN_AT);
+        let waited = Rc::new(Cell::new(false));
+        let set = Rc::clone(&waited);
+        sim.beside_withheld_room(move || set.set(true));
+        let before = sim.clock().now_us();
+        for _ in 0..FILL_AT_MOST {
+            let _ = put(b"blocking");
+        }
+        let spent = sim.clock().now_us() - before;
+        assert!(waited.get(), "CONTROL: a put waited (seed {seed:#x})");
+        assert!(spent >= WAIT_US, "CONTROL: the wait was spent: {spent} us");
+        assert!(
+            spent <= WAIT_US * FILL_AT_MOST as u64,
+            "each put waits its own bound at most: {spent} us (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*client), "the session is kept");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&client);
+        let _ = put(b"after");
+        sim.rest(&client);
+        assert!(
+            router.seen(|s| s.samples.iter().any(|(_, value)| value == b"after")),
+            "a put made once the peer reads again reaches it (seed {seed:#x})"
+        );
+    });
+}
+
 /// Two sessions that each ask the other gets whose replies fill the stream between them, each
 /// stream end holding a few kilobytes unread: each read waits for room only the other's read
 /// makes, and the cycle ends once a wait is spent, by the expiry policy that closes the link. No

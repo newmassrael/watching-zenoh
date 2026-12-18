@@ -22,10 +22,12 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use super::{FaceRow, RowHold};
-#[cfg(any(wz_face_spans, wz_on_use))]
+#[cfg(any(all(test, wz_face_spans), wz_on_use))]
 use crate::arena::FacePeers;
+#[cfg(all(test, wz_face_spans))]
+use wz_session_core::bounded::LendRefused;
 #[cfg(wz_face_spans)]
-use wz_session_core::bounded::{Arena, LendRefused};
+use wz_session_core::bounded::{Arena, At, Laid};
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::KeySpace;
 #[cfg(not(wz_on_use))]
@@ -65,7 +67,7 @@ pub(in crate::engine) struct SetSource {
     dial: bool,
     /// How many places the session's faces take: one for each set the plan counts. Read by the
     /// tests that build a face table of their own; the session's table counts its own places.
-    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
     places: usize,
 }
 
@@ -75,8 +77,9 @@ impl SetSource {
     /// written by none of this; each set's keys kept in `keys`, whose directory names the session's
     /// pools what its peer writes lies in, held to `limits`. Refused when the arena has not the
     /// run, which one reserved by the plan that counts the places
-    /// (`ArenaPlan::lay_face_rows`) always has.
-    #[cfg(wz_face_spans)]
+    /// (`ArenaPlan::lay_face_rows`) always has. The tests' form; an open lends the places as its
+    /// plan laid them out ([`Self::laid`]).
+    #[cfg(all(test, wz_face_spans))]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
@@ -98,6 +101,31 @@ impl SetSource {
         })
     }
 
+    /// [`Self::reserved`] over the span at `at` of `laid`, which the plan the arena was reserved
+    /// by laid out for the places and which the open judged, before it took the arena, holds a
+    /// place of `header` bytes for each of the plan's `count` sets (`ArenaPlan::face_sets`):
+    /// every place is lent, none refused.
+    #[cfg(wz_face_spans)]
+    pub(super) fn laid(
+        laid: &Laid,
+        at: At,
+        keys: KeySpace,
+        count: usize,
+        limits: SessionLimits,
+        header: usize,
+    ) -> Self {
+        let stride = Arena::span(header).unwrap_or(0);
+        Self {
+            first: laid.span(at, stride.saturating_mul(count)),
+            stride,
+            count,
+            keys,
+            limits,
+            #[cfg(test)]
+            places: count,
+        }
+    }
+
     /// Where the places lie: the first, the bytes from one place to the next, and how many.
     #[cfg(wz_face_spans)]
     pub(super) fn places_at(&self) -> (NonNull<u8>, usize, usize) {
@@ -115,7 +143,7 @@ impl SetSource {
             peer: peers.rows,
             limits,
             dial: peers.dial,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "std"))]
             places: peers.sets(),
         }
     }
@@ -129,7 +157,7 @@ impl SetSource {
     }
 
     /// How many places the session's faces take.
-    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
     pub(super) fn places(&self) -> usize {
         self.places
     }

@@ -2562,7 +2562,7 @@ fn push_in_canon_form(push: RoutedPush<'_, '_>, text: &str) -> Option<(String, P
 /// `router-declared-key` policy says: `text` itself where it is in canon form or the value is
 /// `as-given`, its canon form under `canon`; `None` where it has no canon form, under either.
 fn held_declared_key(form: RouterDeclaredKey, text: String) -> Option<String> {
-    match form {
+    match wz_session_core::policy_binding::in_build(form) {
         RouterDeclaredKey::Canon => into_canon_form(text),
         RouterDeclaredKey::AsGiven if is_canon(&text, KeyexprDialect::Pico) => Some(text),
         RouterDeclaredKey::AsGiven => into_canon_form(text.clone()).map(|_| text),

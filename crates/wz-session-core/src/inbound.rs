@@ -1637,7 +1637,9 @@ pub(crate) fn frame_head_in_place(
     let mut cursor = SceCursor::new(unit);
     let mut view = TransportFrameHeaderView::default();
     let mut hook = crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_FRAME);
-    let read = TransportFrameHeaderView::decode_with(&mut cursor, &mut view, &mut hook);
+    let read = hook.judged(&mut cursor, |cursor, hook| {
+        TransportFrameHeaderView::decode_with(cursor, &mut view, hook)
+    });
     hook.admitted(read)?;
     let head = FrameHead {
         reliable: view.r(),
@@ -1791,7 +1793,9 @@ pub(crate) fn fragment_head_in_place(
     let mut cursor = SceCursor::new(unit);
     let mut view = TransportFragmentHeaderView::default();
     let mut hook = crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_FRAGMENT);
-    let read = TransportFragmentHeaderView::decode_with(&mut cursor, &mut view, &mut hook);
+    let read = hook.judged(&mut cursor, |cursor, hook| {
+        TransportFragmentHeaderView::decode_with(cursor, &mut view, hook)
+    });
     hook.admitted(read)?;
     let head = FragmentHead {
         reliable: view.r(),
@@ -2136,7 +2140,7 @@ fn parse_init(
     bytes: &[u8],
     out: &mut InboundFrame,
 ) -> Result<usize, InboundParseError> {
-    let mut cursor = SceCursor::new(bytes);
+    let mut cursor = SceCursor::new(bytes).observing();
     let view = cursor.read_frame(|reader| TransportInitView::read_with(reader, &mut Observer))?;
     let header = view.header;
     let body = view.body.try_into_owned_in::<HandshakeStorage>()?;
@@ -2177,7 +2181,7 @@ fn parse_open(
     bytes: &[u8],
     out: &mut InboundFrame,
 ) -> Result<usize, InboundParseError> {
-    let mut cursor = SceCursor::new(bytes);
+    let mut cursor = SceCursor::new(bytes).observing();
     let view = cursor.read_frame(|reader| TransportOpenView::read_with(reader, &mut Observer))?;
     let header = view.header;
     let mut body = view.body.try_into_owned_in::<HandshakeStorage>()?;
@@ -2214,7 +2218,7 @@ fn parse_close(
     bytes: &[u8],
     out: &mut InboundFrame,
 ) -> Result<usize, InboundParseError> {
-    let mut cursor = SceCursor::new(bytes);
+    let mut cursor = SceCursor::new(bytes).observing();
     let view = cursor.read_frame(|reader| TransportCloseView::read_with(reader, &mut Observer))?;
     *out = InboundFrame::Close {
         reason: view.body.reason,
@@ -2407,7 +2411,9 @@ fn read_control_by<'a>(
         #[cfg(feature = "codec-init-body")]
         wire_const::T_MID_INIT => {
             let mut view = TransportInitView::default();
-            TransportInitView::decode_with(&mut cursor, &mut view, hook)?;
+            hook.judged(&mut cursor, |cursor, hook| {
+                TransportInitView::decode_with(cursor, &mut view, hook)
+            })?;
             // The fixed profile refuses a body its storage cannot hold, the cookie past its
             // capacity; the view holds any, so the decoder's storing is asked for its verdict.
             #[cfg(feature = "session-slot")]
@@ -2448,7 +2454,9 @@ fn read_control_by<'a>(
         #[cfg(feature = "codec-open-body")]
         wire_const::T_MID_OPEN => {
             let mut view = TransportOpenView::default();
-            TransportOpenView::decode_with(&mut cursor, &mut view, hook)?;
+            hook.judged(&mut cursor, |cursor, hook| {
+                TransportOpenView::decode_with(cursor, &mut view, hook)
+            })?;
             #[cfg(feature = "session-slot")]
             view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
             // A cookie past the build's bound is refused as the slot profile's storing refuses
@@ -2484,7 +2492,9 @@ fn read_control_by<'a>(
         #[cfg(feature = "codec-close")]
         wire_const::T_MID_CLOSE => {
             let mut view = TransportCloseView::default();
-            TransportCloseView::decode_with(&mut cursor, &mut view, hook)?;
+            hook.judged(&mut cursor, |cursor, hook| {
+                TransportCloseView::decode_with(cursor, &mut view, hook)
+            })?;
             (
                 ControlFacts::Close {
                     reason: view.body.reason,
@@ -2583,7 +2593,9 @@ fn read_keep_alive<'a>(
     hook: &mut crate::ext_admit::ChainAdmission<'a>,
 ) -> Result<(), InboundParseError> {
     let mut view = TransportKeepAliveView::default();
-    TransportKeepAliveView::decode_with(cursor, &mut view, hook)?;
+    hook.judged(cursor, |cursor, hook| {
+        TransportKeepAliveView::decode_with(cursor, &mut view, hook)
+    })?;
     Ok(())
 }
 
@@ -2652,7 +2664,9 @@ fn pass_oam<'a>(
 ) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
     // The view built as its read returns it, with no default of it made first.
-    let view = cursor.read_frame(|reader| TransportOamView::read_with(reader, hook))?;
+    let view = hook.judged(cursor, |cursor, hook| {
+        cursor.read_frame(|reader| TransportOamView::read_with(reader, hook))
+    })?;
     if matches!(view.body, TransportOamViewVariant::Default { .. }) {
         return Err(InboundParseError::ReservedEncoding);
     }
@@ -2739,8 +2753,10 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
                 crate::ext_admit::ChainRules::BUILD,
                 wire_const::T_MID_CLOSE,
             );
-            let view = cursor
-                .read_frame(|reader| TransportCloseView::read_with(reader, &mut hook))
+            let view = hook
+                .judged(cursor, |cursor, hook| {
+                    cursor.read_frame(|reader| TransportCloseView::read_with(reader, hook))
+                })
                 .map_err(|error| hook.named(InboundParseError::Codec(error)))?;
             judge_stepped_chain(
                 wire_const::T_MID_CLOSE,
@@ -2753,8 +2769,10 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
                 crate::ext_admit::ChainRules::BUILD,
                 wire_const::T_MID_KEEP_ALIVE,
             );
-            let view = cursor
-                .read_frame(|reader| TransportKeepAliveView::read_with(reader, &mut hook))
+            let view = hook
+                .judged(cursor, |cursor, hook| {
+                    cursor.read_frame(|reader| TransportKeepAliveView::read_with(reader, hook))
+                })
                 .map_err(|error| hook.named(InboundParseError::Codec(error)))?;
             judge_stepped_chain(
                 wire_const::T_MID_KEEP_ALIVE,
@@ -2820,7 +2838,7 @@ fn decode_keep_alive(
     bytes: &[u8],
     out: &mut InboundFrame,
 ) -> Result<usize, InboundParseError> {
-    let mut cursor = SceCursor::new(bytes);
+    let mut cursor = SceCursor::new(bytes).observing();
     let view =
         cursor.read_frame(|reader| TransportKeepAliveView::read_with(reader, &mut Observer))?;
     // The frame first, in `out`, its chain kept where it will stay (see `parse_init`).
@@ -2853,7 +2871,7 @@ fn decode_keep_alive(
 /// on every wire and every prefix of it.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
 fn decode_join_message(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> {
-    let mut cursor = SceCursor::new(bytes);
+    let mut cursor = SceCursor::new(bytes).observing();
     let view = cursor.read_frame(|reader| {
         wz_codecs::transport_join::TransportJoinView::read_with(reader, &mut Observer)
     })?;
@@ -2904,7 +2922,7 @@ fn decode_join_message(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundPar
 fn decode_oam(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
 
-    let mut cursor = SceCursor::new(bytes);
+    let mut cursor = SceCursor::new(bytes).observing();
     let view = cursor.read_frame(|reader| TransportOamView::read_with(reader, &mut Observer))?;
     let (value, body) = match &view.body {
         TransportOamViewVariant::CodecZenohExtUnit(_) => (0, Vec::new()),
@@ -3701,6 +3719,7 @@ mod frame_qos_identity_tests {
 ))]
 mod init_mandatory_identity_tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// An InitSyn with one extension chain entry: header, then the body the
     /// header's encoding needs (nothing, a zint 0, a ZBuf of length 0).
@@ -4742,7 +4761,7 @@ mod head_read_tests {
     /// the entries its walk yields: the reading the one-pass reader is held to. A chain the rule
     /// refuses (`judge_ext_chain` over the walk's headers) is the head's refusal.
     fn by_the_document(wire: &[u8]) -> HeadRead {
-        let mut cursor = SceCursor::new(wire);
+        let mut cursor = SceCursor::new(wire).observing();
         let view = cursor.read_frame(|reader| {
             wz_codecs::transport_frame_header::TransportFrameHeaderView::read_with(
                 reader,
@@ -4817,7 +4836,7 @@ mod head_read_tests {
     fn owned_by_the_document(
         wire: &[u8],
     ) -> Result<(bool, u64, Vec<ExtEntryOwned>, usize), InboundParseError> {
-        let mut cursor = SceCursor::new(wire);
+        let mut cursor = SceCursor::new(wire).observing();
         let view = cursor.read_frame(|reader| {
             wz_codecs::transport_frame_header::TransportFrameHeaderView::read_with(
                 reader,
@@ -4851,7 +4870,7 @@ mod head_read_tests {
     /// is to keep of the entries its walk yields.
     #[cfg(feature = "reassembly")]
     fn fragment_by_the_document(wire: &[u8]) -> Result<FragmentRead, InboundParseError> {
-        let mut cursor = SceCursor::new(wire);
+        let mut cursor = SceCursor::new(wire).observing();
         let view = cursor.read_frame(|reader| {
             wz_codecs::transport_fragment_header::TransportFragmentHeaderView::read_with(
                 reader,

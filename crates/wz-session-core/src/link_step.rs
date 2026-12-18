@@ -56,6 +56,7 @@
 use wz_codecs::wire_const;
 
 use crate::policy::HandshakeStrayMessage;
+use crate::policy_binding::in_build;
 
 /// A transport message by what a link's step asks of it, read off its header alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,14 +168,14 @@ pub const fn repeats_answered_step(awaited: Message, got: Message) -> bool {
 pub const fn judge(step: LinkStep, got: Message, policy: HandshakeStrayMessage) -> Verdict {
     match (step, got) {
         (LinkStep::Shut, _) => Verdict::Drop,
-        (LinkStep::Open, Message::Data | Message::KeepAlive | Message::Close) => Verdict::Pass,
+        (LinkStep::Open, got) if open_takes(got) => Verdict::Pass,
         (LinkStep::Open, _) => Verdict::Drop,
         (LinkStep::Awaits(_), Message::Close) => Verdict::Pass,
         (LinkStep::Awaits(awaited), got) => {
             if awaited as u8 == got as u8 {
                 return Verdict::Pass;
             }
-            match policy {
+            match in_build(policy) {
                 HandshakeStrayMessage::IgnoreAndReplay if repeats_answered_step(awaited, got) => {
                     Verdict::Replay
                 }
@@ -182,6 +183,13 @@ pub const fn judge(step: LinkStep, got: Message, policy: HandshakeStrayMessage) 
             }
         }
     }
+}
+
+/// Whether an open session takes `got` (the table's open row): data, a KeepAlive and a Close; it
+/// passes over every other message. The read of a unit an open session holds asks this alone, since
+/// a session not open judged the unit by [`judge`] before it was read.
+pub const fn open_takes(got: Message) -> bool {
+    matches!(got, Message::Data | Message::KeepAlive | Message::Close)
 }
 
 /// The verdict on a message a step does not take, for what it is or for what it carries, when it
@@ -196,7 +204,7 @@ pub const fn judge(step: LinkStep, got: Message, policy: HandshakeStrayMessage) 
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`).
 pub const fn judge_refused(policy: HandshakeStrayMessage) -> Verdict {
-    match policy {
+    match in_build(policy) {
         HandshakeStrayMessage::Fail => Verdict::Reject,
         HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay => Verdict::Drop,
     }
@@ -209,7 +217,7 @@ pub const fn judge_refused(policy: HandshakeStrayMessage) -> Verdict {
 /// establishment that is over.
 pub const fn established_drops_silently(policy: HandshakeStrayMessage) -> bool {
     matches!(
-        policy,
+        in_build(policy),
         HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay
     )
 }
@@ -280,6 +288,24 @@ mod tests {
                     Verdict::Drop
                 };
                 assert_eq!(judge(LinkStep::Open, got, policy), expected, "{got:?}");
+            }
+        }
+    }
+
+    /// The open row the read of an open session's unit asks is the table's own: `open_takes` is
+    /// `judge`'s pass of an open session for every message and value. Turned red by a message the
+    /// one takes and the other drops.
+    #[test]
+    fn the_open_row_read_alone_is_the_tables() {
+        for got in ALL {
+            let takes = matches!(got, Data | KeepAlive | Close);
+            assert_eq!(open_takes(got), takes, "{got:?}");
+            for policy in POLICIES {
+                assert_eq!(
+                    judge(LinkStep::Open, got, policy) == Verdict::Pass,
+                    takes,
+                    "{got:?}"
+                );
             }
         }
     }

@@ -1,9 +1,11 @@
 title = "a port asked for a connection by one word of its state and hold"
 design = "docs/size/steps/accept-one-outcome.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["PF-4"]
 families = ["read-turn", "peers"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "sz-get"
 estimate = [150, 250]
-deletes = ["LinkSupervisor::accept_at"]
+# Folded into PF-4 (peer-as-pico.md 3.1) by the coordinator, 2026-12-18; LinkSupervisor::accept_at
+# is PF-4's to delete.
