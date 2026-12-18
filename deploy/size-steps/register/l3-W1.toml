@@ -1,13 +1,13 @@
 title = "a link's life told where its events happen: the read looks at no life"
 design = "docs/design/read-life-by-events.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["RD-1-P2"]
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd"]
 owner = "unit-receive"
-# Judged whole once L1 to L5 have landed; each step is a row of its own and lands as it is ready.
-# Read again by its completion proof (section 8.4): the image keeps what moves out of
-# session_turn, and the client is not shown to win until the spike of section 8.5 is measured.
-estimate = [130, 880]
-deletes = ["Session::look", "Session::face_look", "LookOf", "LinkTurn", "Session::look_input", "Session::carry_look", "DirectFace::begin_look", "DirectFace::step_look", "DirectFace::next_input", "Session::tell_found"]
-after = ["l3-W1-L1", "l3-W1-L2", "l3-W1-L3", "l3-W1-L4", "l3-W1-L5"]
+# Folded 2026-12-18 into RD-1-P2 (docs/size/steps/look-by-events.md), which deletes what is left
+# of it: Session::look and Session::look_input; LookOf, Session::face_look, LinkTurn,
+# Session::carry_look, DirectFace::begin_look, DirectFace::step_look and Session::tell_found are
+# no longer on main; DirectFace::next_input stays there as the link's reading. Its steps L1 to
+# L7b keep their own rows and owners.
