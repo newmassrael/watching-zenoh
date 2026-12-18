@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement PF-2 design: completion proof table, a store for every take of the pool.
+'''
+changes = '''
+docs/size/steps/peer-as-pico.md section 6.
+'''
+verification = '''
+Docs only; 14 static gates rc 0.
+'''
+carry = '''
+Experiment pico-peer-coop-on-use against pico-peer-coop decides step 1.
+'''
