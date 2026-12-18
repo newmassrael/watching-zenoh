@@ -536,7 +536,7 @@ the put calls them, with zenoh-pico's counterpart:
 | W2 | `publish_filtered`, `put_through_filter` (`engine.rs`) | the faces' walk (`on_faces`): each face at rest passed over, then the groups' leg | `!_z_write_filter_active(&pub->_filter)`, a field read |
 | W3 | the groups' leg of `put_through_filter` | the session taken (`live`), the filter's row looked up, the send epoch read, the groups asked whether they ask the filters, the row's plain way read | none: `_z_write` takes the transmit lock once |
 | W4 | `put_plain_in` | the session's own subscribers searched for the key (`has_local_matching`), the destination read, then `NotPlain` because the session holds a group | the loopback's own search, inside `_z_write` |
-| W5 | `PlainPublisher::publish`'s `NotPlain` arm | the bare options made again (`put_options`, `PublisherQos::apply`), the general publish called | none |
+| W5 | `PlainPublisher::publish`'s `NotPlain` arm | the bare options made again (`put_options`, `PlainPublisher::apply`; `PublisherQos::apply` until DS-6 of `docs/size/steps/one-filtered-declaration.md` deleted it), the general publish called | none |
 | W6 | `publish_everywhere`, `publish_to_link`, `on_publish_legs` | the statement check, the faces' walk a second time, the groups' leg: the push metadata, the session taken a second time (`live_to_publish`), the key's emptiness, the `SendAs` | none |
 | W7 | `publish_to_subscribers` | the session's own subscribers searched a second time | none |
 
