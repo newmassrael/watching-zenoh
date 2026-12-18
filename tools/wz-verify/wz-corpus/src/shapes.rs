@@ -87,6 +87,52 @@ pub enum SiteKind {
     Static,
 }
 
+/// A `cfg` predicate as far as a build's features decide it: `feature = ".."`, `test` (never a
+/// shipped build), and `all`, `any`, `not` of those; every other predicate (a target's) is
+/// left to the build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cfg {
+    Feature(String),
+    Test,
+    Other,
+    Not(Box<Cfg>),
+    All(Vec<Cfg>),
+    Any(Vec<Cfg>),
+}
+
+impl Cfg {
+    /// Whether it holds in a build of a crate with `features` on: none where the build's target
+    /// decides.
+    pub fn holds(&self, features: &std::collections::BTreeSet<String>) -> Option<bool> {
+        match self {
+            Cfg::Feature(name) => Some(features.contains(name)),
+            Cfg::Test => Some(false),
+            Cfg::Other => None,
+            Cfg::Not(inner) => inner.holds(features).map(|held| !held),
+            Cfg::All(args) => {
+                let held: Vec<Option<bool>> = args.iter().map(|a| a.holds(features)).collect();
+                if held.contains(&Some(false)) {
+                    Some(false)
+                } else if held.iter().all(|h| *h == Some(true)) {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Cfg::Any(args) => {
+                let held: Vec<Option<bool>> = args.iter().map(|a| a.holds(features)).collect();
+                if held.contains(&Some(true)) {
+                    Some(true)
+                } else if held.iter().all(|h| *h == Some(false)) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// A place a value of a type is kept: a field, or a static.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
@@ -103,6 +149,8 @@ pub struct Site {
     /// The offset of the field's (or the static's) first token.
     pub at: usize,
     pub shape: Shape,
+    /// The predicates of its own `#[cfg(..)]` attributes.
+    pub cfg: Vec<Cfg>,
 }
 
 /// A `type` alias outside an `impl` or a trait.
@@ -160,6 +208,8 @@ pub struct TypeDef {
     pub derives_copy: bool,
     /// Whether some build that is not a test build derives `Clone` for it.
     pub derives_clone: bool,
+    /// The predicates of its own `#[cfg(..)]` attributes.
+    pub cfg: Vec<Cfg>,
     /// Whether it is `#[repr(transparent)]`: its one field under another name.
     pub transparent: bool,
     /// What an alias stands for.
@@ -501,6 +551,8 @@ pub struct Shapes {
     pub variants: Vec<Variant>,
     pub constants: Vec<Constant>,
     pub functions: Vec<Function>,
+    /// The predicates of the file's own `#![cfg(..)]` attributes.
+    pub file_cfg: Vec<Cfg>,
 }
 
 impl Shapes {
@@ -514,6 +566,7 @@ impl Shapes {
         let read = match syn::parse_file(text) {
             Ok(file) => {
                 if !cfg::requires_test(&file.attrs) {
+                    reader.shapes.file_cfg = cfg::predicates(&file.attrs);
                     reader.visit_file(&file);
                 }
                 Ok(())
@@ -613,6 +666,8 @@ struct Reader<'t> {
     in_fn: usize,
     /// What each item the visit is inside declares into, innermost last.
     containers: Vec<Container>,
+    /// The `cfg` predicates of the inline modules, the type and the variant the visit is inside.
+    cfgs: Vec<Cfg>,
 }
 
 /// The generic parameters of `generics` that an argument names: its types and its values.
@@ -848,12 +903,30 @@ impl Reader<'_> {
             end: span.end,
             derives_copy: cfg::derives(attrs, "Copy"),
             derives_clone: cfg::derives(attrs, "Clone"),
+            cfg: self
+                .cfgs
+                .iter()
+                .cloned()
+                .chain(cfg::predicates(attrs))
+                .collect(),
             transparent: cfg::repr_transparent(attrs),
             alias,
         });
     }
 
     fn site(&mut self, kind: SiteKind, item: String, field: String, at: usize, ty: &Type) {
+        self.site_under(kind, item, field, at, ty, &[]);
+    }
+
+    fn site_under(
+        &mut self,
+        kind: SiteKind,
+        item: String,
+        field: String,
+        at: usize,
+        ty: &Type,
+        attrs: &[Attribute],
+    ) {
         self.shapes.sites.push(Site {
             kind,
             inline: self.inline.clone(),
@@ -862,6 +935,12 @@ impl Reader<'_> {
             field,
             at,
             shape: shape_of(ty),
+            cfg: self
+                .cfgs
+                .iter()
+                .cloned()
+                .chain(cfg::predicates(attrs))
+                .collect(),
         });
     }
 
@@ -888,7 +967,7 @@ impl Reader<'_> {
                 continue;
             }
             let at = syn::spanned::Spanned::span(field).byte_range().start;
-            self.site(kind, item.to_string(), name, at, &field.ty);
+            self.site_under(kind, item.to_string(), name, at, &field.ty, &field.attrs);
         }
     }
 
@@ -1132,7 +1211,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         });
         self.inline.push(item.ident.unraw().to_string());
         self.containers.push(Container::Module);
+        let outer = self.cfgs.len();
+        self.cfgs.extend(cfg::predicates(&item.attrs));
         visit::visit_item_mod(self, item);
+        self.cfgs.truncate(outer);
         self.containers.pop();
         self.inline.pop();
     }
@@ -1196,7 +1278,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 end: syn::spanned::Spanned::span(variant).byte_range().end,
             });
             let item = format!("{name}::{}", variant.ident.unraw());
+            let outer = self.cfgs.len();
+            self.cfgs.extend(cfg::predicates(&variant.attrs));
             self.fields(SiteKind::Variant, &item, &variant.fields);
+            self.cfgs.truncate(outer);
         }
         visit::visit_item_enum(self, item);
     }
@@ -1243,7 +1328,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Container, DefKind, ParamKind, Shape, Shapes, SiteKind, Value};
+    use super::{Cfg, Container, DefKind, ParamKind, Shape, Shapes, SiteKind, Value};
 
     #[test]
     fn every_type_use_and_inline_module_is_read_with_where_it_is() {
@@ -1410,6 +1495,42 @@ mod tests {
         assert_eq!(
             parse("#![cfg(test)]\nstruct A { a: u8 }\n").sites,
             Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_cfg_predicate_is_read_for_what_a_build_s_features_decide() {
+        let shapes = parse(
+            "#[cfg(all(feature = \"a\", not(feature = \"b\")))]\nstruct A;\n\
+             #[cfg(any(feature = \"a\", unix))]\nstruct B;\n\
+             #[cfg(any(test, feature = \"b\"))]\nstruct C;\n\
+             #[cfg(feature = \"m\")]\nmod m { struct D { #[cfg(feature = \"a\")] d: u8 } }\n",
+        );
+        let holds = |name: &str, on: &[&str]| -> Vec<Option<bool>> {
+            let on: std::collections::BTreeSet<String> = on.iter().map(|f| f.to_string()).collect();
+            let def = shapes
+                .defs
+                .iter()
+                .find(|d| d.name == name)
+                .expect("defined");
+            def.cfg.iter().map(|c| c.holds(&on)).collect()
+        };
+        assert_eq!(holds("A", &["a"]), [Some(true)]);
+        assert_eq!(holds("A", &["a", "b"]), [Some(false)]);
+        // A predicate the target decides is left to the build, unless a feature decides it.
+        assert_eq!(holds("B", &[]), [None]);
+        assert_eq!(holds("B", &["a"]), [Some(true)]);
+        // No shipped build is a test build.
+        assert_eq!(holds("C", &[]), [Some(false)]);
+        assert_eq!(holds("D", &["m"]), [Some(true)]);
+        let d = shapes
+            .sites
+            .iter()
+            .find(|s| s.item == "D")
+            .expect("a field");
+        assert_eq!(
+            d.cfg,
+            [Cfg::Feature("m".to_string()), Cfg::Feature("a".to_string())]
         );
     }
 

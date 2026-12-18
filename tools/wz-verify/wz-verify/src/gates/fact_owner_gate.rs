@@ -64,17 +64,23 @@
 //! nothing, but for a raw pointer or a `NonNull` in a field the type's `Drop` gives back (the
 //! field reaches `dealloc`, `drop_in_place`, `from_raw`, `from_raw_parts`, or a function that
 //! passes a parameter to one): that pointer owns what it points at, as a `Box` does, unless the
-//! type is `Clone`, whose clones give the pointer back too: counted and shared, as an `Arc`'s; a type that holds a table by value only keeps that table (a session keeps its tables)
-//! and is neither. The owner's types hold the state and spread it to none: the field that holds
+//! type is `Clone`, whose clones give the pointer back too: counted and shared, as an `Arc`'s. A
+//! type that holds a table by value only keeps that table (a session keeps its tables) and is
+//! neither. The owner's types hold the state and spread it to none: the field that holds
 //! the owner's outermost type (one no type of the owner holds and none keeps in a collection) by
 //! value PLACES it, and that type and the types around it are holders only by a record of their
 //! own; a `#[repr(transparent)]` type is the owner under another name and places nothing. The
 //! owner's other types are its rows, records: one held by value outside the owner is kept twice. A
 //! generic table that keeps the rows it is given places them. The tables the impls of one
 //! associated type give one field (`SlotMap`'s `P::SlotColumns`) are one place, one per build,
-//! and so are the fields of one type of one name (each under its own `cfg`); the report names
-//! the field or the `cfg` that makes them one. A second place, live in the same build beside the
-//! first, is the state kept twice. A VALUE is carried,
+//! a table an associated type of another table's field gives is that table's column, one place
+//! with it (`PeerRows`' `G::Fixed`), and the fields of one type of one name (each under its own
+//! `cfg`) are one place; the report names the field, the table or the `cfg` that makes them one.
+//! Places are counted form by form: each program of `deploy/crate_layers.toml`'s `[[form]]` rows
+//! but the `test` and `tool` layers' links the packages its `cargo tree` lists, each with the
+//! features it lists, and a place is in it when its crate is linked and no `cfg` of its module
+//! declarations, file, type or field is refused by those features. A second place in one form
+//! beside the first is the state kept twice there. A VALUE is carried,
 //! not kept: its forms are its seeds and owner's types and each type of one field that holds a form
 //! by value (the value again under another name); a type of more fields that holds one contains
 //! it, as a sample contains its payload. A name list or a list of field names sees only what its
@@ -87,14 +93,16 @@
 //! owner, is a finding until it is listed or the state moves to the owner, and one listed that
 //! keeps or places none now is a finding until it leaves the list; the same of `duplicates`.
 //! `--entities` is the verdict: an entity is GREEN when its holders (its forms) are its owner's
-//! types and no others and its owner is placed once at most, and the run exits 1 while one is RED
+//! types and no others and its owner is placed once at most in every form (in the tree, where the
+//! table lists no form), and the run exits 1 while one is RED
 //! or `duplicates` lists a group. A duplicate is a group of types of one name in two crates or
 //! more, or a pair of types of two crates whose fields hold at least two of the same types of the
 //! workspace, half or more of all either holds (a type more than fifty types hold is the
 //! workspace's vocabulary, not counted), of which one holds an entity's state: a name or a set of
 //! fields two crates share is evidence of a state kept twice only beside a type known to keep one.
 //! `--list entities` prints what the stage finds, a line for each holder, form, placement, the
-//! placements that are one place (`one`) and group.
+//! placements that are one place (`one`), the places of each form that has one (`image`) and
+//! group.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1168,6 +1176,8 @@ pub struct EntityVerdict {
     /// The placements grouped where they are one field's in every build (the tables one
     /// associated type gives, the fields of one name under exclusive `cfg`s), each with why.
     pub groups: Vec<(Vec<String>, Option<String>)>,
+    /// Each form (`image_forms`) with the places it links, each group by its places.
+    pub forms: Vec<(String, Vec<String>)>,
     /// The seeds the tree defines no more: folded into the owner.
     pub gone: Vec<String>,
 }
@@ -1176,7 +1186,12 @@ impl EntityVerdict {
     /// The entity's state is kept in one place, its owner's, placed once at most.
     pub fn green(&self) -> bool {
         let owner: BTreeSet<&String> = self.owner.iter().map(|(key, _)| key).collect();
-        self.holders.keys().collect::<BTreeSet<_>>() == owner && self.groups.len() <= 1
+        let once = if self.forms.is_empty() {
+            self.groups.len() <= 1
+        } else {
+            self.forms.iter().all(|(_, places)| places.len() <= 1)
+        };
+        self.holders.keys().collect::<BTreeSet<_>>() == owner && once
     }
 }
 
@@ -1188,6 +1203,116 @@ pub struct Entities {
     pub duplicates: Vec<(String, Vec<String>)>,
     /// Where the tree and the register's `entities` and `duplicates` differ.
     pub findings: Vec<String>,
+}
+
+/// A program an image is built as, by its name, with the packages its build links, each with
+/// the features it is built with.
+type Linked = (String, BTreeMap<String, BTreeSet<String>>);
+
+/// The programs of [`LAYERS`]' `[[form]]` rows but those of a package of [`NO_IMAGE_LAYERS`],
+/// each with what it links: the `cargo tree` of its package with its features for its target,
+/// as `scripts/lib/crate_layer_gate.py` reads a form. A form cargo cannot list is a finding.
+fn image_forms(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Vec<Linked>, String> {
+    let layers = corpus
+        .toml(LAYERS)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no layers at {LAYERS}"))?;
+    let rows = |key: &str| {
+        layers
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let strings = |value: Option<&toml::Value>| -> Vec<String> {
+        value
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    let outside: BTreeSet<String> = rows("layer")
+        .filter(|layer| {
+            layer
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|name| NO_IMAGE_LAYERS.contains(&name))
+        })
+        .flat_map(|layer| strings(layer.get("members")))
+        .collect();
+    let workspace = layers
+        .get("manifest")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("Cargo.toml");
+    let mut out = Vec::new();
+    for form in rows("form") {
+        let text = |key: &str| form.get(key).and_then(toml::Value::as_str);
+        let (Some(name), Some(package)) = (text("name"), text("package")) else {
+            findings.push(format!(
+                "{LAYERS}: a [[form]] row without its name or its package"
+            ));
+            continue;
+        };
+        if outside.contains(package) {
+            continue;
+        }
+        let mut args: Vec<String> = [
+            "--manifest-path",
+            text("manifest").unwrap_or(workspace),
+            "-p",
+            package,
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{f}",
+            "--locked",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        if form.get("default_features").and_then(toml::Value::as_bool) == Some(false) {
+            args.push("--no-default-features".to_string());
+        }
+        let features = strings(form.get("features"));
+        if !features.is_empty() {
+            args.push("--features".to_string());
+            args.push(features.join(","));
+        }
+        if let Some(target) = text("target") {
+            args.push("--target".to_string());
+            args.push(target.to_string());
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let run = corpus.cargo_tree("", &args).map_err(|e| e.to_string())?;
+        if run.code != Some(0) {
+            findings.push(format!(
+                "form {name}: cargo tree cannot list what it links: {}",
+                run.stderr.trim().lines().last().unwrap_or("")
+            ));
+            continue;
+        }
+        let mut linked: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for line in run.stdout.lines() {
+            let line = line.trim().trim_end_matches(" (*)");
+            let Some((package, features)) = line.split_once('|') else {
+                continue;
+            };
+            let Some(package) = package.split_whitespace().next() else {
+                continue;
+            };
+            linked.entry(package.to_string()).or_default().extend(
+                features
+                    .split(',')
+                    .filter(|feature| !feature.is_empty())
+                    .map(str::to_string),
+            );
+        }
+        out.push((name.to_string(), linked));
+    }
+    Ok(out)
 }
 
 /// The crates in an image, by their packages: every member of a layer of [`LAYERS`] but
@@ -1262,6 +1387,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
         .collect();
     let holdings = graph.holdings(&stores);
     let mut out = Entities::default();
+    let forms = image_forms(corpus, &mut out.findings)?;
     let mut holding: BTreeSet<DefId> = BTreeSet::new();
     for entity in &register.entities {
         let at = format!("entity {}:", entity.id);
@@ -1328,18 +1454,41 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                 None => def.key(),
             }
         };
-        let groups: Vec<(Vec<String>, Option<String>)> = graph
-            .placement_groups(&places)
-            .into_iter()
-            .map(|(members, why)| {
-                let mut names: Vec<String> = Vec::new();
-                for &member in &members {
-                    let place = name(&places[member]);
-                    if !names.contains(&place) {
-                        names.push(place);
+        let grouped = |places: &[Placement]| -> Vec<(Vec<String>, Option<String>)> {
+            graph
+                .placement_groups(places)
+                .into_iter()
+                .map(|(members, why)| {
+                    let mut names: Vec<String> = Vec::new();
+                    for &member in &members {
+                        let place = name(&places[member]);
+                        if !names.contains(&place) {
+                            names.push(place);
+                        }
                     }
-                }
-                (names, why)
+                    (names, why)
+                })
+                .collect()
+        };
+        let groups = grouped(&places);
+        let in_forms: Vec<(String, Vec<String>)> = forms
+            .iter()
+            .map(|(form, linked)| {
+                let live: Vec<Placement> = places
+                    .iter()
+                    .filter(|place| {
+                        graph
+                            .package_of(&graph.defs[place.at].krate)
+                            .and_then(|package| linked.get(package))
+                            .is_some_and(|features| graph.placed_with(place, features))
+                    })
+                    .cloned()
+                    .collect();
+                let labels = grouped(&live)
+                    .into_iter()
+                    .map(|(names, _)| names.join(" | "))
+                    .collect();
+                (form.clone(), labels)
             })
             .collect();
         let mut placements: Vec<String> = Vec::new();
@@ -1402,6 +1551,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
             kind: entity.kind,
             placements,
             groups,
+            forms: in_forms,
             gone,
             pico: entity.pico.clone(),
             lane: entity.lane.clone(),
@@ -1486,6 +1636,16 @@ fn entity_list(corpus: &Corpus) -> Report {
                 ));
             }
         }
+        for (form, places) in &verdict.forms {
+            if !places.is_empty() {
+                report.out(format!(
+                    "image\t{}\t{form}\t{}\t{}",
+                    verdict.id,
+                    places.len(),
+                    places.join(" ; ")
+                ));
+            }
+        }
         for key in &verdict.gone {
             report.out(format!("gone\t{}\t{key}", verdict.id));
         }
@@ -1513,6 +1673,27 @@ const CLI: Cli = Cli {
     add_help: true,
     raw_description: false,
 };
+
+/// The forms of one entity told by the places each links: `[A] in f, g; [A ; B] in h; none in
+/// 3 forms`.
+fn by_form(forms: &[(String, Vec<String>)]) -> String {
+    let mut by_places: BTreeMap<&[String], Vec<&str>> = BTreeMap::new();
+    for (form, places) in forms {
+        by_places
+            .entry(places.as_slice())
+            .or_default()
+            .push(form.as_str());
+    }
+    let mut parts: Vec<String> = by_places
+        .iter()
+        .filter(|(places, _)| !places.is_empty())
+        .map(|(places, forms)| format!("[{}] in {}", places.join(" ; "), forms.join(", ")))
+        .collect();
+    if let Some(none) = by_places.get(&[][..]) {
+        parts.push(format!("none in {} form(s)", none.len()));
+    }
+    parts.join("; ")
+}
 
 /// The verdict of every entity and of every state kept twice, exit 1 while one is red.
 fn entity_report(corpus: &Corpus) -> Report {
@@ -1586,6 +1767,9 @@ fn entity_report(corpus: &Corpus) -> Report {
                 format!("; seeds gone: {}", verdict.gone.join(", "))
             }
         ));
+        if verdict.kind == EntityKind::Record && !verdict.forms.is_empty() {
+            report.out(format!("    by form: {}", by_form(&verdict.forms)));
+        }
         for (key, (why, place)) in &verdict.holders {
             report.out(format!("    {key}  {place}  ({why})"));
         }
@@ -2654,6 +2838,50 @@ mod tests {
             "{}",
             report.stdout
         );
+    }
+
+    #[test]
+    fn fact_owner_gate_counts_the_places_of_an_owner_form_by_form() {
+        let names =
+            |places: &[&str]| -> Vec<String> { places.iter().map(|p| p.to_string()).collect() };
+        let verdict = |forms: Vec<(String, Vec<String>)>| EntityVerdict {
+            id: "decl".to_string(),
+            kind: EntityKind::Record,
+            pico: String::new(),
+            lane: String::new(),
+            lane_owner: String::new(),
+            owner: vec![("a::Row".to_string(), true)],
+            holders: [("a::Row".to_string(), (String::new(), String::new()))]
+                .into_iter()
+                .collect(),
+            placements: names(&["a::A.rows", "a::B.rows"]),
+            groups: vec![(names(&["a::A.rows"]), None), (names(&["a::B.rows"]), None)],
+            forms,
+            gone: Vec::new(),
+        };
+        // Two places of the tree, each linked by a form of its own: one place in every build.
+        let apart = verdict(vec![
+            ("coop".to_string(), names(&["a::A.rows"])),
+            ("tok".to_string(), names(&["a::B.rows"])),
+            ("bare".to_string(), Vec::new()),
+        ]);
+        assert!(apart.green());
+        assert_eq!(
+            by_form(&apart.forms),
+            "[a::A.rows] in coop; [a::B.rows] in tok; none in 1 form(s)"
+        );
+        // One form that links both keeps the state twice.
+        let together = verdict(vec![
+            ("coop".to_string(), names(&["a::A.rows"])),
+            ("both".to_string(), names(&["a::A.rows", "a::B.rows"])),
+        ]);
+        assert!(!together.green());
+        assert_eq!(
+            by_form(&together.forms),
+            "[a::A.rows] in coop; [a::A.rows ; a::B.rows] in both"
+        );
+        // A table that lists no form leaves the tree as the one build.
+        assert!(!verdict(Vec::new()).green());
     }
 
     #[test]

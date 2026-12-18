@@ -53,7 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::modules;
-use crate::shapes::{Container, DefKind, Param, ParamKind, Read, Shape, QUALIFIED};
+use crate::shapes::{Cfg, Container, DefKind, Param, ParamKind, Read, Shape, QUALIFIED};
 use crate::tree::Corpus;
 
 /// A type of the graph, by its place in [`TypeGraph::defs`].
@@ -111,6 +111,8 @@ pub struct Field {
     pub name: String,
     pub shape: Shape,
     pub line: usize,
+    /// The `cfg` predicates it is under, past its type's ([`Def::cfg`]).
+    pub cfg: Vec<Cfg>,
 }
 
 /// A type the workspace defines at a path of its crate.
@@ -130,6 +132,10 @@ pub struct Def {
     pub copy: bool,
     /// Whether it is `#[repr(transparent)]`: its one field under another name, a view of it.
     pub transparent: bool,
+    /// The `cfg` predicates it is under: of the module declarations that reach its file, of
+    /// the file, of its inline modules and of its own item. It is in a build where every one
+    /// holds.
+    pub cfg: Vec<Cfg>,
     /// The fields its `Drop` gives back ([`RELEASES`]): a pointer in one of them owns what it
     /// points at, as a `Box` does, unless the type is `cloned`.
     pub released: Vec<String>,
@@ -447,9 +453,9 @@ impl TypeGraph {
         let Some(root) = self.crates.get(dir).and_then(|f| f.root.clone()) else {
             return Ok(());
         };
-        let mut queue: Vec<(String, Vec<String>)> = vec![(root, Vec::new())];
+        let mut queue: Vec<(String, Vec<String>, Vec<Cfg>)> = vec![(root, Vec::new(), Vec::new())];
         let mut seen: HashSet<String> = HashSet::new();
-        while let Some((path, module)) = queue.pop() {
+        while let Some((path, module, mut under)) = queue.pop() {
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -460,6 +466,7 @@ impl TypeGraph {
                 .insert(path.clone(), (dir.to_string(), module.clone()));
             let shapes = file.shapes().map_err(|e| e.to_string())?;
             let syntax = file.syntax().map_err(|e| e.to_string())?;
+            under.extend(shapes.file_cfg.iter().cloned());
             self.module_mut(dir, module.clone());
             for inline in &shapes.mods {
                 let parent = joined(&module, &inline.inline);
@@ -503,6 +510,7 @@ impl TypeGraph {
                         name,
                         shape: site.shape.clone(),
                         line,
+                        cfg: site.cfg.clone(),
                     });
             }
             for def in shapes.defs.iter().filter(|d| !d.in_fn) {
@@ -523,6 +531,7 @@ impl TypeGraph {
                     params: def.params.clone(),
                     copy,
                     transparent: def.transparent,
+                    cfg: under.iter().chain(&def.cfg).cloned().collect(),
                     released: Vec::new(),
                     cloned: def.derives_clone
                         || shapes
@@ -556,6 +565,7 @@ impl TypeGraph {
                     params: assoc.params.clone(),
                     copy: false,
                     transparent: false,
+                    cfg: under.clone(),
                     released: Vec::new(),
                     cloned: false,
                     alias: Some(assoc.shape.clone()),
@@ -576,7 +586,8 @@ impl TypeGraph {
                     .children
                     .insert(decl.name.clone());
                 if let Some(file) = modules::resolve(corpus, &path, decl) {
-                    queue.push((file, child));
+                    let under = under.iter().chain(&decl.cfg).cloned().collect();
+                    queue.push((file, child, under));
                 }
             }
         }
@@ -1133,16 +1144,36 @@ impl TypeGraph {
         out
     }
 
+    /// Whether `place` is in a build of its crate with `features` on: no `cfg` its type or its
+    /// field is under is refused by them. A predicate the target decides is taken to hold, so a
+    /// place is left out only where the features leave it out.
+    pub fn placed_with(&self, place: &Placement, features: &BTreeSet<String>) -> bool {
+        let def = &self.defs[place.at];
+        let field = place.field.map(|index| &def.fields[index].cfg);
+        def.cfg
+            .iter()
+            .chain(field.into_iter().flatten())
+            .all(|predicate| predicate.holds(features) != Some(false))
+    }
+
     /// `placements` grouped where they are one field's in every build: the generic tables one
     /// associated type gives (each impl's for its own build, as `SlotMap`'s `P::SlotColumns`),
-    /// and the fields of one type of one name (each under its own `cfg`: a build has one). Each
+    /// a table an associated type of a table's field gives and that table (its column, as
+    /// `PeerRows`' `G::Fixed`), and the fields of one type of one name (each under its own
+    /// `cfg`: a build has one). Each
     /// group is its places, by their index, with why they are one; none for a group of one.
     pub fn placement_groups(&self, placements: &[Placement]) -> Vec<(Vec<usize>, Option<String>)> {
         #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
         enum Key {
             Via(Via),
             Field(DefId, String),
+            Table(DefId),
         }
+        let tables: BTreeSet<DefId> = placements
+            .iter()
+            .filter(|place| place.field.is_none())
+            .map(|place| place.at)
+            .collect();
         let mut by_key: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
         for (index, place) in placements.iter().enumerate() {
             if let Some(field) = place.field {
@@ -1152,8 +1183,16 @@ impl TypeGraph {
                     .or_default()
                     .push(index);
             }
+            if place.field.is_none() {
+                by_key.entry(Key::Table(place.at)).or_default().push(index);
+            }
             for via in &place.via {
                 by_key.entry(Key::Via(via.clone())).or_default().push(index);
+                // A table an associated type of another placed table's field gives is a
+                // column of that table (`PeerRows`' `G::Fixed`), one place with it.
+                if via.at != place.at && tables.contains(&via.at) {
+                    by_key.entry(Key::Table(via.at)).or_default().push(index);
+                }
             }
         }
         let mut group: Vec<usize> = (0..placements.len()).collect();
@@ -1188,6 +1227,7 @@ impl TypeGraph {
                         Key::Field(at, name) => {
                             format!("{}.{} under exclusive cfgs", self.defs[*at].key(), name)
                         }
+                        Key::Table(at) => format!("columns of {}", self.defs[*at].key()),
                     })
                     .collect();
                 (members, (!why.is_empty()).then(|| why.join("; ")))
@@ -2323,6 +2363,12 @@ mod tests {
              pub struct A { m: Map<Row, Heap> }\n\
              pub struct B { m: Map<Row, Lent> }\n\
              pub struct Two { first: Vec<Row>, second: Vec<Row> }\n\
+             pub trait Growth { type Fixed<T>; type Rows<T>; }\n\
+             pub struct Inline<T>([T; 4]);\n\
+             pub struct Grow;\n\
+             impl Growth for Grow { type Fixed<T> = Inline<T>; type Rows<T> = Vec<T>; }\n\
+             pub struct Peers<T, G: Growth> { fixed: G::Fixed<T>, grown: G::Rows<T> }\n\
+             pub struct Group { peers: Peers<Row, Grow> }\n\
              pub struct Alt {\n\
                  #[cfg(feature = \"x\")]\n\
                  rows: Vec<Row>,\n\
@@ -2346,8 +2392,9 @@ mod tests {
             .map(|(members, why)| (members.into_iter().map(name).collect(), why))
             .collect();
         groups.sort();
-        // Each impl of the one associated type gives the map's one column its table, and one
-        // build has one of the fields of one name; two fields of other names are two places.
+        // Each impl of the one associated type gives the map's one column its table, a table's
+        // column is the table's, and one build has one of the fields of one name; two fields of
+        // other names are two places.
         assert_eq!(
             groups,
             [
@@ -2356,12 +2403,66 @@ mod tests {
                     Some("a::Alt.rows under exclusive cfgs".to_string())
                 ),
                 (
+                    vec!["a::Inline".to_string(), "a::Peers".to_string()],
+                    Some("columns of a::Peers".to_string())
+                ),
+                (
                     vec!["a::Own".to_string(), "a::Paged".to_string()],
                     Some("Cols of a::Map".to_string())
                 ),
                 (vec!["a::Two.first".to_string()], None),
                 (vec!["a::Two.second".to_string()], None),
             ]
+        );
+    }
+
+    #[test]
+    fn a_place_is_in_a_build_its_module_file_and_field_cfgs_let_in() {
+        let g = with(&[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(feature = \"coop\")]\n\
+                 mod coop;\n\
+                 #[cfg(not(feature = \"coop\"))]\n\
+                 pub mod tok { pub struct Inner { tables: Vec<crate::Row> } }\n\
+                 pub struct Row { sn: u32 }\n\
+                 pub struct Both {\n\
+                     #[cfg(feature = \"x\")]\n\
+                     first: Vec<Row>,\n\
+                     #[cfg(any(feature = \"x\", unix))]\n\
+                     second: Vec<Row>,\n\
+                 }\n",
+            ),
+            (
+                "crates/a/src/coop.rs",
+                "#![cfg(not(feature = \"tok\"))]\n\
+                 pub struct AppHold { app: Vec<crate::Row> }\n",
+            ),
+        ]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        let placements = g.placements(&holdings, &owner);
+        let live = |features: &[&str]| -> Vec<String> {
+            let features: BTreeSet<String> = features.iter().map(|f| f.to_string()).collect();
+            let mut names: Vec<String> = placements
+                .iter()
+                .filter(|p| g.placed_with(p, &features))
+                .map(|p| match p.field {
+                    Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                    None => g.defs[p.at].key(),
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        // A predicate the target decides (`unix`) is taken to hold; the module declaration's
+        // `cfg` and the file's own `#![cfg]` hold the file's types out of a build they refuse.
+        assert_eq!(live(&[]), ["a::Both.second", "a::tok::Inner.tables"]);
+        assert_eq!(live(&["coop"]), ["a::Both.second", "a::coop::AppHold.app"]);
+        assert_eq!(live(&["coop", "tok"]), ["a::Both.second"]);
+        assert_eq!(
+            live(&["x"]),
+            ["a::Both.first", "a::Both.second", "a::tok::Inner.tables"]
         );
     }
 

@@ -7,6 +7,8 @@
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{Attribute, Expr, ExprLit, Lit, Meta};
 
+use crate::shapes::Cfg;
+
 /// Whether `attrs` hold a `#[cfg(..)]` (outer or inner) whose predicate holds only in a test
 /// build ([`predicate_requires_test`]).
 pub(crate) fn requires_test(attrs: &[Attribute]) -> bool {
@@ -22,6 +24,54 @@ pub(crate) fn requires_test(attrs: &[Attribute]) -> bool {
             _ => false,
         }
     })
+}
+
+/// The predicates of the `#[cfg(..)]` attributes among `attrs`, each as [`Cfg`] reads it.
+pub(crate) fn predicates(attrs: &[Attribute]) -> Vec<Cfg> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .filter_map(|attr| match &attr.meta {
+            Meta::List(list) => match split_top(list.tokens.clone()).as_slice() {
+                [predicate] => Some(predicate_of(predicate)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// One `cfg` predicate read by its structure.
+fn predicate_of(predicate: &[TokenTree]) -> Cfg {
+    match predicate {
+        [TokenTree::Ident(ident)] if ident == "test" => Cfg::Test,
+        [TokenTree::Ident(ident), TokenTree::Punct(eq), TokenTree::Literal(value)]
+            if ident == "feature" && eq.as_char() == '=' =>
+        {
+            match syn::parse_str::<syn::LitStr>(&value.to_string()) {
+                Ok(name) => Cfg::Feature(name.value()),
+                Err(_) => Cfg::Other,
+            }
+        }
+        [TokenTree::Ident(ident), TokenTree::Group(group)]
+            if group.delimiter() == Delimiter::Parenthesis =>
+        {
+            let args: Vec<Cfg> = split_top(group.stream())
+                .iter()
+                .map(|arg| predicate_of(arg))
+                .collect();
+            if ident == "all" {
+                Cfg::All(args)
+            } else if ident == "any" {
+                Cfg::Any(args)
+            } else if ident == "not" && args.len() == 1 {
+                Cfg::Not(Box::new(args.into_iter().next().unwrap_or(Cfg::Other)))
+            } else {
+                Cfg::Other
+            }
+        }
+        _ => Cfg::Other,
+    }
 }
 
 /// Whether a `cfg` predicate holds ONLY in a test build: `test` itself, an `all(..)` one of
