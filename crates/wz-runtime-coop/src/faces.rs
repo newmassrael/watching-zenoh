@@ -24,7 +24,7 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
 #[cfg(feature = "listen")]
-use wz_session_core::bounded::{Arena, Placer};
+use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
@@ -1364,6 +1364,9 @@ fn wake_reader<P: WireParts>(parts: &P) {
 /// ([`SiteFacts::wrote`]): whether their link owes its stack a write, nothing owed where they hold
 /// no link, and `None`, nothing to tell, while another holder has the link's send half
 /// ([`LentLink::owes_write_if_free`]): that holder tells what it left.
+// Out of line: the parts read their link's facts off the link itself, whose answer each teller
+// (a send's let-go, a close) would otherwise inline whole.
+#[inline(never)]
 fn told_owes<P: WireParts>(parts: &P) -> Option<bool> {
     parts
         .link()
@@ -3138,11 +3141,10 @@ impl<T> ListenRows<T, Lent> {
         lent_port_bytes(rows, Self::ROW_BYTES)
     }
 
-    /// The rows of `rows` ports, placed by `lend` with the other tables of its set as
-    /// [`Self::lent_bytes`] counts them: rows of none once a table of the set was short, which the
-    /// set's one refusal answers ([`Placer::whole`]).
-    pub fn placed(lend: &mut Placer<'_>, rows: usize) -> Self {
-        Self(lend.table(rows))
+    /// The rows of `rows` ports, made in `laid` at `at`, where the session's plan laid them out
+    /// as [`Self::lent_bytes`] counts them.
+    pub fn placed(laid: &Laid, at: At, rows: usize) -> Self {
+        Self(laid.table(at, rows))
     }
 }
 
@@ -14051,12 +14053,12 @@ mod tests {
         assert_eq!(faces.links.listening().count(), 2, "the two ports stay");
     }
 
-    /// The ports' rows a session's open lends are the arena's, as many as it lent and of the bytes
-    /// its plan lays out for them (`ListenRows::lent_bytes`): a port past them is refused, the
-    /// stack not asked, and the ports listened on stay; an arena short of those bytes refuses the
-    /// set they are placed in. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
-    /// as the plan counts them (`ListenRows::placed`, `lent_port_bytes`), or a supervisor of lent
-    /// rows that keeps a port past them.
+    /// The ports' rows a session's open makes are the arena's, as many as its plan laid out in the
+    /// bytes it lays out for them (`ListenRows::lent_bytes`), the arena no longer than those: a port
+    /// past them is refused, the stack not asked, and the ports listened on stay. CONTROL: each
+    /// port the rows hold is listened on. Turned red by rows made of more bytes than the plan
+    /// counts (`ListenRows::placed`, `lent_port_bytes`; a build with debug assertions stops
+    /// there), or a supervisor of laid rows that keeps a port past them.
     #[cfg(feature = "listen")]
     #[test]
     fn a_port_past_the_rows_the_open_lent_is_refused() {
@@ -14073,17 +14075,13 @@ mod tests {
         let mut memory = Memory([0; 1024]);
         let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         {
-            // SAFETY: the memory is aligned as an arena's spans start, 1024 bytes long, used by
+            // SAFETY: the memory is aligned as an arena's spans start, 1024 zero bytes long, used by
             // nothing else, and outlives the arena and the supervisor, dropped at this block's end.
-            let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 1024) };
-            let mut lend = Placer::over(&mut arena);
-            let ports = ListenRows::<Empty, Lent>::placed(&mut lend, 2);
-            assert_eq!(lend.whole(), Ok(()), "the memory holds them");
-            assert_eq!(
-                arena.high_water(),
-                bytes,
-                "the lend takes what the plan lays out"
-            );
+            let arena =
+                unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), bytes) };
+            // SAFETY: the one table asked lies at the arena's start, inside its bytes.
+            let laid = unsafe { Laid::over(&arena) };
+            let ports = ListenRows::<Empty, Lent>::placed(&laid, At::START, 2);
             let mut links: LinkSupervisor<Ports, TestFace, OneTask, Lent> =
                 LinkSupervisor::over(Ports(Rc::new(Cell::new(0)), true), ports);
             assert_eq!(
@@ -14103,15 +14101,6 @@ mod tests {
             );
             assert_eq!(links.listening().count(), 2, "the two ports stay");
         }
-        // SAFETY: as above, the supervisor of the first lend dropped; the arena is one byte short
-        // of the rows.
-        let mut short = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), bytes - 1) };
-        let mut lend = Placer::over(&mut short);
-        let _ = ListenRows::<Empty, Lent>::placed(&mut lend, 2);
-        assert!(
-            lend.whole().is_err(),
-            "an arena short of the rows refuses them"
-        );
     }
 
     /// A port asked only when ready is asked for a connection once a read bounded at nothing found

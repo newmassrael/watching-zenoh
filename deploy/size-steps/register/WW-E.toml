@@ -3,7 +3,9 @@ design = "docs/size/steps/ww-e-chart.md"
 section = "6"
 status = "not-started"
 families = ["transport", "peers", "lease", "platform"]
-cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+# The client placed on use links the client's lease and link bodies (its reading of 2026-12-15
+# holds the client's lease rows byte for byte), so the chart reaches it as it does the client.
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]
 owner = "link-slots"
 estimate = [2570, 4680]
 deletes = ["SessionFsmUnicastCompiled", "UnicastLinkCompiled", "UnicastLink::input", "UnicastLink::walk_on", "FaceLife::input", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial", "LinkSupervisor::put_dial", "TransportTimers::read_due", "drive::lease_deadlines", "drive::keepalive_deadlines"]

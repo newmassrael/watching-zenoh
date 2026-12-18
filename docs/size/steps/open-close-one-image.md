@@ -966,6 +966,166 @@ deletion of `Placer` land together, with a test of the offsets of each lender an
 of every plan. Its crates: `wz-session-core`, `wz-runtime-coop`, `wz-capi-port`,
 `wz-capi-coop`, `wz-capi-pico`.
 
+**Completion proof (2026-12-18).** (a) the bodies OI-R1 deletes, as the images link them at
+`4640adf282`; (b) what the new path links at `af959cdbf5`, the step itself (one form, no
+`dyn`, no closure of its own), measured by `scripts/size-verdict.sh` against that base; the
+step's whole delta so far, OI-R1 being one step:
+
+| image | (a) deleted | (b) added | (b) - (a) |
+|---|---:|---:|---:|
+| nostd | 1,569 | 2,574 | +1,005 |
+| pdef | 0 | 0 | 0 |
+| api | 2,063 | 3,696 | +1,633 |
+| ship | not measured | not measured | the base's `size-ship` failed on its build machine |
+
+(a) nostd: `Placer::place` 139, `place_rows` 154, `cells_record` 221, `short` 21,
+`vacant` 96, `TransportRows::lent_from` 422, `PicoPlaces::lent_from` 57, the lend's runtime
+closure 459. (a) api: the same bodies (`place_rows` 144, `lent_from` 502 and 176), the faces'
+`LentOnceRows` lend 79, `assemble` -170, the lend 515. (b) nostd: `TransportRows::laid`
+1,355, `assemble` +795, the runtime's placing out of line 384, `PRESET_REGIONS` +40. (b) api:
+`TransportRows::laid` 1,618, `PicoPlaces::laid` 1,117, `PRESET_REGIONS` +528, the runtime 401,
+the lend +32. (b) - (a) is above 0 in two images: the step does not start its next part, and the
+coordinator decides.
+
+Why it grew, read from the symbols: a table is not a store. The placer laid each table's record
+in one out-of-line body (`cells_record`, 221), which every table called; `Laid` lays it in a
+body the compiler inlines at each of its callers, so `TransportRows::laid` carries one copy for
+each table of cells and `PicoPlaces::laid` one for each row of the ABI's places, unrolled. The
+regions of a build of several shapes hold 4 B for each table and shape (api's 528 of rodata),
+which OI-R2 was to fold. The cursor and its test, the part the offsets delete, were the smaller
+part of the placer's bytes (`place`, `place_rows`, `short`, `vacant`: 410 on nostd).
+
+### 8.2 OI-Z: each table made at its offset by its shape alone (design, 2026-12-18)
+
+OI-R1 deleted the cursor and kept the make of every table at the open; the completion proof of
+8.1 shows the make is the cost. This section replaces the make itself. zenoh-pico read at
+`6a881c21` (1.10.2); wz bytes from the coordinator's explain of `e54abad383` (origin/main,
+2026-12-18; client, peer and api, each body's bytes by the source line it is read from; pdef is
+not an explain case and lays none of these tables, as its tables are taken on use, so it is 0;
+ship is not measured). zenoh-pico's bytes are a symbol summed over the areas it is split into.
+
+**(1) What zenoh-pico does not lay at its open.**
+
+| what | where | what the open does | bytes (client / api) |
+|---|---|---|---:|
+| the session's lists | `vendor/zenoh-pico/src/session/utils.c` @ `zn->_local_resources = NULL;` | a store of `NULL` each | in `_z_session_init` 764 / 683 |
+| a declaration's row | `vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_slist_push_empty(`, `vendor/zenoh-pico/src/session/queryable.c` @ `_z_session_queryable_rc_slist_push_empty(` | nothing: the declare pushes a node (`vendor/zenoh-pico/src/collections/list.c` @ `_z_slist_t *_z_slist_push_empty(`, which takes a node of `z_malloc`) | `_z_slist_push_empty` 37, `_z_slist_push` 109 |
+| a peer's defragmentation buffers | `vendor/zenoh-pico/src/transport/peer.c` @ `peer->common._dbuf_reliable = _z_wbuf_null();` | `_z_wbuf_null()`, a store | - |
+| the same, at the first fragment | `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (*dbuf_state == _Z_DBUF_STATE_NULL) {` | `if (*dbuf_state == _Z_DBUF_STATE_NULL)` makes it, tests its capacity, marks it: the first-use check, in place | in `_z_unicast_handle_transport_message` 191 / 191 |
+| the link's two batch buffers | `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);` | made at the open, two `z_malloc` and one capacity test | `_z_unicast_transport_create` 424 / 571, `_z_wbuf_make` 226, `_z_zbuf_make` 252 |
+
+zenoh-pico lays at its open the two buffers its link cannot run without and nothing else; every
+other table is empty as `NULL` and made where it is first used, by the code that uses it.
+
+**(2) What wz lays at its open.** Every table of the arena, in the open, whatever is used.
+Deleted by OI-Z, out of line:
+
+| wz body | client | peer | api | what it does |
+|---|---:|---:|---:|---|
+| `Placer::place` | 139 | 139 | 139 | the cursor and its test |
+| `Placer::place_rows` | 154 | 149 | 144 | a table of rows: ceiling test, span |
+| `Placer::cells_record` | 221 | 221 | 221 | a table of cells: span, `lay_record` (checks, shape) |
+| `Placer::vacant` (rooms) | 96 | 96 | 96 | a place for one value |
+| `Placer::short` | 21 | 21 | 21 | the refusal |
+| `TransportRows::lent_from` | 438 | 448 | 517 | the transport's tables, one call each |
+| `PicoPlaces::lent_from` | 57 | 57 | 175 | the ABI's places |
+| `LentOnceRows::placed` | - | 79 | 79 | the faces' rows |
+| `lend_peer_pools` | - | 489 | 489 | the peers' pools, a record each |
+| out of line, sum | 1,126 | 1,699 | 1,881 | |
+
+Deleted by OI-Z, inlined in `Session::assemble` (3,108 / 4,774 / 5,808 B), read by its lines:
+
+| lines of `assemble` | client | peer | api |
+|---|---:|---:|---:|
+| the lend's calls and its one refusal (`region.rs` 147-215, 311-312) | 253 | 584 | 555 |
+| the placer's own lines inlined (`bounded.rs`) | 48 | 218 | 265 |
+| the lend's helpers inlined (`arena.rs` 2219, 2260) | 0 | 5 | 12 |
+| inlined, sum | 301 | 807 | 832 |
+| (a) deleted, out of line and inlined | **1,427** | **2,506** | **2,713** |
+
+Moved, not deleted: the handles stored into the engine and the links (`region.rs` 353-359,
+397-400, 423, 439, 473, 490: 203 / 282 / 385) go with the owners that stop holding a handle and
+are counted only where a step removes the field.
+
+The runtime made in its span (`lend_session`'s closure, 484 / 573 / 573) is a target too. Its
+rows are no task and no timer (`RuntimeTables::ROWS`, `TASKS_SLEEP` false), so what
+`CoopRuntime::placed` does there (`wz-runtime-coop/src/runtime_impl.rs` @ `pub fn placed(`) is
+lay empty tables: test the span's size and alignment the plan already fixed, lay a store of no
+cell, an empty timer queue, the runtime's state and its local set's owner, each a claim taking a
+count of the block, and map a short span to a refusal (`lend_exhausted`). Reached as a table
+is, the runtime's parts lie at offsets the plan fixes, the arena's own count of the block holds
+them all, and every part but the clock is empty in zeros: the tests and the refusal go, and the
+claims and the counts stay (3). Its remainder is measured in (4) and not counted in (a).
+
+The bound of this replacement is (a), about 2.5 kB in peer and api. The rest of `assemble` and of
+the sessions area is the session layer's own lane's; the two share `assemble` and
+`engine/open/region.rs`, and the boundary is: OI-Z owns the lend and the making of tables at the
+open (`region.rs` 147-215, 311-312, the handle stores listed above, `Placer`,
+`TransportRows::lent_from`, the places' `lent_from`/`placed`, the runtime's making), the
+session layer's lane everything else in those two bodies. The access paths
+(`SharedChunks::take_place` 106 / 106 / 189, `give_place` 138 / 138 / 211,
+`CountedByteCells::claim` 73 / 73 / 78) are kept as they are.
+
+The record a table of cells is laid with is already empty in zeros: its list and its links are
+"every chunk free" at zero (`wz-heap/src/chunks/shared.rs:21-25`), and `SharedChunks::lay`
+over zeroed memory writes the shape alone, size and count (`shared.rs:596-622`). What the
+open pays for a table is not the store of its shape but the checks and branches around it: the
+cursor and its test, the tests of a shape the plan already tested, the zeroing branch, the
+refusal threaded through every table, the handle made and stored in its owner, and a call for
+each table. Those are the target; the two stores of a shape are not.
+
+**(3) The structure: each table made at its offset by its shape alone.** The plan's row is the
+table's description (part, count, entry bytes, and its offset, the sum of the rows before it),
+and the plan is the one proof the arena holds it: `ArenaPlan::put_table` refuses a table of more
+cells than a record holds or of an entry a record cannot state, a build of one shape refuses its
+plan when it is compiled (the `const` assert on `PRESET.refused()` in
+`wz-capi-pico/src/session.rs`), and a build that lays its plan out at the open refuses it once,
+there (`ArenaPlan::settled`). The arena is zero when it is taken: `ImageTail::into_arena` zeroes
+memory not said zero, whole, once, and an arena over zeroed memory is the only kind
+(`Laid::over`). So the open makes a table with the handle, the base plus the offset, and the
+two stores of its record's shape (`SharedChunks::shape_zeroed`): no cursor, no test, no zeroing
+branch, no refusal, no `Placer`. The runtime is made the same way: its span is a row of the plan
+of the bytes of `RuntimeTables::placed_bytes`, refused when the plan is laid out where it is none,
+and `RuntimeTables::laid_runtime` makes it there untested (`CoopRuntime::placed_laid`), one
+out-of-line body, so its layout folds to the constant of its rows. Its claims and counts are not
+zeros: each part takes a count of the block, which the open still writes. An ABI's row of places
+is made by one out-of-line body (`PlaceRow::lend`), not unrolled for every row.
+
+The offsets of a build of several shapes are rodata (`PRESET_REGIONS`, api +528, nostd +32):
+they belong to OI-R2's cell and are listed apart below.
+
+Not taken: the shape laid at the table's first reach (zenoh-pico's `_Z_DBUF_STATE_NULL`
+check). The handle is one word, the record's address, so a first reach needs the region's base
+and its rows in RAM beside the handle and a call at every site. Its access function, linked by the
+experiment and called by nothing (`first_reach_probe`), measured 55 B fixed before any site; the
+two stores at the open cost no site. The shape laid through a handle of the record and its shape
+widens every copy of a handle, `ByteBuf` among them, by 8 B of RAM; a descriptor table walked at
+the open (as `write_laid_out` walks the region's columns, 98 / 194) keeps a row of rodata per
+table and shape.
+
+**(4) Completion proof.** Measured by the size verdict of the experiment's tip against its merge
+base, every build bound to one toolchain; the probe's 55 B are taken out of (b), and the offsets'
+rodata is OI-R2's line:
+
+| image | (a) deleted | (b) new path | (b) - (a) | of it, OI-R2's offsets (rodata) |
+|---|---:|---:|---:|---:|
+| nostd (client) | 1,427 | | -839 (text -871) | +32 |
+| api | 2,713 | | -359 (text -887) | +528 |
+| pdef | 0 | 0 | 0 | 0 |
+| ship | | | not measured: its base does not build | |
+| RAM, every image | | | 0 | |
+
+What grew, nostd / api: `TransportRows::laid` 470 / 559, `RuntimeTables::laid_runtime`
+373 / 373, `PlaceRow::lend` 79 / 325, `PicoPlaces::laid` 71 / 216. What went: the runtime's
+closure 484 / 573, `TransportRows::lent_from` 438 / 517, `Placer` 631 / 621, `assemble` 243 /
+423, `PicoPlaces::lent_from` 57 / 175, `LentOnceRows::placed` - / 79. The peer's pools
+(`lend_peer_pools`, 489 in peer and api) are lent as before; they are the next step.
+
+**(5) Steps.** Z1 (this tip): every table of the open but the peer's pools made at its offset by
+its shape, the runtime made untested in its span, `Placer` and the lend's refusals deleted. Z2:
+the peer's pools (`lend_peer_pools`) made the same way. Each step lands as it is ready and
+records its measured deltas in its register row; the replacement is judged at Z2.
+
 ## 9. What this note does not claim
 
 No figure past section 5 until a step is measured. It does not change what a caller sees: no wire

@@ -1,0 +1,9 @@
+title = "the readers of a chain walk its pieces with no dyn closure"
+design = "docs/size/steps/byte-writer-loop.md"
+section = "6"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"
+estimate = [300, 500]
+after = ["BW-2"]

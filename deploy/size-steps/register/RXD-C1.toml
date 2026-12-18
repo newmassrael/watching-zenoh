@@ -1,0 +1,12 @@
+title = "the faces' rows read by one body: the reader and the faces' listing out of line"
+design = "docs/size/steps/conn-one-reader.md"
+section = "4"
+status = "branch"
+branch = "rx-deliver-1218"
+change = "I6f3b25cf87a4926ca62dcd1bf323a201d4e868de"
+families = ["connectivity", "declare", "rest", "doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "rx-deliver-1218"
+estimate = [1000, 1500]
+# Deletes no body whole: the inlined copies of read_row in tell_faces (1,238 B by line) and
+# declare_listener (1,236), and of face_link_at in z_info_links (293) and z_info_transports (135).

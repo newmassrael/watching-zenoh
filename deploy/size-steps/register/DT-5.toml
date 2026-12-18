@@ -1,0 +1,11 @@
+title = "a declaration's answer written in its caller's slot, not moved by value"
+design = "docs/size/steps/one-declaration-table.md"
+section = "5"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [300, 600]
+after = ["DT-4"]
+# Read by line on 40e52bfc6e (section 5, D7): Made moved out of the key step, into the take's
+# answer and out of Session::declare_row, 715 B nostd and 1,067 api; api's estimate 500 to 900.

@@ -305,10 +305,9 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
         crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
             .expect("the host has the memory"),
     ));
-    let mut lend = arena.placer();
-    let holds = FinalHolds::over(lend.table(rows));
-    lend.whole().expect("the arena has the rows");
-    holds
+    // SAFETY: the arena holds the one table, made at its start, once.
+    let laid = unsafe { arena.laid() };
+    FinalHolds::over(laid.table(wz_session_core::bounded::At::START, rows))
 }
 
 /// The Finals of at most `rows` queries, counted, taking their rows at the first query held.

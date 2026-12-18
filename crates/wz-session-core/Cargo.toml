@@ -209,6 +209,7 @@ carries-interest-answer = []
 carries-query-replies-with-final = []
 carries-reassembly-router = []
 carries-multicast-send-hold = []
+carries-multicast-loopback = []
 carries-group-tx-coalesce = []
 # A group joined from a connect locator (`connect-joins-group`), read by the pico door's open.
 carries-connect-joins-group = []

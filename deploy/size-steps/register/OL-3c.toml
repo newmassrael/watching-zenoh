@@ -1,9 +1,11 @@
 title = "the op once: a get and its replies one method of the core"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["GQ-1", "GQ-2", "GQ-3", "GQ-4"]
 families = ["query"]
 cases = ["*"]
-owner = "sz-get"
+owner = "perf-tx"
 estimate = [3000, 5000]
 after = ["OL-2d", "OL-2c"]
+# Folded 2026-12-18 into the replacement GQ (docs/size/steps/one-get-method.md).

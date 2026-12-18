@@ -875,7 +875,8 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
 /// A peer's flush returns at once with the rest of a cut batch owed, as zenoh-pico's peer writes
 /// to sockets that do not block: it spends none of the session's clock and answers written. The
 /// rest is written whole later (`a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch`).
-/// CONTROL: one write was cut. Turned red by a flush that waits for a peer's link.
+/// CONTROL: one write was cut. Turned red by a flush that waits for a peer's link, or by a place
+/// that reads what its link owes off another link than the one its row holds (`RowLink::facts`).
 #[test]
 fn a_peers_flush_returns_at_once_with_the_rest_of_a_cut_batch_owed() {
     each_seed(|seed| {

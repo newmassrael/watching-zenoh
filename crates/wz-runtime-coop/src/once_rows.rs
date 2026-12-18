@@ -16,7 +16,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use wz_session_core::bounded::{Arena, BoundedVec, LendRefused, OnUse, Placer, ARENA_ALIGN};
+use wz_session_core::bounded::{Arena, At, BoundedVec, Laid, LendRefused, OnUse, ARENA_ALIGN};
 
 /// Why a table of rows made on use was not made: the allocator had no room for its `bytes` of
 /// rows ([`OnceRows::counted`]).
@@ -269,25 +269,20 @@ impl<T, const N: usize> LentOnceRows<T, N> {
         })
     }
 
-    /// The rows of a table of `rows` rows placed by `lend` as the session's plan counted them, as
-    /// [`Self::unmade`] lends them; rows of none past `N` or once a table was short, which the
-    /// placer answers once for its set ([`Placer::whole`]).
-    pub fn placed(lend: &mut Placer<'_>, rows: usize) -> UnmadeOnceRows<T, N> {
+    /// The rows of a table of `rows` rows made in `laid` at `at`, where the session's plan laid
+    /// them out under the build's ceiling `N`, as [`Self::unmade`] lends them, read empty.
+    pub fn placed(laid: &Laid, at: At, rows: usize) -> UnmadeOnceRows<T, N> {
         const {
             assert!(
                 core::mem::align_of::<T>() <= ARENA_ALIGN,
                 "an arena's span is aligned for a value"
             )
         };
-        // Past `N` the span is none, which the placer keeps as the set's shortfall.
-        let bytes = if rows > N {
-            None
-        } else {
-            Self::span_bytes(rows)
-        };
-        match lend.zeroed_span(bytes) {
-            Some(at) => UnmadeOnceRows {
-                at,
+        debug_assert!(rows <= N, "a plan counted rows past a table's ceiling");
+        let rows = rows.min(N);
+        match Self::span_bytes(rows) {
+            Some(bytes) => UnmadeOnceRows {
+                at: laid.zeroed_span(at, bytes),
                 count: rows,
                 _of: PhantomData,
             },
@@ -696,23 +691,24 @@ mod tests {
         assert_eq!(drops.get(), 1, "the table drops the one value made");
     }
 
-    /// Rows placed by a placer take the span a lend of the same rows takes, read empty over memory
-    /// that held other bytes, and make a table of each of them; rows past the bound are placed as
-    /// none, taking nothing, and the placer's set is not whole. Turned red by a placement of another
-    /// span than the lend's, rows placed past the bound, or a span not zeroed.
+    /// Rows made in a laid arena lie at their offset, in the span a lend of the same rows takes,
+    /// read empty over the arena's zeros, and make a table of each of them. Turned red by rows made
+    /// anywhere but their offset, or of a span other than the lend's.
     #[test]
-    fn placed_rows_take_the_lends_span_and_rows_past_the_bound_are_none() {
+    fn placed_rows_lie_at_their_offset_in_the_lends_span_read_empty() {
         type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
         let (mut lent, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0x5a, false);
         let _rows = Rows::unmade(&mut lent, 3).expect("the arena holds the rows");
-        let (mut arena, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0x5a, false);
-        let mut place = Placer::over(&mut arena);
-        let unmade = Rows::placed(&mut place, 3);
-        assert_eq!(place.whole(), Ok(()));
+        let span = lent.high_water();
+        let at = At::START.past(ARENA_ALIGN);
+        let (arena, base) = arena_over(at.offset() + span, 0, true);
+        // SAFETY: the one table asked lies at its offset, inside the arena's bytes.
+        let laid = unsafe { Laid::over(&arena) };
+        let unmade = Rows::placed(&laid, at, 3);
         assert_eq!(
-            arena.high_water(),
-            lent.high_water(),
-            "CONTROL: the lend's span"
+            unmade.at.as_ptr().cast::<u8>(),
+            base.as_ptr().wrapping_add(at.offset()),
+            "the rows lie at their offset"
         );
         let table = unmade.rows();
         assert_eq!(table.len(), 3);
@@ -720,13 +716,6 @@ mod tests {
             table.rows().all(|row| row.is_none()),
             "no row holds a value"
         );
-
-        let (mut arena, _) = arena_over(8 * Rows::ROW_BYTES + ARENA_ALIGN, 0, false);
-        let mut place = Placer::over(&mut arena);
-        let past = Rows::placed(&mut place, 5);
-        assert!(place.whole().is_err(), "rows past the bound are not placed");
-        assert!(past.rows().is_empty());
-        assert_eq!(arena.high_water(), 0, "rows past the bound take nothing");
     }
 
     /// The rows a refused lend hands back make a table that holds no value and refuses every make

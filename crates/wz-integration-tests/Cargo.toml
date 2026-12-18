@@ -328,6 +328,7 @@ wz-shm-host = { path = "../wz-shm-host", features = ["session-extshm"] }
 wz-runtime-posix = { path = "../wz-runtime-posix", features = [
     "host-multicast",
     "interface-by-address",
+    "multicast-loopback",
 ] }
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
     "session-unicast",
