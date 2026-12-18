@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Diet: read the rows owed a face a byte of bits at a time (besides-fold-1217, triaged).
+'''
+changes = '''
+wz-capi-coop: the owed-rows walk reads a byte of the bit set per step.
+'''
+verification = '''
+size-verdict 96312b53a5 against its merge-base: api -80, pdef -112, nostd 0, RAM 0. ship not measured (the size-ship action fails on main; item 2810 repairs it).
+'''
+carry = '''
+ship reading after 2810.
+'''
