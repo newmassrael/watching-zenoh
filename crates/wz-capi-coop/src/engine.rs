@@ -7070,25 +7070,6 @@ impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
     }
 }
 
-/// End the get `get` names under the hold `hand` is, as a cancellation's walk ends each it reads:
-/// marked cancelled and retired, its legs' column with its row. How its row left and the latch a
-/// canceller that `joins` waits on, or `None` for a handle that names no live get.
-#[cfg(feature = "query")]
-fn cancel_get_in<Rec: 'static, Abi: EngineCallbacks, Eng, Held>(
-    hand: Dispatch<'_, Rec, Abi, Eng, Held>,
-    get: PendingGetHandle,
-    joins: bool,
-) -> Option<(Removal<ReplyRow<Abi>>, Option<Joined>)> {
-    let mut joined = None;
-    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &GetLatched<Abi>| {
-        if joins {
-            joined = join_latch(row.join());
-        }
-        row.cancel_as(wz_capi_port::GetOutcome::Cancelled);
-    })?;
-    Some((retired.map(get_callback::<Abi>), joined))
-}
-
 /// The session's one table set, read where the application's half keeps it: the application's
 /// tables are the session's tables, so a declaration and the dispatch that reads it hold one
 /// record.
@@ -20855,9 +20836,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .query
                 .and_then(|query| query.reply_arrival.cloned()),
         });
-        // A get begun and cancelled in its first hold, its token already cancelling: its row,
-        // the callback in it, dropped once no lock is held.
-        let mut unbegun: Option<ReplyRow<Abi>> = None;
+        // A get begun in its first hold whose token was already cancelling: ended once no lock is
+        // held, by the one retirement its token's cancel would have ended it by.
+        let mut cancelled: Option<PendingGetHandle> = None;
         let remote = match asked_for.query {
             Some(query) => query.allowed_destination.allows_remote(),
             None => true,
@@ -21090,13 +21071,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         link.register(token, self.reach.canceller(), key)
                     });
                     if !registered {
-                        // A token already cancelling: the get is cancelled in this hold, its
-                        // callback told so, and nothing is asked.
-                        if let Some((Removal::Taken(row), _)) =
-                            cancel_get_in(Dispatch::over(core), get, false)
-                        {
-                            unbegun = Some(row);
-                        }
+                        // A token already cancelling: nothing is asked, and the get is ended
+                        // once the hold is let go of, its callback told it was cancelled.
+                        cancelled = Some(get);
                         return Err(Err(Declined::Cancelled));
                     }
                 }
@@ -21239,8 +21216,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_out_mid_issue(ended);
         let get = match decided {
             Some(Ok(get)) => get,
-            // Refused whole, or begun and cancelled in the hold that began it, its token cancelling.
-            Some(Err(answer)) => return answer,
+            // Refused whole, or begun in the hold that began it under a token already cancelling.
+            Some(Err(answer)) => {
+                if let Some(get) = cancelled {
+                    self.cancel_get(get);
+                }
+                return answer;
+            }
             None => return Err(Declined::Closed),
         };
         #[cfg(feature = "router")]
@@ -21498,7 +21480,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             issued = issued.saturating_add(1);
             self.hand_own_tokens(get, u64::from(send.rid.get()), keyexpr, ended);
         }
-        drop(unbegun);
         get_outcome(issued, unsent)
     }
 

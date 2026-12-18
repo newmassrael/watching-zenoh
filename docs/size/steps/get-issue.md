@@ -189,13 +189,14 @@ link (`names_on_wire`), the ledger's deadline.
 
 ### 6.1 What completion deletes
 
-Of `get_on`'s 7,983 on api: the issue's records and their drops (593 and 260), the callback's
-doors (about 500 of 276 and the drops), the second column (`get_legs`'s issue uses 471, the leg
+Of `get_on`'s 7,983 on api: the issue's records and their drops (593 and 260, less `GetBy`, about
+290, the issue's holder of the callback and the token until the row is written, which stays), the
+callback's second door (`unbegun` and `cancel_get_in`, about 300), the second column (`get_legs`'s issue uses 471, the leg
 writes 276, `handed` 155, part of `owing`/`planned`), the groups' rounds (702 and 334), the outcome
-reads (88), and the frame they cost (about 1,000 of 1,059): about 4,700; and the send's bodies
+reads (88), and the frame they cost (about 1,000 of 1,059): about 4,200; and the send's bodies
 outside it, `GetSend::send_to` 565 and `RequestLeg::on_no_link` 70, with `RequestNow`,
 `own_after_take` and `request_pass` in the forms that link them. The new bodies: the walk's request
-turn (about 600) and the groups' turn (about 300) written into the walk that exists. About 6,000
+turn (about 600) and the groups' turn (about 300) written into the walk that exists. About 5,500
 deleted against about 900 written.
 
 ### 6.2 Steps
@@ -207,7 +208,7 @@ cell at or under section 5's target, no old body beside its new one, RAM not gro
 
 | step | structure | deletes | estimate, api | held by |
 |---|---|---|---:|---|
-| GI-1 | the row written in place: the callback and the token stay where the door holds them until the row's slot is reserved, then are written into it once; one door out for the callback (the lesson of `GQ-1`: no record of the row moved through a result) | `GetBy`, `unbegun`, `PendingGetAsk` as a moved record, the issue's `cancel_get_in` | 1,200 to 1,800 | `tests/get.rs`, the cancellation tests, a test of each refusal dropping the callback once |
+| GI-1 | the callback's one door out: a get begun under a token already cancelling is ended after the hold by the one retirement its token's cancel uses (`Session::cancel_get`), not taken back into the issue. The row is already reserved and then written once where it lies (`reserve_get`, `GetSlot::fill`), the callback and token held by the issue's `GetBy` until then (the lesson of `GQ-1`: no record of the row moved through a result) | `unbegun`, `cancel_get_in` | 300 to 500 | `tests/get.rs`, the cancellation tests, a test of each refusal dropping the callback once |
 | GI-2 | one column: what is owed written in the row's column as the faces are walked, settled by `settle_leg` alone | `owing`, `planned`, `untaken`, `back`, `owe_legs` as a second write, `settle_get_issue`, `FaceSlots` in the issue | 700 to 1,100 | `get-one-life.md` 8 and 9's tests, `a_lost_face_leaves_a_counted_get_to_its_deadline` |
 | GI-3 | the request written by the walk of the faces' owed writes, in the same call | `GetSend` and its cells, `GetSend::send_to`, `RequestNow`, `own_after_take`, `request_pass`, `RequestLeg::on_no_link` | 1,500 to 2,200 | the `GetSend` tests re-pointed at the walk, `get_completion.rs` |
 | GI-4 | the groups' places in the same column, written by the groups' turn as a put's | `ask_legs`'s groups' rounds | 700 to 1,000 | the group tests of `get-one-life.md` 9, `app_transport_doors::a_two_member_group_carries_a_put_and_a_get` |
