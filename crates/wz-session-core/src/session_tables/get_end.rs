@@ -10,13 +10,13 @@
 //! lent whole and the reply its deadline owes. The engine makes the calls once it let the session go, so no
 //! callback runs under the session's lock and no part of a get's end is read outside its row.
 
+use super::GetsOwner;
 use super::{
     EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
     SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::HeldRepliesAtDeadline;
-use crate::query_parts::GetsOwner;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::RowCall;
 use crate::slot_map::Removal;

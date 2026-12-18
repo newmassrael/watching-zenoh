@@ -4116,7 +4116,7 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     interest: crate::wire_id::InterestId,
     #[cfg(feature = "pubsub-ts-stack")]
     arrival: Option<crate::reply_sink::ReplyArrival>,
-    owner: Option<crate::query_parts::GetsOwner>,
+    owner: Option<GetsOwner>,
 }
 
 impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
@@ -4133,7 +4133,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 
     /// The get to be filled, asked for `owner`, which an end of that owner's gets picks it by
     /// ([`GetsPicked::Owner`]).
-    pub fn asked_for(self, owner: Option<crate::query_parts::GetsOwner>) -> Self {
+    pub fn asked_for(self, owner: Option<GetsOwner>) -> Self {
         Self { owner, ..self }
     }
 
@@ -9953,7 +9953,7 @@ mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
-pub use get_row::{GetFate, GetRow, GET_ROW_FEATURES};
+pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

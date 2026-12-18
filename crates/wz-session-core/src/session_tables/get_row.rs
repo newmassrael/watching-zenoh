@@ -14,9 +14,39 @@ use super::{request_of, GetKind, PendingGetHandle};
 use crate::atomic::{AtomicU8, Ordering};
 use crate::bounded::KeyBacking;
 use crate::query_mode::ConsolidationMode;
-use crate::query_parts::GetsOwner;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
+
+/// Whom a get is asked for: what an end of one owner's gets finds them by, compared whole and
+/// never read through. An owner's place, by its address while the place stands
+/// ([`Self::of_place`]), or an entity, by the id of its write filter ([`Self::of_filter`]), as
+/// zenoh-pico ends a querier's pending queries by the querier's id
+/// (`vendor/zenoh-pico/src/session/query.c` @
+/// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`):
+/// a filter's id is not handed to a later filter while its gets can stand, as the address of a
+/// place given back can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetsOwner(Owner);
+
+/// What a [`GetsOwner`] names, each whole on every target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Place(usize),
+    Filter(u32),
+}
+
+impl GetsOwner {
+    /// The owner that is the place at `place`, named by its address: a reference or a pointer
+    /// to the place, which the name never reads.
+    pub fn of_place<T: ?Sized>(place: *const T) -> Self {
+        Self(Owner::Place(place.cast::<u8>() as usize))
+    }
+
+    /// The owner that is the entity whose write filter is `filter`, named by the filter's id.
+    pub const fn of_filter(filter: u32) -> Self {
+        Self(Owner::Filter(filter))
+    }
+}
 
 /// The columns a feature of this build adds to a get's row, a bit each (`liveliness-get`,
 /// `storage-profile`, `addressed-gets`, `pubsub-ts-stack`): a reading of the row's bytes taken in
