@@ -3928,7 +3928,7 @@ impl<F: RowCallbacks> TakenRow<F> {
             Listener::Aggregate => Self::Aggregate,
             // What the close left of a row it kept calls nothing, as a token.
             #[cfg(feature = "carries-zenoh-session-rules")]
-            Listener::Closed(_) => Self::Token,
+            Listener::Closed => Self::Token,
         }
     }
 }
@@ -6764,8 +6764,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         word: u64,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        let (_, found) = self.kept_row(word)?;
-        found.callback.closed().then(|| found.loan.words())
+        self.kept_row(word).map(|(_, found)| found.loan.words())
     }
 
     /// Let go of the row the session's close kept for its key ([`Going::Closed`]) whose entity's
@@ -6780,19 +6779,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The row the session's close kept ([`Going::Closed`]) whose entity's word is `word`, at the
-    /// word's whole generation, with what it keeps: retired, held in its slot, of a kind the close
-    /// keeps, named by its own kind's table.
+    /// word's whole generation, with what it keeps: retired, held in its slot, its callback taken
+    /// by the close, named by the table of a kind the close keeps.
     #[cfg(feature = "carries-zenoh-session-rules")]
     fn kept_row(&self, word: u64) -> Option<(DeclaredRow, &Subscriber<F, P>)> {
         let (row, generation) = DeclaredRow::in_word(word)?;
-        let kind = row.table.listener().filter(|kind| kept_at_close(*kind))?;
+        row.table.listener().filter(|kind| kept_at_close(*kind))?;
         let handle = SubscriberHandle::from_bits(row.row)?;
         let entities = self.subscribers();
         if entities.slots().retired_generation(handle.place()) != Some(generation) {
             return None;
         }
         let found = entities.retired(handle)?;
-        (found.callback.kind() == kind).then_some((row, found))
+        found.callback.closed().then_some((row, found))
     }
 
     /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
