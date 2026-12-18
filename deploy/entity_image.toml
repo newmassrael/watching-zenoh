@@ -1,29 +1,33 @@
-# The shipped image entity by entity and axis by axis, held by scripts/lib/entity_image_gate.py
-# (its module doc). Each row's target is zenoh-pico's figure of the entity or the axis in that case at
-# the row's pin, by the gate's classifier; `layers` is the most layers that may hold the entity (its
-# count may fall, never rise). The rows are the ones the gate prints for a case it has no row of,
-# copied as printed: pico-api-coop-nostd and pico-peer-coop from the readings of main c09be78b47,
-# pico-client-coop-nostd from the reading of f677b8280c (no reading of main's client was made).
+# The shipped image entity by entity and axis by axis, against zenoh-pico (scripts/lib/entity_image_gate.py).
+# Each row is zenoh-pico's figures of a reading with lines (scripts/size-explain.sh '.' <case>), by the
+# gate's classifier; the gate refuses a row lacking and a target that is not the reading's figure, and
+# prints the rows to commit. [[entity]]: zenoh-pico's bytes of the entity (target) by part (parts) and
+# the most wz layers it may be held in (layers: may fall, may not rise). [[axis]]: zenoh-pico's bytes and
+# count of the axis. [[allow]] (case, entity, part, bytes, feature): a wz-only feature's bytes in a part.
+# Read from main 2075c50226 (api, client, peer).
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "advanced"
 pin = "6a881c21dad1"
 target = 24400
+parts = ["doors=22277", "owner=992", "drive=408", "other=723"]
 layers = 5
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "admin"
 pin = "6a881c21dad1"
-target = 13575
-layers = 3
+target = 14655
+parts = ["doors=12107", "owner=1101", "drive=367", "other=1080"]
+layers = 4
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "scout"
 pin = "6a881c21dad1"
 target = 3199
+parts = ["doors=711", "owner=2407", "drive=25", "other=56"]
 layers = 5
 
 [[entity]]
@@ -31,6 +35,7 @@ case = "pico-api-coop-nostd"
 entity = "connectivity"
 pin = "6a881c21dad1"
 target = 9147
+parts = ["doors=7660", "owner=916", "drive=564", "other=7"]
 layers = 4
 
 [[entity]]
@@ -38,6 +43,7 @@ case = "pico-api-coop-nostd"
 entity = "interest"
 pin = "6a881c21dad1"
 target = 7656
+parts = ["owner=7656"]
 layers = 4
 
 [[entity]]
@@ -45,69 +51,79 @@ case = "pico-api-coop-nostd"
 entity = "decl"
 pin = "6a881c21dad1"
 target = 16649
-layers = 5
+parts = ["doors=1626", "owner=14744", "drive=231", "other=48"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "token"
 pin = "6a881c21dad1"
 target = 3460
-layers = 3
+parts = ["doors=685", "owner=2775"]
+layers = 4
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "query"
 pin = "6a881c21dad1"
-target = 15824
-layers = 5
+target = 16753
+parts = ["doors=3697", "owner=9507", "drive=1846", "platform=59", "other=1644"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "publisher"
 pin = "6a881c21dad1"
-target = 9304
-layers = 5
+target = 9300
+parts = ["doors=2083", "owner=2846", "drive=174", "other=4197"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "subscriber"
 pin = "6a881c21dad1"
 target = 11707
-layers = 5
+parts = ["doors=785", "owner=5311", "drive=5587", "other=24"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "keyexpr"
 pin = "6a881c21dad1"
-target = 12054
-layers = 4
+target = 12060
+parts = ["doors=1300", "owner=10537", "other=223"]
+layers = 5
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "value"
 pin = "6a881c21dad1"
-target = 14118
-layers = 3
+target = 17137
+parts = ["doors=7128", "owner=401", "drive=4271", "platform=105", "other=5232"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "group"
 pin = "6a881c21dad1"
 target = 7352
-layers = 5
+parts = ["doors=37", "owner=83", "drive=7169", "other=63"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "link"
 pin = "6a881c21dad1"
 target = 23211
-layers = 5
+parts = ["doors=1525", "owner=653", "drive=20291", "platform=391", "other=351"]
+layers = 6
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "session"
 pin = "6a881c21dad1"
-target = 6921
+target = 10939
+parts = ["doors=708", "owner=5254", "drive=4015", "platform=479", "other=483"]
 layers = 6
 
 [[entity]]
@@ -115,28 +131,48 @@ case = "pico-api-coop-nostd"
 entity = "codec"
 pin = "6a881c21dad1"
 target = 32742
-layers = 1
+parts = ["other=32742"]
+layers = 2
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "containers"
 pin = "6a881c21dad1"
-target = 41718
-layers = 1
+target = 43813
+parts = ["other=43813"]
+layers = 4
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "system"
+pin = "6a881c21dad1"
+target = 1694
+parts = ["owner=239", "platform=1334", "other=121"]
+layers = 3
+
+[[entity]]
+case = "pico-api-coop-nostd"
+entity = "abi"
+pin = "6a881c21dad1"
+target = 0
+parts = []
+layers = 3
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "language"
 pin = "6a881c21dad1"
-target = 318
-layers = 1
+target = 870
+parts = ["owner=47", "platform=31", "other=792"]
+layers = 5
 
 [[entity]]
 case = "pico-api-coop-nostd"
 entity = "other"
 pin = "6a881c21dad1"
-target = 14435
-layers = 1
+target = 1046
+parts = ["doors=1016", "other=30"]
+layers = 3
 
 [[axis]]
 case = "pico-api-coop-nostd"
@@ -178,6 +214,7 @@ case = "pico-client-coop-nostd"
 entity = "scout"
 pin = "6a881c21dad1"
 target = 329
+parts = ["doors=253", "owner=55", "drive=21"]
 layers = 1
 
 [[entity]]
@@ -185,6 +222,7 @@ case = "pico-client-coop-nostd"
 entity = "connectivity"
 pin = "6a881c21dad1"
 target = 520
+parts = ["doors=261", "owner=143", "drive=109", "other=7"]
 layers = 1
 
 [[entity]]
@@ -192,6 +230,7 @@ case = "pico-client-coop-nostd"
 entity = "interest"
 pin = "6a881c21dad1"
 target = 5535
+parts = ["owner=5535"]
 layers = 3
 
 [[entity]]
@@ -199,6 +238,7 @@ case = "pico-client-coop-nostd"
 entity = "decl"
 pin = "6a881c21dad1"
 target = 7325
+parts = ["doors=725", "owner=6576", "other=24"]
 layers = 4
 
 [[entity]]
@@ -206,20 +246,23 @@ case = "pico-client-coop-nostd"
 entity = "token"
 pin = "6a881c21dad1"
 target = 695
+parts = ["owner=695"]
 layers = 1
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "query"
 pin = "6a881c21dad1"
-target = 3567
-layers = 1
+target = 4476
+parts = ["doors=617", "owner=1038", "drive=1144", "platform=55", "other=1622"]
+layers = 2
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "publisher"
 pin = "6a881c21dad1"
-target = 4618
+target = 4614
+parts = ["doors=1323", "owner=2485", "drive=133", "other=673"]
 layers = 5
 
 [[entity]]
@@ -227,27 +270,31 @@ case = "pico-client-coop-nostd"
 entity = "subscriber"
 pin = "6a881c21dad1"
 target = 8306
-layers = 4
+parts = ["doors=697", "owner=4903", "drive=2682", "other=24"]
+layers = 5
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "keyexpr"
 pin = "6a881c21dad1"
-target = 11925
-layers = 3
+target = 11931
+parts = ["doors=1300", "owner=10408", "other=223"]
+layers = 5
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "value"
 pin = "6a881c21dad1"
-target = 13701
-layers = 1
+target = 16713
+parts = ["doors=7061", "owner=401", "drive=3914", "platform=105", "other=5232"]
+layers = 6
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "group"
 pin = "6a881c21dad1"
 target = 157
+parts = ["drive=157"]
 layers = 1
 
 [[entity]]
@@ -255,13 +302,15 @@ case = "pico-client-coop-nostd"
 entity = "link"
 pin = "6a881c21dad1"
 target = 15628
-layers = 5
+parts = ["doors=127", "owner=218", "drive=14666", "platform=391", "other=226"]
+layers = 6
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "session"
 pin = "6a881c21dad1"
-target = 5859
+target = 7171
+parts = ["doors=556", "owner=4271", "drive=1386", "platform=479", "other=479"]
 layers = 6
 
 [[entity]]
@@ -269,28 +318,48 @@ case = "pico-client-coop-nostd"
 entity = "codec"
 pin = "6a881c21dad1"
 target = 31574
-layers = 1
+parts = ["other=31574"]
+layers = 2
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "containers"
 pin = "6a881c21dad1"
-target = 30448
-layers = 1
+target = 32570
+parts = ["other=32570"]
+layers = 4
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "system"
+pin = "6a881c21dad1"
+target = 800
+parts = ["owner=239", "platform=561"]
+layers = 3
+
+[[entity]]
+case = "pico-client-coop-nostd"
+entity = "abi"
+pin = "6a881c21dad1"
+target = 0
+parts = []
+layers = 2
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "language"
 pin = "6a881c21dad1"
-target = 297
-layers = 1
+target = 849
+parts = ["owner=47", "platform=10", "other=792"]
+layers = 4
 
 [[entity]]
 case = "pico-client-coop-nostd"
 entity = "other"
 pin = "6a881c21dad1"
-target = 9744
-layers = 1
+target = 1035
+parts = ["doors=1020", "other=15"]
+layers = 2
 
 [[axis]]
 case = "pico-client-coop-nostd"
@@ -332,6 +401,7 @@ case = "pico-peer-coop"
 entity = "scout"
 pin = "6a881c21dad1"
 target = 3199
+parts = ["doors=711", "owner=2407", "drive=25", "other=56"]
 layers = 5
 
 [[entity]]
@@ -339,6 +409,7 @@ case = "pico-peer-coop"
 entity = "connectivity"
 pin = "6a881c21dad1"
 target = 520
+parts = ["doors=261", "owner=143", "drive=109", "other=7"]
 layers = 1
 
 [[entity]]
@@ -346,6 +417,7 @@ case = "pico-peer-coop"
 entity = "interest"
 pin = "6a881c21dad1"
 target = 5535
+parts = ["owner=5535"]
 layers = 3
 
 [[entity]]
@@ -353,6 +425,7 @@ case = "pico-peer-coop"
 entity = "decl"
 pin = "6a881c21dad1"
 target = 7325
+parts = ["doors=725", "owner=6576", "other=24"]
 layers = 5
 
 [[entity]]
@@ -360,20 +433,23 @@ case = "pico-peer-coop"
 entity = "token"
 pin = "6a881c21dad1"
 target = 695
+parts = ["owner=695"]
 layers = 1
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "query"
 pin = "6a881c21dad1"
-target = 3591
-layers = 1
+target = 4500
+parts = ["doors=617", "owner=1038", "drive=1168", "platform=55", "other=1622"]
+layers = 2
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "publisher"
 pin = "6a881c21dad1"
-target = 4618
+target = 4614
+parts = ["doors=1323", "owner=2485", "drive=133", "other=673"]
 layers = 5
 
 [[entity]]
@@ -381,27 +457,31 @@ case = "pico-peer-coop"
 entity = "subscriber"
 pin = "6a881c21dad1"
 target = 8306
-layers = 4
+parts = ["doors=697", "owner=4903", "drive=2682", "other=24"]
+layers = 5
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "keyexpr"
 pin = "6a881c21dad1"
-target = 11925
-layers = 3
+target = 11931
+parts = ["doors=1300", "owner=10408", "other=223"]
+layers = 5
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "value"
 pin = "6a881c21dad1"
-target = 13768
-layers = 3
+target = 16780
+parts = ["doors=7128", "owner=401", "drive=3914", "platform=105", "other=5232"]
+layers = 6
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "group"
 pin = "6a881c21dad1"
 target = 157
+parts = ["drive=157"]
 layers = 1
 
 [[entity]]
@@ -409,13 +489,15 @@ case = "pico-peer-coop"
 entity = "link"
 pin = "6a881c21dad1"
 target = 18888
-layers = 5
+parts = ["doors=127", "owner=244", "drive=17812", "platform=391", "other=314"]
+layers = 6
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "session"
 pin = "6a881c21dad1"
-target = 6216
+target = 7690
+parts = ["doors=556", "owner=4628", "drive=1548", "platform=479", "other=479"]
 layers = 6
 
 [[entity]]
@@ -423,28 +505,48 @@ case = "pico-peer-coop"
 entity = "codec"
 pin = "6a881c21dad1"
 target = 31684
-layers = 1
+parts = ["other=31684"]
+layers = 2
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "containers"
 pin = "6a881c21dad1"
-target = 31792
-layers = 1
+target = 33914
+parts = ["other=33914"]
+layers = 4
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "system"
+pin = "6a881c21dad1"
+target = 921
+parts = ["owner=239", "platform=561", "other=121"]
+layers = 3
+
+[[entity]]
+case = "pico-peer-coop"
+entity = "abi"
+pin = "6a881c21dad1"
+target = 0
+parts = []
+layers = 2
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "language"
 pin = "6a881c21dad1"
-target = 297
-layers = 1
+target = 849
+parts = ["owner=47", "platform=10", "other=792"]
+layers = 4
 
 [[entity]]
 case = "pico-peer-coop"
 entity = "other"
 pin = "6a881c21dad1"
-target = 10027
-layers = 1
+target = 1035
+parts = ["doors=1020", "other=15"]
+layers = 3
 
 [[axis]]
 case = "pico-peer-coop"

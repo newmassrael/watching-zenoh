@@ -76,8 +76,11 @@ one replacement judged when the entity has one owner.
 ### 3.1 How a body is given an entity
 
 These rules and those of 3.6 are code in `scripts/lib/entity_image_gate.py`, the one classifier of
-a body, which the image gate holds every reading to; the tables of this section were read by hand
-before it and differ from its figures where a name pattern differs.
+a body, which the image gate holds every reading to. The code reads each byte by the source line
+it is attributed to (the lines `scripts/size-explain.sh '.'` prints), reads the module and the
+file where a body's name says nothing, never a crate's name, and gives the platform's code and the
+C door's own (handles, ownership, callbacks) the entities `system` and `abi`; the tables of
+this section were read by hand before it and differ from its figures.
 
 A row of a report is given to the first entity of this list whose pattern finds its name (wz: the
 name without generic arguments, with its source module; zenoh-pico: the function and its file),
