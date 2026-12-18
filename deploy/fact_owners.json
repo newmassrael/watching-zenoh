@@ -1285,8 +1285,7 @@
       "holders": [
         "wz-capi-coop::engine::RowRecord",
         "wz-session-core::session_tables::KeyexprRow",
-        "wz-session-core::session_tables::SessionTables",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::session_tables::SessionTables"
       ]
     },
     {
