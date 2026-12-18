@@ -210,13 +210,15 @@ pub type OneDatagram<U> = StackSockets<U, NoStream, NoStream>;
 
 /// The one socket type a place holds for a flow ([`PlacedSockets`]): the table of the type, which
 /// a holder reads as a constant, so each of its calls is the socket's own method, the drop of the
-/// type, which is all a holder keeps of it, and the type's identity, which a socket held there is
-/// checked against.
+/// type, which is all a holder keeps of it, the type's identity, which a socket held there is
+/// checked against, and whether a dial connects a socket of the type to its peer
+/// ([`DatagramSocket::CONNECTS`]), which a link over it reads as a constant.
 #[derive(Clone, Copy)]
 pub struct OneSocket {
     ops: &'static SocketOps,
     dropper: &'static Dropper,
     id: fn() -> TypeId,
+    connects: bool,
 }
 
 impl OneSocket {
@@ -226,6 +228,7 @@ impl OneSocket {
             ops: SocketOps::stream::<S>(),
             dropper: &DropOf::<S>::DROPPER,
             id: TypeId::of::<S>,
+            connects: false,
         }
     }
 
@@ -235,7 +238,14 @@ impl OneSocket {
             ops: SocketOps::datagram::<S>(),
             dropper: &DropOf::<S>::DROPPER,
             id: TypeId::of::<S>,
+            connects: S::CONNECTS,
         }
+    }
+
+    /// Whether a dial connects a socket of the type to its peer ([`DatagramSocket::CONNECTS`]):
+    /// never for a stream.
+    pub const fn connects(&self) -> bool {
+        self.connects
     }
 
     /// Whether the type is `S`.

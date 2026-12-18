@@ -650,7 +650,9 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
 
     /// The facts of the link, read behind the table of [`LinkReadiness`] alone, as the link's
     /// pump shares it ([`SharedPump::share`]): what a holder of the face's place reads, off the
-    /// link the row holds, so the place keeps no handle of its own on them.
+    /// link the row holds, so the place keeps no handle of its own on them. The session's pump
+    /// steps the same reference ([`TransportState::place_wire`]), and the session's calls
+    /// (`LinkCalls`) have no place to put anything between them.
     pub fn facts(&self) -> &dyn LinkReadiness {
         // SAFETY: the pump is read here alone, while this owns the body it reads.
         let link = <B::Pump as SharedPump<N>>::share(unsafe { self.body.pump() });
@@ -671,9 +673,9 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
 
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
-/// type the gates read it as (`LinkCalls::Link`).
+/// stack's links are read (`StackLinkOf`).
 struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>> {
-    fields: LinkFields<T, HandleOn<T, K::Link>>,
+    fields: LinkFields<T, LinkOf<T>>,
     dispatch: K::Dispatch,
     session: K::Session,
     input_wait: Option<WaitOn>,
@@ -1120,7 +1122,7 @@ impl<T: TransportFaces> TransportState<T> {
         place: PumpPlace<'p, T>,
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
     where
-        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
+        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
     {
         let PumpPlace {
             place,
@@ -1355,21 +1357,18 @@ impl<T: TransportFaces> TransportState<T> {
         if let Some(segment) = self.shm.as_ref() {
             actions.install_shm_auth(alloc::boxed::Box::new(segment.clone()));
         }
-        // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
-        // the stack's links are.
-        let pump = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
+        // One reference on the link, which the session's pump steps (`SharedPump::share`), read as
+        // the type the stack's links are: the link a face reads too (`RowLink::facts`).
+        let link = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
         #[cfg(feature = "key-wire-forms")]
         let key_form = Some(self.key_form_of(endpoint));
         #[cfg(not(feature = "key-wire-forms"))]
         let key_form = None;
         calls.link_made(face, &actions, key_form);
 
-        // What the session's read waits on for the link's input and its room, read off it before
-        // its gates take it.
-        let (input_wait, room_wait) = (pump.input_wait(), pump.room_wait());
-        let gate = calls.gate(pump, &actions);
-        let link = K::gated_link(&gate);
-        let (dispatch, session) = calls.wire_parts(face, actions.clone(), &gate);
+        // What the session's read waits on for the link's input and its room.
+        let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
+        let (dispatch, session) = calls.wire_parts(face, actions.clone());
         Ok(WireBuilt {
             fields: PumpFields {
                 link,

@@ -16472,12 +16472,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .unwrap_or(self.params.keep_alive.per_lease),
                 ..self.params.keep_alive
             };
-            return keep_alive
-                .interval_ms(node.lease(self.params.lease_ms), self.adopted_lease_ms());
+            return keep_alive.interval_ms(node.lease(self.params.lease_ms), self.paced_lease_ms());
         }
         self.params
             .keep_alive
-            .interval_ms(self.params.lease_ms, self.adopted_lease_ms())
+            .interval_ms(self.params.lease_ms, self.paced_lease_ms())
+    }
+
+    /// The lease a keepalive paced by the adopted lease divides: the smaller of the link's own and
+    /// the one it holds its peer for ([`Self::adopted_lease_ms`]). The peer lets this end go after
+    /// one of the two leases advertised, the one this end sent under `link-lease` = `peers` and
+    /// possibly its own under `dialler-adopts`, so a pace by the smaller keeps the link under
+    /// either, where the lease held under `peers` may be the longer.
+    fn paced_lease_ms(&self) -> u64 {
+        self.adopted_lease_ms().min(self.own_lease_ms())
     }
 
     /// R300 — reconstruct the full literal keyexpr that the peer

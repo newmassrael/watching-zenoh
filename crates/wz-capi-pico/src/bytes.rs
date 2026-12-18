@@ -201,6 +201,12 @@ struct Alias {
 /// A block of at least `bytes` bytes aligned to 16 from the pools of payload blocks,
 /// and the bytes it has; `None` when the area has no free block that large.
 fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+    #[cfg(test)]
+    match block_tests::BLOCKS.get() {
+        block_tests::Blocks::Pools => {}
+        block_tests::Blocks::Refused => return None,
+        block_tests::Blocks::Own => return block_tests::own_block(bytes),
+    }
     crate::process_pool::take_block(bytes)
 }
 
@@ -212,6 +218,12 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     // A pool's block is found by its address; its bytes are the heap's to know.
     let _ = bytes;
     let given = crate::process_pool::give_back(at);
+    #[cfg(test)]
+    if !given {
+        // SAFETY: a block no pool holds is one a test's own blocks took, of `bytes` bytes.
+        unsafe { block_tests::give_back_own(at, bytes) };
+        return;
+    }
     debug_assert!(given, "a payload block goes back to the pool it lies in");
 }
 
@@ -234,9 +246,9 @@ pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) ->
 // one body.
 #[cfg(any(feature = "query", feature = "advanced"))]
 #[inline(never)]
-pub(crate) fn lend_runs(
-    payload: &RunRef<'_>,
-    others: [&RunRef<'_>; 3],
+pub(crate) fn lend_runs<const R: usize>(
+    payload: &wz_session_core::byte_run::Run<'_, R>,
+    others: [&wz_session_core::byte_run::Run<'_, R>; 3],
     whole: bool,
     then: &mut dyn FnMut(&ByteBuf, [&[u8]; 3]),
 ) -> bool {
@@ -764,7 +776,14 @@ impl ByteBuf {
     /// `run` stays at its address, valid and unchanged with the bytes it lends, until this payload
     /// is dropped.
     #[cfg(any(test, feature = "query", feature = "advanced"))]
-    pub(crate) unsafe fn lent_run(run: &RunRef<'_>) -> Self {
+    pub(crate) unsafe fn lent_run<const R: usize>(
+        run: &wz_session_core::byte_run::Run<'_, R>,
+    ) -> Self {
+        // A run that can lie past its first slice is a put's, read back as one (`Self::run`); a
+        // reply's run holds a rest only in a build where it is the same run.
+        const {
+            assert!(R == 0 || R == wz_session_core::byte_run::PUT_REST);
+        }
         match run.flat() {
             // SAFETY: the caller's.
             Some(bytes) => unsafe { Self::lent(bytes) },
@@ -3124,6 +3143,63 @@ impl ByteBuf {
 mod block_tests {
     use super::*;
 
+    /// Where this thread's payload blocks come from.
+    #[derive(Clone, Copy)]
+    pub(super) enum Blocks {
+        /// The process's pools, which every test takes from.
+        Pools,
+        /// None: every take is refused, as pools with none free refuse it.
+        Refused,
+        /// The test's own, sized as the pools size them and given back to the heap.
+        Own,
+    }
+
+    std::thread_local! {
+        /// Where this thread's payload blocks come from ([`blocks_refused`], [`blocks_of_its_own`]).
+        pub(super) static BLOCKS: core::cell::Cell<Blocks> = const {
+            core::cell::Cell::new(Blocks::Pools)
+        };
+    }
+
+    /// Run `f` with this thread's payload blocks from `from`. The pools are the process's, which
+    /// the other tests take from meanwhile: a test that took every block to be refused one, or most
+    /// of them to write its most, would refuse theirs too.
+    fn with_blocks<R>(from: Blocks, f: impl FnOnce() -> R) -> R {
+        BLOCKS.set(from);
+        let out = f();
+        BLOCKS.set(Blocks::Pools);
+        out
+    }
+
+    /// Run `f` with every payload block this thread asks for refused.
+    fn blocks_refused<R>(f: impl FnOnce() -> R) -> R {
+        with_blocks(Blocks::Refused, f)
+    }
+
+    /// Run `f` with this thread's payload blocks its own, as many as it asks for.
+    fn blocks_of_its_own<R>(f: impl FnOnce() -> R) -> R {
+        with_blocks(Blocks::Own, f)
+    }
+
+    /// A block of the size the pools would hand for `bytes`, from the heap; `None` past the
+    /// largest, as the pools refuse it.
+    pub(super) fn own_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        let size = crate::process_pool::payload_block_of(bytes)?;
+        let layout = std::alloc::Layout::from_size_align(size, 16).ok()?;
+        // SAFETY: a layout of at least one alignment's bytes.
+        NonNull::new(unsafe { std::alloc::alloc(layout) }).map(|at| (at, size))
+    }
+
+    /// Give a block [`own_block`] took back to the heap.
+    ///
+    /// # Safety
+    /// `at` and `bytes` are a block `own_block` handed out, given back once.
+    pub(super) unsafe fn give_back_own(at: NonNull<u8>, bytes: usize) {
+        let layout = std::alloc::Layout::from_size_align(bytes, 16).expect("a block's layout");
+        // SAFETY: the caller's.
+        unsafe { std::alloc::dealloc(at.as_ptr(), layout) };
+    }
+
     /// A payload that is a part of a block holding more is never written after: a writer made of it
     /// opens a piece of its own for what it writes, and the bytes of the block after the part stay
     /// as they were; it is kept as the block of a slice copied, as its bytes do not start the block,
@@ -3516,8 +3592,11 @@ mod block_tests {
             (2, 3),
             "CONTROL: room left in the last piece"
         );
-        let held: Vec<Block> = core::iter::from_fn(|| Block::with_room(1)).collect();
-        assert_eq!(writer.write_all(b"defgh"), Err(NoRoom), "no block to open");
+        assert_eq!(
+            blocks_refused(|| writer.write_all(b"defgh")),
+            Err(NoRoom),
+            "no block to open"
+        );
         assert_eq!(
             (
                 writer.extent,
@@ -3527,7 +3606,6 @@ mod block_tests {
             ),
             (extent, room, pieces, before)
         );
-        drop(held);
         writer.write_all(b"defgh").expect("room");
         assert_eq!(bytes_of(&writer), b"abcdefgh");
         assert_eq!(
@@ -3541,43 +3619,46 @@ mod block_tests {
     /// that starts with a thousand bytes each write to that same length, every byte in the
     /// payload in order, and one byte more is refused with the writer as it was: its length, its
     /// room, its pieces and its bytes. Turned red by a piece that keeps a short cut's room, a
-    /// refusal before the pieces are full, or one that keeps what it wrote.
+    /// refusal before the pieces are full, or one that keeps what it wrote. Its blocks are its
+    /// own: it holds nearly every largest block the pools have, which the tests beside it share.
     #[test]
     fn a_writer_holds_its_pieces_at_the_largest_room_however_it_started() {
         let most = LARGEST_ROOM * MOST_PIECES;
-        for start in [1usize, LARGEST_ROOM, 1000] {
-            let mut writer = ChainWriter::new();
-            let mut whole: Vec<u8> = (0..start).map(|k| (k % 251) as u8).collect();
-            writer.write_all(&whole).expect("room");
-            let mut round = 0usize;
-            while whole.len() < most {
-                let chunk: Vec<u8> = (0..1000usize.min(most - whole.len()))
-                    .map(|k| ((k + round) % 251) as u8)
+        blocks_of_its_own(|| {
+            for start in [1usize, LARGEST_ROOM, 1000] {
+                let mut writer = ChainWriter::new();
+                let mut whole: Vec<u8> = (0..start).map(|k| (k % 251) as u8).collect();
+                writer.write_all(&whole).expect("room");
+                let mut round = 0usize;
+                while whole.len() < most {
+                    let chunk: Vec<u8> = (0..1000usize.min(most - whole.len()))
+                        .map(|k| ((k + round) % 251) as u8)
+                        .collect();
+                    writer
+                        .write_all(&chunk)
+                        .unwrap_or_else(|_| panic!("room at {} after {start}", whole.len()));
+                    whole.extend_from_slice(&chunk);
+                    round += 1;
+                }
+                assert_eq!(writer.len(), most, "the same length after {start}");
+                assert_eq!(bytes_of(&writer), whole);
+                assert!(writer.pieces() <= MOST_PIECES);
+                let (extent, room, pieces) = (writer.extent, writer.room, writer.pieces());
+                let starts: Vec<*const u8> = (0..pieces)
+                    .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
                     .collect();
-                writer
-                    .write_all(&chunk)
-                    .unwrap_or_else(|_| panic!("room at {} after {start}", whole.len()));
-                whole.extend_from_slice(&chunk);
-                round += 1;
+                assert_eq!(writer.write_all(b"+"), Err(NoRoom), "one byte past it");
+                let after: Vec<*const u8> = (0..writer.pieces())
+                    .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
+                    .collect();
+                assert_eq!(
+                    (writer.extent, writer.room, writer.pieces(), after),
+                    (extent, room, pieces, starts),
+                    "refused as it was"
+                );
+                assert_eq!(bytes_of(&writer), whole);
             }
-            assert_eq!(writer.len(), most, "the same length after {start}");
-            assert_eq!(bytes_of(&writer), whole);
-            assert!(writer.pieces() <= MOST_PIECES);
-            let (extent, room, pieces) = (writer.extent, writer.room, writer.pieces());
-            let starts: Vec<*const u8> = (0..pieces)
-                .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-                .collect();
-            assert_eq!(writer.write_all(b"+"), Err(NoRoom), "one byte past it");
-            let after: Vec<*const u8> = (0..writer.pieces())
-                .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-                .collect();
-            assert_eq!(
-                (writer.extent, writer.room, writer.pieces(), after),
-                (extent, room, pieces, starts),
-                "refused as it was"
-            );
-            assert_eq!(bytes_of(&writer), whole);
-        }
+        });
     }
 
     /// A writer whose pieces are spent gathers the first piece short of the largest room into a

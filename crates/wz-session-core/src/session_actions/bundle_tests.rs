@@ -7863,6 +7863,43 @@ mod facts_lock {
         assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
+    /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
+    /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
+    /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
+    /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
+    /// Turned red by a keepalive that divides the lease held for the peer
+    /// (`SessionLinkActions::paced_lease_ms` reading `adopted_lease_ms` alone).
+    #[cfg(feature = "codec-open-body")]
+    #[test]
+    fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
+        use crate::policy::LinkLease;
+        let session = super::params();
+        let own = session.lease_ms;
+        let mut read = 0;
+        for advertised in [own / 2, own * 2] {
+            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
+                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                assert!(actions.admit_open_ack(advertised, 0, Ok(None)));
+                if value == LinkLease::Peers {
+                    assert_eq!(
+                        actions.adopted_lease_ms(),
+                        advertised,
+                        "CONTROL: the peer held for its own"
+                    );
+                }
+                assert_eq!(
+                    actions.keepalive_interval_ms(),
+                    session.keep_alive.interval_ms(own, advertised.min(own)),
+                    "{value:?}: {advertised}"
+                );
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
+    }
+
     /// A dialled link holds its peer for the lease the OpenAck advertised under `link-lease` =
     /// `peers`, longer or shorter than its own, and for the smaller of the two under
     /// `dialler-adopts`. Turned red by an `adopted_lease_ms` that reads one rule under both.

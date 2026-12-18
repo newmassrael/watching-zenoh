@@ -149,7 +149,7 @@ api` against the merge base `40e52bfc6e`:
 | nostd (pico-client-coop-nostd) | 221,962 | 219,834 | **-2,128** | 0 | `ChainWriter::write_all` -2,764, `ChainWriter::gather` +636 (now out of line, called from both arms of `make_room`) |
 | pdef (pico-default) | 451,787 | 449,659 | **-2,128** | 0 | the same two |
 | api (pico-api-coop-nostd) | 541,478 | 539,350 | **-2,128** | 0 | the same two |
-| peer (pico-peer-coop) | | | | | not a verdict image: read by the coordinator's explain; the two bodies are the same symbols |
+| peer (pico-peer-coop) | 250,616 | 248,488 | **-2,128** | | not a verdict image: the explain of 03ed6315f0 against 40e52bfc6e, function bytes; doors -2,128 (`bytes.rs` -2,135), every other area 0 |
 
 New minus deleted is -2,128 in every image read, RAM 0. The write's job is now `write_all` 1,815 and
 `gather` 636, 2,451 where it was 4,579; the writer job (2.1) is 3,984 / 4,139 / 4,139.

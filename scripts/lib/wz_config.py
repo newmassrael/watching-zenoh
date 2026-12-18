@@ -11929,7 +11929,9 @@ def cmd_selftest() -> int:
            not _refuses_word("a-cap") and _refuses_word('a"cap') and _refuses_word("a cap"))
     # The vectors the build script's test reproduces (decision C15): the environment is read as the
     # build script reads it, and the file reaches every axis of the declaration.
-    lim0, pol0 = decl["limits"][0], decl["policies"][0]
+    # A policy no capability carries: any value of it is a build's to state with nothing turned on.
+    lim0 = decl["limits"][0]
+    pol0 = next(pol for pol in decl["policies"] if "capability" not in pol)
     other0 = next(v for v in policy_values(pol0) if v != pol0["default"])
     from_env = env_statement(decl, "pico", arm, {lim0["kconfig"]: str(lim0["default"] + 1),
                                                 pol0["kconfig"]: other0}, {})
@@ -15631,7 +15633,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "stops: each policy it states of code the build lacks, with its default outside",
                    stand_in_domain_findings(decl, "core", examples_carries, examples_env) == []
                    and sorted(f.split(":", 1)[0] for f in over_findings)
-                   == ["policy scout-wildcard-ask", "policy tls-material-at-link"]
+                   == ["policy key-declaration-demand", "policy scout-wildcard-ask",
+                       "policy tls-material-at-link"]
                    and all("outside the domain" in f for f in over_findings))
             expect("a default its own allowance leaves out is found",
                    any(f.startswith("policy scout-wildcard-ask:") for f in stand_in_domain_findings(

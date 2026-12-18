@@ -13,7 +13,7 @@
  * Profile note: the wz runtime drives its own cooperative async executor
  * inside ONE FreeRTOS task (= zenoh-pico Z_FEATURE_MULTI_THREAD=0 single-thread
  * mode). Software timers, co-routines, and the MPU/TrustZone/FPU machinery are
- * disabled — the executor owns timing (CoopTime) and there is one task.
+ * disabled -- the executor owns timing (CoopTime) and there is one task.
  */
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
@@ -25,7 +25,7 @@
 /* ---- Scheduling ----
  * NB: "cooperative single-task profile" refers to the wz ASYNC EXECUTOR model
  * (one FreeRTOS task hosts wz-runtime-coop's run_until_idle, = zenoh-pico
- * Z_FEATURE_MULTI_THREAD=0) — NOT the FreeRTOS scheduler mode. The scheduler
+ * Z_FEATURE_MULTI_THREAD=0) -- NOT the FreeRTOS scheduler mode. The scheduler
  * stays standard preemptive (idle task + the one wz task); with a single
  * application task preemption/time-slicing are functionally inert. */
 #define configUSE_PREEMPTION                     1

@@ -70,7 +70,9 @@ DUES (`_zp_unicast_keep_alive_task_fn` ...). Their figures above are by name ove
 CONN is two areas on both sides: zenoh-pico's listeners and their history are in the doors area
 (`vendor/zenoh-pico/src/api/connectivity.c` @ `static void _z_connectivity_replay_link_history(`, 4,789 B by line
 over the image), wz's pico door `connectivity.rs` holds 3,799 B by line over the image beside the
-8,862 here. Read over both areas the job is about 12,661 against 5,785: over by about 6,900.
+8,862 here. Read over both areas the job is about 12,661 against 5,785: over by about 6,900. Read as
+whole bodies, which counts zenoh-pico's containers too, it is 14,522 against 12,580: over by 1,942
+(`docs/size/steps/conn-one-reader.md` section 2, which replaces both figures).
 
 ## 3. The owners
 
@@ -240,7 +242,8 @@ undeclares' 568.
 Hypothesis (estimate): the key resolved once, by the dispatch, and handed with the record to the
 token's hand-out takes out the second and third resolve (up to 364 B of `resolve_parts` and
 `of_aliases`) and the token path's own read; this is OL-2b's "one dispatcher, one hand-out", read
-by line. Not measured.
+by line. Not measured. Replaced by `docs/size/steps/remote-one-relation.md` section 3: the three
+resolves are three paths, not one repeated, and the find that is repeated is the row's.
 
 ## 5. What the map does not say
 

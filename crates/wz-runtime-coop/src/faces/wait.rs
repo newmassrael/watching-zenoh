@@ -474,8 +474,17 @@ impl<
             own_loop,
             mut look_again,
             #[cfg(wz_link_steps)]
-            mut stack_left_us,
+            stack_left_us,
         } = faces;
+        // Only a port whose stack keeps a timer of its own brings the wait's bound nearer.
+        #[cfg(all(
+            any(
+                feature = "quic",
+                all(feature = "dtls", feature = "udp-listen", feature = "listen")
+            ),
+            not(feature = "session-slot")
+        ))]
+        let mut stack_left_us = stack_left_us;
         // A buffer a read never put back (`face_waits`): the read looks again after a tick.
         let Some(mut waits) = waits else {
             return if most_us > 0 {

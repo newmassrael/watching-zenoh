@@ -1,0 +1,12 @@
+title = "a row's room judged once, by the take of its slot"
+design = "docs/size/steps/one-declaration-table.md"
+section = "5"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [200, 400]
+after = ["DT-6"]
+# Read by line on 40e52bfc6e (section 5): the room read before the take, each table type's
+# glue inlined in SessionTables::declare (141 B nostd), admit_listener (118) and
+# declare_keyexpr_on (67); the take is one body already (take_span_slot).

@@ -1056,7 +1056,10 @@ impl PosixUdpSocket {
         let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
         if got < 0 {
             return match errno() {
-                libc::EAGAIN | libc::EINTR => Ok(None),
+                // A connected socket reports a port unreachable its peer's host answered a sent
+                // datagram with here, once: that datagram is lost, and the link waits on as one
+                // that never connected, which hears no such report, does.
+                libc::EAGAIN | libc::EINTR | libc::ECONNREFUSED => Ok(None),
                 other => Err(PosixNetError::Recv(other)),
             };
         }
@@ -1236,6 +1239,15 @@ impl DatagramSocket for PosixUdpSocket {
         crate::interfaces::interface_names_of_address(address, each)
     }
 
+    // Linux and Android name the destination of a send on a connected socket as on any other, so
+    // a dialled socket connects there and its sends are unchanged; a system that refuses an
+    // address on a connected socket (`EISCONN`) connects none, and its links judge their sources.
+    const CONNECTS: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+    fn connect(&self, peer: SocketAddr) -> Result<(), PosixNetError> {
+        call_at(self.fd, peer, libc::connect).map_err(PosixNetError::Connect)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
         // SAFETY: `bytes` and `dest` are live for the call, lengths match.
@@ -1250,10 +1262,16 @@ impl DatagramSocket for PosixUdpSocket {
             )
         };
         if sent == bytes.len() as isize {
-            Ok(())
-        } else {
-            Err(PosixNetError::Send(sent, errno()))
+            return Ok(());
         }
+        let code = errno();
+        // A connected socket reports a port unreachable its peer's host answered an earlier
+        // datagram with as the error of its next send, which takes nothing and clears the report:
+        // that datagram is lost, as a datagram to a gone peer is, and the link goes on.
+        if Self::CONNECTS && code == libc::ECONNREFUSED {
+            return Ok(());
+        }
+        Err(PosixNetError::Send(sent, code))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -1442,6 +1460,66 @@ mod tests {
         assert_eq!(
             plain.bind_to_device("wz-no-such-if0"),
             Err(PosixNetError::BindDevice(libc::ENODEV))
+        );
+    }
+
+    /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
+    /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
+    /// peer is gone is no failure: the receive that meets it reads nothing, and the send that
+    /// meets it loses its datagram and succeeds. Turned red by a dial that leaves the socket
+    /// unconnected (the stranger's datagram is read), by a send that reports the refusal
+    /// (`PosixUdpSocket::send_to`), or by a receive that reads it as the socket's failure
+    /// (`PosixUdpSocket::receive`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram() {
+        use wz_runtime_coop::udp_link::dial_socket;
+        use wz_session_core::policy::UdpInterfaceBind;
+        let peer = PosixUdpSocket::bind(LOOPBACK).expect("the peer");
+        let stranger = PosixUdpSocket::bind(LOOPBACK).expect("a stranger");
+        let node = IpAddr::from([127, 0, 0, 1]);
+        let to = peer.local();
+        let dialled = dial_socket::<PosixUdpSocket>(
+            &(),
+            node,
+            to,
+            "udp/127.0.0.1:7447",
+            UdpInterfaceBind::Address,
+        )
+        .expect("dialled");
+        let mut buf = [0u8; 16];
+        stranger.send_to(dialled.local(), b"stray").expect("sent");
+        peer.send_to(dialled.local(), b"peer").expect("sent");
+        dialled.wait_readable(1_000);
+        let got = dialled
+            .recv_waiting(&mut buf)
+            .expect("a receive")
+            .expect("the peer's datagram");
+        assert_eq!((&buf[..got.len], got.from), (&b"peer"[..], to));
+        assert_eq!(
+            dialled.try_recv(&mut buf).expect("a receive"),
+            None,
+            "the stranger's datagram never reached the socket"
+        );
+
+        drop(peer);
+        dialled.send_to(to, b"one").expect("the first send goes");
+        dialled.wait_readable(1_000);
+        assert_eq!(
+            dialled
+                .try_recv(&mut buf)
+                .expect("a refusal the receive meets is no failure"),
+            None
+        );
+        dialled.send_to(to, b"two").expect("the next send goes");
+        dialled.wait_readable(1_000);
+        dialled
+            .send_to(to, b"three")
+            .expect("a refusal the send meets is no failure");
+        assert_eq!(
+            dialled.try_recv(&mut buf).expect("a receive"),
+            None,
+            "the send took the refusal"
         );
     }
 

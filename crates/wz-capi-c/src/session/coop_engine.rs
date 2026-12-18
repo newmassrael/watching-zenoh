@@ -2377,6 +2377,32 @@ mod tests {
         }
     }
 
+    /// A config already dropped, in its gravestone state, is refused with `Z_EINVAL` and the session
+    /// left a gravestone, as zenoh-c's `z_open` refuses a config it is not provided
+    /// (zenoh-c `src/session.rs` @ `crate::report_error!("Config not provided");`); a null pointer,
+    /// which zenoh-c's references cannot be, stays `Z_ENULL`. Turned red by a gravestone answered
+    /// as a null pointer.
+    #[test]
+    fn a_dropped_config_is_refused_as_one_not_provided() {
+        // SAFETY: the pointers are locals of the test's.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            z_config_drop((&mut cfg as *mut z_owned_config_t).cast());
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            assert_eq!(
+                z_open(
+                    &mut session,
+                    (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                    std::ptr::null(),
+                ),
+                Z_EINVAL
+            );
+            assert!(session.handle.is_null(), "a gravestone");
+            assert!(z_session_is_closed(z_session_loan(&session)));
+        }
+    }
+
     /// The engine's refusals in zenoh-c's two codes: an open that could not be established is
     /// `Z_ENETWORK`, a setting it cannot honour `Z_EINVAL`. Turned red by a mapping that swaps
     /// the two.

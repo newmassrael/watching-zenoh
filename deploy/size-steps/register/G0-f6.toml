@@ -1,0 +1,15 @@
+title = "a group's step one walk of its own reads, made once, the send place's hold handed to them"
+design = "docs/size/steps/group-one-face.md"
+section = "2.6"
+status = "branch"
+branch = "g0f-walk"
+change = "I8356815f9cb26150836f873ebf2f4d4ba5cf6aed"
+families = ["multicast"]
+cases = ["*"]
+owner = "group-one"
+# Measured too, on an image the register keeps no reading of: pico-default -480 (Session::step_group
+# +1,902 and StepReads' take_held +822, against Session::walk_read -1,989 and LinkRx's take_held
+# -1,071 and serve -121), RAM 0. A group's row holds 8 B less (the lend's word).
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-480"]
+deletes = ["RxCall", "HeldLend", "GroupPump::lend_held", "GroupPump::take_lent", "GroupPump::end_lend", "GroupPump::session_step"]
+after = ["G0-f1"]

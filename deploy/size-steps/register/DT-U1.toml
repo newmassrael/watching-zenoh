@@ -1,0 +1,11 @@
+title = "an undeclaration's answer written in place, not moved by value"
+design = "docs/size/steps/one-declaration-table.md"
+section = "7"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [200, 300]
+after = ["DT-5"]
+# Read by line on 40e52bfc6e (section 7): RowGone and Undone moved out of the tables, undo and
+# the take, 408 B nostd and 991 api; api's estimate 400 to 700.
