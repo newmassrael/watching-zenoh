@@ -1,7 +1,7 @@
 # The driver's links read by job: the endpoint, the dial, the open and the flow
 
-Status: reading, 2026-12-18. No step is opened: section 6 proposes one structure and three
-steps, which wait for the coordinator. It
+Status: reading, 2026-12-18. Section 7 is the design of K3 (edge-PX1), the one step of
+section 6 that stays open. It
 covers the driver area's links (the stream receive, the dial, the IP stack's open) on main at
 `40e52bfc6e`, using `size_ledger_gate.py --explain --lines '.'` on `pico-client-coop-nostd` (client),
 `pico-peer-coop` (peer) and `pico-api-coop-nostd` (api). Bytes are the bytes the line table puts on
@@ -204,37 +204,127 @@ It deletes:
 - `RawAddr::of` and `socket_addr_at` on the datagram path;
 - the `IpAddr` of an interface entry on the named path.
 
-It is three steps, of which one is registered already:
+It was proposed as three steps. Reading the code again before any spike closed two of them
+(section 7):
 
-| step | crate | estimate (client) | note |
+| step | crate | estimate (client) | verdict |
 |---|---|---:|---|
-| K1: the named interface bound from its entry | `wz-runtime-posix` | -500 to -800 | peer and api: only the named path, about -200 to -400, since their multicast questions keep the walk |
-| K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | peer and api -400 to -800 |
-| K3: the address in the kernel's form (edge-PX1, not started) | `wz-runtime-coop` traits, every stack | -300 to -450 | registered to peers-job |
-
-The sum is -1,100 to -1,850 in the client. That is under half of the area's excess against
-zenoh-pico; the rest is the flow's contract. None of the three has been spiked.
-
-Before any spike, the coordinator decides two things:
-
-- whether a replacement of this size is worth its lane against the cells left elsewhere;
-- whether K3, a change of the socket traits that peers-job registered, moves to this lane.
-
-If the answer is yes, K1 is the smallest monomorphic spike: one crate, the client's path alone.
-It is measured by `size-verdict.sh` on api, client, peer and pdef.
+| K1: the named interface bound from its entry | `wz-runtime-posix` | -500 to -800 | folded into K3 (section 7.4) |
+| K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | closed by reading, about 100 to 200 B left (section 7.5) |
+| K3: edge-PX1 | `wz-runtime-coop`, `wz-runtime-posix` | -300 to -450 | the replacement of this lane (section 7) |
 
 The excess also lies outside this scope:
 
-- the api's `wz_host_sync` is 5,247 B, almost all of it call sites of the lock: `lib.rs:534` is
-  1,675 B in 63 bodies and `lib.rs:550` is 2,229 B in 67 bodies;
+- the api's `wz_host_sync` is 5,247 B. Its call sites are already one call each:
+  `RawLock::lock` and `unlock` are out of line (`crates/wz-host-sync/src/lib.rs` @
+  `pub fn lock(&self) {`), the median site is 8 B for a lock and 16 B for an unlock, and the
+  115 lock and 116 unlock lines come to 3,904 B against zenoh-pico's 3,607 on its own. The rest,
+  about 1,300 B, is the lock itself, which zenoh-pico leaves to the C library
+  (`vendor/zenoh-pico/src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_mutex_lock(m));`);
 - `driver_loop` is 1,380 B;
 - `cdylib_runtime` is 1,379 B;
 - `session_drive` is 1,304 B;
 - `once_rows` is 1,214 B.
 
-The lock's sites are the sessions' locking, read in `core-inline.md`.
+## 7. K3: a dialled datagram link connected, its sources judged by the kernel
 
-## 7. Steps
+Read on main at `40e52bfc6e` with the line tables of section 2, and the code at `8932f1398d`.
 
-None opened. K1 to K3 (section 6) are written into the register, with their design, when the
-coordinator rules.
+### 7.1 What zenoh-pico and zenoh do
+
+- zenoh-pico reads a datagram's source into a room on its stack and never looks at it
+  (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+  `ssize_t rb = recvfrom(sock._fd, ptr, len, 0, (struct sockaddr *)&raddr, &addrlen);`). It
+  sends to the resolver's `sockaddr` as the resolver gave it (same file @
+  `return (size_t)sendto(sock._fd, ptr, len, 0, endpoint._iptcp->ai_addr, endpoint._iptcp->ai_addrlen);`).
+  In the client image `_z_udp_unicast_read` is 54 B and `_z_udp_unicast_write` 15 B. It judges
+  no source: a datagram from anyone is read.
+- zenoh connects the socket of a link it dials
+  (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `socket.connect(dst_addr).await.map_err(|e| {`),
+  and its connected link reads and writes with no address. The kernel drops a datagram from any
+  other source. Only its listener's links, which share one unconnected socket, are told apart
+  by their source.
+
+### 7.2 What wz does
+
+wz dials an unconnected socket and judges each datagram's source itself:
+`PeerBinding::admit` compares the source with the peer, binds an accepting link to the source of
+its first `InitSyn`, and counts strays and refused `InitSyn`s.
+
+None of the three images links `udp-listen`: none carries a byte of `udp_lanes.rs`. So every
+unicast datagram link in them is dialled, yet each still carries the accepting arm and the
+comparison, because the binding's peer is read at run time.
+
+| part | lines | client | peer | api |
+|---|---|---:|---:|---:|
+| the binding: `PeerBinding` new, peer, admit, counts | `wz-session-core/src/datagram_peer.rs` 59-179 | 321 | 316 | 320 |
+| the link's admit and its call | `stream_link/datagram.rs` 342-356 | 47 | 52 | 47 |
+| the source read back from the kernel | `wz-runtime-posix/src/net.rs` 1043, 1050-1051, 1063-1066 | 101 | 101 | 101 |
+| the named bind's address made again | `net.rs` 964-976 | 260 | 335 | 349 |
+
+The comparison alone, `Some(peer) if peer == source` on a `SocketAddr`, is 95 B.
+
+### 7.3 The structure
+
+- **A dialled datagram link connects its socket, as zenoh's does.** `DatagramSocket` gains
+  `connect(peer)` and a constant that says whether the stack connects. The posix stack does;
+  every other stack keeps the provided answer, does not connect, and is judged as it is today.
+- **A build without `udp-listen` that connects judges no source.** Every link it holds is
+  dialled and its socket connected, so the binding keeps only its peer: no accepting arm, no
+  comparison and no counts of strays or refused `InitSyn`s, all of which the kernel now does.
+  The count of datagrams cut to the buffer stays: it is a fact of the read, not of the source.
+- **A refusal the kernel reports on a connected socket is a lost datagram.** Linux reports an
+  ICMP port unreachable as `ECONNREFUSED` on the next receive or send of a connected socket. An
+  unconnected socket never saw it, and zenoh-pico's never does. So the link reads it as a lost
+  datagram and is not ended by it: the link keeps today's behaviour, and the lease decides.
+  zenoh's link ends on a read error; whether wz's zenoh profile should follow that is the
+  coordinator's decision, not this step's.
+
+The source read back from the kernel (101 B) stays. The posix receive is shared with the
+scouting socket, whose sources are read, so a second receive with no source would add a body
+for one link. PX1 as registered (a peer kept as the kernel's `sockaddr` through the traits)
+is not pursued. It changes the address type of `DatagramSocket` and `StreamSocket` for every
+stack and every test double, about seventy implementations, and the conversions it would delete
+are shared with the bind, the connect and `getsockname`, which a locator needs anyway.
+
+### 7.4 K1 folded: the named bind from its entry
+
+`PosixUdpSocket::bind_on_interface` asks the walk for the entry's `IpAddr` and index, builds a
+`SocketAddr` from them, and `bind` turns it back into a `sockaddr` (260 B in the client). The
+step binds the entry's own address with the port set, and keeps upstream's refusals in their
+order (absent, down, not running). The walk's one body (`interfaces_in`) stays: it was made one
+body on purpose for the scout's, the unpinned link's and the named question. Splitting the
+named question out would shrink the client and grow peer and api, which ask all three.
+
+### 7.5 K2 closed by reading
+
+The link is already written field by field in its place (`StreamFlow::kind_in`,
+`link_body::write_tagged`), and `ip_link::open_link` asks for the place before the socket is
+made. What is left is moving a closure's captures, about 100 to 200 B in the client, which is
+within the noise of one image. It is not opened.
+
+### 7.6 Targets and what it deletes
+
+| case | today, the parts of 7.2 | target | estimate |
+|---|---:|---:|---:|
+| client | 729 | 300 to 430 | -300 to -430 |
+| peer | 804 | 350 to 500 | -300 to -450 |
+| api | 817 | 370 to 520 | -300 to -450 |
+
+The connect adds one call to the dial, about 40 to 60 B, counted in the estimate.
+
+It deletes, in a build without `udp-listen` over a stack that connects:
+
+- `PeerBinding::accepting` and the accepting arm of `PeerBinding::admit`;
+- the source comparison and the stray and refused counts of `PeerBinding::admit`;
+- `ends_fit` in `StreamFlow::admit`, which only an accepting link reads;
+- in the named bind, the `SocketAddr` built from the entry's `IpAddr`.
+
+Steps, one commit each, each with its tests and measured on api, client, peer and pdef:
+
+1. K3a: `DatagramSocket::connect` and its constant; the posix stack connects a dialled
+   socket and reads `ECONNREFUSED` as a lost datagram. This is a behaviour step and grows each
+   image by the call.
+2. K3b: the binding of a build without `udp-listen` over a connecting stack keeps its peer
+   alone.
+3. K3c: the named bind from its entry.
