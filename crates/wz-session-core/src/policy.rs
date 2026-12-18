@@ -143,7 +143,7 @@ impl SendWithoutLink {
     /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), and under `accept` no
     /// session's is, as zenoh's put answers nothing of its push.
     pub fn fails_unsent(self, whatami: crate::WhatAmI) -> bool {
-        matches!(self, Self::Refuse) && whatami == crate::WhatAmI::Client
+        matches!(in_build(self), Self::Refuse) && whatami == crate::WhatAmI::Client
     }
 
     /// Whether a write a session makes while it holds no transport at all is answered as the
@@ -155,7 +155,7 @@ impl SendWithoutLink {
     /// peer that lost its last peer still holds its transport and is not asked. Under `accept`
     /// such a write is answered as sent, as zenoh's put is.
     pub fn refuses_unlinked(self) -> bool {
-        matches!(self, Self::Refuse)
+        matches!(in_build(self), Self::Refuse)
     }
 
     /// Whether a session of this build may refuse a write for want of a transport

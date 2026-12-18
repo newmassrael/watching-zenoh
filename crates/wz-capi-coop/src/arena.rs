@@ -4779,7 +4779,10 @@ impl PlanShape {
 /// faces it was not dropped on.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 const fn keeps_handed(value: HeldPublishDrop) -> bool {
-    matches!(value, HeldPublishDrop::HeldFaces)
+    matches!(
+        wz_session_core::policy_binding::in_build(value),
+        HeldPublishDrop::HeldFaces
+    )
 }
 
 /// How many layouts of each shape a build lays its regions out in when its config may select

@@ -228,7 +228,7 @@ impl<'a> ReplyParts<'a> {
         let mut parts = self;
         #[cfg(feature = "query-reply-err")]
         if matches!(parts.kind, PartsKind::Err { .. }) {
-            if form.key == crate::policy::ReplyErrKey::Empty {
+            if crate::policy_binding::in_build(form.key) == crate::policy::ReplyErrKey::Empty {
                 parts.keyexpr = "";
             }
             if form.qos == crate::policy::ReplyErrQos::DataBlock {
