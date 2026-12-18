@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reading: the doors area by job against zenoh-pico, and stale register rows made to say what landed.
+'''
+changes = '''
+- New reading doors-by-job.md: jobs, owners, the three largest unheld jobs with upper bounds.
+- left-doors filed late as landed; edge-DR1 to DR4, DS1, AV2, AV3 lose stale status and branch lines.
+'''
+verification = '''
+- Static gates rc0; docs and register only.
+- Kind: reading and register record, no image change.
+'''
+carry = '''
+- door-query structural note and spike.
+'''
