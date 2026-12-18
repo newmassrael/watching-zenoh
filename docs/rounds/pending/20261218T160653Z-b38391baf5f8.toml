@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Test only: pins the put paths the publisher fold deletes (a put on a deleted filter, the plan step, the publisher id) and runs plain_put in the client and peer image forms; one one-link test expected Ok after its link was lost while the code, like pico, refuses a send without a link since c764d68fb2, and now expects the refusal.
+'''
+changes = '''
+crates/wz-capi-coop and wz-capi-pico tests (G3, G4, G8, one-link link-lost answer); two plain_put legs in scripts/lib/nondefault_test_legs.toml for the client and peer image forms plus std.
+'''
+verification = '''
+bx on the commits: G4+G8 coop default 2/2 and send_lock form 2/2; plain_put client form 25/25, peer form 24/24; G3 pico unstable-api form 1/1; the one-link test was red on origin/main 4d96c52a2a (Err(LinkLost) != Ok(0)); clippy -D warnings rc 0 in five forms; 14 static gates rc 0.
+'''
+carry = '''
+The coop lib tests do not compile in the image forms without std (client and peer dead_code, api E0599); the new legs add std.
+'''
