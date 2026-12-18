@@ -2579,6 +2579,10 @@ struct World {
     /// The network of the simulation on this thread, which a socket bound here reaches.
     net: RefCell<Option<Net>>,
     stand_ins: RefCell<Vec<Weak<StandInInner>>>,
+    /// The zids of the sessions the simulation opened ([`opened_on`]) and of the stand-ins it
+    /// made, each read against the others' where a new one is made ([`zids_apart`]).
+    session_zids: RefCell<Vec<wz_session_core::session_zid::SessionZid>>,
+    stand_in_zids: RefCell<Vec<u8>>,
     /// The nodes that answer the Scouts of the scouting group (`Sim::hello_responder`).
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     responders: RefCell<Vec<Weak<ResponderInner>>>,
@@ -2769,11 +2773,41 @@ struct Handed {
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
 pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
+    let zid = engine.session_zid();
     uncounted(|| {
         WORLD.with(|world| {
+            for stand_in in world.stand_in_zids.borrow().iter() {
+                zids_apart(&zid, *stand_in);
+            }
+            world.session_zids.borrow_mut().push(zid);
             world.hosts.borrow_mut().insert(engine_key(engine), host);
         });
     });
+}
+
+/// [`zids_apart`] of the session `config` opens and each stand-in of the simulation, read
+/// before the open dials: a stand-in that is the session's own node would refuse the session's
+/// Init, and the open would fail for a reason it does not name.
+fn opening(config: &CoopConfig) {
+    let Some(zid) = config.zid.as_deref() else {
+        return;
+    };
+    WORLD.with(|world| {
+        for stand_in in world.stand_in_zids.borrow().iter() {
+            zids_apart(zid, *stand_in);
+        }
+    });
+}
+
+/// Panics where a test makes a stand-in the node `session` is (four bytes of `stand_in`): a
+/// node refuses an Init that carries its own zid (`DriverLoopOutcome::InitOfOwnZid`), so the two
+/// never hold a face and the test reads only what never arrives.
+fn zids_apart(session: &[u8], stand_in: u8) {
+    assert!(
+        session != [stand_in; 4],
+        "stand-in zid equals the session's: the session refuses Init of its own zid \
+         ({session:02x?})"
+    );
 }
 
 /// The key the world knows an engine by: where it lies, which its holds share.
@@ -2960,6 +2994,8 @@ impl Sim {
         let handed = WORLD.with(|world| {
             world.live.set(true);
             world.stand_ins.borrow_mut().clear();
+            world.session_zids.borrow_mut().clear();
+            world.stand_in_zids.borrow_mut().clear();
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
@@ -3012,6 +3048,7 @@ impl Sim {
         config: CoopConfig,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<SimEngine> {
+        opening(&config);
         let engine =
             Session::open_with_policy(self.links(), self.clock(), self.entropy(), config, policy)
                 .expect("the session opens");
@@ -3026,6 +3063,7 @@ impl Sim {
         config: CoopConfig,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<SimEngine> {
+        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
         let engine = Session::open_made_in(
             self.links(),
@@ -3053,6 +3091,7 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> EngineHold<SimEngine> {
+        opening(&config);
         let engine = Session::open_with_key_ids(
             self.links(),
             self.clock(),
@@ -3069,6 +3108,7 @@ impl Sim {
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+        opening(&config);
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
@@ -3096,6 +3136,7 @@ impl Sim {
     /// The session `config` makes on the simulated network with none of its links opened, as the
     /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
     pub(super) fn assembled(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+        opening(&config);
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
@@ -3126,6 +3167,7 @@ impl Sim {
         config: CoopConfig,
         dials: &Dials,
     ) -> EngineHold<DialEngine> {
+        opening(&config);
         let engine = Session::open(self.dial_links(dials), self.clock(), self.entropy(), config)
             .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -3140,6 +3182,7 @@ impl Sim {
         statements: wz_session_core::link_settings::LinkStatements,
         dials: &Dials,
     ) -> Result<EngineHold<DialEngine>, crate::OpenError> {
+        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
         let engine = Session::open_made_in(
             self.dial_links(dials),
@@ -3181,6 +3224,7 @@ impl Sim {
         config: CoopConfig,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<IpEngine> {
+        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
         let engine = Session::open_made_in(
             self.ip_links(SESSION_HOST),
@@ -3239,6 +3283,7 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
+        opening(&config);
         Session::open_with_key_ids(
             self.ip_links(host),
             self.clock(),
@@ -3599,6 +3644,7 @@ impl Sim {
         let seen = session.seen.clone();
         self.hold_stand_in(
             at,
+            zid,
             StandInLink::Running(RunningStandIn::over(session, link)),
             seen,
         )
@@ -3648,6 +3694,7 @@ impl Sim {
         };
         self.hold_stand_in(
             at,
+            zid,
             StandInLink::Listening(listening),
             Arc::new(Mutex::new(Seen::default())),
         )
@@ -3710,6 +3757,7 @@ impl Sim {
         let seen = session.seen.clone();
         self.hold_stand_in(
             at,
+            zid,
             StandInLink::Running(RunningStandIn::over(session, link)),
             seen,
         )
@@ -3755,14 +3803,28 @@ impl Sim {
         let seen = session.seen.clone();
         self.hold_stand_in(
             at,
+            zid,
             StandInLink::Running(RunningStandIn::over(session, link)),
             seen,
         )
     }
 
-    /// A stand-in accepting at `at` whose session is where `link` says, recording in `seen`,
-    /// held by the world, which turns it until it is let go of.
-    fn hold_stand_in(&self, at: SocketAddr, link: StandInLink, seen: Arc<Mutex<Seen>>) -> StandIn {
+    /// A stand-in accepting at `at`, the node `zid` (four bytes of it), whose session is where
+    /// `link` says, recording in `seen`, held by the world, which turns it until it is let go of.
+    /// None is made of a session's zid ([`zids_apart`]).
+    fn hold_stand_in(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        link: StandInLink,
+        seen: Arc<Mutex<Seen>>,
+    ) -> StandIn {
+        WORLD.with(|world| {
+            for session in world.session_zids.borrow().iter() {
+                zids_apart(session, zid);
+            }
+            world.stand_in_zids.borrow_mut().push(zid);
+        });
         let inner = Rc::new(StandInInner {
             link: RefCell::new(link),
             seen,
@@ -7124,5 +7186,62 @@ fn neither_input_waiting_nor_a_write_owed_is_rest() {
             router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/owed")),
             "and the stand-in heard it"
         );
+    });
+}
+
+/// A stand-in and a session of one zid are refused where the second of them is made, a stand-in
+/// made after the session as a session opened after the stand-in, before its open dials: the
+/// node refuses an Init of its own zid (`DriverLoopOutcome::InitOfOwnZid`), so the two would
+/// never hold a face and the test would read only what never arrives. The CONTROL is a stand-in,
+/// and a session, of another zid, made. Turned red by a stand-in held without its zid read against
+/// the sessions' (`Sim::hold_stand_in`), or by an open read against the stand-ins' only once it
+/// has dialled (`opening`).
+#[test]
+fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
+    fn refused(made: impl FnOnce()) -> Option<String> {
+        std::panic::catch_unwind(AssertUnwindSafe(made))
+            .err()
+            .map(|cause| cause.downcast_ref::<String>().cloned().unwrap_or_default())
+    }
+    const OWN: &str = "stand-in zid equals the session's: the session refuses Init of its own zid";
+    {
+        let sim = Sim::new(0x5eed_21d1);
+        let _engine = sim.assembled(CoopConfig {
+            zid: super::config_zid(0xd7),
+            ..sim.config()
+        });
+        let apart = SocketAddr::new(STAND_IN_AT.ip(), STAND_IN_AT.port() + 1);
+        assert_eq!(
+            refused(|| drop(sim.stand_in_as(apart, 0xd8, CatchAll::None))),
+            None,
+            "CONTROL: a stand-in of another zid is made"
+        );
+        let own = refused(|| drop(sim.stand_in_as(STAND_IN_AT, 0xd7, CatchAll::None)));
+        assert!(
+            own.as_deref().is_some_and(|cause| cause.contains(OWN)),
+            "a stand-in of the session's zid: {own:?}"
+        );
+    }
+    let sim = Sim::new(0x5eed_21d2);
+    let _router = sim.stand_in(CatchAll::None);
+    let moves = sim.net.moves();
+    let own = refused(|| {
+        drop(sim.open(CoopConfig {
+            zid: super::config_zid(ROUTER_ZID),
+            ..sim.config()
+        }))
+    });
+    assert!(
+        own.as_deref().is_some_and(|cause| cause.contains(OWN)),
+        "a session of the stand-in's zid: {own:?}"
+    );
+    assert_eq!(
+        sim.net.moves(),
+        moves,
+        "the open was refused before it dialled"
+    );
+    let _engine = sim.open(CoopConfig {
+        zid: super::config_zid(0xd9),
+        ..sim.config()
     });
 }
