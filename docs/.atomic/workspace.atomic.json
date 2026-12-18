@@ -11365,6 +11365,66 @@
       "carry_forward_bullets": [
         "The gate reads a line reading of the exact tree it judges; steps record their deletes in the size register to be judged by it."
       ]
+    },
+    "Round 6419": {
+      "decision_summary": "Defect fix: since c8fcc2f912 a publisher's plain way was read off its QoS levels alone, so a publisher declared with an encoding took the plain way and its bare put (NULL or default options) went out without the declared encoding. The plain way now also requires no declared encoding.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub.rs PublisherQos::plain_way; a unit test in put_options_tests (default lane) and an interop-file test in tests/it/files/encoding_absent_reads_as_default.rs that runs in the hook's send_lock api lane."
+      ],
+      "verification_bullets": [
+        "bx on the commit: default --lib 3 ran ok; it forms 80ccec16 ran=5, a33780ce ran=5, 5a1be054 ran=3, all ok; clippy -D warnings default and 5a1be054 forms --all-targets rc 0; 14 static gates rc 0. The red on main is from reading the code; the tree without the fix was not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6420": {
+      "decision_summary": "Test only: a get left to another thread past its deadline was handed out by no engine test; one now pins that each such get ends TimedOut exactly once and not after the session drops.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/listen_host.rs: gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to (cfg wz_owners), run by the existing listen_host leg."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --features listen,query,queryable,read-team,wz-session-core/limits-zenoh by name: ran 1 passed; clippy -D warnings in that form rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6421": {
+      "decision_summary": "A build error on main is repaired and two pico C ABI preset differences are taken back to zenoh-pico's behaviour (the core default is pico, owner 12-14). The build error: the config-e2e feature, which the ship image turns on, did not compile since the in_canon_form signature changed to impl FnOnce returning Option (517887f793); the one caller behind that feature still passed &mut |form| {..}, whose argument lifetime the compiler cannot generalise behind the reference. The default and the forms the changing commits checked do not enable the feature, so only the ship image showed it. Preset differences found by running one program on stock pico and on wz: a null (slice-less) payload read as Z_ERR_NULL where pico reads it as an empty payload; a session listed its nodes by each remote's whatami where pico lists by the session's own mode (client: every unicast link is a router, peers empty).",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/pubsub.rs: the protected key's canon form goes through in_canon_form's answer (.unwrap_or(Z_EINVAL)), the shape the API change gave every other caller. bytes.rs: bytes_read reads a null value as an empty payload for z_bytes_get_contiguous_view, to_slice, to_string and clone; a NULL pointer stays Z_ERR_NULL (pico dereferences it, the stronger guarantee of owner ruling 2 of 12-18). zid.rs: routers and peers lists by the session's own mode, returning before the node walk for the list that does not apply. Helpers in tests and C examples that assumed a client lists its link as a peer count both lists."
+      ],
+      "verification_bullets": [
+        "Reproduced on origin/main 2075c50226: bx cargo check -p wz-capi-pico --features config-e2e rc 101, error at pubsub.rs:5477 (FnMut not general enough), the same line and text as the failed ship build log. After: bx cargo clippy -p wz-capi-pico --features config-e2e --all-targets -D warnings rc 0. bx cargo test -p wz-capi-pico --lib a_null_payload_reads_as_an_empty_one a_session_lists_its_nodes_by_its_own_role: ran 2, pass; each fails when its fix is undone. Integration tests a_client_session_opens_over_the_programs_transport_on_the_builds_engine, a_scouted_open_dials_the_node_that_answered_and_no_other, a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to, a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery, a_datagram_pair_carries_a_put_and_a_get (with udp-listen): pass. Size merge-base to tip: nostd +16, pdef +24, api +16 flash, RAM 0. Not run: the ship size (refused to the sub-agent; the base ship does not build), the four C programs, which their lanes compile after the landing."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "Measure the ship image at this tip (the base has none to compare). The lanes that compile crates/wz-capi-pico/examples/c/transports.c, redial.c, tests/c/pico_app_transport.c and pico_no_heap_after_open.c run after the landing. Why a feature-gated caller of a changed signature escaped every check before the ship image: a change to a pub fn's signature should check the crate under every feature that gates a caller."
+      ]
+    },
+    "Round 6422": {
+      "decision_summary": "Test only: pins what each session holder holds and passes on before the session's holders are folded into one: an open handed no session or config, a counted closure keeping its place and engine, the session place's handle, tail and word, each copy the open makes beside the state, and the one-way life words.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session_holder_tests (3 tests); crates/wz-capi-coop tests::session_holders (2 tests) with #[cfg(test)] readers in engine.rs; logic census rows."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-pico session_holder_tests ran 3 ok; -p wz-capi-coop session_holders ran 2 ok; clippy -D warnings --all-targets and check rc 0 on both crates; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
