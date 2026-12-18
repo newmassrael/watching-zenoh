@@ -181,10 +181,9 @@ impl OpenEndpoints<'_> {
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen.texts() {
-            let mut kept = RowText::default();
             // A text past a row's room has no row: the open refuses it when it writes the rows.
-            if let Some(text) = row_text(endpoint, &mut kept) {
-                read(text);
+            if let Some(text) = row_text(endpoint) {
+                read(text.as_str());
             }
         }
     }
@@ -204,9 +203,8 @@ fn write_text(
     endpoint: &str,
     #[cfg(feature = "link-settings")] batch: u16,
 ) -> Result<(), OpenError> {
-    let mut kept = RowText::default();
-    let text =
-        row_text(endpoint, &mut kept).ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
+    let kept = row_text(endpoint).ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
+    let text = kept.as_str();
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
@@ -220,31 +218,44 @@ fn write_text(
     Ok(())
 }
 
-/// What [`row_text`] makes a text in, where a build makes one: the `dtls/` locator a `tls/`
-/// endpoint of the `dtls` transport is kept as, which is no slice of the endpoint's text.
-#[cfg(feature = "link-dtls")]
-type RowText = wz_session_core::locator_directory::LocatorText;
-/// See the `link-dtls` form: a build without that link makes no text, and holds no room for one.
-#[cfg(not(feature = "link-dtls"))]
-#[derive(Default)]
-struct RowText;
+/// The text of an endpoint its row holds ([`row_text`]).
+enum RowText<'a> {
+    /// The endpoint's text as far as its reading reads, or whole.
+    Read(&'a str),
+    /// The `dtls/` locator a `tls/` endpoint of the `dtls` transport is kept as, which is no
+    /// slice of the endpoint's text.
+    #[cfg(feature = "link-dtls")]
+    Dtls(wz_session_core::locator_directory::LocatorText),
+}
+
+impl RowText<'_> {
+    /// The text.
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Read(text) => text,
+            #[cfg(feature = "link-dtls")]
+            Self::Dtls(text) => text.as_str(),
+        }
+    }
+}
 
 /// The text of `endpoint` its row holds: as far as the driver's one reading of it reads
 /// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, and
-/// for a `tls/` endpoint whose transport is `dtls` the `dtls/` locator of its address, made in
-/// `kept`, the text the link is kept by and its material found by (`wz_platform::tls_material`).
-/// `None` for a `dtls/` locator past `kept`'s room, which is past a row's too.
-fn row_text<'a>(endpoint: &'a str, kept: &'a mut RowText) -> Option<&'a str> {
+/// for a `tls/` endpoint whose transport is `dtls` the `dtls/` locator of its address, the text
+/// the link is kept by and its material found by (`wz_platform::tls_material`). `None` for a
+/// `dtls/` locator past a locator's room, which is past a row's too.
+fn row_text(endpoint: &str) -> Option<RowText<'_>> {
     #[cfg(feature = "link-dtls")]
     if let Some(address) = wz_runtime_coop::locator_text::dtls_address_of_tls(endpoint) {
         use wz_session_core::bounded::push_text;
-        push_text(kept, "dtls/").ok()?;
-        push_text(kept, address).ok()?;
-        return Some(kept.as_str());
+        let mut kept = wz_session_core::locator_directory::LocatorText::new();
+        push_text(&mut kept, "dtls/").ok()?;
+        push_text(&mut kept, address).ok()?;
+        return Some(RowText::Dtls(kept));
     }
-    #[cfg(not(feature = "link-dtls"))]
-    let RowText = *kept;
-    Some(wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint))
+    Some(RowText::Read(
+        wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint),
+    ))
 }
 
 /// The open's refusal of the endpoint in row `row` of the list of `role` that has no row of the
