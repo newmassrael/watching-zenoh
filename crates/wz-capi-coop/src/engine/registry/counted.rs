@@ -129,7 +129,7 @@ mod tests {
         let rows = plan.tables();
         let app = AppHold::<wz_capi_port::PortCallbacks>::counted(keys, rows, &limits)
             .expect("the build's limits admit its own");
-        let mut sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
+        let mut sets = super::super::Sets::counted(keys, plan.peers(), &limits);
         let tables = &app.tables;
         assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens', the
@@ -178,7 +178,7 @@ mod tests {
         let budget = KeyBudget::new(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the table, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
+        let sets = super::super::Sets::counted(keys, plan.peers(), &limits);
         let mut table = MaybeUninit::<FaceTable<()>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.

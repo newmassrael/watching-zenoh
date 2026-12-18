@@ -142,37 +142,44 @@ reads it, and read where it lies.** The record is the core's; the door adds no f
   `take_reply`, `PendingReply` and `answer_of` go; `send_reply` stays as the three doors' one
   body, as `_z_send_reply` is zenoh-pico's.
 
-What goes, whole, by step (api / pdef, section 2's bodies):
+What goes, whole, by step (api / pdef, section 2's bodies), and what each step writes in their
+place, read from the line table of `QP-1`'s experiment (`3f9a22d68f`, pico-api-coop-nostd):
 
-| step | deletes | api | pdef |
-|---|---|---:|---:|
-| QP-1 | `get_family`'s reading of where a get is asked, `Getting::ask`, `session_get`, `canonized_then::<session_get>`, `GetMoved` and `GetMoved::of`, `GetShape::of`, `ShapeFacts`, `GetFacts` and their five tables, `GetSource`, `GetFor`, `fan_get`, `fan_get_told`, `IssueGet`; the port's `GetAsk` and `GetOf` | 5,020 of J1's 5,355 | 4,695 |
-| QP-2 | the get's second inlined hand and its `ReplyRef::without_timestamp` copy, the view inlined in `hand_reply::{closure#0}` | 600 to 900 of J2's 1,797 | about 600 |
-| QP-3 | `write_deferred_copy`, `clone_query_marshal`'s rebinding, the copy's `bind` | about 600 of `keep_copy` | about 600 |
-| QP-4 | `take_reply`, `answer_of`, `PendingReply`, and `send_reply` rewritten over them | 1,123 | 1,123 |
+| step | deletes | deleted, api | written, api | saving, api | pdef |
+|---|---|---:|---:|---:|---:|
+| QP-1 | `get_family`, `Getting::ask`, `session_get`, `canonized_then`'s copies for the get and the put, `querier::get_through`, `liveliness::get_tokens`, `GetSource`, `GetFor`, `Asks`, `IssueGet`, `fan_get`, `fan_get_told` | 4,942 | 2,650 to 3,350 | 1,600 to 2,300 | measured at the step |
+| QP-2 | the get's second inlined hand and its `ReplyRef::without_timestamp` copy, the view inlined in `hand_reply::{closure#0}` | 600 to 900 of J2's 1,797 | 0 | 600 to 900 | about 600 |
+| QP-3 | `write_deferred_copy`, `clone_query_marshal`'s rebinding, the copy's `bind` | about 600 of `keep_copy` | 0 | about 600 | about 600 |
+| QP-4 | `take_reply`, `answer_of`, `PendingReply`, and `send_reply` rewritten over them | 1,123 | 0 | 1,123 | 1,123 |
 
-Target per job, api (pdef its share): J1 at or under 1,300 (zenoh-pico 1,095), J2 500 (400), J3
-700 (574), J4 1,100 (992), J5 as it is (369 against 334): the doors from 11,659 to at most 3,969,
-against zenoh-pico's 3,395. The core's issue takes the key's and the session's reading the door
-leaves, which zenoh-pico's `_z_query` does in 268 B: at most 600 B more in `GQ`'s issue, so the
-get door and its issue together go from 15,114 (5,355 and 9,759) to at most 1,300 plus `GQ`'s
-issue and 600, against zenoh-pico's 3,958. nostd, the client and the peer: 0, none of it linked.
-These are read from the lines; each is replaced by its step's measured experiment before the step
-lands.
+`QP-1`'s written bodies: `order_get` 2,158 with `z_get` alone on it (1,367 of its own lines: the
+request's parts, the shape, the key's form and the order, as zenoh-pico's door writes
+`_z_query`'s arguments; the rest the key, encoding and callback readers inlined into it), 300 to
+700 more for the six other doors' arms, and the engine's reading of the session's life and the
+key's form, `issue_get` 428 and `issue_canonized` 132. The door does not shrink to section 3's
+1,300: what it keeps is the writing of the request, which zenoh-pico's door does too.
+
+Target per job, api: J1 at or under 3,350 with the engine's reading (zenoh-pico 1,095 and
+`_z_query`'s 268), J2 900 to 1,200 (400), J3 700 (574), J4 1,100 (992), J5 as it is (369 against
+334): the doors save about 4,400 to 4,700 of their 11,659, against section 3's 7,690. The core's
+issue, `get_on` (7,983, of which `ask_legs` 2,255), is not the doors' and no step here changes it;
+it is a replacement of its own (`get-issue.md`). nostd, the client and the peer: 0, none of it
+linked. Each step's measured experiment replaces these before the step lands.
 
 ## 5. Completion proof
 
 ### 5.1 What completion deletes
 
-The doors' bodies of section 2, 11,659 api and 12,457 pdef, of which the steps delete 8,143 api
-(QP-1 5,020, QP-2 600 to 900, QP-3 about 600, QP-4 1,123) and write the bodies of section 4 in
-their place. nostd 0; ship not read.
+The doors' bodies of section 2, 11,659 api and 12,457 pdef, of which the steps delete about 7,400
+to 7,700 api (QP-1 4,942, QP-2 600 to 900, QP-3 about 600, QP-4 1,123) and write the bodies of
+section 4 in their place, about 2,650 to 3,350 of them `QP-1`'s: a saving of about 4,400 to 4,700.
+nostd 0; ship not read.
 
 ### 5.2 Each step's experiment
 
 | step | experiment | deleted, api | nostd | pdef | api | ship | RAM |
 |---|---|---:|---:|---:|---:|---:|---:|
-| QP-1 | `z_get` alone writing `GetOrder` into `GQ-1`'s issue, the other get doors left on the old path, measured against the bodies it replaces | 5,020 | | | | | |
+| QP-1 | `z_get` alone writing `GetOrder` into the engine's issue, the other get doors left on the old path (`3f9a22d68f`, against its merge-base; nothing deleted yet) | 0 | 0 | +1,968 | +2,672 | | 0 |
 | QP-2 | a reply handed once, told whether it shows the timestamp | 600 to 900 | | | | | |
 | QP-3 | `z_query_take_from_loaned` as one copy | about 600 | | | | | |
 | QP-4 | `z_query_reply` writing `QueryAnswer` | 1,123 | | | | | |

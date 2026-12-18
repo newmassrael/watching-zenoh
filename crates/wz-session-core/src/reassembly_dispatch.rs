@@ -548,7 +548,7 @@ impl PoolOverflow {
     /// build's policy through this.
     pub const fn of_policy(policy: crate::policy::ReassemblyPoolOverflow) -> Self {
         use crate::policy::ReassemblyPoolOverflow;
-        match policy {
+        match crate::policy_binding::in_build(policy) {
             ReassemblyPoolOverflow::Reject => Self::Reject,
             ReassemblyPoolOverflow::DiagnosticEvent => Self::DiagnosticEvent,
             ReassemblyPoolOverflow::OldestWins => Self::OldestWins,
@@ -576,7 +576,7 @@ impl FirstAfterGap {
     /// ([`crate::policy::SessionPolicy::fragment_first_after_gap`]) names.
     pub const fn of_policy(policy: crate::policy::FragmentFirstAfterGap) -> Self {
         use crate::policy::FragmentFirstAfterGap;
-        match policy {
+        match crate::policy_binding::in_build(policy) {
             FragmentFirstAfterGap::Drop => Self::Drop,
             FragmentFirstAfterGap::Restart => Self::Restart,
         }

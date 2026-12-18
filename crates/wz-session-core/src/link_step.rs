@@ -56,6 +56,7 @@
 use wz_codecs::wire_const;
 
 use crate::policy::HandshakeStrayMessage;
+use crate::policy_binding::in_build;
 
 /// A transport message by what a link's step asks of it, read off its header alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +175,7 @@ pub const fn judge(step: LinkStep, got: Message, policy: HandshakeStrayMessage) 
             if awaited as u8 == got as u8 {
                 return Verdict::Pass;
             }
-            match policy {
+            match in_build(policy) {
                 HandshakeStrayMessage::IgnoreAndReplay if repeats_answered_step(awaited, got) => {
                     Verdict::Replay
                 }
@@ -203,7 +204,7 @@ pub const fn open_takes(got: Message) -> bool {
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`).
 pub const fn judge_refused(policy: HandshakeStrayMessage) -> Verdict {
-    match policy {
+    match in_build(policy) {
         HandshakeStrayMessage::Fail => Verdict::Reject,
         HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay => Verdict::Drop,
     }
@@ -216,7 +217,7 @@ pub const fn judge_refused(policy: HandshakeStrayMessage) -> Verdict {
 /// establishment that is over.
 pub const fn established_drops_silently(policy: HandshakeStrayMessage) -> bool {
     matches!(
-        policy,
+        in_build(policy),
         HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay
     )
 }

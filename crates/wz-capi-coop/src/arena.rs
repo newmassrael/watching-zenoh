@@ -425,6 +425,9 @@ pub enum ArenaPart {
     GroupRows,
     PortRows,
     LinkRooms,
+    /// The waits a session's read makes at once ([`PlanShape::read_waits`]).
+    #[cfg(not(wz_on_use))]
+    ReadWaits,
     ReassemblyRecord,
     ReassemblyBuffers,
     HandedLegRecord,
@@ -512,6 +515,8 @@ impl ArenaPart {
             Self::GroupRows => (c"group rows", c"MAX_TASKS"),
             Self::PortRows => (c"port rows", c"MAX_ADMIN_LOCATORS"),
             Self::LinkRooms => (c"link rooms", c""),
+            #[cfg(not(wz_on_use))]
+            Self::ReadWaits => (c"read waits", c"MAX_FACES + MAX_ADMIN_LOCATORS + groups"),
             Self::ReassemblyRecord => (c"reassembly record", c"REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => (c"reassembly buffers", c"REASSEMBLY_CHAINS"),
             Self::HandedLegRecord => (c"handed leg record", c"HANDED_LEG_BYTES"),
@@ -590,6 +595,9 @@ const HANDED_ROWS: usize = 2 * cfg!(all(
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
 /// set's place of its room.
 const ROOM_ROWS: usize = 1;
+/// The waits a session's read makes at once, a row for each (`ArenaPlan::lay_out`): none where the
+/// tables take their memory on use, whose read takes its room of the heap at the open.
+const WAIT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// The pools the peers' rows lie in where the faces share them, with the one span naming where those
 /// rows lie, where faces come and go (`wz_face_spans`): the aliases' and the declarations' pools,
 /// and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
@@ -665,6 +673,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
     + ROOM_ROWS
+    + WAIT_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
     + CELL_ROWS
@@ -2156,6 +2165,12 @@ impl TransportRows {
         self.group_rx.0
     }
 
+    /// The rows the plan counts for the texts of the endpoints the session dials, and of those it
+    /// listens on: what the open admits the texts against before it takes anything.
+    pub(crate) const fn endpoint_rows(&self) -> (usize, usize) {
+        self.endpoint_rows
+    }
+
     /// The rows of the ports the plan counts, one for each endpoint the session listens on
     /// (`ArenaPlan::lay_port_rows`): what the open's lend takes them by, before any endpoint's
     /// text is written in its row.
@@ -2221,7 +2236,7 @@ impl TransportRows {
 /// The rows of a session's state ([`ArenaPlan::session`]): the engine's record of its own
 /// declarations, the application's tables, its pending gets and what its faces' peers write and
 /// are owed, and the key arena every keyed row keeps its key in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRows {
     /// The rows of the engine's record of the session's declarations.
     entities: EntityRows,
@@ -2229,6 +2244,9 @@ pub struct SessionRows {
     gets: GetTables,
     /// The tables of what each face's peer writes and is owed, and the rows of each.
     peers: FacePeers,
+    /// [`FacePeers::sets`] of `peers`, read once as they are laid out: the open and the lays
+    /// read the count at each of their sites, and reckon it again at none.
+    face_sets: usize,
     /// The queries held for the queryables' callbacks at once (`MAX_PENDING_FINALS`).
     held_queries: usize,
     /// The bytes of blocks of the key arena (`KEY_ARENA_BYTES`).
@@ -2282,6 +2300,7 @@ impl SessionRows {
             dial: false,
             pools: NO_POOL_ROWS,
         },
+        face_sets: FacePeers::sets_of(0, false),
         held_queries: 0,
         key_bytes: 0,
         #[cfg(wz_owes_answers)]
@@ -2402,6 +2421,13 @@ pub struct PlaceRows {
     /// Where it laid the faces' rooms' place out ([`ArenaPlan::holding_rooms`]).
     #[cfg(not(wz_on_use))]
     rooms_at: At,
+    /// The waits a read makes at once ([`PlanShape::read_waits`]), each a row of the arena where
+    /// it holds the tables, and where they take their memory on use the count of the room the open
+    /// takes of the heap.
+    waits: usize,
+    /// Where it laid the read's waits out.
+    #[cfg(not(wz_on_use))]
+    waits_at: At,
     /// Where it laid the runtime's span out ([`ArenaPlan::holding_runtime`]).
     #[cfg(not(wz_on_use))]
     runtime_at: At,
@@ -2424,6 +2450,9 @@ impl PlaceRows {
         lookup_at: At::START,
         #[cfg(not(wz_on_use))]
         rooms_at: At::START,
+        waits: 0,
+        #[cfg(not(wz_on_use))]
+        waits_at: At::START,
         #[cfg(not(wz_on_use))]
         runtime_at: At::START,
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -2442,6 +2471,28 @@ impl PlaceRows {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn rooms_at(&self) -> At {
         self.rooms_at
+    }
+
+    /// The waits a read of the session makes at once, which its room holds: read where the open
+    /// takes the room of the heap, and over the arena's rows by [`Self::wait_room_from`].
+    #[cfg(any(wz_on_use, test))]
+    pub(crate) const fn waits(&self) -> usize {
+        self.waits
+    }
+
+    /// The room of the read's waits, over the rows the plan laid out for them in `laid`: the
+    /// open takes nothing of the heap for it, and the session's image holds it for the session's
+    /// life.
+    #[cfg(not(wz_on_use))]
+    pub(crate) fn wait_room_from(&self, laid: &Laid) -> wz_runtime_coop::faces::WaitRoom {
+        let bytes = self
+            .waits
+            .saturating_mul(core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>());
+        let rows = laid.span(self.waits_at, bytes).cast();
+        // SAFETY: the plan laid the span out for the waits alone, `waits` rows of their size on an
+        // arena's alignment, which is a wait's; it is the arena's, which the session's image holds
+        // past its reader and every wait gathered in the room, and nothing else is lent of it.
+        unsafe { wz_runtime_coop::faces::WaitRoom::over(rows, self.waits) }
     }
 
     /// Where the plan laid the runtime's span out.
@@ -2986,12 +3037,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_POOL_ROWS
             }
         };
-        self.session.peers = FacePeers {
+        let peers = FacePeers {
             rows,
             tables: faces,
             pools,
             dial: shape.dial_role(),
         };
+        self.session.face_sets = peers.sets();
+        self.session.peers = peers;
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
         #[cfg(wz_face_spans)]
@@ -3087,6 +3140,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 self.put(ArenaPart::GossipOwed, gossip_rows::OWED_BYTES, 1);
             }
         }
+        // The waits the session's read makes at once, held in the image where it holds the
+        // tables, so the read gathers each wait into rows the open took nothing of the heap for.
+        self.places.waits = shape.read_waits();
+        #[cfg(not(wz_on_use))]
+        {
+            self.places.waits_at = self.put(
+                ArenaPart::ReadWaits,
+                self.places.waits,
+                core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>(),
+            );
+        }
         self.settled()
     }
 
@@ -3172,8 +3236,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// The tables of what each face's peer writes and is owed the arena lends, and the rows of
     /// each.
-    pub fn peers(&self) -> FacePeers {
-        self.session.peers
+    pub fn peers(&self) -> &FacePeers {
+        &self.session.peers
+    }
+
+    /// The sets of face tables the arena lends ([`FacePeers::sets`] of [`Self::peers`]), read
+    /// once as the plan laid the peers out.
+    pub fn face_sets(&self) -> usize {
+        self.session.face_sets
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3526,7 +3596,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_direct_faces(&mut self, bytes: usize) {
         if TAKES_FACES {
-            let at = self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
+            let at = self.put(ArenaPart::DirectFaces, self.session.face_sets, bytes);
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 self.places.direct_faces_at = at;
@@ -3570,7 +3640,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
-        let at = self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
+        let at = self.put(ArenaPart::FaceRows, self.session.face_sets, place_bytes);
         self.session.face_rows_at = (at, self.laid_since(at));
     }
 
@@ -3580,6 +3650,20 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn lay_admission(&mut self, bytes: usize) {
         self.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
+    }
+
+    /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
+    /// them, or else, where the links' buffers lie in the arena, a transmit slot of the links'
+    /// (`PlaceRows::lookup_from`, the lend's `transport.links.tables.tx()`); `0` where neither.
+    #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+    pub(crate) const fn lookup_room_bytes(&self) -> usize {
+        if self.places.lookup_bytes != 0 {
+            self.places.lookup_bytes
+        } else if cfg!(wz_links_lent) {
+            self.transport.slot_bytes
+        } else {
+            0
+        }
     }
 
     /// The bytes of the looks' place, which the open takes of the allocator, `0` for none.
@@ -4562,6 +4646,20 @@ impl PlanShape {
         0
     }
 
+    /// The waits a read of this session makes at once, a row each for the session's life so that
+    /// none grows after its open: the link of each face the session may hold (the dial role's and
+    /// each one `max_faces` admits beside its groups, accepted or attached after the open), each
+    /// port, each group it joins, the session's wake waited on beside them (`EngineHalf::wake`),
+    /// and the socket a build that answers Scouts binds for them, counted whether or not a config
+    /// asks it, so a region laid out by a shape admits a config that does.
+    pub(crate) const fn read_waits(&self) -> usize {
+        faces_beside(self.max_faces, self.groups)
+            .saturating_add(2)
+            .saturating_add(self.listens)
+            .saturating_add(group_rows(self.groups))
+            .saturating_add(cfg!(feature = "scout-answer") as usize)
+    }
+
     /// The most bytes one handshake message of its links takes: the build's own with its
     /// credentials' extension.
     const fn handshake_bytes(&self) -> usize {
@@ -4779,7 +4877,10 @@ impl PlanShape {
 /// faces it was not dropped on.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 const fn keeps_handed(value: HeldPublishDrop) -> bool {
-    matches!(value, HeldPublishDrop::HeldFaces)
+    matches!(
+        wz_session_core::policy_binding::in_build(value),
+        HeldPublishDrop::HeldFaces
+    )
 }
 
 /// How many layouts of each shape a build lays its regions out in when its config may select
@@ -6395,6 +6496,57 @@ mod tests {
         plan.put(ArenaPart::FaceRows, 0, u32::MAX as usize + 1);
         assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
         assert_eq!(plan.rows().next().map(|row| row.entry_bytes), Some(largest));
+    }
+
+    /// A read's waits are a row of the plan for each wait its shape makes at once: the dial role's
+    /// face and the session's wake, each face `max_faces` admits, each port, and the socket a
+    /// build that answers Scouts binds; laid out once, of a wait's bytes each, the count the room
+    /// is made by. Turned red by a wait of the shape the plan holds no row for, a row laid out
+    /// where the tables take their memory on use, or a room's count that is not the row's.
+    #[test]
+    fn a_plans_read_waits_are_a_row_for_each_wait_its_shape_makes() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let limits = SessionLimits::defaults();
+        let scout = usize::from(cfg!(feature = "scout-answer"));
+        let dial = PlanShape::dial_only(1, 2048, &policy);
+        assert_eq!(
+            dial.read_waits(),
+            2 + scout,
+            "the dial role's face and the wake"
+        );
+        let wide = PlanShape {
+            max_faces: 3,
+            listens: 2,
+            ..dial
+        };
+        assert_eq!(
+            wide.read_waits(),
+            2 + 3 + 2 + scout,
+            "each face and each port"
+        );
+        let plan = ArenaPlan::planned(dial, &limits).expect("the build's limits");
+        assert_eq!(plan.places().waits(), dial.read_waits());
+        let rows = plan
+            .rows()
+            .filter(|row| row.part() == "read waits")
+            .collect::<alloc::vec::Vec<_>>();
+        #[cfg(not(wz_on_use))]
+        {
+            assert_eq!(
+                rows,
+                [ArenaRow {
+                    name: ArenaPart::ReadWaits,
+                    count: dial.read_waits(),
+                    entry_bytes: core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>(),
+                }]
+            );
+            assert_eq!(
+                offset_of(&plan, ArenaPart::ReadWaits),
+                Some(plan.places().waits_at)
+            );
+        }
+        #[cfg(wz_on_use)]
+        assert!(rows.is_empty(), "the room is taken of the heap");
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's

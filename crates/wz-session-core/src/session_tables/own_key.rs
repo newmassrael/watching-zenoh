@@ -36,7 +36,7 @@ use crate::policy::{
     EntityLinkRestriction, LocalQueryable, LocalSubscriber, OutboundKeyCanon, SessionPolicy,
     WriteFilterScope,
 };
-use crate::policy_binding::{Bound, PolicyValue};
+use crate::policy_binding::{in_build, Bound, PolicyValue};
 
 /// What a kind's retraction names beside its id, where its declaration states a key for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,7 +200,7 @@ impl EntityKeyDeclaration {
     /// The rule an entity of `kind` declares its key by under this value (`entity-key-declaration`):
     /// the one reading of the policy.
     pub const fn rule(self, kind: KeyedKind) -> OwnKeyRule {
-        let (own, on_callers_key) = match (self, kind) {
+        let (own, on_callers_key) = match (in_build(self), kind) {
             (_, KeyedKind::Queryable) => (OwnPrefix::NonWild, false),
             (Self::Zenoh, KeyedKind::Subscriber) => (OwnPrefix::NonWild, false),
             (Self::ZenohPico, KeyedKind::Subscriber) => (OwnPrefix::NonWild, true),

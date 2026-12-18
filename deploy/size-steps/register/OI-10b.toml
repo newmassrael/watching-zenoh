@@ -1,0 +1,13 @@
+title = "the room of a lookup's looks admitted before the take, its lookup made with no refusal"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.8"
+status = "branch"
+branch = "oi10b-1218"
+change = "I87760f42a5de04ebb0b6df6ada49575b1bb7fedf"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "session-open-s1c-1216"
+# The client and the peer build no lookup. The api case's estimate: the lookup's refusal line (15)
+# and its share of the lend's drops.
+estimate = [15, 80]
+deletes = ["the lend's refusal of the lookup's room (region form)"]

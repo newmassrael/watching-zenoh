@@ -79,12 +79,36 @@ pub(in crate::engine) fn lend_session<
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,
     )?;
+    // The texts of the endpoints, each judged against the rows the plan counts for its role before
+    // the open takes anything: a text that has no row, or states what its reader refuses, is
+    // refused here with nothing to give back.
+    texts.admit(
+        plan.transport().endpoint_rows(),
+        #[cfg(feature = "link-settings")]
+        config.batch_size,
+    )?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
     let admission = admission_rows(plan.links(), admit)?;
     #[cfg(wz_leaders)]
-    let claim_room = claim_room::<L, C, Abi>(plan.peers().sets())?;
+    let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
+    // The room of the waits the read makes at once, the plan's count of them, as the claims' room
+    // is: none grows after the open.
+    let waits = plan.places().waits();
+    let mut wait_rows = wz_heap::Block::try_from_fn(waits, |_| {
+        wz_runtime_coop::session_drive::LinkWait::input(
+            wz_runtime_coop::session_drive::WaitOn::Socket(0),
+        )
+    })
+    .ok_or_else(|| {
+        lend_exhausted(
+            waits.saturating_mul(core::mem::size_of::<wz_runtime_coop::session_drive::LinkWait>()),
+        )
+    })?;
+    // SAFETY: the rows are the block's, `waits` of them, which moves none of them as it moves and
+    // is held beside the room by the reader for as long as the room (`Lent::wait_rows`).
+    let room = unsafe { WaitRoom::over(NonNull::from(&mut *wait_rows).cast(), waits) };
     // The session's image, the one block the open takes, zeroed: the state of the session's own
     // values and its key budget, and the place its engine is written in. The state's owner and the
     // engine's claim each hold a count of the block, so a refusal below gives it back once its
@@ -141,7 +165,7 @@ pub(in crate::engine) fn lend_session<
     let tables = PlacedTables::counted(plan.session());
     // A row for each set the plan counts, each face's place made as its first link that names a
     // wait is placed (`LinkRooms::make`).
-    let room_places = RoomPlaces::counted(plan.peers().sets()).map_err(ArenaRefused::from)?;
+    let room_places = RoomPlaces::counted(plan.face_sets()).map_err(ArenaRefused::from)?;
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(wz_owes_answers)]
     let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
@@ -180,7 +204,7 @@ pub(in crate::engine) fn lend_session<
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places an allocation of its own made at its first face, the groups' members'
     // rows taken at the first member.
-    let sets = registry::Sets::counted(keys, &plan.peers(), resolve_limits(config));
+    let sets = registry::Sets::counted(keys, plan.peers(), resolve_limits(config));
     #[cfg(feature = "memory-rows")]
     let held = crate::held_memory::HeldMemory::of::<Abi>(
         state.block_bytes(),
@@ -241,7 +265,7 @@ pub(in crate::engine) fn lend_session<
         // The table is written where the session keeps it, never in this frame.
         sets.write_face_table(
             NonNull::new_unchecked(addr_of_mut!((*core).faces)),
-            plan.peers().sets(),
+            plan.face_sets(),
         );
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
@@ -284,12 +308,9 @@ pub(in crate::engine) fn lend_session<
         claim,
     };
     // The texts of the endpoints, each read and written once into the row the plan counted for
-    // it: a text that has no row is refused here, before anything is bound or dialled.
-    texts.write_into(
-        held.endpoints(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
+    // it, before anything is bound or dialled. Admitted at the start, so only the memory the rows
+    // are taken of at a role's first text can refuse them.
+    texts.write_into(held.endpoints())?;
     // The gossip's rows, each filled before the table is made over them: a fill the allocator
     // refuses is memory the open could not be given.
     #[cfg(wz_gossip_rows)]
@@ -299,7 +320,7 @@ pub(in crate::engine) fn lend_session<
     let dial_place = held.dial_place()?;
     #[cfg(any(feature = "listen", feature = "group"))]
     let faces = held.face_slots(
-        plan.peers().sets(),
+        plan.face_sets(),
         #[cfg(feature = "reassembly-router")]
         policy,
     )?;
@@ -330,6 +351,8 @@ pub(in crate::engine) fn lend_session<
         dial_place,
         #[cfg(wz_leaders)]
         claim_room,
+        room,
+        wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
     })

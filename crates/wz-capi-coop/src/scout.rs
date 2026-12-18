@@ -27,6 +27,7 @@ use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::interfaces::MulticastInterface;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
 use wz_session_core::policy::MulticastLoopback;
+use wz_session_core::policy_binding::PolicyValue;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
@@ -301,7 +302,7 @@ fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bo
     let hops = sockets.ttl.is_none_or(|ttl| {
         u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
     });
-    let looped = match sockets.loopback {
+    let looped = match sockets.loopback.in_build() {
         MulticastLoopback::OsDefault => true,
         MulticastLoopback::On => socket.set_multicast_loopback(true).is_ok(),
         MulticastLoopback::Off => socket.set_multicast_loopback(false).is_ok(),

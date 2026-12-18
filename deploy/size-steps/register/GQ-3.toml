@@ -2,9 +2,9 @@ title = "the groups sent the request beside the links as a put's are"
 design = "docs/size/steps/one-get-method.md"
 section = "5"
 status = "folded"
-into = ["QP-1"]
-# Carried by the query path's QP-1 (docs/size/steps/query-path.md section 6), one record per
-# job from door to wire; its bodies are that step's to judge.
+into = ["GI-4"]
+# Carried by the get's issue's GI-4 (docs/size/steps/get-issue.md section 6.2): the one group
+# of a session asked in the hold that decides the get.
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"

@@ -4747,12 +4747,12 @@ pub(super) const WAKE_LEFT_MOST_MS: u32 = 100;
 /// session has none.
 #[cfg(feature = "multicast-beside-unicast")]
 pub(super) fn awaited_alone(
-    on: &mut alloc::vec::Vec<LinkWait>,
+    on: &mut wz_runtime_coop::faces::WaitRows,
     us: u64,
     wake: Option<LinkWait>,
     awaits: impl Fn(&LinkWait) -> bool,
 ) -> Option<u64> {
-    match on.as_slice() {
+    match &on[..] {
         [only] => awaits(only).then_some(us),
         [only, beside] if wake.is_some_and(|wake| wake == *beside) && awaits(only) => {
             on.truncate(1);
@@ -5079,6 +5079,10 @@ mod awaited_alone_tests {
     /// The session's wake.
     const WAKE: LinkWait = LinkWait::input(WaitOn::Wake(3));
 
+    fn rows(list: alloc::vec::Vec<LinkWait>) -> wz_runtime_coop::faces::WaitRows {
+        list.into()
+    }
+
     fn group_awaits(wait: &LinkWait) -> bool {
         *wait == GROUP
     }
@@ -5091,21 +5095,21 @@ mod awaited_alone_tests {
     /// wait it out).
     #[test]
     fn a_wait_on_a_group_and_the_wake_is_answered_in_the_groups_receive() {
-        let mut alone = vec![GROUP];
+        let mut alone = rows(vec![GROUP]);
         assert_eq!(
             awaited_alone(&mut alone, 5_000_000, Some(WAKE), group_awaits),
             Some(5_000_000),
             "a wait with no wake keeps its whole bound"
         );
         assert_eq!(alone, [GROUP]);
-        let mut beside = vec![GROUP, WAKE];
+        let mut beside = rows(vec![GROUP, WAKE]);
         assert_eq!(
             awaited_alone(&mut beside, 5_000_000, Some(WAKE), group_awaits),
             Some(u64::from(WAKE_LEFT_MOST_MS) * 1_000),
             "what the wake ends is served within the bound"
         );
         assert_eq!(beside, [GROUP], "the wake left the wait");
-        let mut short = vec![GROUP, WAKE];
+        let mut short = rows(vec![GROUP, WAKE]);
         assert_eq!(
             awaited_alone(&mut short, 30_000, Some(WAKE), group_awaits),
             Some(30_000)
@@ -5119,32 +5123,32 @@ mod awaited_alone_tests {
     /// wait that also has another link to read.
     #[test]
     fn the_wake_stays_where_the_wait_is_not_the_groups_alone() {
-        let mut kept = vec![GROUP, WAKE];
+        let mut kept = rows(vec![GROUP, WAKE]);
         assert_eq!(
             awaited_alone(&mut kept, 5_000_000, None, group_awaits),
             None
         );
         assert_eq!(kept, [GROUP, WAKE], "a wake the session must keep");
         let other = LinkWait::input(WaitOn::Socket(9));
-        let mut links = vec![other, GROUP, WAKE];
+        let mut links = rows(vec![other, GROUP, WAKE]);
         assert_eq!(
             awaited_alone(&mut links, 5_000_000, Some(WAKE), group_awaits),
             None
         );
         assert_eq!(links, [other, GROUP, WAKE], "the wait is left as it was");
-        let mut not_the_wake = vec![GROUP, other];
+        let mut not_the_wake = rows(vec![GROUP, other]);
         assert_eq!(
             awaited_alone(&mut not_the_wake, 5_000_000, Some(WAKE), group_awaits),
             None
         );
         assert_eq!(not_the_wake, [GROUP, other]);
-        let mut unwaited = vec![GROUP, WAKE];
+        let mut unwaited = rows(vec![GROUP, WAKE]);
         assert_eq!(
             awaited_alone(&mut unwaited, 5_000_000, Some(WAKE), |_| false),
             None
         );
         assert_eq!(unwaited, [GROUP, WAKE], "a receive that does not wait");
-        let mut none = vec![];
+        let mut none = rows(vec![]);
         assert_eq!(
             awaited_alone(&mut none, 5_000_000, Some(WAKE), group_awaits),
             None

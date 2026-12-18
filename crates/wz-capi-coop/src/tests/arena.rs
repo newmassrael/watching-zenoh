@@ -1458,6 +1458,45 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_receive_buffers(&plan(&nothing)), 1);
 }
 
+/// The plan reads the sets of its faces' tables once, as it lays its peers out: the count the open
+/// reads at each of its sites is the peers' own, one for each face's tables and one more for the
+/// dial role's face of a session that dials nothing. Turned red by a plan that does not keep the
+/// count as it lays the peers out (a vacant plan's one set) or keeps another.
+#[cfg(feature = "listen")]
+#[test]
+fn the_plans_face_sets_are_its_peers_sets_read_once() {
+    let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
+    let listener = |endpoints: Vec<String>| CoopConfig {
+        endpoints,
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        max_faces: 3,
+        accept_pending: handshakes,
+        ..client_config()
+    };
+    let plan = |config: &CoopConfig| {
+        ArenaPlan::of(config, &SessionLimits::defaults()).expect("lays an arena out")
+    };
+    let only = plan(&listener(Vec::new()));
+    let dialling = plan(&listener(vec!["tcp/127.0.0.1:7447".to_owned()]));
+    assert_eq!(
+        (only.peers().tables, only.peers().dial),
+        (3, false),
+        "CONTROL: a listener that dials nothing counts three faces' tables"
+    );
+    assert_eq!(
+        only.face_sets(),
+        3 + 1,
+        "and a set for the dial role's face"
+    );
+    assert_eq!(
+        dialling.face_sets(),
+        1 + 3,
+        "the dial role's face is the first table's"
+    );
+    assert_eq!(only.face_sets(), only.peers().sets());
+    assert_eq!(dialling.face_sets(), dialling.peers().sets());
+}
+
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
 /// engine's queryable's replies are written where they are made. Nor is the `Final`s' stage lent
 /// a row: a peer's queries owe theirs in the rows of the queryables' plane. `MAX_PENDING_REPLIES`
@@ -3270,16 +3309,13 @@ impl ArenaMemory for Recorded {
     }
 }
 
-/// An open refused once its arena has lent every table (an endpoint's text longer than a row,
-/// which the lend writes into its row after its one pass) lets go of what it was lent whole: the
-/// runtime the lend made in its span and the places it reserved, its tables, then the arena, given
-/// back once and every byte of it; where the block holds the tables the refusal comes before any
-/// part is written where the engine is kept, and where they take their memory on use the lend's
-/// hold lets go of the parts written. Turned red by a value of the lent tables that keeps the arena
-/// past a refusal, a refusal that passes over the runtime (which holds a count of the arena's
-/// memory), or one that gives it back twice.
+/// An open whose endpoint's text is longer than a row is refused before it takes anything: the
+/// texts are judged against their rows before the image is taken (`OpenEndpoints::admit`), so
+/// the refusal has nothing to give back. A refusal after the lend letting go of what it was lent
+/// once is the udp ports' book's (`an_open_refused_at_its_ports_book_gives_its_arena_back_once`).
+/// Turned red by the texts judged after the take, whose refusal then reserves a block.
 #[test]
-fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
+fn an_open_refused_for_a_texts_row_takes_nothing() {
     use crate::arena::{OpenStorage, PlanFrom};
     use crate::{EndpointAt, EndpointRefusal, Refusal};
 
@@ -3308,7 +3344,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
                 Refusal::TextTooLong
             )))
         );
-        recorded.given_back_once();
+        recorded.never_taken();
     });
 }
 
@@ -4886,7 +4922,6 @@ fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
     };
     let (config, _, _) = super::client_config().counted();
     let plan = plan_of(&config, true).expect("a client's config is admitted");
-    assert_eq!(plan.wait_room, crate::engine::read_wait_room(&config));
     assert_eq!(Some(plan.handles), crate::arena::handles_of(&config));
     #[cfg(feature = "group")]
     assert_eq!(

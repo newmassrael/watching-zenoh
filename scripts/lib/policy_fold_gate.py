@@ -31,17 +31,28 @@ its enum declares. A branch on a policy's value is:
     <expr> == <variant>, <variant> != <expr>, ...            <expr>
 
 A variant read as a number (`<variant> as u64`) is a constant, not a branch on a value. The read is
-the build's when the expression, its outer parentheses, a leading `*` or `&` taken off, ends in
-`.in_build()` or `.get()` (a `Bound`'s read), calls one of the snapshot's accessors (the generated
-module's `const fn <name>(&self) -> <policy>` whose body is a `Bound`'s read), is the policy's `DEFAULT`,
-or is a variant itself; a tuple is when one of its elements is. `.get()` is read by its name, so a
-`Cell` of a policy's value reads as the build's: a blind spot this reading accepts.
+the build's when the expression, its outer parentheses, a leading `*` or `&` taken off:
+
+    ends in .in_build() or .get() (a Bound's read), or is in_build(<expr>), the const form
+    ends in .map(in_build) or .map(PolicyValue::in_build), an Option of one
+    calls one of the snapshot's accessors (the generated module's
+      const fn <name>(&self) -> <policy> whose body is a Bound's read)
+    calls an accessor of the tree's own: a fn <name>(&self) -> <policy> whose body is one
+      expression read so (`derive_accessors`, read until none is added), matched by its
+      name and the policy the branch names
+    is the policy's DEFAULT, or a variant itself
+
+and a tuple is when one of its elements is. `.get()` is read by its name, so a `Cell` of a
+policy's value reads as the build's: a blind spot this reading accepts.
 
 ## The table
 
 `deploy/policy_fold_ratchet.json`, schema `wz-policy-fold-ratchet/1`: every branch whose read is not the
 build's, counted by the file, the innermost function around it and the policy, as
-`<file>::<fn>::<policy>`. The table is the tree's: a branch the table does not hold is a growth,
+`<file>::<fn>::<policy>`, under `sites`. A row under `kept` is one whose branch takes a value
+the build's domain does not bound (a program's own option for one object, beside the session's
+policy), with its reason: it is left out of `sites`, and a kept row the tree no longer reaches
+fails. The table is the tree's: a branch the table does not hold is a growth,
 and a row the tree no longer reaches is a fall the table must take in the same commit, so each step
 of the replacement (docs/size/steps/in-build.md) lowers it and none raises it.
 
@@ -97,8 +108,12 @@ class Policies:
         if missing:
             raise ValueError(f"{GENERATED}: no enum read for the policies {', '.join(missing)}")
         self.accessors = {name for name, ty in _ACCESSOR.findall(generated) if ty in self.variants}
+        #: The tree's own accessors, by name and policy: each `fn <name>(&self) -> <policy>` whose
+        #: body is one expression read by the build's domain (`derive_accessors`).
+        self.derived: set[tuple[str, str]] = set()
         names = "|".join(sorted(self.variants, key=len, reverse=True))
         self.path = re.compile(r"\b(" + names + r")::([A-Z]\w*)\b")
+        self.returns = re.compile(r"\bfn\s+(\w+)\s*\(\s*&\s*self\s*\)\s*->\s*(?:[\w:]*::)?(" + names + r")\s*\{")
 
     def variant_at(self, text: str, start: int = 0):
         """The first variant of a policy named in `text` from `start`, read as a value: not a
@@ -208,14 +223,20 @@ def _elements(expr: str) -> list[str]:
     return [expr]
 
 
-def folded(expr: str, policies: Policies) -> bool:
-    """Whether `expr` reads a policy's value by the build's domain (the module's section "The reading")."""
+def folded(expr: str, policies: Policies, policy: str | None = None) -> bool:
+    """Whether `expr` reads a policy's value (of `policy`, where the branch names it) by the build's
+    domain (the module's section "The reading")."""
     for element in _elements(expr):
         element = _outer(element)
         if re.search(r"\.(?:in_build|get)\(\)$", element) or element.endswith("::DEFAULT"):
             return True
+        if re.search(r"\.map\((?:[\w:]*::)?in_build\)$", element):
+            return True
+        call = re.match(r"(?:[\w:]*::)?in_build\(", element)
+        if call and _closes_at(element, call.end() - 1) == len(element) - 1:
+            return True
         called = re.search(r"(?:^|\.)(\w+)\(\)$", element)
-        if called and called.group(1) in policies.accessors:
+        if called and (called.group(1) in policies.accessors or (called.group(1), policy) in policies.derived):
             return True
         whole = policies.variant_at(element)
         if whole and whole.start() == element.rfind(whole.group(0)) and element.endswith(whole.group(0)) \
@@ -311,7 +332,7 @@ def branches(code: str, policies: Policies) -> list[tuple[str, int, str, str, bo
             named = policies.variant_at(pattern)
             if named:
                 out.append((named.group(1), found.start(), " ".join(scrutinee.split()), "match",
-                            folded(scrutinee, policies)))
+                            folded(scrutinee, policies, named.group(1))))
                 break
     for found in re.finditer(r"\bmatches!\(", code):
         close = _closes_at(code, found.end() - 1)
@@ -322,7 +343,8 @@ def branches(code: str, policies: Policies) -> list[tuple[str, int, str, str, bo
         named = policies.variant_at(inner, comma)
         if named:
             expr = inner[:comma]
-            out.append((named.group(1), found.start(), " ".join(expr.split()), "matches!", folded(expr, policies)))
+            out.append((named.group(1), found.start(), " ".join(expr.split()), "matches!",
+                        folded(expr, policies, named.group(1))))
     for found in re.finditer(r"\b(?:if|while)\s+let\b", code):
         brace = code.find("{", found.end())
         head = code[found.end():brace]
@@ -332,7 +354,8 @@ def branches(code: str, policies: Policies) -> list[tuple[str, int, str, str, bo
         named = policies.variant_at(head[:equal.start()])
         if named:
             expr = head[equal.end():]
-            out.append((named.group(1), found.start(), " ".join(expr.split()), "let", folded(expr, policies)))
+            out.append((named.group(1), found.start(), " ".join(expr.split()), "let",
+                        folded(expr, policies, named.group(1))))
     for found in re.finditer(r"==|!=", code):
         left = _left_operand(code, found.start())
         right = _right_operand(code, found.end())
@@ -340,7 +363,7 @@ def branches(code: str, policies: Policies) -> list[tuple[str, int, str, str, bo
             named = policies.variant_at(side)
             if named and _outer(side).endswith(named.group(0)) and re.fullmatch(r"[\w:]*", _outer(side)):
                 out.append((named.group(1), found.start(), " ".join(other.split()), found.group(0),
-                            folded(other, policies)))
+                            folded(other, policies, named.group(1))))
                 break
     _ = pairs
     return sorted(out, key=lambda row: row[1])
@@ -372,9 +395,36 @@ def own_impls(code: str, policies: Policies) -> str:
     return code
 
 
-def file_sites(rel: str, text: str, policies: Policies) -> dict[str, int]:
-    """The rows of the file `rel` with the text `text`: each branch not read by the build's domain."""
-    code = own_impls(blank_tests(strip_comments(text, blank_literals=True)), policies)
+def code_of(text: str, policies: Policies) -> str:
+    """`text` as the reading reads it: comments, literals and test items blanked, `Self` named."""
+    return own_impls(blank_tests(strip_comments(text, blank_literals=True)), policies)
+
+
+def derive_accessors(codes: list[str], policies: Policies) -> None:
+    """Add to `policies.derived` every `fn <name>(&self) -> <policy>` of `codes` whose body is one
+    expression read by the build's domain, until no more is found: an accessor may read another."""
+    candidates: list[tuple[str, str, str]] = []
+    for code in codes:
+        pairs = brace_pairs(code)
+        for found in policies.returns.finditer(code):
+            brace = found.end() - 1
+            body = code[brace + 1:pairs.get(brace, brace)].strip()
+            if body and ";" not in body:
+                candidates.append((found.group(1), found.group(2), body))
+    grew = True
+    while grew:
+        grew = False
+        for name, policy, body in candidates:
+            if (name, policy) not in policies.derived and folded(body, policies, policy):
+                policies.derived.add((name, policy))
+                grew = True
+
+
+def file_sites(rel: str, text: str, policies: Policies, code: str | None = None) -> dict[str, int]:
+    """The rows of the file `rel` with the text `text` (read as `code`, where it is already): each
+    branch not read by the build's domain."""
+    if code is None:
+        code = code_of(text, policies)
     pairs = brace_pairs(code)
     rows: dict[str, int] = {}
     for policy, at, _expr, _how, is_folded in branches(code, policies):
@@ -393,20 +443,27 @@ def tree_sites(root: Path) -> dict[str, int]:
     for rel, text in texts.items():
         if _TEST_MOD.search(text):
             excluded += test_modules(rel, strip_comments(text))
-    rows: dict[str, int] = {}
+    impl = re.compile(r"\bimpl\b[^{;]*\b(?:" + "|".join(policies.variants) + r")\s*\{")
+    codes: dict[str, str] = {}
     for rel in files:
         if rel == GENERATED or is_test_path(rel) or any(rel == ex or (ex.endswith("/") and rel.startswith(ex))
                                                         for ex in excluded):
             continue
-        if not policies.path.search(texts[rel]) and not re.search(
-                r"\bimpl\b[^{;]*\b(?:" + "|".join(policies.variants) + r")\s*\{", texts[rel]):
-            continue
-        rows.update(file_sites(rel, texts[rel], policies))
+        text = texts[rel]
+        if policies.path.search(text) or impl.search(text) or policies.returns.search(text):
+            codes[rel] = code_of(text, policies)
+    derive_accessors(list(codes.values()), policies)
+    rows: dict[str, int] = {}
+    for rel, code in codes.items():
+        rows.update(file_sites(rel, texts[rel], policies, code))
     return dict(sorted(rows.items()))
 
 
-def table_of(rows: dict[str, int]) -> str:
-    return json.dumps({"about": ABOUT, "schema": SCHEMA, "sites": rows}, indent=2) + "\n"
+def table_of(rows: dict[str, int], kept: dict[str, str] | None = None) -> str:
+    """The table of `rows`, the ones of them `kept` left out under their reasons."""
+    kept = kept or {}
+    return json.dumps({"about": ABOUT, "schema": SCHEMA, "kept": dict(sorted(kept.items())),
+                       "sites": {key: count for key, count in rows.items() if key not in kept}}, indent=2) + "\n"
 
 
 def compare(held: dict[str, int], now: dict[str, int]) -> list[str]:
@@ -423,20 +480,35 @@ def compare(held: dict[str, int], now: dict[str, int]) -> list[str]:
     return out
 
 
+def kept_findings(kept: dict[str, str], now: dict[str, int]) -> list[str]:
+    """What keeps the rows `kept` from being the tree's: a row the tree no longer reaches, or one with
+    no reason."""
+    out: list[str] = []
+    for key, reason in sorted(kept.items()):
+        if key not in now:
+            out.append(f"{key}: kept, and the tree has no such branch: take it out of {TABLE}'s kept rows")
+        elif not isinstance(reason, str) or not reason.strip():
+            out.append(f"{key}: kept with no reason: say why the branch takes a value the domain does not bound")
+    return out
+
+
 def check(root: Path) -> int:
     try:
         table = json.loads((root / TABLE).read_text(encoding="utf-8"))
-        if table.get("schema") != SCHEMA or not isinstance(table.get("sites"), dict):
+        if table.get("schema") != SCHEMA or not isinstance(table.get("sites"), dict) \
+                or not isinstance(table.get("kept", {}), dict):
             raise ValueError(f"{TABLE}: not a table of schema {SCHEMA}")
         now = tree_sites(root)
     except (OSError, ValueError) as err:
         print(f"  policy-fold: {err}", file=sys.stderr)
         return 1
-    found = compare(table["sites"], now)
+    kept = table.get("kept", {})
+    found = kept_findings(kept, now) + compare(table["sites"], {k: v for k, v in now.items() if k not in kept})
+    now = {k: v for k, v in now.items() if k not in kept}
     for finding in found:
         print(f"  policy-fold: {finding}", file=sys.stderr)
-    print(f"  policy-fold: {sum(now.values())} branch(es) in {len(now)} row(s) not read by the build's domain: "
-          f"{'FAIL' if found else 'OK'}")
+    print(f"  policy-fold: {sum(now.values())} branch(es) in {len(now)} row(s) not read by the build's domain, "
+          f"{len(kept)} kept: {'FAIL' if found else 'OK'}")
     return 1 if found else 0
 
 
@@ -542,6 +614,31 @@ def selftest() -> int:
     expect("tests by path", [is_test_path(p) for p in ("crates/a/src/tests.rs", "crates/a/src/x_tests.rs",
                                                        "crates/a/tests/t.rs", "crates/a/src/x.rs")]
            == [True, True, True, False])
+    policies.derived.clear()
+    derive_accessors([code_of("impl Params {\n pub const fn rule(&self) -> Pace { self.policy.pace() }\n"
+                              " fn outer(&self) -> Pace { self.rule() }\n fn raw(&self) -> Pace { self.pace }\n"
+                              " fn two(&self) -> Pace { let p = self.pace; p.in_build() }\n}\n", policies)],
+                     policies)
+    expect(f"an accessor of the tree's own is one whose one expression is read by the domain, through another "
+           f"too ({policies.derived})", policies.derived == {("rule", "Pace"), ("outer", "Pace")})
+    expect("a branch on the tree's accessor is no row; on one that reads a field it is",
+           rows("fn f(x: Params) -> bool {\n x.outer() == Pace::Slow || x.raw() == Pace::Fast\n}\n")
+           == {"crates/a/src/x.rs::f::Pace": 1})
+    expect("an accessor is matched by the policy the branch names",
+           rows("fn f(x: Params) -> bool {\n x.rule() == Other::One\n}\n") == {"crates/a/src/x.rs::f::Other": 1})
+    expect("the const form in_build(<expr>) and an Option mapped by it are reads of the domain",
+           rows("const fn f(p: Pace, o: Option<Pace>) -> u8 {\n match in_build(p) {\n Pace::Slow => 1,\n _ => 2,\n }\n"
+                " + match o.map(PolicyValue::in_build) {\n Some(Pace::Fast) => 1,\n _ => 0,\n }\n}\n") == {})
+    expect("in_build applied to part of an expression is not a read of the whole",
+           rows("fn f(p: Pace) -> bool {\n pick(in_build(p), q) == Pace::Slow\n}\n") == {"crates/a/src/x.rs::f::Pace": 1})
+    policies.derived.clear()
+    expect("a kept row the tree no longer reaches, or one with no reason, is a finding",
+           [line.split(": ", 1)[1][:4] for line in kept_findings({"a::f::P": "a program's option", "b::g::P": " ",
+                                                                  "c::h::P": "gone"}, {"a::f::P": 1, "b::g::P": 1})]
+           == ["kept", "kept"] and len(kept_findings({"a::f::P": "why"}, {"a::f::P": 2})) == 0)
+    expect("a table leaves its kept rows out of its sites",
+           json.loads(table_of({"a::f::P": 1, "b::g::P": 2}, {"a::f::P": "why"}))
+           == {"about": ABOUT, "schema": SCHEMA, "kept": {"a::f::P": "why"}, "sites": {"b::g::P": 2}})
     expect("a growth and a fall are both findings, the first naming in_build and the second the table",
            [line.split(": ", 1)[1][:1] for line in compare({"a::f::P": 2, "b::g::P": 1}, {"a::f::P": 3})]
            == ["3", "0"] and "in_build" in compare({}, {"a::f::P": 1})[0]
@@ -564,6 +661,10 @@ def selftest() -> int:
         expect("a table written from the tree checks", check(root) == 0)
         (root / TABLE).write_text(table_of({}))
         expect("a branch the table does not hold fails", check(root) == 1)
+        (root / TABLE).write_text(table_of(now, {"crates/a/src/lib.rs::f::Pace": "a program's option"}))
+        expect("a branch kept under a reason checks", check(root) == 0)
+        (root / TABLE).write_text(table_of({}, {"crates/a/src/gone.rs::f::Pace": "a program's option"}))
+        expect("a kept row the tree does not reach fails", check(root) == 1)
     for failure in failures:
         print(f"  policy_fold_gate selftest FAIL: {failure}", file=sys.stderr)
     print(f"  policy_fold_gate selftest: {'FAIL' if failures else 'OK'}")

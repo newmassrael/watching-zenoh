@@ -10416,6 +10416,111 @@
       "carry_forward_bullets": [
         "PW-2 (seat in every build) and PW-3 (the wait marks what it found) follow; the step.rs:316 red on main is this lane's next defect fix."
       ]
+    },
+    "Round 6356": {
+      "decision_summary": "Structural replacement OI, step OI-7a: the read wait room becomes a row of the session image arena instead of a heap take at open.",
+      "changes_bullets": [
+        "The plan lays ArenaPart::ReadWaits from the shape; the region lend builds WaitRoom over that span; WaitRoom::reserved, read_wait_room, SessionPlan::wait_room, the take and its refusal mapping in assemble, and the room Vec give are deleted. Tables-on-use builds carry a wz_heap::Block beside the room."
+      ],
+      "verification_bullets": [
+        "Lane: check and clippy of wz-runtime-coop and wz-capi-coop forms, named tests (runtime-coop 5, capi-coop 4/8/3/2/1), 16 static gates rc 0. Size explain against f440d10fa5: image sums api -976, client -677, peer -617; pdef and ship verdicts follow once the measurement path lands."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OI-7 continues with the remaining heap cells into the image span; the client face table bytes (assemble +72) are still to be read."
+      ]
+    },
+    "Round 6357": {
+      "decision_summary": "Defect fix: a peer with no link left did not wait its bound on each read (step.rs:316 red on main since cf43f1a7e8).",
+      "changes_bullets": [
+        "After cf43f1a7e8 the walk that receives a peer Close no longer served the session, leaving the pump due at once so a read waited 0. FaceRx::stands() is added (LinkRx and runtime-coop read is_established); run_rx serves after the unit that set a standing session down, so the walk ends the link as pico ends the transport on a Close."
+      ],
+      "verification_bullets": [
+        "Lane: bisected on main first-parent (f03e9ca1d2 green, cf43f1a7e8 red); session-core walk::tests 20 passed incl. new a_unit_that_ends_its_links_session_has_the_walk_end_the_link; capi-coop step/listen/listen_host/direct_receive/open_turn 157 passed 0 failed; runtime-coop session_drive 5 passed; clippy rc 0 on six forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size of the extra branch (tens of bytes expected) is read with the next verdict."
+      ]
+    },
+    "Round 6358": {
+      "decision_summary": "Structural replacement get-issue, steps GI-1 and GI-4 (GI-2, GI-3 withdrawn on line costs).",
+      "changes_bullets": [
+        "A get begun under a cancelling token ends by Session::cancel_get after the lock is released (unbegun and cancel_get_in deleted); where the group is the session's only transport the get reads the group row at its fixed place with one settle pass and no row walk. Lock order and owe-then-write unchanged."
+      ],
+      "verification_bullets": [
+        "Lane: coop group::asked 7 passed in three forms, token 7 and cancelled_before 1 passed, pico app_transport 13 passed, clippy coop four forms rc 0, 14 static gates and size_register rc 0. The model-feature test a_two_member_group_carries_a_put_and_a_get hangs on the base too (main defect, owned separately)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cell keeps its 3,300 target; the open gap is designed as GI-5 from the GI-4 line table."
+      ]
+    },
+    "Round 6359": {
+      "decision_summary": "Structural replacement in-build, steps ib-5b, ib-6 and ib-7: the completion. No rule is kept because its tests read every value; each other kept row states its kind.",
+      "changes_bullets": [
+        "A path lane answer outside the domain is refused (PathRefused::OverloadOutsideDomain) then folded; eight branches of crates outside the images read by the domain; seven rules kept only for every-value tests are read by the domain, kept rows 24 to 17; in-build.md 5.8 states the completion."
+      ],
+      "verification_bullets": [
+        "Lane: session-core 551/235/257/236 and capi-pico 31/138 named tests pass, clippy rc 0, 14 static gates, size_register and policy_fold rc 0. Measured merged with main: nostd 0, pdef -240, ship -168."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6360": {
+      "decision_summary": "Structural replacement get-order: design note and rows GO-1..3 (docs only).",
+      "changes_bullets": [
+        "docs/size/steps/get-order.md reads the get door and engine glue by line against zenoh-pico and names every body the three steps delete; rows GO-1..3 and the document row are registered."
+      ],
+      "verification_bullets": [
+        "Lane: size_register, reason_citation and prose_dep_graph gates rc 0; docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GO-1 (door writes GetOrder once in place) follows."
+      ]
+    },
+    "Round 6361": {
+      "decision_summary": "Structural replacement get-order: design note and rows GO-1..3 (docs only).",
+      "changes_bullets": [
+        "docs/size/steps/get-order.md reads the get door and engine glue by line against zenoh-pico and names every body the three steps delete; rows GO-1..3 and the document row are registered."
+      ],
+      "verification_bullets": [
+        "Lane: size_register, reason_citation and prose_dep_graph gates rc 0; docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GO-1 (door writes GetOrder once in place) follows."
+      ]
+    },
+    "Round 6362": {
+      "decision_summary": "Defect fix: three items unused in feature forms whose users are gated more narrowly, each cfg set to the union of its users (no allow).",
+      "changes_bullets": [
+        "transport_tx room_within: any(tx-held-wait, all(codec-push, session-unicast)); lent_control FLAG_DECL_M: any of the five declaration features whose arms write the M bit; test fixture peer_token_reply: the union of its two tests cfg."
+      ],
+      "verification_bullets": [
+        "Lane: clippy -p wz-session-core --all-targets -D warnings rc 0 in the red forms and the default; 15 static gates rc 0. Causes 551be926e7, d40e64afd3, 4c2172151e."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
