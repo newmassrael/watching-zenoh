@@ -9870,6 +9870,35 @@ impl BatchSteps {
         }
         Ok(took)
     }
+
+    /// Whether a window took the step or lost what it held to its link, `groups` group rows
+    /// beside them: a transport the step was made on.
+    fn seen(&self, groups: usize) -> bool {
+        self.took.get() > 0 || self.lost.get() || groups > 0
+    }
+}
+
+/// What a step of the program's batch window made of the session (`Session::window_step`).
+struct WindowStepped {
+    /// How many windows took it (`BatchSteps::answer`).
+    took: Result<usize, FanoutError>,
+    /// Whether it was made on a transport (`BatchSteps::seen`).
+    seen: bool,
+    /// What the links owed their stacks once the step's holds wrote their debts, where it read
+    /// that (`Session::step_face_windows`); `None` where the step read nothing of it.
+    #[cfg(wz_blocking_waits)]
+    owes: Option<WindowOwes>,
+}
+
+/// What the faces' links owed their stacks after a step of the window wrote what each owed under
+/// the hold it stepped it under (`Session::step_face_windows`).
+#[cfg(wz_blocking_waits)]
+#[derive(Clone, Copy, Default)]
+struct WindowOwes {
+    /// A link's stack failed the write.
+    failed: bool,
+    /// A link still owes its stack bytes of it.
+    owing: bool,
 }
 
 /// What `step` leaves the program's batch window as: open after a start, closed after a stop,
@@ -12643,7 +12672,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     #[cfg(any(
         all(test, feature = "std"),
-        not(wz_face_places),
+        not(any(wz_face_places, wz_send_lock)),
         feature = "lease-beside-read",
         feature = "key-wire-forms",
         feature = "static-key-ids",
@@ -12723,7 +12752,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // is established (`Self::established_wires_at`).
     #[cfg(any(
         all(test, feature = "std"),
-        not(wz_face_places),
+        not(any(wz_face_places, wz_send_lock)),
         feature = "lease-beside-read",
         feature = "key-wire-forms",
         feature = "static-key-ids",
@@ -24344,12 +24373,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// batch to its blocking socket before the step returns
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
-        let took = self.batch_links(step);
-        let written = took.is_ok() && (step == BatchStep::Start || self.batch_written());
+        let stepped = self.window_step(step);
+        let written = self.window_written(step, &stepped);
         BatchStepped {
-            took: took.unwrap_or(0),
+            took: stepped.took.unwrap_or(0),
             written,
         }
+    }
+
+    /// The step of a batch door (zenoh-pico `zp_batch_start`, `zp_batch_flush`,
+    /// `zp_batch_stop`): `None` for a session that holds no transport, which zenoh-pico's doors
+    /// refuse; else whether a client's link wrote what the step handed it (`Self::batch_step`).
+    /// The transport is read off the step itself, a link or a group that took it or lost what it
+    /// held being one: only a step none took asks the session (`Self::refuses_unlinked_step`).
+    /// A refused start leaves the window closed and a refused stop closes it, so a link that comes
+    /// up later is batched by no start its program was told failed.
+    pub fn batch_door(&self, step: BatchStep) -> Option<bool> {
+        let stepped = self.window_step(step);
+        if !stepped.seen && self.refuses_unlinked_step(step) {
+            return None;
+        }
+        Some(self.window_written(step, &stepped))
+    }
+
+    /// Whether a batch door's step that no link or group took was made on a session with no
+    /// transport (`transport_under`), read under the session's lock. A start's window is closed
+    /// again under that lock: a link is brought up under it and opens the window it reads there
+    /// (`DirectIo::bring_up`), so none opens the window of a start refused.
+    #[cold]
+    #[inline(never)]
+    fn refuses_unlinked_step(&self, step: BatchStep) -> bool {
+        let Some(core) = self.live() else {
+            return true;
+        };
+        if transport_under(&core.0) {
+            return false;
+        }
+        if step == BatchStep::Start {
+            self.batching.store(false, Ordering::SeqCst);
+        }
+        true
+    }
+
+    /// Whether `stepped`, a step of the window, wrote what it handed the links: a start writes
+    /// nothing, and a flush or a stop wrote it once a client's link owes its stack nothing
+    /// (`Self::batch_written`).
+    fn window_written(&self, step: BatchStep, stepped: &WindowStepped) -> bool {
+        stepped.took.is_ok() && (step == BatchStep::Start || self.batch_written(stepped))
     }
 
     /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
@@ -24360,13 +24430,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
-    /// A link whose stack failed the write is not waited on.
+    /// A link whose stack failed the write is not waited on. A step that wrote each link's debt
+    /// under the hold it stepped the link under (`WindowStepped::owes`) is answered from what
+    /// that hold read, and only a link left owing is waited for.
     #[cfg(wz_blocking_waits)]
-    fn batch_written(&self) -> bool {
+    fn batch_written(&self, stepped: &WindowStepped) -> bool {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
         // state for it, and so takes no lock a group's or a listener's step would not.
         if !self.waits_written {
             return !self.closed.load(Ordering::Acquire);
+        }
+        match stepped.owes {
+            Some(WindowOwes { failed: true, .. }) => return false,
+            Some(WindowOwes { owing: false, .. }) => return stepped.seen || self.has_transport(),
+            Some(WindowOwes { owing: true, .. }) | None => {}
         }
         let mut left_us = None;
         loop {
@@ -24404,77 +24481,80 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A build in which no message waits for room waits for no write either.
     #[cfg(not(wz_blocking_waits))]
-    fn batch_written(&self) -> bool {
+    fn batch_written(&self, _stepped: &WindowStepped) -> bool {
         true
     }
 
-    /// The step of [`Self::batch_all`] on the links and the groups: how many took it, or the link
-    /// lost where a link's window lost what it held and no other took the step
-    /// ([`BatchSteps::answer`]).
-    fn batch_links(&self, step: BatchStep) -> Result<usize, FanoutError> {
+    /// The step of [`Self::batch_all`] on the links and the groups, where each face's place is a
+    /// lock of its own (`wz_face_places`, `wz_send_lock`): the window's word written first, then
+    /// each face's window stepped under a hold of that face's place alone
+    /// (`Session::step_face_windows`), behind the send lock where the faces share one, and
+    /// nothing of the session's lock taken, as zenoh-pico's batch takes its transmit lock alone;
+    /// the groups' rows after, each under its own place. A flush or a stop of a client writes
+    /// each link's debt under the same hold, so a link that owes nothing is not looked at again.
+    #[cfg(any(wz_face_places, wz_send_lock))]
+    fn window_step(&self, step: BatchStep) -> WindowStepped {
+        if let Some(open) = window_open(step) {
+            self.batching.store(open, Ordering::SeqCst);
+        }
+        // Ordered against a link brought up meanwhile, which fences before it reads the word
+        // (`DirectIo::bring_up`): the walk below finds that link's row, or that read finds the
+        // word this step wrote.
+        crate::atomic::fence(Ordering::SeqCst);
+        let steps = BatchSteps::default();
+        // Only a client's flush and stop wait for its link's write (`Self::batch_written`).
+        #[cfg(wz_blocking_waits)]
+        let mut owes = (step != BatchStep::Start && self.waits_written).then(WindowOwes::default);
+        if !self.closed.load(Ordering::Acquire) {
+            #[cfg(wz_send_lock)]
+            let send = self.send_held();
+            #[cfg(wz_blocking_waits)]
+            self.step_face_windows(step, &steps, owes.as_mut());
+            #[cfg(not(wz_blocking_waits))]
+            self.step_face_windows(step, &steps);
+            #[cfg(wz_send_lock)]
+            drop(send);
+        }
+        #[cfg(feature = "group")]
+        let groups = self.on_group_rows(&mut |tx| tx.batch(step));
+        #[cfg(not(feature = "group"))]
+        let groups = 0;
+        WindowStepped {
+            took: steps.answer(groups),
+            seen: steps.seen(groups),
+            #[cfg(wz_blocking_waits)]
+            owes,
+        }
+    }
+
+    /// The step of [`Self::batch_all`] on the links and the groups where the faces share the
+    /// session's lock as their one place, or the dial role's face is the only one: the one link's
+    /// place is taken before the session, as every send on it takes them; the groups' rows after
+    /// both are let go of, each row's place before the session again.
+    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    fn window_step(&self, step: BatchStep) -> WindowStepped {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
         if let Some(open) = window_open(step) {
             self.batching.store(open, Ordering::SeqCst);
         }
-        // Where each face keeps its own place, the session is taken once, to read which faces are
-        // up, and only where one is: each face's step is made with it let go of, and the groups'
-        // rows are stepped under their own places, so a session whose one transport is a group
-        // takes its lock for no step, as zenoh-pico's batch on a multicast transport takes none
-        // of its session's.
-        #[cfg(wz_face_places)]
-        {
-            let steps = BatchSteps::default();
-            if self.direct.any_awake() {
-                let Some(core) = self.live() else {
-                    return Ok(0);
-                };
-                let reached = self.faces_reached(&core.0, Reach::every());
-                drop(core);
-                let _ = self.on_face_legs(
-                    false,
-                    &reached,
-                    None,
-                    &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                        if let Some(wire) = tx.alone_wire() {
-                            batch_link::<C, SinkOf<L>>(&wire.actions, step, &steps);
-                        }
-                        Ok(0)
-                    },
-                );
-            }
-            #[cfg(feature = "group")]
-            let groups = self.on_group_rows(&mut |tx| tx.batch(step));
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
-            steps.answer(groups)
-        }
-        // The one link's place is taken before the session, as every send on it takes them; the
-        // groups' rows after both are let go of, each row's place before the session again.
-        #[cfg(not(wz_face_places))]
-        {
-            // Where the faces share the send lock, a session none of whose faces is awake takes
-            // its lock for no step, as zenoh-pico's batch on a multicast transport takes none of
-            // its session's.
-            #[cfg(wz_send_lock)]
-            let awake = self.direct.any_awake();
-            #[cfg(not(wz_send_lock))]
-            let awake = true;
-            let steps = BatchSteps::default();
-            if awake {
-                let _ = self.live_on_link(|core, tx| {
-                    for (_, wire) in core.up_wires_at() {
-                        let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                            batch_link(actions, step, &steps)
-                        });
-                    }
+        let steps = BatchSteps::default();
+        let _ = self.live_on_link(|core, tx| {
+            for (_, wire) in core.up_wires_at() {
+                let _ = send_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                    batch_link(actions, step, &steps)
                 });
             }
-            #[cfg(feature = "group")]
-            let groups = self.on_group_rows(&mut |tx| tx.batch(step));
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
-            steps.answer(groups)
+        });
+        #[cfg(feature = "group")]
+        let groups = self.on_group_rows(&mut |tx| tx.batch(step));
+        #[cfg(not(feature = "group"))]
+        let groups = 0;
+        WindowStepped {
+            took: steps.answer(groups),
+            seen: steps.seen(groups),
+            #[cfg(wz_blocking_waits)]
+            owes: None,
         }
     }
 
