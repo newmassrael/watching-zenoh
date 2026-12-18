@@ -15633,7 +15633,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "stops: each policy it states of code the build lacks, with its default outside",
                    stand_in_domain_findings(decl, "core", examples_carries, examples_env) == []
                    and sorted(f.split(":", 1)[0] for f in over_findings)
-                   == ["policy scout-wildcard-ask", "policy tls-material-at-link"]
+                   == ["policy key-declaration-demand", "policy scout-wildcard-ask",
+                       "policy tls-material-at-link"]
                    and all("outside the domain" in f for f in over_findings))
             expect("a default its own allowance leaves out is found",
                    any(f.startswith("policy scout-wildcard-ask:") for f in stand_in_domain_findings(
