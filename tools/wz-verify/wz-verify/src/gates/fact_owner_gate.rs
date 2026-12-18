@@ -74,8 +74,12 @@
 //! generic table that keeps the rows it is given places them. The tables the impls of one
 //! associated type give one field (`SlotMap`'s `P::SlotColumns`) are one place, one per build,
 //! a table an associated type of another table's field gives is that table's column, one place
-//! with it (`PeerRows`' `G::Fixed`), and the fields of one type of one name (each under its own
-//! `cfg`) are one place; the report names the field, the table or the `cfg` that makes them one.
+//! with it (`PeerRows`' `G::Fixed`), a table that lies in a layout of lent rows (a type named
+//! only as the argument of a policy's associated type every impl answers with a unit or a
+//! handle, `P::Lend<SessionRows<F, P>>`) is one place with the table an associated type of the
+//! same policy gives the same rows where each impl keeps them in one at most (the heap policy's
+//! `SlotColumns`, the lending policy's `Lend`), and the fields of one type of one name (each
+//! under its own `cfg`) are one place; the report names the field, the table or the `cfg` that makes them one.
 //! Places are counted form by form: each program of `deploy/crate_layers.toml`'s `[[form]]` rows
 //! but the `test` and `tool` layers' links the packages its `cargo tree` lists, each with the
 //! features it lists, and a place is in it when its crate is linked and no `cfg` of its module
@@ -118,7 +122,7 @@ use crate::gate::{
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
-    graph: false,
+    graph: true,
     paths: &[
         "crates",
         "deploy/crate_layers.toml",

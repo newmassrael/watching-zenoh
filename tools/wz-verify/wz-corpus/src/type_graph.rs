@@ -199,6 +199,8 @@ pub struct Holding {
     /// Of a holding of no field: the associated type an impl of which named the generic type
     /// for the user that gave it the argument; none where the user named the type itself.
     pub via: Option<Via>,
+    /// Of a holding of no field: the types whose fields' walk found it.
+    pub within: BTreeSet<DefId>,
 }
 
 /// An associated type (`assoc`) as the type `at` reads it (`P::SlotColumns<T, N>` in
@@ -216,6 +218,11 @@ pub struct Placement {
     pub at: DefId,
     pub field: Option<usize>,
     pub via: BTreeSet<Via>,
+    /// The owner's types it keeps.
+    pub held: BTreeSet<DefId>,
+    /// Where it lies in a layout of lent rows ([`TypeGraph::lent_layouts`]): the associated
+    /// type, as the type that names it reads it, whose handle the rows are lent through.
+    pub lent: BTreeSet<Via>,
 }
 
 #[derive(Default)]
@@ -254,6 +261,9 @@ pub struct TypeGraph {
     /// The associated types the impls give each type, by the type and the associated type's
     /// name.
     assocs: HashMap<(DefId, String), Vec<DefId>>,
+    /// Whether each type keeps each of its parameters' arguments, as the last
+    /// [`TypeGraph::holdings`] read it.
+    kept: std::sync::OnceLock<Vec<Vec<bool>>>,
 }
 
 fn table(value: Option<&toml::Value>) -> Option<&toml::Table> {
@@ -318,6 +328,7 @@ impl TypeGraph {
             read: BTreeSet::new(),
             files: BTreeMap::new(),
             assocs: HashMap::new(),
+            kept: std::sync::OnceLock::new(),
         };
         // Every file of the crates is parsed over the workers first; each is there when asked.
         let sources: Vec<_> = read
@@ -927,10 +938,22 @@ impl TypeGraph {
                 break;
             }
         }
+        let _ = self.kept.set(
+            walker
+                .uses
+                .iter()
+                .map(|params| params.iter().map(|uses| !uses.is_empty()).collect())
+                .collect(),
+        );
         let mut out: Vec<Vec<Holding>> = vec![Vec::new(); self.defs.len()];
         let mut add = |at: DefId, holding: Holding| {
-            if !out[at].contains(&holding) {
-                out[at].push(holding);
+            let same = out[at].iter_mut().find(|h| {
+                (h.field, h.held, h.mode, &h.via)
+                    == (holding.field, holding.held, holding.mode, &holding.via)
+            });
+            match same {
+                Some(same) => same.within.extend(holding.within),
+                None => out[at].push(holding),
             }
         };
         for id in 0..self.defs.len() {
@@ -947,6 +970,7 @@ impl TypeGraph {
                             held,
                             mode,
                             via: None,
+                            within: BTreeSet::new(),
                         },
                     );
                 }
@@ -958,6 +982,7 @@ impl TypeGraph {
                             held,
                             mode,
                             via,
+                            within: [id].into_iter().collect(),
                         },
                     );
                 }
@@ -1108,6 +1133,7 @@ impl TypeGraph {
     /// the entity's; a second is its state kept twice.
     pub fn placements(&self, holdings: &[Vec<Holding>], owner: &BTreeSet<DefId>) -> Vec<Placement> {
         let (tops, rows) = self.tops(holdings, owner);
+        let lent = self.lent_layouts();
         let mut out: Vec<Placement> = Vec::new();
         for (id, held) in holdings.iter().enumerate() {
             // A transparent type is the owner under another name, read through its place.
@@ -1134,14 +1160,110 @@ impl TypeGraph {
                             at: id,
                             field: h.field,
                             via: BTreeSet::new(),
+                            held: BTreeSet::new(),
+                            lent: BTreeSet::new(),
                         });
                         out.len() - 1
                     }
                 };
                 out[at].via.extend(h.via.iter().cloned());
+                out[at].held.insert(h.held);
+                // A field of a layout lies in it; a generic table, in the layout whose field
+                // named it.
+                let layouts: Vec<DefId> = match h.field {
+                    Some(_) => vec![id],
+                    None => h.within.iter().copied().collect(),
+                };
+                for layout in layouts {
+                    if let Some(through) = lent.get(&layout) {
+                        out[at].lent.extend(through.iter().cloned());
+                    }
+                }
             }
         }
         out
+    }
+
+    /// The layouts of lent rows: each type a field names only as an argument of an associated
+    /// type of its own type's parameter (`rows: P::Lend<SessionRows<F, P>>`) that every impl
+    /// answers with a type that keeps none of its arguments (a unit, or a handle such as
+    /// `SetHandle`). No field keeps one by value: its tables lie in the memory the handle names,
+    /// lent by the policy. Each with the associated types it is named through.
+    pub fn lent_layouts(&self) -> BTreeMap<DefId, BTreeSet<Via>> {
+        let mut out: BTreeMap<DefId, BTreeSet<Via>> = BTreeMap::new();
+        let Some(kept) = self.kept.get() else {
+            return out;
+        };
+        for (at, def) in self.defs.iter().enumerate() {
+            if def.kind == DefKind::Alias {
+                continue;
+            }
+            for field in &def.fields {
+                let Shape::Path(segments) = &field.shape else {
+                    continue;
+                };
+                let [param, assoc] = segments.as_slice() else {
+                    continue;
+                };
+                if !def
+                    .params
+                    .iter()
+                    .any(|p| p.kind == ParamKind::Type && p.name == param.ident)
+                {
+                    continue;
+                }
+                let impls: Vec<DefId> = self
+                    .assocs
+                    .iter()
+                    .filter(|((_, name), _)| *name == assoc.ident)
+                    .flat_map(|(_, ids)| ids.iter().copied())
+                    .collect();
+                if impls.is_empty() || impls.iter().any(|&id| kept[id].iter().any(|k| *k)) {
+                    continue;
+                }
+                for arg in &assoc.args {
+                    let Shape::Path(named) = arg else {
+                        continue;
+                    };
+                    let idents: Vec<String> = named.iter().map(|s| s.ident.clone()).collect();
+                    for layout in self.resolve_at(&def.krate, &def.module, &idents) {
+                        out.entry(layout).or_default().insert(Via {
+                            at,
+                            assoc: assoc.ident.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether every type that gives both `given` and `lent` keeps rows through one of them at
+    /// most: `given` keeping its arguments, or `lent` being more than a unit (the handle of rows
+    /// it lends). Some type must give both.
+    fn one_per_impl(&self, given: &str, lent: &str) -> bool {
+        let Some(kept) = self.kept.get() else {
+            return false;
+        };
+        let mut both = false;
+        for ((at, name), ids) in &self.assocs {
+            if name != given {
+                continue;
+            }
+            let lends = self.assoc_of(*at, lent);
+            if lends.is_empty() {
+                continue;
+            }
+            both = true;
+            let keeps = ids.iter().any(|&id| kept[id].iter().any(|k| *k));
+            let lends_rows = lends.iter().any(|&id| {
+                !matches!(&self.defs[id].alias, Some(Shape::Tuple(elems)) if elems.is_empty())
+            });
+            if keeps && lends_rows {
+                return false;
+            }
+        }
+        both
     }
 
     /// Whether `place` is in a build of its crate with `features` on: no `cfg` its type or its
@@ -1159,8 +1281,10 @@ impl TypeGraph {
     /// `placements` grouped where they are one field's in every build: the generic tables one
     /// associated type gives (each impl's for its own build, as `SlotMap`'s `P::SlotColumns`),
     /// a table an associated type of a table's field gives and that table (its column, as
-    /// `PeerRows`' `G::Fixed`), and the fields of one type of one name (each under its own
-    /// `cfg`: a build has one). Each
+    /// `PeerRows`' `G::Fixed`), a table in a layout of lent rows and the table an associated
+    /// type of the same policy gives the same rows where each impl keeps them in one at most (a
+    /// heap policy's `SlotColumns`, a lending policy's `Lend`), and the fields of one type of
+    /// one name (each under its own `cfg`: a build has one). Each
     /// group is its places, by their index, with why they are one; none for a group of one.
     pub fn placement_groups(&self, placements: &[Placement]) -> Vec<(Vec<usize>, Option<String>)> {
         #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1204,11 +1328,45 @@ impl TypeGraph {
             }
             at
         }
+        // A table that lies in a layout of lent rows and one an associated type of the same
+        // policy gives, keeping the same rows: each impl keeps them in one at most (the heap
+        // policy's columns, or the rows its set lends), so they are the one table's.
+        let mut lent: Vec<(usize, usize, String)> = Vec::new();
+        for (i, a) in placements.iter().enumerate() {
+            for through in &a.lent {
+                for (j, b) in placements.iter().enumerate() {
+                    if i == j || a.held.is_disjoint(&b.held) {
+                        continue;
+                    }
+                    for given in &b.via {
+                        if given.assoc != through.assoc
+                            && self.one_per_impl(&given.assoc, &through.assoc)
+                        {
+                            lent.push((
+                                i,
+                                j,
+                                format!(
+                                    "{} of {} or the rows {} of {} lends, one per impl",
+                                    given.assoc,
+                                    self.defs[given.at].key(),
+                                    through.assoc,
+                                    self.defs[through.at].key()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         for members in by_key.values() {
             for pair in members.windows(2) {
                 let (a, b) = (root(&mut group, pair[0]), root(&mut group, pair[1]));
                 group[a.max(b)] = a.min(b);
             }
+        }
+        for (i, j, _) in &lent {
+            let (a, b) = (root(&mut group, *i), root(&mut group, *j));
+            group[a.max(b)] = a.min(b);
         }
         let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for index in 0..placements.len() {
@@ -1217,7 +1375,7 @@ impl TypeGraph {
         }
         out.into_values()
             .map(|members| {
-                let why: Vec<String> = by_key
+                let mut why: Vec<String> = by_key
                     .iter()
                     .filter(|(_, m)| m.len() > 1 && members.contains(&m[0]))
                     .map(|(key, _)| match key {
@@ -1230,6 +1388,11 @@ impl TypeGraph {
                         Key::Table(at) => format!("columns of {}", self.defs[*at].key()),
                     })
                     .collect();
+                for (i, _, text) in &lent {
+                    if members.contains(i) && !why.contains(text) {
+                        why.push(text.clone());
+                    }
+                }
                 (members, (!why.is_empty()).then(|| why.join("; ")))
             })
             .collect()
@@ -2463,6 +2626,84 @@ mod tests {
         assert_eq!(
             live(&["x"]),
             ["a::Both.first", "a::Both.second", "a::tok::Inner.tables"]
+        );
+    }
+
+    #[test]
+    fn rows_a_policy_lends_through_a_handle_are_the_table_its_other_policies_keep() {
+        let fixture = |third: &'static str| {
+            let lib: &'static str = Box::leak(
+                format!(
+                    "pub trait Storage {{ type Cols<T>; type Lend<R>; }}\n\
+                     pub struct Heap;\n\
+                     pub struct Lent;\n\
+                     pub struct Handle(u32);\n\
+                     pub struct Own<T> {{ rows: Vec<T> }}\n\
+                     pub struct Span<T> {{ at: u32, kind: core::marker::PhantomData<T> }}\n\
+                     impl Storage for Heap {{ type Cols<T> = Own<T>; type Lend<R> = (); }}\n\
+                     impl Storage for Lent {{ type Cols<T> = Span<T>; type Lend<R> = Handle; }}\n\
+                     pub struct Map<T, P: Storage> {{ cols: P::Cols<T> }}\n\
+                     pub struct Rows<T> {{ rows: [T; 4] }}\n\
+                     pub struct Layout<P: Storage> {{ filters: Rows<Row> }}\n\
+                     pub struct Tables<P: Storage> {{ filters: Map<Row, P>, rows: P::Lend<Layout<P>> }}\n\
+                     pub struct A {{ t: Tables<Heap> }}\n\
+                     pub struct B {{ t: Tables<Lent> }}\n\
+                     pub struct Row {{ sn: u32 }}\n{third}"
+                )
+                .into_boxed_str(),
+            );
+            with(&[("crates/a/src/lib.rs", lib)])
+        };
+        let groups = |g: &TypeGraph| -> Vec<(Vec<String>, Option<String>)> {
+            let holdings = g.holdings(&BTreeSet::new());
+            let owner: BTreeSet<usize> = [id(g, "a::Row")].into_iter().collect();
+            let placements = g.placements(&holdings, &owner);
+            let mut out: Vec<(Vec<String>, Option<String>)> = g
+                .placement_groups(&placements)
+                .into_iter()
+                .map(|(members, why)| {
+                    let mut names: Vec<String> = members
+                        .into_iter()
+                        .map(|m| g.defs[placements[m].at].key())
+                        .collect();
+                    names.sort();
+                    (names, why)
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let one = fixture("");
+        one.holdings(&BTreeSet::new());
+        assert_eq!(
+            one.lent_layouts()
+                .keys()
+                .map(|&d| one.defs[d].key())
+                .collect::<Vec<_>>(),
+            ["a::Layout"]
+        );
+        // Heap keeps the rows in its columns and lends none; Lent lends them through a handle
+        // and its columns are a span of them: one table, one per impl.
+        assert_eq!(
+            groups(&one),
+            [(
+                vec!["a::Own".to_string(), "a::Rows".to_string()],
+                Some(
+                    "Cols of a::Map or the rows Lend of a::Tables lends, one per impl".to_string()
+                )
+            )]
+        );
+        // A policy whose columns keep the rows while its handle lends them too keeps them twice.
+        let twice = fixture(
+            "pub struct Twice;\n\
+             impl Storage for Twice { type Cols<T> = Own<T>; type Lend<R> = Handle; }\n",
+        );
+        assert_eq!(
+            groups(&twice),
+            [
+                (vec!["a::Own".to_string()], None),
+                (vec!["a::Rows".to_string()], None)
+            ]
         );
     }
 
