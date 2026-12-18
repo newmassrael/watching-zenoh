@@ -7,6 +7,8 @@ change = "I09cff7b291f409d36b6ce61119fc7effd8657351"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "reds-1215"
+# Read at 718968923d against codec-tx-S4's tip: api -1,016, pdef -1,016, nostd -200, RAM 0
+# (with S4: api -6,656, pdef -6,576, nostd -6,048).
 estimate = [800, 2000]
 deletes = ["DeclareWire::write_envelope", "DeclareWire::encode_codec_zenoh_decl_subscriber", "DeclareWire::encode_codec_zenoh_decl_queryable", "DeclareWire::encode_codec_zenoh_decl_token", "DeclareWire::encode_codec_zenoh_decl_kexpr", "DeclareWire::encode_codec_zenoh_decl_final", "DeclareWire::encode_codec_zenoh_undecl_subscriber", "DeclareWire::encode_codec_zenoh_undecl_queryable", "DeclareWire::encode_codec_zenoh_undecl_token", "DeclareWire::encode_codec_zenoh_undecl_kexpr", "KeyexprExt::parts_entry"]
 after = ["codec-tx-S4"]
