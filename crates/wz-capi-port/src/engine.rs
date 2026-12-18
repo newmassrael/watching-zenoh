@@ -28,6 +28,8 @@ use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapsho
 use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
+// The plain way's facts reach the port only where it pushes.
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};

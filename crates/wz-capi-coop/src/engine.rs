@@ -23230,8 +23230,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let literal = WireKey::literal();
         let ask = self.order_of(keyexpr, stated, &literal, links);
         let asks = match interest {
-            wz_capi_port::InterestRule::Aggregated => Asking::Always,
+            wz_capi_port::InterestRule::Aggregated | wz_capi_port::InterestRule::OneByOne => {
+                Asking::Always
+            }
             wz_capi_port::InterestRule::WhileRouterPeer => Asking::WhileRouterPeer,
+            wz_capi_port::InterestRule::Never => Asking::Never,
         };
         let Some(filter) = filter_row(
             plane,
