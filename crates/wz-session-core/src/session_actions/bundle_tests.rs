@@ -6640,7 +6640,7 @@ mod staged_replies {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -6694,7 +6694,7 @@ mod staged_replies {
     fn past_its_schema(schema: &[u8]) -> ReplyParts<'_> {
         ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 encoding: Some(crate::reply_stage::ReplyEncoding::of(
                     crate::reply_stage::EncodingParts {
                         packed_id: (5 << 1) | 1,
