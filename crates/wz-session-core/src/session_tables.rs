@@ -1585,15 +1585,16 @@ pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
 
 /// The words of a key loan ([`KeyLoan`]), in the order a C ABI's key keeps them: the key's text,
 /// the address of the count of the declaration it is lent with (`0` for none, its low bits left
-/// clear for the ABI's marks), the owner, how many bytes of the key the declaration covers, and the
-/// declaration's row.
+/// clear for the ABI's marks), the owner, a word the ABI's key keeps that the loan leaves alone,
+/// as the owner's (how many bytes of the key the declaration covers is read at its count,
+/// [`KeyexprCount::covers`]), and the declaration's row.
 #[repr(C)]
 struct LentKey {
     text: *const u8,
     len: usize,
     count: usize,
     owner: usize,
-    covers: usize,
+    unread: usize,
     held: Option<KeyexprHandle>,
 }
 
@@ -1602,16 +1603,14 @@ const _: () = assert!(
         && core::mem::align_of::<LentKey>() <= core::mem::align_of::<[usize; KEY_LOAN_WORDS]>()
 );
 
-/// The declaration an entity's key is lent with ([`KeyLoan::lend`]): its row, the count of its
-/// holders where the row keeps it, and how many bytes of the key it covers.
+/// The declaration an entity's key is lent with ([`KeyLoan::lend`]): its row, and the count of
+/// its holders where the row keeps it.
 #[derive(Clone, Copy, Debug)]
 pub struct LentDeclaration<'a> {
     /// The declaration's row.
     pub handle: KeyexprHandle,
     /// The count of its holders, at the row's address.
     pub count: &'a KeyexprCount,
-    /// How many bytes of the key it covers.
-    pub covers: usize,
 }
 
 impl KeyLoan {
@@ -1628,7 +1627,7 @@ impl KeyLoan {
     }
 
     /// Write the loan of `text`, lent with `held`, the text alone for none: every word but the
-    /// owner's, which stays as it was.
+    /// owner's and the one the ABI reads no more, which stay as they were.
     ///
     /// # Safety
     /// No loan of the words was handed out yet and nothing else reaches them meanwhile; `text`
@@ -1641,7 +1640,6 @@ impl KeyLoan {
             (*at).text = text.as_ptr();
             (*at).len = text.len();
             (*at).count = held.map_or(0, |held| core::ptr::from_ref(held.count) as usize);
-            (*at).covers = held.map_or(0, |held| held.covers);
             (*at).held = held.map(|held| held.handle);
         }
     }
@@ -4910,8 +4908,6 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             .map(|found| LentDeclaration {
                 handle: found.handle,
                 count: found.count,
-                // SAFETY: as above; the table keeps its keys' lengths as `P::KeyLen`.
-                covers: unsafe { found.count.covers::<P::KeyLen>() },
             });
         // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
         // the row keeps it, and the row holds the declaration, for as long as the row stands.

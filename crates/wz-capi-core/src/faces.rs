@@ -2287,7 +2287,6 @@ unsafe fn lend_entry_key(
             |(handle, row)| wz_session_core::session_tables::LentDeclaration {
                 handle,
                 count: row.head().count(),
-                covers: row.key().len(),
             },
         );
     // SAFETY: the caller's for the loan and the text; the growable table keeps its rows in chunks

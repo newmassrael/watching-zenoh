@@ -3996,11 +3996,7 @@ mod arena_key_tests {
         let count = unsafe { &*(count_at as *const KeyexprCount) };
         let text = "demo/rowloan/**";
         let loan = KeyLoan::zero();
-        let held = LentDeclaration {
-            handle: row,
-            count,
-            covers: declared.literal().len(),
-        };
+        let held = LentDeclaration { handle: row, count };
         // SAFETY: the words stand to the end of the test and no one else writes them; the text is
         // static, the declaration's row stands while `declared` holds it, and the engine while
         // `engine` holds it.
