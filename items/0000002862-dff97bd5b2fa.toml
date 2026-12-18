@@ -6,3 +6,15 @@ commit = "a5cecc2c0e9491982cada03a4056dd4cbd083c24"
 base = "2c1073acc50b71812f194b2e84073da3fa9c523b"
 machine = "mf977c53d872e"
 at = 1797579021
+
+[return]
+reason = "derive-failed"
+detail = "the derive actions wz-config-write abi-file file-round size-view regen-codegen crossimpl-links: regen-codegen failed (exit 1)"
+report = "m4ebcafa55b94:0000002862-dff97bd5b2fa/attempt-1.log"
+at = 1797579438
+
+[[return.actions]]
+name = "regen-codegen"
+state = "fail"
+exit = 1
+tail = ['{"v":1,"kind":"generate","generator":"7a10150b6fe74cff10667bf410d62a4ad119a914e80ab52ed66363149a471873","document_kind":{"name":"codec","declared":true,"basis_recorded":false},"artifacts":[{"path":"wz-xtask-sb-mcu-noheap-probe-3227-179 [......', "xtask: regenerated 3 switchboards into out/{wz-ap-demo-app,wz-switchboard-example,mcu-noheap-probe}", "xtask: switchboards took 2.5 s", "regen-codegen: done", "action `regen-codegen` looked at files its inputs do not declare; nothing was applied. Declare them, or the action reads what a change to them would not rerun it for:", "scripts/lib/cache_budget.py"]
