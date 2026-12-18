@@ -639,25 +639,24 @@ pub(crate) unsafe fn liveliness_get_on(
         // SATURATE rather than wrap: a wrapped huge timeout becomes a tiny one
         // and expires the snapshot immediately.
         let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
-        let ask = wz_capi_port::GetAsk {
-            keyexpr: &ke,
-            wire: &wz_capi_port::WireKey::literal(),
-            of: wz_capi_port::GetOf::Tokens {
-                timeout_ms,
-                told: wz_session_core::reply_sink::DeadlineTold::Reply,
-            },
+        let wire = wz_capi_port::WireKey::literal();
+        let order = wz_capi_port::GetOrder {
+            links,
+            ..wz_capi_port::GetOrder::plain(
+                &ke,
+                &wire,
+                wz_capi_port::GetOf::Tokens {
+                    timeout_ms,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                },
+            )
         };
         let token = token.map(wz_capi_port::cancellation::TokenRef::shared);
         let callback = crate::get::reply_callback(closure);
         // A node answers from its own tables, which read no restriction of links: the engine
         // refuses a get that states one, and asks nothing.
-        let issued = wz_capi_port::SessionApi::get_on_link_set(
-            held.engine_ref(),
-            ask,
-            links,
-            token,
-            callback,
-        );
+        let issued =
+            wz_capi_port::SessionApi::issue_get(held.engine_ref(), &order, token, callback);
         match issued {
             // zenoh-c answers any refusal of its liveliness get with `Z_EGENERIC`, a closed
             // session's among them (`zenoh-c/src/liveliness.rs` @

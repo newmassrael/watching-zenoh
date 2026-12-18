@@ -61,16 +61,16 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
         let seen: Seen = Arc::default();
         let session = EngineHold::downgrade(&engine);
         let into = seen.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/g/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/g/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let free = session
@@ -381,16 +381,16 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
             router.seen(|s| s.declares >= 1 && s.interests >= 1)
         });
         let into = replies.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/k/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/k/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 into.lock().unwrap().push(view.payload.to_vec());
@@ -521,16 +521,16 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         ]
         .map(hands);
         let into = replies.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/k/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/k/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);
@@ -638,16 +638,16 @@ fn each_lent_record_looks_its_face_up_once() {
 
         let replies = Arc::new(AtomicUsize::new(0));
         let into = replies.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/k/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/k/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);
@@ -694,15 +694,15 @@ fn each_lent_record_looks_its_face_up_once() {
         sim.rest(&engine);
         let alive = Arc::new(AtomicUsize::new(0));
         let into = alive.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/snap/**",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/snap/**",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: DeadlineTold::Reply,
                 },
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);

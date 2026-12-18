@@ -2832,33 +2832,6 @@ pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
     ArenaRefused::NoMemory { bytes }
 }
 
-/// `keyexpr`'s canon form in `dialect`, written in a room of the build's bound on a cold frame of
-/// its own and handed to `then`, whose answer it answers; `None`, `then` let go of uncalled, for a
-/// text with no form within the bound. Generic in `then`, so each send that rewrites a key has
-/// its own copy, which takes what the send moves in by value. The one rewriting of a key a session
-/// sends in a form other than its text, a get's or a put's: a rewritten text names no declaration,
-/// as the one the key begins with covers the text as given, so the caller sends it whole. Kept off the frame of every send of a key in canon form,
-/// the common one, which holds no room for it.
-#[cfg(any(feature = "query", feature = "push"))]
-#[cold]
-#[inline(never)]
-pub fn in_canon_form<R>(
-    keyexpr: &str,
-    dialect: KeyexprDialect,
-    then: impl FnOnce(&str) -> R,
-) -> Option<R> {
-    let mut room = [core::mem::MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
-    match wz_session_core::keyexpr_canon::canonize_parts_as(
-        &[keyexpr.as_bytes()],
-        &mut room,
-        dialect,
-        wz_session_core::keyexpr_canon::PartsForm::Canonized,
-    ) {
-        Ok(form) => Some(then(form)),
-        Err(_) => None,
-    }
-}
-
 /// The key ids every node of a deployment shares that an open hands the session, and the
 /// endpoints whose key-wire form is stated apart from the session's
 /// (`Session::open_with_key_ids`). A build without `key-wire-forms` hands none, one without
@@ -20496,23 +20469,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// The core's one get ([`wz_capi_port::SessionApi::get`]), of either kind, its kind read as
-    /// data: its legs by the one walk (`Self::ask_legs`), whose first hold owes them all, the last
-    /// Final ending the get answered; and the ends written meanwhile handed out, with
-    /// no lock held, as a step hands out the ends its read wrote. Out of line: every door of every
-    /// kind issues its get through this one body.
+    /// The core's issue of the get `order` names ([`wz_capi_port::SessionApi::issue_get`]), of
+    /// every door, ABI and kind, read where its door wrote it: its one body (`Self::issue_order`),
+    /// asked with no buffer of shared memory.
     #[cfg(feature = "query")]
-    #[inline(never)]
-    pub fn get(
+    #[inline(always)]
+    pub fn issue_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        self.get_on(
-            ask,
-            wz_session_core::link_restriction::RowLinks::ANY,
-            None,
+        self.issue_order(
+            order,
             #[cfg(feature = "transport-shm")]
             None,
             token,
@@ -20520,30 +20489,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// The core's issue of the get `order` names, of every door and kind, read where its door wrote
-    /// it, under `token` when it has one, its replies handed to `callback`: the one body between a
-    /// door's order and the get's legs. The session's life is read first: a closed session, or one
-    /// whose close has begun, refuses it ([`Declined::Closed`]), and a session held for its program
-    /// to start has no link to ask ([`Declined::NotStarted`]). A query on a session its program
-    /// drives while no link of it is up asks nobody and is counted (`Self::write_unlinked`): it is
-    /// over at once, its callback let go within the call, as zenoh-pico's get with no peer to ask
-    /// ends (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// The one body between a get's order and its legs, of every door, ABI and kind, under `token`
+    /// when it has one, its replies handed to `callback`; a query whose value lies in the buffer
+    /// of shared memory `shm` sends each link whose peer reads it the buffer's descriptor. A key
+    /// the door read must be asked in its canon form is written on a cold frame of its own
+    /// ([`wz_capi_port::in_canon_form`]) and its order issued by this body again, the form named
+    /// whole, so the frame of a get of a key in canon form, the common one, holds no room for it;
+    /// the door measured the form within the bound, so a key with none is refused as a key no row
+    /// holds. The session's life is read next: a closed session, or one whose close has begun,
+    /// refuses it ([`Declined::Closed`]), and a session held for its program to start has no link
+    /// to ask ([`Declined::NotStarted`]). A query on a session its program drives while no link of
+    /// it is up asks nobody and is counted (`Self::write_unlinked`): it is over at once, its
+    /// callback let go within the call, as zenoh-pico's get with no peer to ask ends
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`). A snapshot limited
-    /// to a set of links is refused by name where the session honours no set. Under
-    /// `write-filter-scope = link` a querier's get is asked only of the faces and groups whose peers
-    /// declared a queryable its filter counts; under the other scopes, and for a filter the tables
-    /// hold no more, as a get of the session is. The key is asked in the form the door read it must
-    /// be asked in: a key asked in its canon form is written on a cold frame of its own
-    /// ([`in_canon_form`]), so the frame of a get of a key in canon form, the common one,
-    /// holds no room for it.
+    /// to a set of links is refused by name where the session honours no set, and asked on its set
+    /// where it does; a query is asked on the links it states. Under `write-filter-scope = link` a
+    /// querier's get is asked only of the faces and groups whose peers declared a queryable its
+    /// filter counts; under the other scopes, and for a filter the tables hold no more, as a get of
+    /// the session is. Its legs go out by the one walk (`Self::ask_legs`), whose first hold owes
+    /// them all, the last Final ending the get answered; the ends written meanwhile are handed out
+    /// with no lock held, as a step hands out the ends its read wrote.
     #[cfg(feature = "query")]
     #[inline(never)]
-    pub fn issue_get(
+    fn issue_order(
         &self,
         order: &wz_capi_port::GetOrder<'_>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
+        if let Some(dialect) = order.canon {
+            return wz_capi_port::in_canon_form(order.keyexpr, dialect, move |form| {
+                self.issue_order(
+                    &order.in_form(form, &WireKey::literal()),
+                    #[cfg(feature = "transport-shm")]
+                    shm,
+                    token,
+                    callback,
+                )
+            })
+            .unwrap_or(Err(Declined::KeyTooLong));
+        }
         let life = self.life();
         if life.is_closed() {
             return Err(Declined::Closed);
@@ -20566,57 +20553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
         });
-        let Some(dialect) = order.canon else {
-            return self.get_on(
-                wz_capi_port::GetAsk {
-                    keyexpr: order.keyexpr,
-                    wire: &order.wire,
-                    of: order.of,
-                },
-                link_sets::of_set(order.links),
-                filtered,
-                #[cfg(feature = "transport-shm")]
-                None,
-                token,
-                callback,
-            );
-        };
-        // The door measured the form within the bound, so none past it reaches here; one that did
-        // is refused as a key no row holds.
-        in_canon_form(order.keyexpr, dialect, move |form| {
-            self.get_on(
-                wz_capi_port::GetAsk {
-                    keyexpr: form,
-                    wire: &WireKey::literal(),
-                    of: order.of,
-                },
-                link_sets::of_set(order.links),
-                filtered,
-                #[cfg(feature = "transport-shm")]
-                None,
-                token,
-                callback,
-            )
-        })
-        .unwrap_or(Err(Declined::KeyTooLong))
-    }
-
-    /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
-    /// query is asked on the links it states, whatever this says, and, for a querier
-    /// whose write filter counts `filtered` (`write-filter-scope = link`), of the faces and
-    /// groups whose peers declared what it counts alone. A query whose value lies in the buffer of
-    /// shared memory `shm` sends each link whose peer reads it the buffer's descriptor.
-    #[cfg(feature = "query")]
-    fn get_on(
-        &self,
-        ask: wz_capi_port::GetAsk<'_>,
-        snapshot_links: wz_session_core::link_restriction::RowLinks,
-        filtered: Option<Plane>,
-        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        let asked_for = match ask.of {
+        let asked_for = match order.of {
             wz_capi_port::GetOf::Query(query) => GetAsked {
                 filtered,
                 #[cfg(feature = "transport-shm")]
@@ -20627,19 +20564,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
-                GetAsked::snapshot(timeout_ms, told, snapshot_links)
+                GetAsked::snapshot(timeout_ms, told, link_sets::of_set(order.links))
             }
             // A build with no liveliness get asks none, and lets the callback go.
             #[cfg(not(feature = "liveliness-get"))]
-            wz_capi_port::GetOf::Tokens { .. } => {
-                let _ = snapshot_links;
-                return Err(Declined::NotBuilt);
-            }
+            wz_capi_port::GetOf::Tokens { .. } => return Err(Declined::NotBuilt),
         };
         // Whether a hold of the issue ended a get, the asked one where no leg went out among them:
         // what the issue ended it hands out itself, with no lock held.
         let ended = core::cell::Cell::new(None);
-        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, token, callback, &ended);
+        let issued = self.ask_legs(
+            order.keyexpr,
+            order.wire,
+            asked_for,
+            token,
+            callback,
+            &ended,
+        );
         self.end_gets(ended.get());
         issued
     }
@@ -25156,68 +25097,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&core.app).write_filter(handle)
     }
 
-    /// The session's [`SessionApi::get_through_filter`].
-    // Under `write-filter-scope = link` the querier's get is asked only of the faces and groups
-    // whose peers declared a queryable its filter counts, on its filter's key, which is the key the
-    // get is asked on; under the other scopes, and for a filter the tables hold no more, as `get`
-    // is.
-    #[cfg(feature = "query")]
-    pub(crate) fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_>,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        let filtered = self.live().and_then(|core| {
-            if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
-                return None;
-            }
-            Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
-        });
-        self.get_on(
-            ask,
-            wz_session_core::link_restriction::RowLinks::ANY,
-            filtered,
-            #[cfg(feature = "transport-shm")]
-            None,
-            token,
-            callback,
-        )
-    }
-
-    /// The session's [`SessionApi::get_on_link_set`].
-    // A query states its set in its options, so one asked with a set here is refused as the
-    // provided answer refuses it, as the tokio engine refuses it; a liveliness snapshot is asked
-    // on the set, which is refused by name where the session honours none.
-    #[cfg(feature = "query")]
-    pub(crate) fn get_on_link_set(
-        &self,
-        ask: wz_capi_port::GetAsk<'_>,
-        links: LinkRestriction,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        if matches!(ask.of, wz_capi_port::GetOf::Query(_)) {
-            wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-            return Session::get(self, ask, token, callback);
-        }
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        self.get_on(
-            ask,
-            link_sets::of_set(links),
-            None,
-            #[cfg(feature = "transport-shm")]
-            None,
-            token,
-            callback,
-        )
-    }
-
     /// The session's [`SessionApi::tells_get_ends`].
     // Each get's row is retired by one of the walks that tell its callback how it ended: the
     // delivery of an answered or timed-out get, a cancellation, the close.
@@ -25241,7 +25120,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::get_shm_on_wire`].
     // The query's value is the buffer's bytes for every leg that cannot carry the buffer, and each
-    // link whose peer reads the buffer is sent its descriptor (`GetSend::send_shm`).
+    // link whose peer reads the buffer is sent its descriptor (`GetSend::send_shm`), by the one
+    // issue of a get.
     #[cfg(all(feature = "query", feature = "transport-shm"))]
     pub(crate) fn get_shm_on_wire(
         &self,
@@ -25253,19 +25133,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         let query = query.with_payload(value.bytes());
-        let ask = wz_capi_port::GetAsk {
-            keyexpr,
-            wire,
-            of: wz_capi_port::GetOf::Query(&query),
-        };
-        self.get_on(
-            ask,
-            wz_session_core::link_restriction::RowLinks::ANY,
-            None,
-            Some(&value),
-            token,
-            callback,
-        )
+        let order =
+            wz_capi_port::GetOrder::plain(keyexpr, wire, wz_capi_port::GetOf::Query(&query));
+        self.issue_order(&order, Some(&value), token, callback)
     }
 
     /// The session's [`SessionApi::attach_column`].
@@ -26309,30 +26179,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::publish_shm_on_wire_all(self, keyexpr, wire, payload, opts)
     }
 
-    #[cfg(feature = "query")]
-    #[inline(always)]
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_>,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        Session::get_through_filter(self, filter, ask, token, callback)
-    }
-
-    #[cfg(feature = "query")]
-    #[inline(always)]
-    fn get_on_link_set(
-        &self,
-        ask: wz_capi_port::GetAsk<'_>,
-        links: LinkRestriction,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        Session::get_on_link_set(self, ask, links, token, callback)
-    }
-
     #[cfg(feature = "push")]
     #[inline(always)]
     fn put_plain_filtered(
@@ -26373,13 +26219,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "query")]
-    fn get(
+    #[inline(always)]
+    fn issue_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        Session::get(self, ask, token, callback)
+        Session::issue_get(self, order, token, callback)
     }
 
     #[cfg(all(feature = "query", feature = "transport-shm"))]

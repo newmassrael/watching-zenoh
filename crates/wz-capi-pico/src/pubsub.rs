@@ -5474,7 +5474,7 @@ unsafe fn send_on_session<'a>(
                 return put(held, &wire);
             };
             let mut code = Z_EINVAL;
-            wz_capi_coop::in_canon_form(held, dialect, &mut |form| {
+            wz_capi_port::in_canon_form(held, dialect, &mut |form| {
                 code = put(form, &wz_capi_port::WireKey::literal());
             });
             return code;

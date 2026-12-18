@@ -10047,17 +10047,17 @@ mod matching_aggregate_tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
             let gone = Dropped(Arc::clone(&dropped));
-            wz_capi_port::SessionApi::get(
+            wz_capi_port::SessionApi::issue_get(
                 shared,
-                wz_capi_port::GetAsk {
-                    keyexpr: "wz/get/port",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(
+                &wz_capi_port::GetOrder::plain(
+                    "wz/get/port",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
                         &QueryOptions::get()
                             .with_allowed_destination(wz_session_core::locality::Locality::Remote)
                             .ask(),
                     ),
-                },
+                ),
                 None,
                 wz_capi_port::ReplyCallback::shared(
                     move |_view: &wz_session_core::reply_sink::ReplyRef<'_>| {
@@ -10073,6 +10073,78 @@ mod matching_aggregate_tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(ask(&shared), Err(Refusal::Closed));
         assert_eq!(dropped.load(Ordering::SeqCst), 2, "a refused get");
+    }
+
+    /// Through the engine port a get whose order names its key's canon form is asked in that form,
+    /// one with no form within the bound refused as a key the session does not hold, and a query
+    /// whose order states a set of links refused by that statement, as a query states its links
+    /// in its options. Each refused get lets go of its callback in the call. The CONTROL is a key
+    /// whose form fits, asked of an open session with no face, which reaches nobody. Turned red by
+    /// an issue that reads no form of its order (the long key then asked as given), or that asks a
+    /// query of every link where its order states a set.
+    #[cfg(feature = "query")]
+    #[test]
+    fn the_port_asks_a_get_in_its_orders_form_and_refuses_a_querys_set() {
+        use wz_capi_port::{GetOf, GetOrder, Refusal, StatementNotHonoured};
+        use wz_session_core::keyexpr_canon::KeyexprDialect;
+        use wz_session_core::query_options::QueryOptions;
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        /// Counts the callback's drop.
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let ask = |order: &GetOrder<'_>| {
+            let gone = Dropped(Arc::clone(&dropped));
+            wz_capi_port::SessionApi::issue_get(
+                &shared,
+                order,
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    move |_view: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                        let _ = &gone;
+                    },
+                ),
+            )
+        };
+        let opts = QueryOptions::get()
+            .with_allowed_destination(wz_session_core::locality::Locality::Remote);
+        let query = opts.ask();
+        let wire = WireKey::literal();
+        let in_form = |keyexpr| GetOrder {
+            canon: Some(KeyexprDialect::Pico),
+            ..GetOrder::plain(keyexpr, &wire, GetOf::Query(&query))
+        };
+        assert_eq!(
+            ask(&in_form("wz/get/**/*")),
+            Ok(0),
+            "CONTROL: a form within the bound"
+        );
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "a get over at once");
+        let long = format!(
+            "wz/get/{}",
+            "x".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
+        );
+        assert_eq!(ask(&in_form(&long)), Err(Refusal::KeyTooLong));
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "a get with no form");
+        let on_set = GetOrder {
+            links: LinkRestriction::only([1]).expect("one slot"),
+            ..GetOrder::plain("wz/get/a", &wire, GetOf::Query(&query))
+        };
+        assert_eq!(
+            ask(&on_set),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links))
+        );
+        assert_eq!(dropped.load(Ordering::SeqCst), 3, "a query on a set");
     }
 
     /// The session numbers every declaration from one `u32` space, upstream's `EntityId`: it
@@ -13915,17 +13987,19 @@ mod face_up_order_tests {
 
         let asked = |links: LinkRestriction| {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {});
-            wz_capi_port::SessionApi::get_on_link_set(
+            wz_capi_port::SessionApi::issue_get(
                 engine,
-                wz_capi_port::GetAsk {
-                    keyexpr: "wz/link/live",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Tokens {
-                        timeout_ms: 1000,
-                        told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                    },
+                &wz_capi_port::GetOrder {
+                    links,
+                    ..wz_capi_port::GetOrder::plain(
+                        "wz/link/live",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Tokens {
+                            timeout_ms: 1000,
+                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                        },
+                    )
                 },
-                links,
                 None,
                 callback,
             )
@@ -14837,13 +14911,13 @@ mod sink_release_tests {
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal);
-        wz_capi_port::SessionApi::get(
+        wz_capi_port::SessionApi::issue_get(
             &*shared,
-            wz_capi_port::GetAsk {
-                keyexpr: "wz/inside/qbl",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts.ask()),
-            },
+            &wz_capi_port::GetOrder::plain(
+                "wz/inside/qbl",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&opts.ask()),
+            ),
             None,
             wz_capi_port::ReplyCallback::shared(|_| {}),
         )

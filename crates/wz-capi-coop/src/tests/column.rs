@@ -269,12 +269,12 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
     };
     let mut opts = wz_session_core::query_options::QueryOptions::get();
     opts.allowed_destination = Locality::Remote;
-    let asked = engine.get(
-        wz_capi_port::GetAsk {
-            keyexpr: "demo/t/a",
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts.ask()),
-        },
+    let asked = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            "demo/t/a",
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(&opts.ask()),
+        ),
         None,
         callback,
     );

@@ -94,12 +94,12 @@ where
             .with_timeout_ms(MEMBER_QUERY_TIMEOUT_MS)
             .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         let copy = Arc::clone(self);
-        let _ = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: &key,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&options.ask()),
-            },
+        let _ = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                &key,
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&options.ask()),
+            ),
             None,
             ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                 // A member's record is read whole: borrowed where it lies in one slice, copied

@@ -188,20 +188,7 @@ pub trait Tickers: Send + Sync {
     }
 }
 
-/// What one get asks of the faces it reaches, whichever its kind ([`SessionApi::get`]): the key
-/// it asks on, how the wire names it, and the get's kind as data. Built by the door that asks it
-/// and carried whole by every engine's one issue of a get.
-#[derive(Clone, Copy)]
-pub struct GetAsk<'a> {
-    /// The key expression asked on.
-    pub keyexpr: &'a str,
-    /// How the wire names `keyexpr`.
-    pub wire: &'a WireKey,
-    /// What kind of get it is, and what that kind is asked with.
-    pub of: GetOf<'a>,
-}
-
-/// The kind of a get ([`GetAsk`]), with what it is asked with.
+/// The kind of a get ([`GetOrder::of`]), with what it is asked with.
 #[derive(Clone, Copy)]
 pub enum GetOf<'a> {
     /// A query, by what it asks: the selector's parameters, the target, the consolidation, the
@@ -220,18 +207,19 @@ pub enum GetOf<'a> {
 
 /// One get as the door the program called writes it, on its own frame, from what the program
 /// handed: the key as the program lent it, the form the door read it must be asked in, how the
-/// wire names it, what the get asks, and where it is asked. The engine's one issue of a get, of
-/// every door and kind, reads it where it lies (the cooperative engine's `Session::issue_get`):
-/// the door adds no record of its own, and the engine none before the get's row.
+/// wire names it, what the get asks, and where it is asked. Every engine's one issue of a get, of
+/// every door, ABI and kind ([`SessionApi::issue_get`]), reads it where it lies: the door adds no
+/// record of its own, and the engine none before the get's row.
 pub struct GetOrder<'a> {
     /// The key as the program lent it.
     pub keyexpr: &'a str,
     /// The dialect whose canon form of [`Self::keyexpr`] the get is asked under, which the issue
-    /// writes on its own frame and names whole on the wire; `None` for a key the door read in
-    /// canon form, asked as it is. The door measured the form within the build's bound.
+    /// writes on its own frame and names whole on the wire ([`in_canon_form`]); `None` for a key
+    /// the door read in canon form, asked as it is. The door measured the form within the build's
+    /// bound.
     pub canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     /// How the wire names [`Self::keyexpr`]; a key asked in its canon form is named whole.
-    pub wire: WireKey,
+    pub wire: &'a WireKey,
     /// What the get asks: a query, which states the links it is asked on itself, or a snapshot of
     /// the liveliness tokens.
     pub of: GetOf<'a>,
@@ -239,9 +227,70 @@ pub struct GetOrder<'a> {
     /// a query.
     pub links: LinkRestriction,
     /// The write filter of the querier the get is asked through, by which the engine decides the
-    /// links it goes out on as the session's `write-filter-scope` says
-    /// ([`SessionApi::get_through_filter`]); `None` for a get of the session.
+    /// links it goes out on as the session's `write-filter-scope` says: under `link`, only the
+    /// faces and groups whose peers declared a queryable the filter counts, and a group whose
+    /// members declare nothing. `None` for a get of the session.
     pub filter: Option<FilterId>,
+}
+
+impl<'a> GetOrder<'a> {
+    /// A get of the session on `keyexpr` as it is lent, named on the wire by `wire`, asking `of`
+    /// on every link the get may use: what a door that reads no canon form, no set of links for a
+    /// snapshot and no querier's filter writes.
+    pub const fn plain(keyexpr: &'a str, wire: &'a WireKey, of: GetOf<'a>) -> Self {
+        Self {
+            keyexpr,
+            canon: None,
+            wire,
+            of,
+            links: LinkRestriction::Any,
+            filter: None,
+        }
+    }
+
+    /// This order asked on `form`, its key's canon form, which `wire` names whole: what an
+    /// engine's issue asks once it wrote the form ([`in_canon_form`]).
+    pub fn in_form<'f>(&self, form: &'f str, wire: &'f WireKey) -> GetOrder<'f>
+    where
+        'a: 'f,
+    {
+        GetOrder {
+            keyexpr: form,
+            canon: None,
+            wire,
+            of: self.of,
+            links: self.links,
+            filter: self.filter,
+        }
+    }
+}
+
+/// `keyexpr`'s canon form in `dialect`, written in a room of the build's bound on a cold frame of
+/// its own and handed to `then`, whose answer it answers; `None`, `then` let go of uncalled, for a
+/// text with no form within the bound. Generic in `then`, so each send that rewrites a key has
+/// its own copy, which takes what the send moves in by value. The one rewriting of a key an engine
+/// sends in a form other than its text, a get's ([`GetOrder::canon`]) or a put's: a rewritten
+/// text names no declaration, as the one the key begins with covers the text as given, so the
+/// caller sends it whole. Kept off the frame of every send of a key in canon form, the common one,
+/// which holds no room for it.
+#[cold]
+#[inline(never)]
+pub fn in_canon_form<R>(
+    keyexpr: &str,
+    dialect: wz_session_core::keyexpr_canon::KeyexprDialect,
+    then: impl FnOnce(&str) -> R,
+) -> Option<R> {
+    let mut room =
+        [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
+    match wz_session_core::keyexpr_canon::canonize_parts_as(
+        &[keyexpr.as_bytes()],
+        &mut room,
+        dialect,
+        wz_session_core::keyexpr_canon::PartsForm::Canonized,
+    ) {
+        Ok(form) => Some(then(form)),
+        Err(_) => None,
+    }
 }
 
 /// The operations of one session that every ABI calls in the session core's terms, whatever engine
@@ -884,55 +933,45 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// walk of the links for the three steps.
     fn batch_all(&self, step: BatchStep) -> usize;
 
-    /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
-    /// for a query, one to the session's own queryables where its options admit them; for the
-    /// liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the loss of its
-    /// link, and its replies token declarations under the token's key, a get its timeout ended told
-    /// as it says. `callback` is the get's one [`crate::ReplyCallback`], which every leg hands its
-    /// replies to: the engine drops it once, when the get is over, which is once its last leg ended
-    /// and its issue returned, or within this call for a get that reached nobody or was refused; a
-    /// get is over exactly when its callback is dropped. An engine that holds a callback per leg (a
-    /// query asked of each face apart) counts its legs itself, as what holds the one. `token`, when
-    /// the get can be cancelled, is what cancels it: the engine registers the get's fan on it
-    /// before the get's first leg is asked, keeps the fan with the get's own record, and lets it go
-    /// after the callback, so the token's cancel returns once the callback is dropped. A token
-    /// whose cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
+    /// Ask the get `order` names, of every door, ABI and kind, by one issue: one leg per peer the
+    /// engine reaches; for a query, one to the session's own queryables where its options admit
+    /// them; for the liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the
+    /// loss of its link, and its replies token declarations under the token's key, a get its
+    /// timeout ended told as it says. The key is asked in the form the order names
+    /// ([`GetOrder::canon`], written by [`in_canon_form`]), a snapshot on the set of links it
+    /// states ([`GetOrder::links`]), and a querier's get on the links its write filter decides
+    /// ([`GetOrder::filter`]), which an engine that reads no scope reads as every link the get may
+    /// use, as `session` and `off` ask. `callback` is the get's one [`crate::ReplyCallback`],
+    /// which every leg hands its replies to: the engine drops it once, when the get is over, which
+    /// is once its last leg ended and its issue returned, or within this call for a get that
+    /// reached nobody or was refused; a get is over exactly when its callback is dropped. An
+    /// engine that holds a callback per leg (a query asked of each face apart) counts its legs
+    /// itself, as what holds the one. `token`, when the get can be cancelled, is what cancels it:
+    /// the engine registers the get's fan on it before the get's first leg is asked, keeps the fan
+    /// with the get's own record, and lets it go after the callback, so the token's cancel returns
+    /// once the callback is dropped. A token whose cancel started already refuses the get
+    /// ([`Refusal::Cancelled`]), nothing asked.
     ///
     /// The number of legs issued, `0` for a get that reached nobody (its destination admits
     /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
     /// nothing, and answers why: the session is closed; a peer or queryable it had to ask found no
     /// room in the table that holds the session's pending gets ([`Refusal::TableFull`]; where some
-    /// found room, the legs that found it are issued); a query states what this engine does not
-    /// carry out ([`Refusal::NotHonoured`]: a set of links, or the one node it is addressed to,
-    /// which asked of every link would widen it); or the engine has no requesting end of the get's
-    /// kind in this build ([`Refusal::NotBuilt`], the provided answer). A get whose request no link
+    /// found room, the legs that found it are issued); the key has no form within the bound
+    /// ([`Refusal::KeyTooLong`]); the order states what this engine does not carry out
+    /// ([`Refusal::NotHonoured`]: a set of links, or the one node a query is addressed to, which
+    /// asked of every link would widen it); or the engine has no requesting end of the get's kind
+    /// in this build ([`Refusal::NotBuilt`], the provided answer). A get whose request no link
     /// took, where a link was up to send it on, issued no leg either: its legs were ended at once,
     /// and it answers [`Refusal::Unavailable`], or [`Refusal::ExceedsCapacity`] for a request
     /// larger than the session sends.
-    fn get(
+    fn issue_get(
         &self,
-        ask: GetAsk<'_>,
+        order: &GetOrder<'_>,
         token: Option<TokenRef>,
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
-        let _ = (ask, token, callback);
+        let _ = (order, token, callback);
         Err(Refusal::NotBuilt)
-    }
-
-    /// [`Self::get`] for a querier, whose write filter `filter` decides the links its get is asked
-    /// on as the session's `write-filter-scope` decides them for its writes: under `link`, only
-    /// the faces and groups whose peers declared a queryable the filter counts, and a group whose
-    /// members declare nothing. The provided answer is [`Self::get`] on every link the get may
-    /// use, which is what `session` and `off` ask, for an engine that reads no scope.
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: GetAsk<'_>,
-        token: Option<TokenRef>,
-        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
-    ) -> Result<usize, Refusal> {
-        let _ = filter;
-        self.get(ask, token, callback)
     }
 
     /// Whether this engine tells each get's callback how its get ended
@@ -955,12 +994,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         let _ = (owner, wait);
     }
 
-    /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
-    /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
-    /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this
-    /// session is handed the buffer. The value is `value` under the encoding `query` states, and not
-    /// its payload. The provided answer asks with the bytes, which is right for an engine with
-    /// no shared memory, and is what [`Self::publish_shm_on_wire_all`]'s is for a publication.
+    /// [`Self::issue_get`] of a query of the session whose VALUE is a buffer of shared memory
+    /// some owner of a segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that
+    /// negotiated shared memory is sent the buffer's descriptor, any other its bytes, and a
+    /// queryable of this session is handed the buffer. The value is `value` under the encoding
+    /// `query` states, and not its payload. The provided answer asks with the bytes, which is right
+    /// for an engine with no shared memory, and is what [`Self::publish_shm_on_wire_all`]'s is for
+    /// a publication.
     #[cfg(feature = "transport-shm")]
     fn get_shm_on_wire(
         &self,
@@ -972,22 +1012,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
         let query = query.with_payload(value.bytes());
-        let of = GetOf::Query(&query);
-        self.get(GetAsk { keyexpr, wire, of }, token, callback)
-    }
-
-    /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
-    /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
-    /// is issued and `callback` is dropped.
-    fn get_on_link_set(
-        &self,
-        ask: GetAsk<'_>,
-        links: LinkRestriction,
-        token: Option<TokenRef>,
-        callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
-    ) -> Result<usize, Refusal> {
-        LinksNotHonoured::unless_unrestricted(links)?;
-        self.get(ask, token, callback)
+        let order = GetOrder::plain(keyexpr, wire, GetOf::Query(&query));
+        self.issue_get(&order, token, callback)
     }
 
     /// Answer the query `row` names with `answer`, naming what `from` names, as a responder of it
@@ -1578,6 +1604,63 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
         // engine goes (I12).
         let under = unsafe { wz_own::Under::of(engine) };
         (!SessionApi::is_closed(&*under)).then_some(under)
+    }
+}
+
+#[cfg(test)]
+mod get_order_tests {
+    use super::{in_canon_form, GetOf, GetOrder};
+    use crate::WireKey;
+    use wz_session_core::keyexpr_canon::KeyexprDialect;
+    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::reply_sink::DeadlineTold;
+
+    /// A key's canon form is written and handed on, and the order asked on it keeps every fact of
+    /// the get but its key, its form and its wire, which names the form whole; a text with no form
+    /// within the build's bound hands nothing on. The CONTROL is the order as the door wrote it.
+    /// Turned red by an order on its form that drops its set of links, its filter or its kind
+    /// (`GetOrder::in_form`), or by a form handed on past the bound (`in_canon_form`).
+    #[test]
+    fn an_order_on_its_keys_canon_form_keeps_the_rest_of_the_get() {
+        let declared = WireKey::literal();
+        let links = LinkRestriction::only([1]).expect("one slot");
+        let of = GetOf::Tokens {
+            timeout_ms: 7,
+            told: DeadlineTold::Reply,
+        };
+        let order = GetOrder {
+            canon: Some(KeyexprDialect::Pico),
+            links,
+            filter: Some(3),
+            ..GetOrder::plain("demo/**/*", &declared, of)
+        };
+        assert_eq!(
+            (order.keyexpr, order.canon),
+            ("demo/**/*", Some(KeyexprDialect::Pico)),
+            "CONTROL: as the door wrote it"
+        );
+        let whole = WireKey::literal();
+        let asked = in_canon_form(order.keyexpr, KeyexprDialect::Pico, |form| {
+            let asked = order.in_form(form, &whole);
+            assert_eq!((asked.keyexpr, asked.canon), ("demo/*/**", None));
+            assert!(core::ptr::eq(asked.wire, &whole), "named whole");
+            assert_eq!((asked.links, asked.filter), (links, Some(3)));
+            assert!(matches!(
+                asked.of,
+                GetOf::Tokens {
+                    timeout_ms: 7,
+                    told: DeadlineTold::Reply
+                }
+            ));
+        });
+        assert_eq!(asked, Some(()));
+        let long = "x".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        let mut called = false;
+        assert_eq!(
+            in_canon_form(&long, KeyexprDialect::Pico, |_| called = true),
+            None
+        );
+        assert!(!called, "nothing handed on past the bound");
     }
 }
 

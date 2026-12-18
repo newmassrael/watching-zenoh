@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement get-order step 3 of 3: every get is one GetOrder issued through one port body; the per-kind get entries in port, engine, core and router leave.
+'''
+changes = '''
+wz-capi-port issue_get; coop Session::issue_order; core query_reaching; zenoh, ext and capi-c callers. Deleted: GetAsk, SessionApi::get, get_through_filter, get_on_link_set, coop get and get_on and their forwarders, core get, get_reaching, RouterState::get.
+'''
+verification = '''
+Merged tip: clippy -D warnings in 10 forms rc 0; core 3, coop 77, port 1 tests passed; before the merge pico lib 47, pico it 16, zenoh 2, ext 3; 17 static gates rc 0.
+'''
+carry = '''
+Size verdict by the coordinator; the closed-session liveliness get code red in wz-capi-c is owned separately.
+'''
