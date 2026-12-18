@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (bx debt 644): the pinned host C compiler is built to the same bytes on any machine, so a toolchain fingerprint names the recipe, not the machine.
+'''
+changes = '''
+scripts/toolchain/cc: deterministic install (manifest and digest), --disable-fixincludes, LEX=: for binutils, the PCH checksum line rewritten to a fixed build path, NEEDED check of every ELF; bx.toml command cc-repro; docs/design/pinned-host-cc.md cause table.
+'''
+verification = '''
+Coordinator: bx --command cc-repro on pc6 (2396 s) and pc2 (3319 s), both rc 0; manifests identical, digest 2c31a3623e96c046 over 1742 paths on both (the previous run differed in 17 paths). Lane: 16 static gates rc 0.
+'''
+carry = '''
+bx-00 can bind runs to the recipe digest.
+'''
