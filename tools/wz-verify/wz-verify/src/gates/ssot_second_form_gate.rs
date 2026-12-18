@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `ssot-second-form`: kind 3 of the single-source census (`deploy/ssot_census.toml`, section
+//! `second_form`): a value carried in a second form, a struct whose fields are copied from
+//! another struct's by a function that builds the one from the other.
+//!
+//! # The rule
+//!
+//! Over the structs with named fields [`TypeGraph`] reads (outside a test build, at a path of
+//! their crate, not in a file a generator writes) and every function of the same module trees:
+//! a function READS a struct when a parameter's type names it (behind references, pointers and
+//! generic arguments) or it is a method of the struct's `impl` that takes `self`; it BUILDS a
+//! struct when its return type names it, or a struct expression of its body does (`B { .. }`,
+//! `Self { .. }` in B's `impl`). Each name is resolved in the function's module as rustc resolves
+//! a path ([`TypeGraph::resolve_at`]). Two structs A and B are an item when some function reads
+//! A and builds B, and B has two fields or more of A's names, at least half of its own fields:
+//! B is A's value again, in another form, and the function is the copy.
+//!
+//! The key is `form:<A>~<B>`, the two types by their paths (`<crate>::<module>::<Name>`), sorted:
+//! a translation each way is one item. The source the rule names is the struct only read (the
+//! original), where the translation goes one way; else the one in the lowest layer.
+//!
+//! # Why it is sound, and what it misses
+//!
+//! Both halves are the compiler's facts: a signature or a struct expression that names both
+//! types, and fields of the same names. A struct that merely holds the other (`B { a: A }`) shares
+//! no field name with it and is no item. It misses: a translation through a generic parameter
+//! (`fn of<T>(options: &T) -> B`, where no signature names A), one whose copy is spread over
+//! several functions none of which names both, fields renamed in the copy, and a second form
+//! that is no struct (a tuple, a set of locals).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use wz_corpus::argparse::Cli;
+use wz_corpus::shapes::{Container, DefKind, Shape};
+use wz_corpus::type_graph::TypeGraph;
+use wz_corpus::Corpus;
+
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::ssot::{self, Item, Kind, Place};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates",
+        "deploy/crate_layers.toml",
+        "deploy/size-steps/register",
+        ssot::TABLE,
+    ],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads: its fixtures are in memory.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
+pub struct SecondFormGate;
+
+/// The gate, as the registry finds it.
+pub const GATE: &dyn Gate = &SecondFormGate;
+
+struct SecondForm;
+
+/// A struct the rule weighs: its place, its fields' names, its size in the text.
+#[derive(Clone)]
+struct Record {
+    place: Place,
+    key: String,
+    fields: BTreeSet<String>,
+    bytes: usize,
+}
+
+/// A translation: what a function reads and builds, by record index, and its name.
+struct Translation {
+    reads: BTreeSet<usize>,
+    builds: BTreeSet<usize>,
+    name: String,
+}
+
+/// Whether B (`b`) carries A's (`a`) fields: two or more of A's names, half of B's own at least.
+fn carries(a: &Record, b: &Record) -> usize {
+    let shared = a.fields.intersection(&b.fields).count();
+    if shared >= 2 && shared * 2 >= b.fields.len() {
+        shared
+    } else {
+        0
+    }
+}
+
+fn forms(records: &[Record], translations: &[Translation]) -> Vec<Item> {
+    // (lower index, higher index) -> (directions seen, shared fields, function names)
+    let mut pairs: BTreeMap<(usize, usize), (BTreeSet<usize>, usize, BTreeSet<String>)> =
+        BTreeMap::new();
+    for translation in translations {
+        for &a in &translation.reads {
+            for &b in &translation.builds {
+                if a == b {
+                    continue;
+                }
+                let shared = carries(&records[a], &records[b]);
+                if shared == 0 {
+                    continue;
+                }
+                let entry = pairs.entry((a.min(b), a.max(b))).or_default();
+                entry.0.insert(a);
+                entry.1 = entry.1.max(shared);
+                entry.2.insert(translation.name.clone());
+            }
+        }
+    }
+    let mut items = Vec::new();
+    for ((x, y), (originals, shared, names)) in pairs {
+        let (first, second) = if records[x].key <= records[y].key {
+            (x, y)
+        } else {
+            (y, x)
+        };
+        let key = format!("form:{}~{}", records[first].key, records[second].key);
+        let why = format!(
+            "{shared} field(s) copied by {}",
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        );
+        let mut item = Item::new(
+            key,
+            vec![records[x].place.clone(), records[y].place.clone()],
+            why,
+        );
+        if originals.len() == 1 {
+            let original = *originals.iter().next().expect("one original");
+            let copy = if original == x { y } else { x };
+            item.source = Some(records[original].place.path.clone());
+            item.bytes = records[copy].bytes;
+        } else {
+            item.bytes = records[x].bytes.min(records[y].bytes);
+        }
+        items.push(item);
+    }
+    items.sort_by(|a, b| a.key.cmp(&b.key));
+    items
+}
+
+/// The records `shape` names, each path resolved in `module` of `krate`; `Self` is `own`.
+fn resolved(
+    graph: &TypeGraph,
+    index: &BTreeMap<usize, usize>,
+    krate: &str,
+    module: &[String],
+    shape: &Shape,
+    own: &BTreeSet<usize>,
+    out: &mut BTreeSet<usize>,
+) {
+    match shape {
+        Shape::Path(segments) => {
+            let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
+            if idents.len() == 1 && idents[0] == "Self" {
+                out.extend(own.iter().copied());
+            } else {
+                for id in graph.resolve_at(krate, module, &idents) {
+                    if let Some(record) = index.get(&id) {
+                        out.insert(*record);
+                    }
+                }
+            }
+            for segment in segments {
+                for arg in &segment.args {
+                    resolved(graph, index, krate, module, arg, own, out);
+                }
+            }
+        }
+        Shape::Array(elem) | Shape::Slice(elem) | Shape::Ptr(elem) => {
+            resolved(graph, index, krate, module, elem, own, out)
+        }
+        Shape::Ref { elem, .. } => resolved(graph, index, krate, module, elem, own, out),
+        Shape::Tuple(elems) => {
+            for elem in elems {
+                resolved(graph, index, krate, module, elem, own, out);
+            }
+        }
+        Shape::FnPtr | Shape::Opaque => {}
+    }
+}
+
+impl Kind for SecondForm {
+    fn label(&self) -> &'static str {
+        "ssot-second-form"
+    }
+
+    fn section(&self) -> &'static str {
+        "second_form"
+    }
+
+    fn items(&self, corpus: &Corpus) -> Result<Vec<Item>, String> {
+        let read = ssot::Crates::read(corpus)?;
+        let graph = &read.graph;
+        let mut records = Vec::new();
+        let mut index: BTreeMap<usize, usize> = BTreeMap::new();
+        for (id, def) in graph.defs.iter().enumerate() {
+            let named = !def.fields.is_empty()
+                && def
+                    .fields
+                    .iter()
+                    .all(|f| !f.name.starts_with(|c: char| c.is_ascii_digit()));
+            if def.kind != DefKind::Struct || def.of_impl || !named || read.generated(&def.file) {
+                continue;
+            }
+            index.insert(id, records.len());
+            records.push(Record {
+                place: Place {
+                    path: def.file.clone(),
+                    line: def.line,
+                    name: def.name.clone(),
+                },
+                key: def.key(),
+                fields: def.fields.iter().map(|f| f.name.clone()).collect(),
+                bytes: read.bytes_of(def),
+            });
+        }
+        let mut translations = Vec::new();
+        for file in read.files.iter().filter(|file| !file.generated) {
+            for function in &file.shapes.functions {
+                let mut module = file.module.clone();
+                module.extend(function.inline.iter().cloned());
+                let mut own = BTreeSet::new();
+                if let Container::Impl { self_ty, .. } = &function.container {
+                    resolved(
+                        graph,
+                        &index,
+                        &file.krate,
+                        &module,
+                        self_ty,
+                        &BTreeSet::new(),
+                        &mut own,
+                    );
+                }
+                let mut reads = BTreeSet::new();
+                for param in &function.params {
+                    resolved(graph, &index, &file.krate, &module, param, &own, &mut reads);
+                }
+                if function.receiver {
+                    reads.extend(own.iter().copied());
+                }
+                let mut builds = BTreeSet::new();
+                if let Some(output) = &function.output {
+                    resolved(
+                        graph,
+                        &index,
+                        &file.krate,
+                        &module,
+                        output,
+                        &own,
+                        &mut builds,
+                    );
+                }
+                for name in &function.builds {
+                    let path = Shape::Path(vec![wz_corpus::shapes::Segment {
+                        ident: name.clone(),
+                        args: Vec::new(),
+                    }]);
+                    resolved(
+                        graph,
+                        &index,
+                        &file.krate,
+                        &module,
+                        &path,
+                        &own,
+                        &mut builds,
+                    );
+                }
+                if !reads.is_empty() && !builds.is_empty() {
+                    translations.push(Translation {
+                        reads,
+                        builds,
+                        name: function.name.clone(),
+                    });
+                }
+            }
+        }
+        let mut items = forms(&records, &translations);
+        for item in &mut items {
+            if item.source.is_none() {
+                item.source = ssot::lowest_layer(corpus, &item.places);
+            }
+        }
+        Ok(items)
+    }
+
+    fn selftest_failures(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        let record = |name: &str, fields: &[&str]| Record {
+            place: Place {
+                path: format!("crates/a/src/{name}.rs"),
+                line: 1,
+                name: name.to_string(),
+            },
+            key: format!("a::{name}"),
+            fields: fields.iter().map(|f| f.to_string()).collect(),
+            bytes: 7,
+        };
+        let records = vec![
+            record("Sample", &["key", "payload", "encoding", "timestamp"]),
+            record("SampleParts", &["key", "payload", "extra"]),
+            record("Holder", &["sample", "extra"]),
+            record("Narrow", &["key", "a", "b", "c", "d"]),
+        ];
+        let translate = |reads: &[usize], builds: &[usize]| Translation {
+            reads: reads.iter().copied().collect(),
+            builds: builds.iter().copied().collect(),
+            name: "parts_of".to_string(),
+        };
+        let cases: Vec<(&str, Vec<Translation>, Vec<&str>)> = vec![
+            (
+                "a function from A to B with two of A's fields in B is one",
+                vec![translate(&[0], &[1])],
+                vec!["form:a::Sample~a::SampleParts"],
+            ),
+            (
+                "the same pair translated both ways is one item",
+                vec![translate(&[0], &[1]), translate(&[1], &[0])],
+                vec!["form:a::Sample~a::SampleParts"],
+            ),
+            (
+                "a struct that holds the other shares no field and is none",
+                vec![translate(&[0], &[2])],
+                vec![],
+            ),
+            (
+                "fewer than half of B's fields from A is none",
+                vec![translate(&[0], &[3])],
+                vec![],
+            ),
+            ("no function between the two is none", vec![], vec![]),
+        ];
+        for (what, translations, want) in &cases {
+            let got: Vec<String> = forms(&records, translations)
+                .into_iter()
+                .map(|i| i.key)
+                .collect();
+            if got != *want {
+                failures.push(format!("{what}: found {got:?}, want {want:?}"));
+            }
+        }
+        let one_way = forms(&records, &cases[0].1);
+        if one_way.first().and_then(|i| i.source.clone()).as_deref()
+            != Some("crates/a/src/Sample.rs")
+        {
+            failures
+                .push("a one-way translation does not name its original as the source".to_string());
+        }
+        failures
+    }
+
+    fn selftest_cases(&self) -> usize {
+        6
+    }
+}
+
+impl Gate for SecondFormGate {
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify ssot_second_form_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
+    fn check_args(&self) -> &'static [&'static str] {
+        &["--no-new"]
+    }
+
+    fn cli(&self) -> Cli {
+        ssot::CLI
+    }
+
+    fn check(&self, cx: &Context) -> Report {
+        ssot::main(self, &SecondForm, cx, &["--check".to_string()])
+    }
+
+    fn selftest(&self, cx: &Context) -> Report {
+        ssot::main(self, &SecondForm, cx, &["--selftest".to_string()])
+    }
+
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
+        ssot::main(self, &SecondForm, cx, argv)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SecondForm, SecondFormGate};
+    use crate::ssot::Kind;
+
+    #[test]
+    fn ssot_second_form_selftest_holds() {
+        assert_eq!(SecondForm.selftest_failures(), Vec::<String>::new());
+    }
+
+    /// Prints the census section and the red items of this repository: run it by name to write
+    /// the table.
+    #[test]
+    #[ignore = "prints the census of this repository: run it by name"]
+    fn ssot_second_form_census_of_this_repository() {
+        crate::ssot::print_census(&SecondFormGate, &SecondForm);
+    }
+}
