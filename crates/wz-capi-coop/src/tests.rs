@@ -581,6 +581,21 @@ enum Command {
         wz_session_core::session_actions::InterestAsk,
         &'static str,
     ),
+    /// CURRENT Interests for subscriber declarations, each of id `.0` on key `.1`, made in one
+    /// batch window, so that one frame carries them all: what the tests of an id asked again in a
+    /// frame send (`repeated-current-interest`).
+    #[cfg(all(
+        feature = "std",
+        feature = "interest-answer",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "push",
+        debug_assertions,
+        wz_plans,
+        wz_face_places
+    ))]
+    AskInFrame(Vec<(u64, &'static str)>),
     /// End Interest `.0`, which the stand-in asked.
     #[cfg(all(feature = "listen", feature = "interest-answer"))]
     EndInterest(u64),
@@ -1864,6 +1879,41 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     true,
                     false,
                 );
+            }
+            #[cfg(all(
+                feature = "std",
+                feature = "interest-answer",
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                debug_assertions,
+                wz_plans,
+                wz_face_places
+            ))]
+            Command::AskInFrame(asks) => {
+                let _ = self.actions.batch_start();
+                for (id, key) in asks {
+                    let interest = wz_session_core::interest_build::build_interest_asked(
+                        id,
+                        wz_session_core::session_actions::InterestAsk {
+                            kinds: wz_session_core::interest_build::InterestKinds::SUBSCRIBERS,
+                            current: true,
+                            future: false,
+                            aggregate: false,
+                        },
+                        self.actions.interest_form(),
+                        0,
+                        Some(key),
+                    )
+                    .expect("an Interest on a key named whole");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Interest(interest),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::EndInterest(id) => {
@@ -3775,6 +3825,192 @@ fn a_peers_interest_asked_again_while_owed_is_answered_as_asked_last() {
         (1, 1),
         "the Interest asked again is answered once, on the key asked last"
     );
+}
+
+/// A session whose links answer their peers' Interests (`open_answering`), open with `value` as
+/// its `repeated-current-interest`, a peer of `router`'s.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+fn open_answering_under(
+    router: &Router,
+    value: wz_session_core::policy::RepeatedCurrentInterest,
+) -> EngineHold<Engine> {
+    let config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(router)
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .expect("a build carrying interest-answer admits it on");
+    // Both values are in the domain of a build whose policies a document selects, as a test's.
+    policy
+        .select_repeated_current_interest(value)
+        .expect("a test build admits either value");
+    Engine::open_with_policy(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
+        config,
+        policy,
+    )
+    .expect("the session opens")
+}
+
+/// Two CURRENT Interests of one id on one key that one frame of the peer carries are answered as
+/// the session's `repeated-current-interest` says: each with its subscriber and its Final under
+/// `answer-each`, as zenoh-pico and zenoh answer, and once under `answer-once`, the second asking
+/// what the first, not begun, asks. CONTROL: the fence's Interest of another id in a later frame
+/// is answered under either. Turned red by a link that answers the second under `answer-once`
+/// (`InterestSide::owes_as` passed over, or `Session::step_link_answer` answering as it reads),
+/// or that answers it once under `answer-each`.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn two_current_interests_of_one_id_in_a_frame_are_answered_as_the_sessions_policy_says() {
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    const TWICE: u64 = 53;
+    for value in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ] {
+        let router =
+            Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+        let engine = open_answering_under(&router, value);
+        let engine: &Engine = &engine;
+        let _asked = counted_subscriber(engine, "demo/a/x");
+        router.send(Command::AskInFrame(vec![
+            (TWICE, "demo/**"),
+            (TWICE, "demo/**"),
+        ]));
+        fenced(engine, &router);
+        let answers = match value {
+            RepeatedCurrentInterest::AnswerEach => (2, 2),
+            RepeatedCurrentInterest::AnswerOnce => (1, 1),
+        };
+        assert_eq!(
+            answers_to(&router, TWICE),
+            answers,
+            "{value:?}: the subscribers and the Finals of the answers"
+        );
+    }
+}
+
+/// Two CURRENT Interests of one id on two keys that one frame of the peer carries are each
+/// answered under `answer-each`, and under `answer-once` the second alone, which takes the place
+/// of the first, not begun: the first's key meets one of the session's two subscribers and the
+/// second's both. Turned red by a link that answers as it reads under `answer-once` (the first
+/// answered, then the second again, or the first alone where the second is taken as the same),
+/// or by an end of the frame that writes nothing put off (`DirectSink::answer_put_off`).
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answered_once() {
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    const AGAIN: u64 = 54;
+    for value in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ] {
+        let router =
+            Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+        let engine = open_answering_under(&router, value);
+        let engine: &Engine = &engine;
+        let _a = counted_subscriber(engine, "demo/a/x");
+        let _b = counted_subscriber(engine, "demo/b/y");
+        router.send(Command::AskInFrame(vec![
+            (AGAIN, "demo/a/**"),
+            (AGAIN, "demo/**"),
+        ]));
+        fenced(engine, &router);
+        let answers = match value {
+            RepeatedCurrentInterest::AnswerEach => (3, 2),
+            RepeatedCurrentInterest::AnswerOnce => (2, 1),
+        };
+        assert_eq!(
+            answers_to(&router, AGAIN),
+            answers,
+            "{value:?}: the subscribers and the Finals of the answers"
+        );
+    }
+}
+
+/// A frame of more CURRENT Interests of distinct ids than the rows of the peer's side keep has
+/// each answered once with its subscriber and its Final under either value: under `answer-once`
+/// an Interest that finds the rows that keep what is put off at their quota is answered as it is
+/// read, as a read with nothing owed answers it, and those put off at the frame's end. Turned red
+/// by an Interest no row could keep owed that is answered by nothing (`OnceRead::NoRoom` taken
+/// as kept).
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_frame_of_more_current_interests_than_the_rows_keep_has_each_answered_once() {
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    const FROM: u64 = 300;
+    let asked = u64::try_from(wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS)
+        .expect("a quota of rows a u64 counts")
+        + 2;
+    for value in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ] {
+        let router =
+            Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+        let engine = open_answering_under(&router, value);
+        let engine: &Engine = &engine;
+        let _asked = counted_subscriber(engine, "demo/a/x");
+        router.send(Command::AskInFrame(
+            (FROM..FROM + asked).map(|id| (id, "demo/**")).collect(),
+        ));
+        fenced(engine, &router);
+        // What a face put off is written in the order it was kept, which the fence's own may pass.
+        until(engine, "each Interest's Final", || {
+            (FROM..FROM + asked).all(|id| answers_to(&router, id).1 != 0)
+        });
+        for id in FROM..FROM + asked {
+            assert_eq!(
+                answers_to(&router, id),
+                (1, 1),
+                "{value:?}: Interest {id} answered once"
+            );
+        }
+    }
 }
 
 /// Peers' Interests ended while their answers are owed are answered with nothing, the one under

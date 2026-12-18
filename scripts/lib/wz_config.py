@@ -4542,7 +4542,7 @@ def build_dependencies(package: dict, crates: pathlib.Path) -> dict[str, tuple[s
     for dep in package["dependencies"]:
         if dep["kind"] is not None or dep.get("path") is None:
             continue
-        path = pathlib.Path(dep["path"]).resolve()
+        path = dependency_dir(dep)
         if path.parent != crates:
             continue
         key = dep.get("rename") or dep["name"]
@@ -4598,9 +4598,8 @@ def host_graph() -> tuple[dict[str, set[str]], dict[str, str]]:
         if any("proc-macro" in target["kind"] for target in package["targets"]):
             roots[name] = "a procedural macro"
         for dep in package["dependencies"]:
-            path = dep.get("path")
-            if dep["kind"] == "build" and path and pathlib.Path(path).resolve().parent == crates:
-                roots.setdefault(pathlib.Path(path).resolve().name, f"a build-dependency of {name}")
+            if dep["kind"] == "build" and dep.get("path") and dependency_dir(dep).parent == crates:
+                roots.setdefault(dependency_dir(dep).name, f"a build-dependency of {name}")
     return graph, roots
 
 
@@ -9208,16 +9207,28 @@ def workspace_packages() -> tuple[dict, ...]:
     if proc.returncode != 0:
         raise OSError(f"`cargo metadata` failed, so the manifests have no input: {proc.stderr.strip()}")
     members = json.loads(proc.stdout)["packages"]
-    # A crate of crates/ the workspace excludes and its members name by path (the package slot,
-    # which cargo could not patch as a member) is a crate of the tree all the same: asked of its
-    # own manifest.
-    crates = (ROOT / "crates").resolve()
-    held = {pathlib.Path(p["manifest_path"]).resolve() for p in members}
-    excluded = sorted({pathlib.Path(dep["path"]).resolve() / "Cargo.toml" for p in members
-                       for dep in p["dependencies"]
-                       if dep.get("path") and pathlib.Path(dep["path"]).resolve().parent == crates}
-                      - held)
+    excluded = excluded_crates(members, (ROOT / "crates").resolve())
     return tuple(members) + tuple(manifest_package(manifest) for manifest in excluded)
+
+
+def excluded_crates(members: list, crates: pathlib.Path) -> list[pathlib.Path]:
+    """The manifests of the crates of `crates` the workspace excludes and its members name by
+    path (the package slot, which cargo could not patch as a member): crates of the tree all the
+    same, each asked of its own manifest.
+
+    A path is read as cargo writes it (`dependency_dir`).
+    """
+    held = {os.path.normpath(p["manifest_path"]) for p in members}
+    found = {dependency_dir(dep) / "Cargo.toml"
+             for p in members for dep in p["dependencies"] if dep.get("path")}
+    return sorted(m for m in found if m.parent.parent == crates and str(m) not in held)
+
+
+def dependency_dir(dep: dict) -> pathlib.Path:
+    """The directory of a path dependency as `cargo metadata` writes it, absolute under the root it
+    was asked from, normalized without the file system: resolving it would look at the directory,
+    and those under `vendor/` are none the generator reads, nor any its action declares."""
+    return pathlib.Path(os.path.normpath(dep["path"]))
 
 
 @functools.cache
@@ -11153,6 +11164,16 @@ def cmd_selftest() -> int:
 
     decl = load_decl()
     caps = decl["caps"]
+    # A crate of crates/ the workspace excludes is found by its path alone: one of vendor/ is no
+    # crate of the tree, a member is asked with the others, and nothing is looked at on disk.
+    root = pathlib.Path("/w")
+    member = {"manifest_path": "/w/crates/a/Cargo.toml",
+              "dependencies": [{"path": "/w/crates/slot"}, {"path": "/w/crates/b"},
+                               {"path": "/w/vendor/sce/backends/rust/runtime"},
+                               {"path": "/w/crates/a/../slot"}, {"name": "serde"}]}
+    other = {"manifest_path": "/w/crates/b/Cargo.toml", "dependencies": []}
+    expect("an excluded crate of crates/ is found by its path, vendor/ and members left out",
+           excluded_crates([member, other], root / "crates") == [root / "crates/slot/Cargo.toml"])
     # The table of key ids a build is made with: the hash is the one `static_key_ids.rs` computes
     # (its test `the_hash_is_the_generators` holds the same two values), a list is placed one key
     # a place, and a list the dictionary's rules refuse is refused.
