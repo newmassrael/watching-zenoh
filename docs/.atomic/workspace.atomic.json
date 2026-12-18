@@ -10461,6 +10461,21 @@
       "carry_forward_bullets": [
         "The cell keeps its 3,300 target; the open gap is designed as GI-5 from the GI-4 line table."
       ]
+    },
+    "Round 6359": {
+      "decision_summary": "Structural replacement in-build, steps ib-5b, ib-6 and ib-7: the completion. No rule is kept because its tests read every value; each other kept row states its kind.",
+      "changes_bullets": [
+        "A path lane answer outside the domain is refused (PathRefused::OverloadOutsideDomain) then folded; eight branches of crates outside the images read by the domain; seven rules kept only for every-value tests are read by the domain, kept rows 24 to 17; in-build.md 5.8 states the completion."
+      ],
+      "verification_bullets": [
+        "Lane: session-core 551/235/257/236 and capi-pico 31/138 named tests pass, clippy rc 0, 14 static gates, size_register and policy_fold rc 0. Measured merged with main: nostd 0, pdef -240, ship -168."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
