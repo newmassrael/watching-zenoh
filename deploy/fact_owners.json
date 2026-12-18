@@ -1290,14 +1290,11 @@
       "lane": "ONE-sub",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::session_tables::SubscriberRow",
-        "wz-capi-c::sub::SubscriberHolder"
+        "wz-session-core::session_tables::SubscriberRow"
       ],
       "seeds_from": "entity-holders-1218, read from the declaration rows",
       "identity": [],
       "holders": [
-        "wz-capi-c::sub::SubscriberHolder",
-        "wz-capi-c::sub::SubscriberState",
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::SubscriberRow"
       ]

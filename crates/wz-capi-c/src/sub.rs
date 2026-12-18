@@ -155,10 +155,6 @@ pub(crate) unsafe fn offload_of<'a>(
 pub(crate) struct SubscriberHolder {
     pub(crate) engine: crate::session::EngineHold,
     pub(crate) row: EntityRow,
-    /// The identity of the session the subscription is declared on, held for
-    /// [`z_subscriber_id`], its one reader, and so only where that door is.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    pub(crate) zid: [u8; 16],
 }
 
 /// Leak a `SubscriberState` for a subscription `holder` retracts, whose key the engine's record
@@ -452,12 +448,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = state_handle(SubscriberHolder {
-            engine,
-            row,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            zid: held.zid(),
-        });
+        let handle = state_handle(SubscriberHolder { engine, row });
         #[cfg(feature = "rx-callback-offload")]
         if let Some(lane) = offload {
             // SAFETY: `handle` is the `Box<SubscriberState>` leaked just above, not yet handed out.
@@ -534,7 +525,7 @@ pub unsafe extern "C" fn z_subscriber_id(
         // SAFETY: as above.
         let state = unsafe { &*(handle as *const SubscriberState) };
         crate::entity::z_entity_global_id_t::for_entity_of(
-            state.holder.zid,
+            wz_capi_port::SessionApi::zid(&*state.holder.engine),
             subscriber as *const std::ffi::c_void,
         )
     })
@@ -920,6 +911,72 @@ mod tests {
             crate::session::z_session_drop(
                 (&mut session as *mut crate::abi::z_owned_session_t)
                     .cast::<crate::abi::z_moved_session_t>(),
+            );
+        }
+    }
+
+    /// A subscriber's id names its session's zid, read from the session's engine the subscriber
+    /// holds: the same zid `z_info_zid` answers while the session stands, past its close and past
+    /// the session handle's drop. CONTROL: the zid read before the close. Turned red by an id that
+    /// names any zid but the engine's, or none once the session is closed or its handle let go.
+    #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
+    #[test]
+    fn a_subscribers_id_names_its_engines_zid_past_close_and_drop() {
+        use std::ffi::CString;
+
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::open;
+        use crate::session::{z_close, z_session_loan, z_session_loan_mut};
+
+        // SAFETY: a session, a key view, a closure and a subscriber this test makes, each a local
+        // moved once; the subscriber holds the engine counted past the session handle's drop.
+        unsafe {
+            let mut session = open();
+            let zid = crate::zid::z_info_zid(z_session_loan(&session)).id;
+            let key = CString::new("wz/sub/id").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            z_closure_sample(&mut closure, None, None, std::ptr::null_mut());
+            let mut owned: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&session),
+                    &mut owned,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert_ne!(zid, [0; 16], "CONTROL: the open session names a zid");
+            assert_eq!(
+                z_subscriber_id(z_subscriber_loan(&owned)).zid.id,
+                zid,
+                "CONTROL"
+            );
+            let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+            assert_eq!(
+                z_subscriber_id(z_subscriber_loan(&owned)).zid.id,
+                zid,
+                "past the close"
+            );
+            crate::session::z_session_drop(
+                (&mut session as *mut crate::abi::z_owned_session_t)
+                    .cast::<crate::abi::z_moved_session_t>(),
+            );
+            assert_eq!(
+                z_subscriber_id(z_subscriber_loan(&owned)).zid.id,
+                zid,
+                "past the session handle's drop"
+            );
+            assert_eq!(
+                z_undeclare_subscriber(
+                    (&mut owned as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
             );
         }
     }

@@ -447,12 +447,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = state_handle(SubscriberHolder {
-            engine,
-            row,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            zid: held.zid(),
-        });
+        let handle = state_handle(SubscriberHolder { engine, row });
         // SAFETY: the caller's contract; the slot was gravestoned above.
         unsafe { *subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK
