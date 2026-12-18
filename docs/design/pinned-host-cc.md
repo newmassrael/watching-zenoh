@@ -80,6 +80,10 @@ rest of the mode are the copy's: bx makes a finished entry read-only). On each m
 `python3 scripts/lib/cc_manifest.py --pinned > <machine>.manifest` (or `--digest --pinned`, one
 line); then `python3 scripts/lib/cc_manifest.py --compare a.manifest b.manifest` exits 0 when they
 are the same and 1 with each path that differs, which names what is still read from the machine.
+To build the recipe itself on a machine instead of reading its tool store, `bx --host <machine>
+--command cc-repro` (bx.toml, `scripts/toolchain/cc/repro.sh`) installs it under a directory of
+the run's own and brings back `target/cc-repro/manifest` and its digest, for `--compare` against
+another machine's. It declares the memory it sizes its jobs to, so bx grants it that range.
 
 ## What is read again
 

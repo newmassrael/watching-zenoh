@@ -1314,6 +1314,18 @@ artifacts = ["target/formal-unit-memory/unit-memory.json"]
 run = "python3 scripts/lib/tlaps_proofs.py"
 memory = { floor_mb = 12288, want_mb = 16384 }
 
+# THE PINNED COMPILER BUILT FROM ITS RECIPE, AND ITS MANIFEST (docs/design/pinned-host-cc.md, "The same bytes on
+# every machine", scripts/toolchain/cc/repro.sh): `bx --host <machine> --command cc-repro` on two machines, then
+# `cc_manifest.py --compare` of the two `target/cc-repro/manifest` they bring back. The recipe compiles one GCC job
+# for every 2 GB it is given (install.sh), and the bootstrap holds about that per job: the floor is two jobs, the want
+# eight. Never kept: a pass of the same content on another machine is not this machine's build.
+[commands.cc-repro]
+run = "bash scripts/toolchain/cc/repro.sh"
+memory = { floor_mb = 4096, want_mb = 16384 }
+artifacts = ["target/cc-repro/manifest", "target/cc-repro/digest"]
+rerunnable = true
+keep = false
+
 # The checks that analyse whole trees. Each holds itself to its row of `scripts/lib/tool_budgets.toml`
 # (3072 MB, in the 15/16 of the grant a tool takes), and starts a worker per 512 MB of it and core it is
 # given, so it is asked by that and not by what its past runs held. How many processes a run is given is

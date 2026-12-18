@@ -91,9 +91,14 @@ while IFS=$'\t' read -r url sha256 into; do
 done < "$work/sources.tsv"
 
 # One compiler for every two GiB of what this build may use, at most one a CPU. What it may use is the least of the
-# machine's free memory and each limit of the control groups it runs in: a build bx starts has a ceiling of its own,
-# under which the machine's free memory is not the build's.
+# machine's free memory, each limit of the control groups it runs in, and what bx granted the run (BX_GRANT_MEM_MB,
+# docs/rfc/0021 of bx, 4.1, which the run's own group need not show): a build bx starts has a ceiling of its own,
+# under which the machine's free memory is not the build's. bx.toml declares the range `cc-repro` sizes itself in.
 mem_mb=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+case "${BX_GRANT_MEM_MB:-}" in
+  ''|*[!0-9]*) ;;
+  *) [ "$BX_GRANT_MEM_MB" -ge "$mem_mb" ] || mem_mb=$BX_GRANT_MEM_MB ;;
+esac
 cg=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
 while [ -n "$cg" ]; do
   for limit in memory.max memory.high; do
