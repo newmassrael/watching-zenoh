@@ -2285,7 +2285,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`) where every face shares
     /// the session's send lock: that lock taken as a take's put takes it (`Self::send_to_publish`)
     /// and nothing of the session beside it, the faces the take that kept the put reached sent it
-    /// under the lock, as zenoh-pico's put takes its transmit lock alone. A put of a row no plan
+    /// under the lock, as zenoh-pico's put takes its transmit lock alone: by its own lane where
+    /// every send ends in its call (`Self::write_lane`), and by passes otherwise
+    /// (`Self::put_by_passes`). A put of a row no plan
     /// stands for takes no lock here (`HeldPuts::marked`). `None` where none stands, on a closed
     /// session and for a session that joins a group; a take sends it (`Self::put_on_faces`).
     #[cfg(wz_send_lock)]
@@ -2306,18 +2308,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let droppable = self.drops_put(&put.by);
         let wait = SendWait::of(droppable);
-        let send = match self.send_to_publish(droppable) {
-            ToPublish::Live(send) => send,
-            ToPublish::Closed => return None,
-            // Dropped before anything of the put was read, as a take's put is dropped.
-            ToPublish::DroppedOn { told, .. } => {
-                self.count_unsent_drop();
-                return Some(if told {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    Ok(0)
-                });
-            }
+        // The lock taken here as `Self::send_to_publish` takes it, which is asked only for what
+        // follows a droppable put's failed try of it.
+        let send = match if droppable {
+            self.try_send_held()
+        } else {
+            Some(self.send_held())
+        } {
+            Some(_) if self.closed.load(Ordering::Acquire) => return None,
+            Some(send) => send,
+            None => match self.send_to_publish(droppable) {
+                ToPublish::Live(send) => send,
+                ToPublish::Closed => return None,
+                // Dropped before anything of the put was read, as a take's put is dropped.
+                ToPublish::DroppedOn { told, .. } => {
+                    self.count_unsent_drop();
+                    return Some(if told {
+                        Err(FanoutError::HeldConduit)
+                    } else {
+                        Ok(0)
+                    });
+                }
+            },
         };
         // SAFETY: the send lock is held. One forgotten since the mark was read lets the lock go,
         // and a take sends the put.
@@ -2335,7 +2347,64 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
             self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         }
-        Some(wait.answer(self.put_by_passes(&leg, prepared.reached(), &wait, send)))
+        #[cfg(wz_in_place)]
+        let sent = self.write_lane(&leg, prepared.reached(), &wait, send);
+        #[cfg(not(wz_in_place))]
+        let sent = self.put_by_passes(&leg, prepared.reached(), &wait, send);
+        Some(wait.answer(sent))
+    }
+
+    /// A prepared put's leg `leg` written to each face of `reached` where every face shares the
+    /// session's send lock and every send ends in its call, under `held`, the caller's hold of
+    /// that lock: each face in the set's order by its one send, which waits for its link's room
+    /// within the message's own deadline (`FaceSend::Send`), its place held as a take's leg holds
+    /// it (`Self::lend_after_take`) and the face marked as the send's (`SendingOn`), as
+    /// zenoh-pico's put writes each peer under its transmit lock
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). The
+    /// leg is the put's own, with no trait object and no walk of a pass: the walk a take's put
+    /// makes (`Self::send_by_passes`) writes the same faces by the same send. A face whose place
+    /// holds no link by now, or one its take did not find, passes by. What the last face that
+    /// failed came to, else `Ok(0)`; `wait` is told which links took it.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    #[inline(always)]
+    fn write_lane(
+        &self,
+        leg: &LinkLeg<'_>,
+        reached: &DroppedOn,
+        wait: &SendWait,
+        held: SendHeld<'_>,
+    ) -> Result<usize, FanoutError> {
+        // Marked as a send's holder of the send lock between its faces' sends.
+        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+        let mut outcome = Ok(0);
+        let mut next = reached.next_from(0);
+        while let Some(at) = next {
+            next = reached.next_from(at + 1);
+            let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+                let _sending =
+                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                #[cfg(all(test, feature = "std", feature = "push"))]
+                self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+                leg.send_as(actions, FaceSend::Send)
+            };
+            let Some(sent) = self
+                .direct
+                .get(at)
+                .and_then(|face| self.lend_after_take(face, at, reached, step))
+            else {
+                continue;
+            };
+            #[cfg(all(test, feature = "push"))]
+            if sent.planned {
+                self.takes.planned.fetch_add(1, Ordering::Relaxed);
+            }
+            wait.made(sent.fate);
+            if sent.outcome.is_err() {
+                outcome = sent.outcome;
+            }
+        }
+        drop(held);
+        outcome
     }
 
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to

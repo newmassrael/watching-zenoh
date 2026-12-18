@@ -3308,6 +3308,101 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
     });
 }
 
+/// A publisher's bare put its plan prepared, on a listener of four clients in the send-lock form,
+/// is written to every face its take reached, each face once and marked as the send's
+/// (`SendingOn`), from the head the plan kept, and every client hears it once. CONTROL: of the
+/// three bare puts before it the third is sent as prepared, each heard by every client. Turned
+/// red by a prepared put's lane that stops at a face before the set's last (`Session::write_lane`
+/// walking one face), sends a face twice, or writes a face unmarked or from no head. Run under
+/// each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+#[test]
+fn a_prepared_put_is_written_to_every_face_of_its_lane_once() {
+    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+
+    const KEY: &str = "demo/lane/prepared";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 4);
+        let clients: Vec<HandedSession> = (0..4u8)
+            .map(|n| world_client(&sim, &endpoint, 3 + n, 0xd1 + n))
+            .collect();
+        let heard: Vec<Arc<AtomicUsize>> =
+            clients.iter().map(|client| counting(client, KEY)).collect();
+        let heard_each =
+            || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+        sim.turns_until("four faces", || listener.faces_up() == 4);
+        let hold = listener
+            .acquire_keyexpr(KEY)
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &wire,
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the filter to open", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Block)
+            .plain_put_params()
+            .expect("a plain put");
+        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.turns_to_rest();
+        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let takes = &listener.takes;
+
+        let ready = read(&takes.prepared);
+        for _ in 0..3 {
+            assert_eq!(
+                listener.publish_filtered(filter, b"v", bare),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            read(&takes.prepared) - ready,
+            1,
+            "CONTROL: the third is sent as prepared"
+        );
+        sim.turns_until("CONTROL: every client to hear the three", || {
+            heard_each() == [3; 4]
+        });
+        sim.turns_to_rest();
+
+        let (ready, marks, planned) = (
+            read(&takes.prepared),
+            read(&takes.face_marks),
+            read(&takes.planned),
+        );
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(read(&takes.prepared) - ready, 1, "sent as prepared");
+        assert_eq!(
+            read(&takes.face_marks) - marks,
+            4,
+            "each face written once, marked as the send's"
+        );
+        assert_eq!(
+            read(&takes.planned) - planned,
+            4,
+            "each face written from the head its plan kept"
+        );
+        sim.turns_until("every client to hear it", || heard_each() == [4; 4]);
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [4; 4], "and once");
+    });
+}
+
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face
 /// holds the session is dropped on that face alone, under the pico profile the tests' sessions
 /// open with, and kept for the other face (`held-publish-drop = held-faces`,
