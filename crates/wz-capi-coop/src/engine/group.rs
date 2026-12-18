@@ -428,8 +428,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
 /// Named by type alone, never made.
 pub(super) struct GroupRec<K: ?Sized, C, G, Abi>(
     core::convert::Infallible,
-    core::marker::PhantomData<fn() -> (*const K, C, G, Abi)>,
+    core::marker::PhantomData<RecOf<K, C, G, Abi>>,
 );
+
+/// The types a [`GroupRec`] names, held by none of its values.
+type RecOf<K, C, G, Abi> = fn() -> (*const K, C, G, Abi);
 
 impl<
         K: ?Sized + DynSink + 'static,
