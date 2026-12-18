@@ -1,7 +1,9 @@
 title = "a link's dispatch plan read once and one hold of the face's place"
 design = "docs/size/steps/s3-6-put-lane.md"
 section = "8.2"
-status = "not-started"
+status = "branch"
+branch = "s36-2b-1-land"
+change = "Ica4ae54922cae764c2754622c3a81e7724ad00c5"
 families = ["transport"]
 cases = ["*"]
 owner = "perf-tx"
