@@ -23,13 +23,14 @@ fn assert_no_cell(tables: RuntimeTables) {
             .expect("a span of the tables' rows");
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
-        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has it");
-        let at = arena.placer().span(bytes).expect("the plan holds the span");
-        // SAFETY: the span was lent above, to this runtime alone.
+        let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has it");
+        // SAFETY: the arena was reserved by `plan`, whose one span is made of it once.
+        let at = unsafe { arena.laid() }.span(plan.places().runtime_at(), bytes);
+        // SAFETY: the plan laid the span out for this runtime alone.
         let place = unsafe { arena.runtime_place(at, bytes) };
-        tables
-            .runtime(host::Clock, place)
-            .expect("the span fits the runtime")
+        // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
+        // alignment.
+        unsafe { tables.laid_runtime(host::Clock, place) }
     };
     #[cfg(wz_on_use)]
     let (runtime, local) = tables

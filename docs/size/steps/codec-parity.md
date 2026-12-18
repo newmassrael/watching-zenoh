@@ -855,3 +855,52 @@ reads zenoh's answer for 255 and 256 (`conformance/differential/tests/zenoh_code
 `encoding_rows`). Red today on the first case. A program of the pico C ABI building an encoding
 whose schema is 256 bytes: accepted under the zenoh-pico preset, red today
 (`_Z_ERR_SYSTEM_OUT_OF_MEMORY` at the 255 room).
+
+## 13. The send side: a message's extensions written from its fields (codec-tx)
+
+**The cause.** Read at main 40e52bfc6e (explain reports of the api, client and peer cases, line by
+line). The four send groups of the api image, request, response, push and declare, are 14,066 B in
+wz against 6,624 B of zenoh-pico's bodies doing the same work. zenoh-pico's `_z_request_encode`
+and `_z_query_encode` write each extension from the typed field of the message that states it,
+the `Z` bit set while another is left (`exts.n`): no list of entries, no second bounds check.
+wz's send writers move the description's typed extensions into a list of entry enums
+(`EntrySlots`, an unused slot as `UNUSED_ENTRY`), which the generated writer walks and takes
+apart again into its arms; the receive side already keeps the known extensions as typed fields
+(`<sce:known keep>`). One chain is read and written by two tables. The bounds the description
+checks once (`carried()`) are checked again as the parts are filled and once more by the
+chain's law.
+
+| group (api)  | zenoh-pico bodies                                                        | pico B | wz B  |
+|--------------|--------------------------------------------------------------------------|--------|-------|
+| request      | `_z_n_msg_make_query` 469, `_z_request_encode` 626, `_z_query_encode` 692 | 1,743  | 3,589 |
+| response     | `make_reply_ok_put` 504, `_del` 289, `_err` 347, `_z_response_encode` 662, `_z_err_encode` 173 | 1,975 | 3,294 |
+| push         | `make_push_put` 426, `_del` 181, `_z_push_encode` 256, `_z_push_body_encode` 640, `_z_put_encode` 138 | 1,641 | 3,569 |
+| declare      | `_z_declare_encode` 260, `_z_declaration_encode` 167, the declaration and interest encoders | 1,265 | 3,614 |
+
+The wz bodies: request `RequestWriter::write_layout` 2,913, `QueryWire::write_printed` 780,
+`RequestWire::write_envelope` 234; response `ResponseWriter::write_layout` 1,813,
+`with_envelope` 791, `new` 392, the Response and Reply envelope and printed writers 529; push
+`lay_push` 1,966, `write_publication` 317, `MsgPutWire` 842, `PushWire` 212, `MsgDelWire`
+171; declare `LentDeclaration::lay` 2,088 and its wires. Shared: `EntrySlots` 1,414 / 309 /
+309 (api / client / peer), `ExtEntryWire::write_printed_in<ExtEntryParts>` 231 / 178 / 231.
+
+**The structure.** A message's known extensions are the typed fields of its codec parts in both
+directions: the generated writer writes the fields present, in the document's order, the `Z` bit
+by those left, and keeps a tail list only where an unknown extension is carried on. Bounds are
+checked once, by the description. This needs the write side of `<sce:known keep>` (SCE request
+SR30). Until it is in the pin, each group's writer lays the bytes out by hand in that shape, held to
+the generated codec's bytes by the module's tests, and the codec's writer replaces that body in
+the same seam when it comes.
+
+**Target.** The four send groups of the api image at or under 11,500 B; `EntrySlots`,
+`UNUSED_ENTRY` and `ExtEntryWire::write_printed_in<ExtEntryParts>` in no image; RAM 0; the wire
+bytes unchanged. The receive side's gap is codec-C8's and C9-fin's.
+
+**Steps.** codec-tx-S2 request (measured on its experiment: -2,128 in api and pdef, 0 in nostd,
+RAM 0; it deletes `RequestWire::write_envelope`, `QueryWire::write_printed` and the get's entry
+helpers from the image); codec-tx-S3 response (measured: -1,112 in api, 0 in nostd, RAM 0; it
+deletes `ResponseWriter::with_envelope`, `ResponseWire::write_envelope`, `ReplyWire::write_envelope`
+and `ReplyWire::write_printed` from the image, and leaves `DeclareWire::write_envelope` +175 alone, the
+body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push, after the put's
+open steps; codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
+hand bodies, once SR30 is in the pin.
