@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: a test constant read by unbound tests is defined in every feature form, so the session core's tests build without alloc.
+'''
+changes = '''
+- ASKED_AT loses its storage-profile cfg; tests added on 12-17 read it unbound.
+'''
+verification = '''
+- The named test passes with --no-default-features and by default; clippy rc0 in both forms.
+- Kind: defect fix, tests only, image bytes 0.
+'''
+carry = '''
+- None.
+'''

@@ -4780,8 +4780,8 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     }
 }
 
-/// The place of the face the admission tests' gets ask their one leg of.
-#[cfg(feature = "storage-profile")]
+/// The place of the face the admission tests' gets ask their one leg of, in every build: a
+/// standing query's answer is awaited by its leg whether or not the session tier is compiled.
 const ASKED_AT: usize = 0;
 
 /// A key gate that takes every key: what the admission tests read a Response through, so a build
