@@ -9276,6 +9276,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6280": {
+      "decision_summary": "Defect fix: pico_windows_package --selftest failed on main. b55f78097f made group-port-kept and multicast-loopback capabilities the release DLL carries without naming them in RELEASE_*; af372a5b46 made the wz-tls-mbedtls build script print rustc-env, which a links override cannot stand in for.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py RELEASE_DOORS gains group-port-kept, RELEASE_BEHAVIOURS multicast-loopback; deploy/pico_host_ceiling.json rows; docs/release-proof-pico-windows.md 9.1; wz-tls-mbedtls build.rs builds cmake into OUT_DIR and prints no rustc-env, its tests find the library under OUT_DIR lib or lib64."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK, --check 228 cases OK; release_proof_ledger_gate --check rc 0; wz-tls-mbedtls vendored and vendored,psk named tests 1+1 passed; clippy wz-tls-mbedtls three forms rc 0; 14 static gates rc 0. Windows not measured: the new ceiling rows carry no reading."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows readings for the four new pico_host_ceiling rows."
+      ]
+    },
+    "Round 6281": {
+      "decision_summary": "Defect-fix bundle of the driver text lane (42 fixes, 8 features, 15 refactors) on the one endpoint reader, landed whole because the fixes stand on the reader refactor. Merged onto main: main connect-joins-group kept, the branch duplicate policy removed; udp iface and tls transport=dtls read by the one reader.",
+      "changes_bullets": [
+        "wz-session-core LinkKey::Transport and TLS PSK keys; wz-runtime-coop dtls_address_of_tls; wz-capi-coop row_text writes dtls/<address>, link-tls-psk turns on carries-tls-psk-at-link; wz-capi-pico LocatorTls reads the transport key; deploy/wz-config.toml and generated config; deploy/test-sets/shards/C1cn.txt; integration endpoint_link_table."
+      ],
+      "verification_bullets": [
+        "size-verdict 0bdd4cfb23 vs merge-base: api -198, pdef -1201, nostd -2635, RAM 0. Named tests all ran and passed: session-core 2 forms, runtime-coop, capi-coop default and link-dtls (8, 10), capi-pico default, link-dtls, link-tls-psk; wz-integration-tests check --tests and endpoint_link_table 4 passed. clippy -D warnings per crate and form rc 0; 14 static gates rc 0. The dtls leg of runtime-coop was not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "runtime-coop dtls leg (dtls_address_of_tls test) to run after landing."
+      ]
     }
   },
   "inventory_entries": {

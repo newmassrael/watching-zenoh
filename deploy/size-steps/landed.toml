@@ -842,3 +842,7 @@ change = "I8f7046e71e755ebf0c21b53ddd793e3737033ba1"
 [[landed]]
 step = "edge-PX1"
 change = "I3523b91c8a89b7757c7c0301035fb737258d48ba"
+
+[[landed]]
+step = "WS-2a"
+change = "Ic0ec6fcc8884b9f87edcc2c0275ac214bf4f5165"
