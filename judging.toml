@@ -1,5 +1,10 @@
 value = "bfdd05d705ea340fba752aa8e1d106204f024bb6"
-at = 1797610307
+at = 1797610584
+
+[[prefixes]]
+items = [2963]
+verdict = "derive-failed"
+said = "the derived commit was refused (its message or a commit hook): see the attempt's account"
 
 [[prefixes]]
 items = [2963, 2964]
