@@ -6,5 +6,8 @@ families = ["publish-tx"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"
 estimate = [8606, 8742]
-deletes = ["push_within", "chain_from", "publish_verdicts_at", "send_by_passes"]
+deletes = ["push_within", "chain_from", "publish_verdicts_at"]
 after = ["OL-3a"]
+# send_by_passes is WP-4's alone: docs/size/win-design/win-peer.md section 5.4 names it with the
+# structure that replaces it (one leg a row), where this row is a budget that names no body it is
+# measured against (docs/size/win-design/sessions-one-layer.md section 4).
