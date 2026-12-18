@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Gate rule: the entity-holders gate counts a table that holds an owner's rows inside the place that keeps the owner by value, when every linked type that holds the table is the owner, an alias that holds it by value, or a layout the owner lends. Such a place is one place, and the line names the chain (AppHold.app > SessionTables > SessionRows lent > SlotRows). A table is counted in a form only when a type that holds its rows is linked there, so a crate's other forms no longer count it. An owner's parts are counted together: an entity is placed at most once, as zenoh-pico keeps a query's replies inside the query.
+'''
+changes = '''
+tools/wz-verify/wz-corpus/src/type_graph.rs: a census table line for each type that holds an owner's rows and the types it is held within. tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs: fold a table into the place that keeps its owner by value (an alias or a lent layout counts), and count a table only in the forms that link a type that holds it; lines print the chain. Tests for a lent layout, an owner fold and a table of its own.
+'''
+verification = '''
+On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0. On the tip merged with the declaration lane's branch: the declaration entity is GREEN, three holders equal to its owners and one place in every form. Lane: the new corpus and gate tests pass and the gate's other tests pass; clippy of both crates rc 0; static gates 14 rc 0.
+'''
+carry = '''
+The query entity keeps GetSend's fields that hold rows by value as a second place; that is the query lane's. The declaration branch lands next, as the first entity with one holder and one place.
+'''
