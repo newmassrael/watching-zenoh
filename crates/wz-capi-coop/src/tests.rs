@@ -272,6 +272,14 @@ where
     })
 }
 
+/// The id of the declaration `hold` holds, read at its row's count; `0` for a hold of nothing.
+// Every hold a test reads is of an engine that test holds open past the read, which is the
+// read's contract; one helper says so once for every test.
+fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprId {
+    // SAFETY: the engine the hold was taken of stands for the test that reads it.
+    unsafe { hold.mapping_id() }
+}
+
 /// The lease a router stand-in's session advertises unless its node states another.
 const ROUTER_LEASE_MS: u64 = 10_000;
 
@@ -3049,8 +3057,8 @@ fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
             .acquire_keyexpr("demo/again/key")
             .expect("the key held once more");
         assert_eq!(
-            first.mapping_id(),
-            second.mapping_id(),
+            crate::tests::held_mapping(&first),
+            crate::tests::held_mapping(&second),
             "{value:?}: one key, one id"
         );
         let subscriber = engine
@@ -3141,7 +3149,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
         let hold = engine
             .acquire_keyexpr("demo/first")
             .expect("room for a key expression declaration");
-        let id = hold.mapping_id();
+        let id = crate::tests::held_mapping(&hold);
         let put = |payload: &'static [u8]| {
             let pushes = router.seen(|s| s.pushes);
             engine
@@ -3247,7 +3255,7 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
         let hold = engine
             .acquire_keyexpr("demo/kept")
             .expect("room for a key expression declaration");
-        let id = hold.mapping_id();
+        let id = crate::tests::held_mapping(&hold);
         hold.release(&*engine);
         fence(&engine, &router, "demo/fence/1");
         let again = engine
@@ -3262,7 +3270,11 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
                 assert_eq!(declared.len(), 2, "and declares it again");
             }
             DeclaredKeyRetire::AtClose => {
-                assert_eq!(again.mapping_id(), id, "the same declaration");
+                assert_eq!(
+                    crate::tests::held_mapping(&again),
+                    id,
+                    "the same declaration"
+                );
                 assert_eq!(
                     (declared, undeclared),
                     (std::vec![u64::from(id)], Vec::new())
@@ -3334,7 +3346,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
         let hold = engine
             .acquire_keyexpr("demo/asked")
             .expect("room for a key expression declaration");
-        let id = hold.mapping_id();
+        let id = crate::tests::held_mapping(&hold);
         let issued = engine.issue_get(
             &wz_capi_port::GetOrder::plain(
                 "demo/asked",
@@ -6682,10 +6694,11 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
 
-    let id = engine
-        .acquire_keyexpr("demo/named")
-        .expect("a key expression the link takes")
-        .mapping_id();
+    let id = crate::tests::held_mapping(
+        &engine
+            .acquire_keyexpr("demo/named")
+            .expect("a key expression the link takes"),
+    );
     let seen = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let record = seen.clone();
     let declares_before = router.seen(|s| s.declares);

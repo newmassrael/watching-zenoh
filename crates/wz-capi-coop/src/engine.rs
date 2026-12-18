@@ -24664,7 +24664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
-            Ok(unsafe { KeyHold::taken(declared.id, declared.handle, declared.count()) })
+            Ok(unsafe { KeyHold::taken(declared.handle, declared.count()) })
         });
         let Some((held, refused_at_write)) = held else {
             return Err(Declined::Closed);

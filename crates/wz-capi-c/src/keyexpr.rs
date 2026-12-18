@@ -1081,9 +1081,11 @@ fn declared_on(
     use wz_capi_port::SessionApi;
     let engine = held.engine();
     let hold = engine.acquire_keyexpr(&literal).map_err(|_| Z_EINVAL)?;
+    // SAFETY: the hold was taken of `engine`, held here for the call.
+    let mapping = unsafe { hold.mapping_id() };
     Ok(KeyexprState {
         keyexpr: literal,
-        mapping: Some(hold.mapping_id()),
+        mapping: Some(mapping),
         hold: Some((engine, hold)),
     })
 }

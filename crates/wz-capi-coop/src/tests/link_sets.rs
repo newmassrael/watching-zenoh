@@ -183,11 +183,14 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
             .acquire_keyexpr("demo/keys/every")
             .expect("declared on every link");
         assert_ne!(
-            here.mapping_id(),
-            every.mapping_id(),
+            crate::tests::held_mapping(&here),
+            crate::tests::held_mapping(&every),
             "a key on a set is a declaration apart from the same key on every link"
         );
-        let (here_id, every_id) = (u64::from(here.mapping_id()), u64::from(every.mapping_id()));
+        let (here_id, every_id) = (
+            u64::from(crate::tests::held_mapping(&here)),
+            u64::from(crate::tests::held_mapping(&every)),
+        );
         sim.reads_until(
             &engine,
             "the router to see the key declared on every link",
@@ -199,7 +202,7 @@ fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
             "the key on a port's slot is not declared to the dial role's face"
         );
         {
-            let away_id = u64::from(away.mapping_id());
+            let away_id = u64::from(crate::tests::held_mapping(&away));
             away.release(&*engine);
             every.release(&*engine);
             sim.reads_until(

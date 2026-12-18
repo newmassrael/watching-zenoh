@@ -235,8 +235,8 @@ fn a_key_declared_before_the_link_is_read_by_the_gate_the_link_is_made_with() {
         // hears one.
         sim.turns_until("the client to hear the put on lab/open/b", || {
             for (key, id) in [
-                ("lab/secret/b", secret.mapping_id()),
-                ("lab/open/b", open.mapping_id()),
+                ("lab/secret/b", crate::tests::held_mapping(&secret)),
+                ("lab/open/b", crate::tests::held_mapping(&open)),
             ] {
                 let _ = listener.publish_on_wire_all(
                     key,

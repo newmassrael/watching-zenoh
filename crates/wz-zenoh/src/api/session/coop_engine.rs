@@ -790,7 +790,8 @@ impl CoopSession {
     pub(super) fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
         match SessionApi::acquire_keyexpr(self.drive.engine_ref(), keyexpr) {
             Ok(hold) => Ok(Some(PrefixHold {
-                expr_id: hold.mapping_id(),
+                // SAFETY: the hold was just taken of the engine, which stands for the call.
+                expr_id: unsafe { hold.mapping_id() },
                 row: hold.row().map(|row| row.to_bits()),
             })),
             Err(wz_capi_port::Refusal::NoEntityId) => Ok(None),

@@ -419,8 +419,8 @@ fn a_key_expression_past_its_table_is_refused_and_sends_nothing() {
             .acquire_keyexpr("demo/k/a")
             .expect("a held key is held again");
         assert_eq!(
-            (again.mapping_id(), again.row()),
-            (first.mapping_id(), first.row()),
+            (crate::tests::held_mapping(&again), again.row()),
+            (crate::tests::held_mapping(&first), first.row()),
             "a held key is held again, in its row"
         );
         sim.reads_until(&engine, "the router to see the key", || {
@@ -457,10 +457,7 @@ fn a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row() {
         let engine = open_under(&sim, SessionLimits::defaults());
         let mut buffer = *b"demo/k/borrowed";
         let key = core::str::from_utf8(&buffer).expect("the key is text");
-        let id = engine
-            .acquire_keyexpr(key)
-            .expect("a row is free")
-            .mapping_id();
+        let id = crate::tests::held_mapping(&engine.acquire_keyexpr(key).expect("a row is free"));
         buffer.copy_from_slice(b"xxxx/x/xxxxxxxx");
         assert_eq!(
             engine.keyexpr_declarations(),
@@ -470,7 +467,7 @@ fn a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row() {
         assert_eq!(
             engine
                 .acquire_keyexpr("demo/k/borrowed")
-                .map(|hold| hold.mapping_id()),
+                .map(|hold| crate::tests::held_mapping(&hold)),
             Ok(id),
             "the held key is held again by its text"
         );

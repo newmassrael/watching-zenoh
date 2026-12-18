@@ -425,9 +425,10 @@ impl PublisherState {
     /// one the publisher took for itself, or `None` for the literal.
     pub(crate) fn wire_mapping(&self) -> Option<wz_session_core::wire_id::ExprId> {
         self.keyexpr.mapping.or_else(|| {
+            // SAFETY: the publisher holds the engine its declaration was taken of while it stands.
             self.held_declaration
                 .as_ref()
-                .map(wz_capi_port::KeyHold::mapping_id)
+                .map(|hold| unsafe { hold.mapping_id() })
         })
     }
 
@@ -817,7 +818,9 @@ pub(crate) unsafe fn declare_publisher_stated(
         // stands; its Interest names the key whole.
         let wire = match &own_declaration {
             Some(hold) => {
-                wz_capi_port::WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row())
+                // SAFETY: the hold was taken of `engine`, held here for the call.
+                wz_capi_port::WireKey::aliased_whole(unsafe { hold.mapping_id() })
+                    .at_row(hold.row())
             }
             None => crate::bytes::wire_key(declared),
         };
@@ -1562,7 +1565,7 @@ mod engine_tests {
                 .head()
                 .expect("a hold of an open session names its count");
             count.retain(row).expect("room for one more holder");
-            let copy = wz_capi_port::KeyHold::taken(id, row, count);
+            let copy = wz_capi_port::KeyHold::taken(row, count);
             assert_eq!(copy.row(), Some(row), "held while the publisher is");
             copy.release(&*engine);
             assert_eq!(

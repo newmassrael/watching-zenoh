@@ -4209,7 +4209,7 @@ mod mapped {
         let subscriber = member
             .declare_entity_on_wire(
                 "demo/mapped/k/tail",
-                WireKey::aliased_tail(held.mapping_id(), "/tail".len()),
+                WireKey::aliased_tail(crate::tests::held_mapping(&held), "/tail".len()),
                 None,
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::Any,
@@ -4286,7 +4286,7 @@ mod mapped {
         let subscriber = member
             .declare_entity_on_wire(
                 "demo/mapped/told",
-                WireKey::aliased_tail(prefix.mapping_id(), "/told".len()),
+                WireKey::aliased_tail(crate::tests::held_mapping(&prefix), "/told".len()),
                 Some(RetractionKey::literal()),
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::Any,
@@ -4352,10 +4352,11 @@ mod mapped {
         let network = Arc::new(Network::default());
         let first = open_mapped(&network, 1).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let id = first
-            .acquire_keyexpr("demo/mapped/q")
-            .expect("a session with ids left declares a keyexpr")
-            .mapping_id();
+        let id = crate::tests::held_mapping(
+            &first
+                .acquire_keyexpr("demo/mapped/q")
+                .expect("a session with ids left declares a keyexpr"),
+        );
         // The first told the group the key while it was alone: what carries the key from the
         // first after this is its answer to the second's ask.
         network.datagrams.lock().unwrap().clear();
@@ -4480,7 +4481,7 @@ mod mapped {
         let held = first
             .acquire_keyexpr("demo/mapped/b")
             .expect("a session with ids left declares a keyexpr");
-        let id = held.mapping_id();
+        let id = crate::tests::held_mapping(&held);
         let second = open_mapped(&network, 2).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
@@ -5785,7 +5786,7 @@ mod woken {
         let hold = member
             .acquire_keyexpr("demo/group/plain")
             .expect("a session with ids left declares a keyexpr");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         // Each filter is declared on the key's own declaration, which its row names its puts by.
         let declare = || {
             member

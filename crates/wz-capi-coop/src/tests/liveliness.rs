@@ -182,7 +182,7 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
         assert!(declared(&engine).is_empty(), "CONTROL: let go of, it goes");
 
         let held = engine.acquire_keyexpr("demo/alive").expect("a row is free");
-        let prefix = held.mapping_id();
+        let prefix = crate::tests::held_mapping(&held);
         let token = engine
             .declare_entity_on_wire(
                 "demo/alive/x",

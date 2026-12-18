@@ -58,7 +58,7 @@ fn copied(hold: &KeyHold) -> Option<KeyHold> {
     match count.retain(row) {
         Ok(_) => {
             // SAFETY: the hold just taken is of a row the engine keeps where it is.
-            Some(unsafe { KeyHold::taken(hold.mapping_id(), row, count) })
+            Some(unsafe { KeyHold::taken(row, count) })
         }
         Err(RowHoldRefused::Full) => None,
         Err(RowHoldRefused::Released) => Some(hold.unheld()),
@@ -343,12 +343,14 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
         let handed = engine
             .acquire_keyexpr("demo/handed")
             .expect("one more hold of the same declaration");
-        let id = handed.mapping_id();
+        let id = crate::tests::held_mapping(&handed);
         let dropped = Arc::new(AtomicUsize::new(0));
+        // SAFETY: the engine the hold was taken of stands for the test.
+        let wire = unsafe { WireKey::literal().handing_own(&handed) };
         let sub = engine
             .declare_entity_on_wire(
                 "demo/handed/**",
-                WireKey::literal().handing_own(&handed),
+                wire,
                 None,
                 wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
@@ -389,7 +391,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         let program = engine
             .acquire_keyexpr("demo/holds")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let dropped = Arc::new(AtomicUsize::new(0));
         let named_by_key = engine
             .declare_entity_on_wire(
@@ -446,7 +448,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         let program = engine
             .acquire_keyexpr("demo/holds")
             .expect("room for a declaration");
-        let again = program.mapping_id();
+        let again = crate::tests::held_mapping(&program);
         engine
             .declare_entity_on_wire(
                 "demo/holds/c",
@@ -484,7 +486,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
         let program = engine
             .acquire_keyexpr("demo/named")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let dropped = Arc::new(AtomicUsize::new(0));
         let subscriber = engine
             .declare_entity_on_wire(
@@ -536,7 +538,7 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
         let program = engine
             .acquire_keyexpr("demo/alive")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let subscriber = engine
             .declare_entity_on_wire(
                 "demo/alive/**",
@@ -588,7 +590,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         let program = engine
             .acquire_keyexpr("demo/named")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let dropped = Arc::new(AtomicUsize::new(0));
         let sink = || -> QueryableSink {
             let guard = Dropped(dropped.clone());
@@ -658,12 +660,11 @@ fn a_hold_whose_declaration_went_spares_the_one_that_took_its_id_again() {
         let program = engine
             .acquire_keyexpr("demo/held/old")
             .expect("room for a declaration");
-        let old = program.mapping_id();
+        let old = crate::tests::held_mapping(&program);
         // SAFETY: the count is the program's hold's, at its row, which the engine keeps in place
         // while it stands, past this declaration's going.
         let outlived = unsafe {
             KeyHold::taken(
-                old,
                 program.row().expect("a hold the session took"),
                 program.head().expect("the engine places its holds"),
             )
@@ -682,7 +683,7 @@ fn a_hold_whose_declaration_went_spares_the_one_that_took_its_id_again() {
                     .acquire_keyexpr("demo/held/new")
                     .expect("an id is free");
                 let _ = SessionDrive::read(&*engine, false);
-                if hold.mapping_id() == old {
+                if crate::tests::held_mapping(&hold) == old {
                     return Some(hold);
                 }
                 hold.release(&*engine);
@@ -714,7 +715,7 @@ fn a_copy_of_a_placed_hold_counts_at_its_row_with_no_lock_and_no_declaration() {
         let program = engine
             .acquire_keyexpr("demo/copy")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         // SAFETY: the engine stands for the test, and the row while `program` holds it; the count is
         // last read before `program` is released.
         let count = unsafe { program.head() }.expect("the engine places its holds");
@@ -766,7 +767,11 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
         let program = engine
             .acquire_keyexpr("demo/parts")
             .expect("room for a declaration");
-        let (id, row, at) = (program.mapping_id(), program.row(), program.row_address());
+        let (id, row, at) = (
+            crate::tests::held_mapping(&program),
+            program.row(),
+            program.row_address(),
+        );
         assert_ne!(at, 0, "CONTROL: the engine places its holds");
         let (kept_row, head) = program.into_parts();
         assert_eq!((kept_row, head), (row, at));
@@ -777,7 +782,11 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
         );
         // SAFETY: the parts are the hold's, made a hold again once, on an engine that stands.
         let again = unsafe { KeyHold::from_parts(kept_row, head) };
-        assert_eq!(again.mapping_id(), id, "the id is read back at the count");
+        assert_eq!(
+            crate::tests::held_mapping(&again),
+            id,
+            "the id is read back at the count"
+        );
         assert_eq!(again.row(), row);
         again.release(&*engine);
         assert!(
@@ -789,7 +798,7 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
         );
         // SAFETY: a hold that names no count reads nothing.
         let none = unsafe { KeyHold::from_parts(None, 0) };
-        assert_eq!((none.mapping_id(), none.row()), (0, None));
+        assert_eq!((crate::tests::held_mapping(&none), none.row()), (0, None));
         none.outlived_its_session();
         other.release(&*engine);
         assert_eq!(live_holds(&engine), 0, "no hold is live");
@@ -919,7 +928,7 @@ fn a_callers_declaration_that_covers_the_prefix_is_the_entitys_own() {
         let program = engine
             .acquire_keyexpr("demo/own")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let held = HeldDeclaration {
             declaration: KeyexprRef {
                 id,
@@ -1323,7 +1332,7 @@ fn a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own() {
         let program = engine
             .acquire_keyexpr("demo/pub/own")
             .expect("room for a declaration");
-        let id = program.mapping_id();
+        let id = crate::tests::held_mapping(&program);
         let held = HeldDeclaration {
             declaration: KeyexprRef {
                 id,
@@ -1604,10 +1613,13 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
         let hold = engine
             .acquire_keyexpr("demo/pub/n")
             .expect("one more hold of the same declaration");
-        let id = hold.mapping_id();
-        let wire = WireKey::aliased_tail(id, 0)
-            .at_row(hold.row())
-            .handing_own(&hold);
+        let id = crate::tests::held_mapping(&hold);
+        // SAFETY: the engine the hold was taken of stands for the test.
+        let wire = unsafe {
+            WireKey::aliased_tail(id, 0)
+                .at_row(hold.row())
+                .handing_own(&hold)
+        };
         engine.entity_ids_from(None);
         let refused = engine.declare_write_filter(
             FilterPlane::Subscribers,
@@ -1805,7 +1817,7 @@ fn a_request_declares_its_key_and_its_entity_under_one_take_of_the_session() {
             .expect("room for a declaration");
         let held = HeldDeclaration {
             declaration: KeyexprRef {
-                id: program.mapping_id(),
+                id: crate::tests::held_mapping(&program),
                 row: program.row(),
             },
             prefix_len: "demo/named".len(),
@@ -1868,7 +1880,7 @@ fn a_filtered_request_declares_its_key_its_id_and_its_filter_under_one_take() {
             .expect("room for a declaration");
         let held = HeldDeclaration {
             declaration: KeyexprRef {
-                id: program.mapping_id(),
+                id: crate::tests::held_mapping(&program),
                 row: program.row(),
             },
             prefix_len: "demo/pub/named".len(),

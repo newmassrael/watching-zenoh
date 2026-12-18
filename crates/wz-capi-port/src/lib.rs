@@ -1902,9 +1902,10 @@ impl core::fmt::Debug for WireKey {
 /// the declaration's row ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)), the
 /// declaration's one count, whose last hold goes back to the session ([`KeyHolds::release_keyexpr`]).
 ///
-/// It is the declaration's id, and the row of the session's tables the hold was taken in, by
-/// which it is given back: a declaration retracted whatever held it leaves its id to a later one
-/// once the ids wrap, and the row, whose generation moved on, names no declaration but its own.
+/// It is the row of the session's tables the hold was taken in, by which it is given back, and
+/// the address of that row's count, where the declaration's id is read: a declaration retracted
+/// whatever held it leaves its id to a later one once the ids wrap, and the row, whose generation
+/// moved on, names no declaration but its own.
 /// It names no session and lets nothing go when it is dropped, so the object of the ABI's that
 /// keeps it names its session beside it and gives it back to that session ([`Self::release`]); it
 /// is neither copied nor cloned, so each hold is given back once, and one dropped unused is warned
@@ -1917,7 +1918,6 @@ impl core::fmt::Debug for WireKey {
 #[must_use = "a hold is given back to its session (`KeyHold::release`), or its declaration stays"]
 #[derive(Debug, PartialEq, Eq)]
 pub struct KeyHold {
-    mapping_id: wz_session_core::wire_id::ExprId,
     /// The row the hold was taken in; `None` for a copy its session took no hold for.
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
     /// The address of the row's count of holders
@@ -1927,7 +1927,7 @@ pub struct KeyHold {
 }
 
 impl KeyHold {
-    /// The hold on `mapping_id` an engine took in `row` of its tables
+    /// The hold an engine took in `row` of its tables
     /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on, named by `head`, the
     /// count of the row's head, where a copy takes its hold and a holder that is not the last gives
     /// its own back.
@@ -1939,12 +1939,10 @@ impl KeyHold {
     /// its rows in place (a region, what it was lent, or the growable policy's chunks,
     /// [`Chunked`](wz_session_core::slot_map::Chunked)).
     pub unsafe fn taken(
-        mapping_id: wz_session_core::wire_id::ExprId,
         row: wz_session_core::session_tables::KeyexprHandle,
         head: &wz_session_core::session_tables::KeyexprCount,
     ) -> Self {
         Self {
-            mapping_id,
             row: Some(row),
             head: head as *const wz_session_core::session_tables::KeyexprCount as usize,
         }
@@ -1972,32 +1970,31 @@ impl KeyHold {
         Some(unsafe { &*(self.head as *const wz_session_core::session_tables::KeyexprCount) })
     }
 
-    /// The declaration held.
-    pub fn mapping_id(&self) -> wz_session_core::wire_id::ExprId {
-        self.mapping_id
+    /// The id of the declaration held, read at its row's count
+    /// ([`KeyexprFacts`](wz_session_core::session_tables::KeyexprFacts)), where the row keeps it:
+    /// `0` for a hold that names no count, which holds nothing.
+    ///
+    /// # Safety
+    /// As [`Self::head`]: the session this hold was taken of stands.
+    pub unsafe fn mapping_id(&self) -> wz_session_core::wire_id::ExprId {
+        // SAFETY: the caller's; every count lies first in its row's facts.
+        unsafe { self.head() }.map_or(0, |count| unsafe { count.facts() }.id())
     }
 
     /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
     /// the address of the row's count ([`Self::row_address`]), still a hold, which nothing gives
-    /// back while it is apart; [`Self::from_parts`] makes it a hold again. The id is not kept: it
-    /// is read again at the row's address.
+    /// back while it is apart; [`Self::from_parts`] makes it a hold again.
     pub fn into_parts(
         self,
     ) -> (
         Option<wz_session_core::session_tables::KeyexprHandle>,
         usize,
     ) {
-        let Self {
-            mapping_id: _,
-            row,
-            head,
-        } = self;
+        let Self { row, head } = self;
         (row, head)
     }
 
-    /// The hold [`Self::into_parts`] kept apart, a hold again: its id read at the row's count
-    /// ([`KeyexprFacts`](wz_session_core::session_tables::KeyexprFacts)), `0` for a hold that
-    /// names no count, which holds nothing.
+    /// The hold [`Self::into_parts`] kept apart, a hold again.
     ///
     /// # Safety
     /// `row` and `head` are what `into_parts` gave for a hold that has not been made one again
@@ -2006,17 +2003,7 @@ impl KeyHold {
         row: Option<wz_session_core::session_tables::KeyexprHandle>,
         head: usize,
     ) -> Self {
-        let mut hold = Self {
-            mapping_id: 0,
-            row,
-            head,
-        };
-        // SAFETY: the caller's: a count named is a row's, standing for the call.
-        if let Some(count) = unsafe { hold.head() } {
-            // SAFETY: every count lies first in its row's facts.
-            hold.mapping_id = unsafe { count.facts() }.id();
-        }
-        hold
+        Self { row, head }
     }
 
     /// The row the hold was taken in, `None` when it holds nothing.
@@ -2026,11 +2013,7 @@ impl KeyHold {
 
     /// A copy of a hold whose session is gone, which holds nothing.
     pub fn unheld(&self) -> Self {
-        Self {
-            mapping_id: self.mapping_id,
-            row: None,
-            head: 0,
-        }
+        Self { row: None, head: 0 }
     }
 
     /// Give the hold back to `session`, the session it was taken of; the last one retracts the
@@ -2050,22 +2033,14 @@ impl KeyHold {
     /// Let go of a hold whose session is gone: the count it was one of went with the session, so
     /// there is nothing to give it back to.
     pub fn outlived_its_session(self) {
-        let Self {
-            mapping_id: _,
-            row: _,
-            head: _,
-        } = self;
+        let Self { row: _, head: _ } = self;
     }
 
     /// Let go of a hold the session's record of an entity took over: the key the entity was
     /// declared with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so
     /// the record gives it back with its row, and this holder gives it back to no one.
     pub fn handed_over(self) {
-        let Self {
-            mapping_id: _,
-            row: _,
-            head: _,
-        } = self;
+        let Self { row: _, head: _ } = self;
     }
 }
 
@@ -2335,7 +2310,6 @@ impl OwnKey {
     /// ([`KeyHold::outlived_its_session`]).
     pub fn named_hold(&self) -> KeyHold {
         KeyHold {
-            mapping_id: self.mapping,
             row: Some(self.row),
             head: self.count,
         }
@@ -2550,10 +2524,14 @@ impl WireKey {
     /// holds, and handing the entity's record that hold: an engine whose declaration of the entity
     /// answers `Ok` counts it as the record's own, taking none of its own, and the caller lets go
     /// of it unreturned ([`KeyHold::handed_over`]); a refusal leaves it with the caller, who gives
-    /// it back. A hold that holds nothing names the declaration and hands nothing.
-    pub fn handing_own(self, hold: &KeyHold) -> Self {
+    /// it back. A hold that holds nothing names no declaration and hands nothing.
+    ///
+    /// # Safety
+    /// As [`KeyHold::mapping_id`]: the session `hold` was taken of stands.
+    pub unsafe fn handing_own(self, hold: &KeyHold) -> Self {
         self.handing_own_at(wz_session_core::session_tables::KeyexprRef {
-            id: hold.mapping_id,
+            // SAFETY: the caller's.
+            id: unsafe { hold.mapping_id() },
             row: hold.row,
         })
     }
@@ -3880,12 +3858,14 @@ mod tests {
             count: 0,
         }
         .named_hold();
-        let key = WireKey::literal().handing_own(&hold);
+        // SAFETY: the hold names no count, so no row is reached.
+        let key = unsafe { WireKey::literal().handing_own(&hold) };
         assert!(key.hands_own(), "the hold is handed");
+        // The id is the row's, read at its count; a hold that names none names the row alone.
         assert_eq!(
             key.own_declared(),
             KeyexprRef {
-                id: 5,
+                id: 0,
                 row: Some(row)
             }
         );
@@ -3903,11 +3883,10 @@ mod tests {
         }
         .named_hold()
         .unheld();
-        assert!(!WireKey::literal().handing_own(&empty).hands_own());
-        assert_eq!(
-            WireKey::literal().handing_own(&empty).own_declared(),
-            KeyexprRef::by_id(6)
-        );
+        // SAFETY: the hold names no count, so no row is reached.
+        let unheld = unsafe { WireKey::literal().handing_own(&empty) };
+        assert!(!unheld.hands_own());
+        assert_eq!(unheld.own_declared(), KeyexprRef::by_id(0));
     }
 
     /// A key named in its place states the declaration as `with_own` and `handing_own_at` do:
@@ -4205,8 +4184,8 @@ mod tests {
     ///
     /// # Control
     ///
-    /// A `named_hold` that names another declaration, row or address reds the first assertion; one
-    /// whose naming gives a hold back reds `released` before the last.
+    /// A `named_hold` that names another row or address, or an id where it names no count, reds the
+    /// first assertion; one whose naming gives a hold back reds `released` before the last.
     #[test]
     fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
@@ -4217,9 +4196,11 @@ mod tests {
             count: 0,
         };
         let named = own.named_hold();
+        // SAFETY: the hold names no count, so no row is reached.
+        let id = unsafe { named.mapping_id() };
         assert_eq!(
-            (named.mapping_id(), named.row(), named.row_address()),
-            (4, Some(row()), own.row_address())
+            (id, named.row(), named.row_address()),
+            (0, Some(row()), own.row_address())
         );
         // SAFETY: the hold names no count, so no row is reached.
         assert!(
