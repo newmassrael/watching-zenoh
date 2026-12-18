@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Test only: pins what each session holder holds and passes on before the session's holders are folded into one: an open handed no session or config, a counted closure keeping its place and engine, the session place's handle, tail and word, each copy the open makes beside the state, and the one-way life words.
+'''
+changes = '''
+crates/wz-capi-pico session_holder_tests (3 tests); crates/wz-capi-coop tests::session_holders (2 tests) with #[cfg(test)] readers in engine.rs; logic census rows.
+'''
+verification = '''
+bx test -p wz-capi-pico session_holder_tests ran 3 ok; -p wz-capi-coop session_holders ran 2 ok; clippy -D warnings --all-targets and check rc 0 on both crates; 16 static gates rc 0.
+'''
+carry = '''
+None.
+'''
