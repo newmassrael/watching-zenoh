@@ -95,7 +95,12 @@ impl RxReassembly for () {
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
-        crate::drive::fragment_without_router(&fragment, actions, peer, engine, on_event)
+        crate::drive::fragment_without_router(
+            &fragment,
+            crate::drive::ReadFor::new(actions, peer),
+            engine,
+            on_event,
+        )
     }
 
     #[cfg(feature = "codec-frame")]
@@ -128,7 +133,13 @@ where
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
-        crate::drive::fragment_in_place(fragment, actions, peer, engine, self, on_event)
+        crate::drive::fragment_in_place(
+            fragment,
+            crate::drive::ReadFor::new(actions, peer),
+            engine,
+            self,
+            on_event,
+        )
     }
 
     fn frame_dropped<R: SessionRuntime, T: TimeSource>(
@@ -159,7 +170,13 @@ where
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
-        crate::drive::fragment_in_face(fragment, actions, peer, engine, self, on_event)
+        crate::drive::fragment_in_face(
+            fragment,
+            crate::drive::ReadFor::new(actions, peer),
+            engine,
+            self,
+            on_event,
+        )
     }
 
     fn frame_dropped<R: SessionRuntime, T: TimeSource>(
@@ -563,8 +580,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         let path = if self.router.ready() {
             crate::drive::dispatch_datagram_in(
                 datagram,
-                actions,
-                peer,
+                crate::drive::ReadFor::new(actions, peer),
                 engine,
                 &mut self.reader,
                 &mut self.router,

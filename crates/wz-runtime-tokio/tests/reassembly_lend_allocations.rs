@@ -214,7 +214,15 @@ fn complete_one_chain(
     let mut reader = DatagramReader::new();
     let mut ignore = |_: IterationEvent<'_, '_>| {};
     for unit in head {
-        dispatch_datagram_reassembling(unit, actions, engine, &mut reader, reasm, 0, &mut ignore);
+        dispatch_datagram_reassembling(
+            unit,
+            wz_session_core::drive::ReadFor::new(actions, actions.kernel_peer()),
+            engine,
+            &mut reader,
+            reasm,
+            0,
+            &mut ignore,
+        );
     }
     let mut seen: Option<(usize, bool)> = None;
     let before = allocations();
@@ -224,7 +232,15 @@ fn complete_one_chain(
                 seen = Some(put);
             }
         };
-        dispatch_datagram_reassembling(last, actions, engine, &mut reader, reasm, 0, &mut sink);
+        dispatch_datagram_reassembling(
+            last,
+            wz_session_core::drive::ReadFor::new(actions, actions.kernel_peer()),
+            engine,
+            &mut reader,
+            reasm,
+            0,
+            &mut sink,
+        );
     }
     let allocations = allocations() - before;
     let (at, intact) = seen.expect("the chain completed and its Put was lent");
@@ -250,8 +266,7 @@ fn read_a_lent_frame(actions: &Actions, engine: &mut Engine, unit: &[u8]) -> usi
         };
         dispatch_datagram(
             unit,
-            actions,
-            actions.kernel_peer(),
+            wz_session_core::drive::ReadFor::new(actions, actions.kernel_peer()),
             engine,
             &mut reader,
             0,
@@ -355,7 +370,7 @@ fn the_slot_is_free_for_the_next_chain_once_the_walk_returns() {
     for unit in head {
         dispatch_datagram_reassembling(
             unit,
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,

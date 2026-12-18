@@ -5413,8 +5413,7 @@ mod rx_sn_gate_tests {
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
             let _ = wz_session_core::drive::dispatch_datagram(
                 &wire,
-                &actions,
-                actions.kernel_peer(),
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut handshake,
                 0,
@@ -5509,7 +5508,7 @@ mod rx_sn_gate_tests {
                 };
                 dispatch_datagram_reassembling(
                     &unit,
-                    &actions,
+                    wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                     &mut engine,
                     &mut reader,
                     &mut reasm,
@@ -5559,7 +5558,7 @@ mod rx_sn_gate_tests {
             };
             dispatch_datagram_reassembling(
                 &unit,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 &mut reasm,
@@ -5613,7 +5612,7 @@ mod rx_sn_gate_tests {
             };
             dispatch_datagram_reassembling(
                 &unit,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 &mut reasm,
@@ -5650,8 +5649,7 @@ mod rx_sn_gate_tests {
         // A final reliable Fragment (`0x06 | R`) at SN 10 with one payload byte.
         let path = dispatch_datagram(
             &[0x26, 10, 0x01],
-            &actions,
-            actions.kernel_peer(),
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             0,
@@ -5671,8 +5669,7 @@ mod rx_sn_gate_tests {
         // A reliable Frame with no record (`0x05 | R`) at SN 9, behind the fragment's.
         dispatch_datagram(
             &[0x25, 9],
-            &actions,
-            actions.kernel_peer(),
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             0,
@@ -5714,7 +5711,7 @@ mod rx_sn_gate_tests {
         // SN; the two SNs follow each other, so the channel's gate admits both.
         dispatch_datagram_reassembling(
             &[0x66, 10, 0x01],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut face,
@@ -5723,7 +5720,7 @@ mod rx_sn_gate_tests {
         );
         dispatch_datagram_reassembling(
             &[0x66, 11, 0x01],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut shared,
@@ -5799,7 +5796,7 @@ mod rx_sn_gate_tests {
         let mut door = Door::default();
         dispatch_datagram_reassembling(
             &[0x66, 10, 0xAB, 0xCD],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,
@@ -5821,7 +5818,7 @@ mod rx_sn_gate_tests {
         };
         dispatch_datagram_reassembling(
             &[0x66, 11, 0xEF],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,
@@ -5864,8 +5861,7 @@ mod rx_sn_gate_tests {
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
             let _ = wz_session_core::drive::dispatch_datagram(
                 &wire,
-                &actions,
-                actions.kernel_peer(),
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut handshake,
                 0,
@@ -5895,7 +5891,7 @@ mod rx_sn_gate_tests {
         // A reliable Fragment with more to come (`0x06 | R | M`) at the announced SN 5, unmarked.
         dispatch_datagram_reassembling(
             &[0x66, 5, 0xAB],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,

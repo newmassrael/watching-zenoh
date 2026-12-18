@@ -5639,8 +5639,7 @@ mod chain_cut_without_a_stop_fragment {
         for unit in link.sent.lock().expect("the sends").iter() {
             let path = crate::drive::dispatch_datagram_in(
                 crate::drive::LentDatagram::bytes(unit),
-                &*peer,
-                peer.kernel_peer(),
+                crate::drive::ReadFor::new(&*peer, peer.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 &mut face,
@@ -10808,8 +10807,7 @@ mod unicast_transport {
             let mut refused = false;
             let _ = crate::drive::dispatch_datagram(
                 &close,
-                &*actions,
-                actions.kernel_peer(),
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
@@ -10851,8 +10849,7 @@ mod unicast_transport {
             let mut reader = crate::drive::DatagramReader::new();
             let _ = crate::drive::dispatch_datagram(
                 &close,
-                &*actions,
-                actions.kernel_peer(),
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
@@ -10875,8 +10872,7 @@ mod unicast_transport {
         let mut reader = crate::drive::DatagramReader::new();
         let _ = crate::drive::dispatch_datagram(
             &close,
-            &*actions,
-            actions.kernel_peer(),
+            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             0,
@@ -10943,8 +10939,7 @@ mod unicast_transport {
                         let mut lost = false;
                         let _ = crate::drive::dispatch_datagram(
                             unit,
-                            &*actions,
-                            actions.kernel_peer(),
+                            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                             &mut engine,
                             &mut reader,
                             0,
@@ -11071,8 +11066,7 @@ mod unicast_transport {
             let mut told = Vec::new();
             let path = crate::drive::dispatch_datagram(
                 datagram,
-                &*actions,
-                actions.kernel_peer(),
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                 &mut engine,
                 &mut DatagramReader::new(),
                 0,
@@ -15177,8 +15171,7 @@ mod stray_init {
         let mut advanced = None;
         dispatch_datagram(
             message,
-            actions,
-            actions.kernel_peer(),
+            crate::drive::ReadFor::new(actions, actions.kernel_peer()),
             engine,
             &mut reader,
             0,
@@ -15373,8 +15366,7 @@ mod no_unicast_use {
         let mut records = 0;
         dispatch_datagram(
             datagram,
-            &actions,
-            actions.kernel_peer(),
+            crate::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut DatagramReader::default(),
             7_000,
@@ -15657,8 +15649,7 @@ mod key_table_negotiation {
         let mut reader = DatagramReader::default();
         dispatch_datagram(
             wire,
-            actions,
-            actions.kernel_peer(),
+            crate::drive::ReadFor::new(actions, actions.kernel_peer()),
             engine,
             &mut reader,
             0,
@@ -15747,8 +15738,7 @@ mod key_table_negotiation {
             let mut reader = DatagramReader::default();
             dispatch_datagram(
                 &init_ack(&actions, announced),
-                &actions,
-                actions.kernel_peer(),
+                crate::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
