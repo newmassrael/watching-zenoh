@@ -966,3 +966,19 @@ change = "I6395a7f6175a22bf0507e92bea06bfcf52d489f1"
 [[landed]]
 step = "lopen-4"
 change = "I9c3673e1bbaced2b426c61752091aceaeee085c4"
+
+[[landed]]
+step = "QP-1"
+change = "I046bac1afba1ba82b9dcc34d0efd0daad19f6362"
+
+[[landed]]
+step = "QP-2"
+change = "I5277a0b0297d17e633e0186c5672ea8a503a1115"
+
+[[landed]]
+step = "QP-3"
+change = "Iaf9a31cba90031048094ec5cf004e7e15f164c7c"
+
+[[landed]]
+step = "QP-4"
+change = "Ibb0b5a5e2af2eb6e7051a9156c33249bcb4dadfd"

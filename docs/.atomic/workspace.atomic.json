@@ -10371,6 +10371,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6353": {
+      "decision_summary": "Defect fix (tests): capi-coop tests whose premise the changed defaults moved, attributed one by one.",
+      "changes_bullets": [
+        "Stalled-link tests open under the held drop they state (117cb9bf94 moved the default to every-face); quiet routers of two tests get the lease (link-lease default dialler-adopts); the waited put opens its sender apart from the stand-in (zids_apart guard of 1588e2fa0d); the after-last-send keep-alive test selects that pace."
+      ],
+      "verification_bullets": [
+        "Lane: capi-coop (push,listen,threads) filtered lease timeout deadline held drop push reply stalled_link row_timers congestion 167 passed; default form 125 passed; clippy two forms rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6354": {
+      "decision_summary": "Structural replacement query-path, steps QP-4, QP-2 (form B) and QP-3: a reply is the core answer written in its door, a get callback is told whether it shows a stamp, and a query marshal and its kept copy are written by one body.",
+      "changes_bullets": [
+        "send_reply reads payload and options in place and door_answer writes QueryAnswer once (take_reply, answer_of, PendingReply, ReplyMetaOwned, SendParts take_* deleted); GetCallback::hand takes shows_timestamp so the coop get hands a reply once with no without_timestamp copy; QueryMarshal::write_at writes marshal and kept copy alike (write_deferred_copy and the inline new+bind deleted)."
+      ],
+      "verification_bullets": [
+        "Lane: clippy -D warnings session-core, coop, port and pico forms rc 0; named tests pico 4+6+1+2, port 1 pass; 15 static gates rc 0. Image verdict follows once the measurement path lands."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "QP-1 and get-issue continue on the door-query lane; the query-get cell target 5,000 against pico 4,153 stays."
+      ]
     }
   },
   "inventory_entries": {
