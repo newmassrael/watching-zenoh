@@ -325,6 +325,9 @@ SESSION_PROFILES_CRATE = pathlib.PurePosixPath("crates", "wz-session-core")
 # repository's root or absolute. `resolved_build` turns it into the cargo patch of the slot.
 PACKAGE_SLOT_SYMBOL = "WZ_PACKAGE_SLOT"
 PACKAGE_SLOT_CRATE = "wz-package-slot"
+PACKAGE_FACE_CRATE = "wz-package-face"
+# The sources cargo names crates.io by, as an index read over git and as the sparse one.
+CRATES_IO_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
 # The value of a policy that hands its answer to the package's crate a build links, and the key of
 # the policy's row that names the item of the package face the answer is (section 3 there).
 PACKAGE_VALUE = "package"
@@ -8430,8 +8433,8 @@ def emit_kconfig_root(decl: dict) -> str:
         '\tdefault ""',
         "\thelp",
         "\t  The directory of a package's crate that implements the face of wz-package-face and takes",
-        "\t  the place of wz-package-slot: a path from the repository's root, or an absolute one. Empty,",
-        "\t  the build links no package and every point is the preset's.",
+        "\t  the place of wz-package-slot: a path from the directory of the file that states it, or an",
+        "\t  absolute one. Empty, the build links no package and every point is the preset's.",
     ]
     return "\n".join(out) + "\n"
 
@@ -9098,7 +9101,17 @@ def workspace_packages() -> tuple[dict, ...]:
     )
     if proc.returncode != 0:
         raise OSError(f"`cargo metadata` failed, so the manifests have no input: {proc.stderr.strip()}")
-    return tuple(json.loads(proc.stdout)["packages"])
+    members = json.loads(proc.stdout)["packages"]
+    # A crate of crates/ the workspace excludes and its members name by path (the package slot,
+    # which cargo could not patch as a member) is a crate of the tree all the same: asked of its
+    # own manifest.
+    crates = (ROOT / "crates").resolve()
+    held = {pathlib.Path(p["manifest_path"]).resolve() for p in members}
+    excluded = sorted({pathlib.Path(dep["path"]).resolve() / "Cargo.toml" for p in members
+                       for dep in p["dependencies"]
+                       if dep.get("path") and pathlib.Path(dep["path"]).resolve().parent == crates}
+                      - held)
+    return tuple(members) + tuple(manifest_package(manifest) for manifest in excluded)
 
 
 @functools.cache
@@ -9929,25 +9942,72 @@ def session_profiles_env(value: str) -> list[str]:
     return [f"{SESSION_PROFILES_SYMBOL}={named}"]
 
 
-def package_slot_args(value: str) -> list[str]:
+def stating_file(inputs: list[pathlib.Path] | tuple[pathlib.Path, ...], symbol: str) -> pathlib.Path | None:
+    """The last of the configuration files `inputs`, in their merge order, that states `symbol`:
+    the one whose value the merge keeps; None where none does."""
+    states = re.compile(rf"^(?:CONFIG_{symbol}=|# CONFIG_{symbol} is not set)", re.M)
+    return next((path for path in reversed(list(inputs)) if states.search(path.read_text(encoding="utf-8"))), None)
+
+
+def package_slot_args(value: str, stated_in: pathlib.Path | None = None) -> list[str]:
     """The cargo arguments that put the package's crate a configuration names (`PACKAGE_SLOT_SYMBOL`,
     `value`) in the place of the slot: none where it names none, else the patch of the slot's path
-    source, which cargo names by its `file://` URL (docs/design/package-extension-points.md,
-    section 2). Both places are this tree's on this machine, so the arguments are for a cargo run
-    here. A relative path that leaves the repository, or a directory that holds no Cargo.toml, is
-    refused."""
+    source, which cargo names by its `file://` URL, and the patch that holds the crate's face to
+    this tree's (`package_face_args`) (docs/design/package-extension-points.md, section 2). A
+    relative path is read from the directory of the file that states it (`stated_in`), as the
+    package keeps its crate beside its profile, outside this tree. The places are this machine's,
+    so the arguments are for a cargo run here. A relative path with no file that states it, and a
+    directory that holds no Cargo.toml, are refused."""
     if not value:
         return []
     if pathlib.PurePosixPath(value).is_absolute() or pathlib.PureWindowsPath(value).is_absolute():
         found = pathlib.Path(value)
+    elif stated_in is None:
+        raise PresetError(f"{PACKAGE_SLOT_SYMBOL} names `{value}`, a relative path, which is read from the "
+                          "directory of the file that states it, and the build was handed no such file")
     else:
-        if ".." in pathlib.PurePosixPath(value).parts:
-            raise PresetError(f"{PACKAGE_SLOT_SYMBOL} names `{value}`, which leaves the repository")
-        found = ROOT / value
+        found = pathlib.Path(os.path.abspath(stated_in.parent / value))
     if not (found / "Cargo.toml").is_file():
         raise PresetError(f"{PACKAGE_SLOT_SYMBOL} names `{value}`, which holds no Cargo.toml")
     slot = (ROOT / "crates" / PACKAGE_SLOT_CRATE).as_uri()
-    return ["--config", f'patch."{slot}".{PACKAGE_SLOT_CRATE}.path="{found.as_posix()}"']
+    return (["--config", f'patch."{slot}".{PACKAGE_SLOT_CRATE}.path="{found.as_posix()}"']
+            + package_face_args(str(found)))
+
+
+def package_face_args(crate: str) -> list[str]:
+    """The patch that puts this tree's face in the place of the face the package's crate in the
+    directory `crate` names, none where it names this tree's own by its path. Cargo.lock holds the
+    slot to one face, this tree's, so a build with --locked refuses a package's crate whose face
+    comes from anywhere else; patched, the source the crate names (git, crates.io, or another path)
+    is this tree's face, and the lock is the tree's. The manifest is read by cargo itself
+    (`manifest_package`, which resolves nothing), so every form cargo reads is read. A crate that
+    is not `PACKAGE_SLOT_CRATE`, one that names no face, and a face from a source no patch can name
+    are refused."""
+    try:
+        package = manifest_package(pathlib.Path(crate) / "Cargo.toml")
+    except (OSError, KeyError) as exc:
+        raise PresetError(f"{PACKAGE_SLOT_SYMBOL}: the package's crate in {crate} does not read: {exc}") from exc
+    if package["name"] != PACKAGE_SLOT_CRATE:
+        raise PresetError(f"{PACKAGE_SLOT_SYMBOL}: the crate in {crate} is `{package['name']}`, not "
+                          f"{PACKAGE_SLOT_CRATE}, so the build's patch would put nothing in the slot's place")
+    faces = [d for d in package["dependencies"] if d["name"] == PACKAGE_FACE_CRATE and d.get("kind") is None]
+    if len(faces) != 1:
+        raise PresetError(f"{PACKAGE_SLOT_SYMBOL}: the crate in {crate} names no {PACKAGE_FACE_CRATE} among "
+                          "its dependencies: a package's crate implements the face")
+    face = ROOT / "crates" / PACKAGE_FACE_CRATE
+    named, source = faces[0].get("path"), faces[0].get("source") or ""
+    if named is not None:
+        if pathlib.Path(named).resolve() == face.resolve():
+            return []
+        key = f'"{pathlib.Path(named).as_uri()}"'
+    elif source in CRATES_IO_SOURCES:
+        key = "crates-io"
+    elif source.startswith("git+"):
+        key = f'"{re.split(r"[?#]", source[len("git+"):])[0]}"'
+    else:
+        raise PresetError(f"{PACKAGE_SLOT_SYMBOL}: the crate in {crate} names {PACKAGE_FACE_CRATE} from "
+                          f"`{source}`, a source no patch of the build names")
+    return ["--config", f'patch.{key}.{PACKAGE_FACE_CRATE}.path="{face.as_posix()}"']
 
 
 def resolved_package_slot(kconf) -> str:
@@ -9957,12 +10017,13 @@ def resolved_package_slot(kconf) -> str:
     return sym.str_value if sym is not None else ""
 
 
-def resolved_patches(kconf) -> list[str]:
+def resolved_patches(kconf, inputs: list[pathlib.Path] | tuple[pathlib.Path, ...] = ()) -> list[str]:
     """The cargo patches a resolved configuration names, none where it names none: the package's
-    crate in the place of the slot (`package_slot_args`). Every cargo run of the configuration's
-    build takes them, whichever crate it builds, since a crate whose graph reaches the slot and is
-    built without them links the slot of the tree, not the package's."""
-    return package_slot_args(resolved_package_slot(kconf))
+    crate in the place of the slot (`package_slot_args`), a relative path read from the one of the
+    configuration's files `inputs` that states it. Every cargo run of the configuration's build
+    takes them, whichever crate it builds, since a crate whose graph reaches the slot and is built
+    without them links the slot of the tree, not the package's."""
+    return package_slot_args(resolved_package_slot(kconf), stating_file(inputs, PACKAGE_SLOT_SYMBOL))
 
 
 def resolved_session_profiles(kconf) -> str:
@@ -9972,7 +10033,8 @@ def resolved_session_profiles(kconf) -> str:
     return sym.str_value if sym is not None else ""
 
 
-def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
+def resolved_build(decl: dict, abi: str, kconf,
+                   inputs: list[pathlib.Path] | tuple[pathlib.Path, ...] = ()) -> tuple[list[str], list[str]]:
     """The whole build a resolved configuration names for `abi`: the cargo arguments of its
     capabilities on the engine it chose, and the `WZ_LIMIT_` and `WZ_POLICY_` environment cargo
     runs under, with the file of the session profiles it declares (`session_profiles_env`). The
@@ -9981,7 +10043,7 @@ def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     that took the arguments alone would build the configuration's capabilities at the host defaults
     of every build constant."""
     features = resolved_features(decl, abi, kconf)
-    return (cargo_args_of(features).split() + resolved_patches(kconf),
+    return (cargo_args_of(features).split() + resolved_patches(kconf, inputs),
             resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features)
             + session_profiles_env(resolved_session_profiles(kconf)))
 
@@ -10017,7 +10079,8 @@ def build_of(decl: dict, abi: str, presets: list[pathlib.Path],
              turn_on: list[str] | None = None) -> tuple[list[str], list[str]]:
     """The build of `abi` the presets name (`resolved_build` of `configuration_of`), with the
     capabilities of `turn_on` turned on over it (`with_capabilities`)."""
-    return resolved_build(decl, abi, with_capabilities(decl, configuration_of(abi, presets), turn_on or []))
+    return resolved_build(decl, abi, with_capabilities(decl, configuration_of(abi, presets), turn_on or []),
+                          presets)
 
 
 # The conformance statement of one build, in the
@@ -15742,30 +15805,81 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and not any(pathlib.Path(d).glob("*.toml"))
                    and profiles_refused(str(d)))
             slot_rel = "crates/wz-package-slot"
-            slotted = preset(d, "slotted.conf", f'CONFIG_{PACKAGE_SLOT_SYMBOL}="{slot_rel}"\n',
+            slot_from_d = pathlib.Path(os.path.relpath(ROOT / slot_rel, d)).as_posix()
+            slotted = preset(d, "slotted.conf", f'CONFIG_{PACKAGE_SLOT_SYMBOL}="{slot_from_d}"\n',
                              f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")
             slotted_args, slotted_env = build_of(decl, "pico", [slotted])
             unslotted_args, unslotted_env = build_of(decl, "pico", [preset(
                 d, "unslotted.conf", "", f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")])
             slot_patch = (f'patch."{(ROOT / slot_rel).as_uri()}".{PACKAGE_SLOT_CRATE}.path='
                           f'"{(ROOT / slot_rel).as_posix()}"')
-            expect("a configuration that names a package's crate patches the slot with it by an absolute "
-                   "path, changing nothing of the environment, and one that names none patches nothing",
+            expect("a configuration that names a package's crate by a path from its own file patches the "
+                   "slot with it by an absolute path, changing nothing of the environment, and one that "
+                   "names none patches nothing (the tree's slot names the tree's face, so no face is patched)",
                    slotted_args[-2:] == ["--config", slot_patch]
                    and slotted_args[:-2] == unslotted_args and slotted_env == unslotted_env
                    and "--config" not in unslotted_args and "--config" not in shipped_args)
             expect("an absolute package crate is patched in as it is",
                    package_slot_args(str(ROOT / slot_rel)) == ["--config", slot_patch])
 
-            def slot_refused(value: str) -> bool:
+            restated = preset(d, "restated.conf", f'# CONFIG_{PACKAGE_SLOT_SYMBOL} is not set\n',
+                              f"# wz-preset: 1\n# catalog: {decl['catalog_version']}\n# base: zenoh-pico\n")
+            unslotted = pathlib.Path(d) / "unslotted.conf"
+            expect("the file that states the package's crate is the last of the merge to state it",
+                   stating_file([slotted, unslotted], PACKAGE_SLOT_SYMBOL) == slotted
+                   and stating_file([slotted, restated], PACKAGE_SLOT_SYMBOL) == restated
+                   and stating_file([unslotted], PACKAGE_SLOT_SYMBOL) is None)
+
+            def slot_refused(value: str, stated_in: pathlib.Path | None, words: str) -> bool:
                 try:
-                    package_slot_args(value)
+                    package_slot_args(value, stated_in)
                 except PresetError as exc:
-                    return value in str(exc)
+                    return value in str(exc) and words in str(exc)
                 return False
 
-            expect("a package crate that holds no Cargo.toml, or that leaves the repository, is refused "
-                   "by name", slot_refused("docs") and slot_refused("../package-slot"))
+            expect("a package crate that holds no Cargo.toml, and a relative one with no file that states "
+                   "it, are refused by name",
+                   slot_refused("docs", ROOT / "x.conf", "holds no Cargo.toml")
+                   and slot_refused(slot_rel, None, "the file that states it"))
+
+            def package_crate(name: str, face: str, crate: str = PACKAGE_SLOT_CRATE) -> str:
+                place = pathlib.Path(d) / name
+                (place / "src").mkdir(parents=True)
+                (place / "src" / "lib.rs").write_text("", encoding="utf-8")
+                (place / "Cargo.toml").write_text(
+                    f'[package]\nname = "{crate}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
+                    + (f"{PACKAGE_FACE_CRATE} = {face}\n" if face else ""), encoding="utf-8")
+                return str(place)
+
+            def face_refused(crate: str, words: str) -> bool:
+                try:
+                    package_face_args(crate)
+                except PresetError as exc:
+                    return words in str(exc)
+                return False
+
+            tree_face = ROOT / "crates" / PACKAGE_FACE_CRATE
+            other_face = pathlib.Path(package_crate("other-face", "", PACKAGE_FACE_CRATE))
+
+            def face_patch(key: str) -> list[str]:
+                return ["--config", f'patch.{key}.{PACKAGE_FACE_CRATE}.path="{tree_face.as_posix()}"']
+
+            # Cargo.lock holds the slot to this tree's face; each source a package's crate may name
+            # its face by is patched to it, so the build's --locked holds.
+            expect("a package's crate that names this tree's face by its path needs no patch of the face",
+                   package_face_args(package_crate("pkg-tree", f'{{ path = "{tree_face.as_posix()}" }}')) == [])
+            expect("a package's crate that names its face by git has that source patched to this tree's face",
+                   package_face_args(package_crate("pkg-git", '{ git = "https://example.invalid/wz.git", rev = "0a1b" }'))
+                   == face_patch('"https://example.invalid/wz.git"'))
+            expect("a package's crate that names its face on crates.io has crates.io patched to this tree's face",
+                   package_face_args(package_crate("pkg-io", '"0.1"')) == face_patch("crates-io"))
+            expect("a package's crate that names another face by its path has that path patched to this tree's",
+                   package_face_args(package_crate("pkg-path", f'{{ path = "{other_face.as_posix()}" }}'))
+                   == face_patch(f'"{other_face.as_uri()}"'))
+            expect("a package's crate that names no face, or that is not the slot, is refused by name",
+                   face_refused(package_crate("pkg-none", ""), f"names no {PACKAGE_FACE_CRATE}")
+                   and face_refused(package_crate("pkg-named", f'{{ path = "{tree_face.as_posix()}" }}', "other-slot"),
+                                    f"`other-slot`, not {PACKAGE_SLOT_CRATE}"))
             expect("no registered profile names a package's crate: a package hands its own",
                    all(resolved_package_slot(resolve([path])) == "" for path in sorted(PROFILES.glob("*.conf"))))
             expect("the release library names the session profiles of zenoh-pico's make build, and "
@@ -16339,7 +16453,7 @@ def main() -> int:
             # The build of the ABI the presets' original is built through, which `resolve` holds
             # to one: the values its build runs unstated are that original's own.
             base = preset_header(paths[0].read_text(encoding="utf-8"))["base"]
-            _, lines = resolved_build(decl, BASE_ABI[base], kconf)
+            _, lines = resolved_build(decl, BASE_ABI[base], kconf, paths)
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1

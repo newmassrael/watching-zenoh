@@ -27,5 +27,5 @@ config WZ_PACKAGE_SLOT
 	default ""
 	help
 	  The directory of a package's crate that implements the face of wz-package-face and takes
-	  the place of wz-package-slot: a path from the repository's root, or an absolute one. Empty,
-	  the build links no package and every point is the preset's.
+	  the place of wz-package-slot: a path from the directory of the file that states it, or an
+	  absolute one. Empty, the build links no package and every point is the preset's.

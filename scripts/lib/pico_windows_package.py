@@ -4420,8 +4420,8 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
         # The limits and policies the one resolver gives the build (`wz_config.resolved_build`),
         # and the patches every cargo run of it takes; its feature arguments are the ABI crate's,
         # which the library names through its dependency (`library_args`).
-        _, env_lines = wz_config.resolved_build(decl, "pico", kconf)
-        patches = wz_config.resolved_patches(kconf)
+        _, env_lines = wz_config.resolved_build(decl, "pico", kconf, [path, *extra])
+        patches = wz_config.resolved_patches(kconf, [path, *extra])
         # The profile's capabilities on the engine it chose, as `--resolve-features pico` prints them.
         features = wz_config.resolved_features(decl, "pico", kconf)
     except wz_config.PresetError as err:
@@ -10276,12 +10276,14 @@ def selftest() -> int:
                    and outside_plan["preset"] is None and outside_plan["with"] == []
                    and outside_plan["statement"]["derived_from"] == {"kind": "presets",
                                                                      "inputs": [kept.name]})
-            slot_value = f"crates/{wz_config.PACKAGE_SLOT_CRATE}"
+            # A package keeps its crate beside its profile file: the path is read from the file's directory.
+            slot_value = pathlib.Path(os.path.relpath(wz_config.ROOT / "crates" / wz_config.PACKAGE_SLOT_CRATE,
+                                                      outside)).as_posix()
             slotted = outside / "pkg-slotted.conf"
             slotted.write_text(registered.read_text(encoding="utf-8")
                                + f'CONFIG_{wz_config.PACKAGE_SLOT_SYMBOL}="{slot_value}"\n', encoding="utf-8")
             slotted_plan = resolve_build(decl, "--profile-file", str(slotted))
-            patches = wz_config.package_slot_args(slot_value)
+            patches = wz_config.package_slot_args(slot_value, slotted)
             expect("a profile file that names a package's crate hands every cargo run of its build the "
                    "slot's patch, the library's and the additional library's alike, and one that names "
                    f"none hands none ({slotted_plan['patches']})",

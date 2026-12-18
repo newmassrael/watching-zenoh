@@ -18,11 +18,15 @@ with no compiler:
    the face gains breaks no package's crate; the stamp has none, so every package states the face it
    was written against.
 3. The tree's slot depends on the face alone, by path, and implements `Package` for its `Selected`
-   with the stamp alone: the default build is the preset's at every point.
+   with the stamp alone: the default build is the preset's at every point. Its manifest inherits
+   nothing from the workspace, which it is no member of (5).
 4. `Cargo.lock` lists the face as the slot's one dependency and the face with none, so a build with
-   `--locked` refuses a package crate that depends on anything else.
-5. The workspace's root makes both crates members and excludes `profile-input`, where a package's
-   crate is carried, and no `[patch]` of it names the slot: the build's patch is the one.
+   `--locked` refuses a package crate that depends on anything else. The slot is in the lock as a
+   path dependency of the crates that read it (6), not as a member.
+5. The workspace's root makes the face a member and excludes the slot, since cargo refuses to put a
+   patch in the place of a member and a path dependency under the root is made one unless excluded;
+   it excludes `profile-input`, where a package's crate is carried, and no `[patch]` of it names
+   the slot: the build's patch is the one.
 6. Every crate that reads the slot declares it by its path in the tree, the source the build's
    patch replaces, so every workspace that reaches it resolves it with no row of its own, and
    evaluates the stamp (`wz_package_face::accept::<wz_package_slot::Selected>()`). At least one
@@ -280,6 +284,9 @@ def slot_findings(tree: Tree) -> list[str]:
                    f"{FACE} alone")
     elif f'path = "../{FACE}"' not in normal[0][2]:
         out.append(f"{SLOT_DIR}/Cargo.toml: the slot does not name {FACE} by its path in the tree")
+    if re.search(r"^\s*(?:[A-Za-z0-9_-]+\.)?workspace\s*=\s*true\b|\bworkspace\s*=\s*true\s*}", manifest, re.M):
+        out.append(f"{SLOT_DIR}/Cargo.toml: the slot inherits from the workspace, which it is no member of; "
+                   "it states its own fields")
     code = without_comments(lib)
     at = re.search(r"\bimpl\s+(?:wz_package_face::)?Package\s+for\s+Selected\b", code)
     body = block_after(code, at.end()) if at else None
@@ -338,12 +345,20 @@ def root_findings(tree: Tree) -> list[str]:
     if root is None:
         return ["Cargo.toml: not there"]
     out: list[str] = []
-    for crate_dir in (FACE_DIR, SLOT_DIR):
-        if f'"{crate_dir}"' not in root:
-            out.append(f"Cargo.toml: {crate_dir} is no member of the workspace")
+    members = re.search(r"^members = \[(.*?)^\]", root, re.M | re.S)
+    listed = re.findall(r'^\s*"([^"]+)"', members.group(1), re.M) if members else []
+    if FACE_DIR not in listed:
+        out.append(f"Cargo.toml: {FACE_DIR} is no member of the workspace")
+    if SLOT_DIR in listed:
+        out.append(f"Cargo.toml: {SLOT_DIR} is a member of the workspace; cargo refuses to put a patch in "
+                   "the place of a member, so no build could link a package's crate")
     exclude = re.search(r"^exclude = \[([^\]]*)\]", root, re.M)
-    if exclude is None or f'"{CARRIED}"' not in exclude.group(1):
+    excluded = re.findall(r'"([^"]+)"', exclude.group(1)) if exclude else []
+    if CARRIED not in excluded:
         out.append(f"Cargo.toml: the workspace does not exclude {CARRIED}, where a package's crate is carried")
+    if SLOT_DIR not in excluded:
+        out.append(f"Cargo.toml: the workspace does not exclude {SLOT_DIR}, so the crates that read it by "
+                   "path make it a member")
     for name in patch_sections(root):
         if re.search(rf"^\s*{SLOT}\s*=", section(root, name) or "", re.M):
             out.append(f"Cargo.toml: [{name}] names {SLOT}; the slot is patched by the build that links a "
@@ -407,8 +422,8 @@ def findings(tree: Tree) -> list[str]:
 def fixture() -> dict[str, str]:
     return {
         "Cargo.toml": (
-            '[workspace]\nexclude = ["vendor", "third-party", "profile-input"]\nmembers = [\n'
-            f'    "{FACE_DIR}",\n    "{SLOT_DIR}",\n    "crates/reader",\n]\n\n'
+            f'[workspace]\nexclude = ["vendor", "third-party", "profile-input", "{SLOT_DIR}"]\nmembers = [\n'
+            f'    "{FACE_DIR}",\n    "crates/reader",\n]\n\n'
             '[patch.crates-io]\nring = { path = "third-party/ring" }\n'),
         "Cargo.lock": (f'[[package]]\nname = "{FACE}"\nversion = "0.1.0"\n\n'
                        f'[[package]]\nname = "{SLOT}"\nversion = "0.1.0"\ndependencies = [\n "{FACE}",\n]\n'),
@@ -532,6 +547,21 @@ def selftest() -> int:
            changed("Cargo.toml", ', "profile-input"', ""), "does not exclude profile-input")
     expect("a face that is no member is refused", changed("Cargo.toml", f'    "{FACE_DIR}",\n', ""),
            f"{FACE_DIR} is no member")
+    expect("a slot that is a member is refused",
+           changed("Cargo.toml", f'    "{FACE_DIR}",\n', f'    "{FACE_DIR}",\n    "{SLOT_DIR}",\n'),
+           f"{SLOT_DIR} is a member of the workspace")
+    expect("a slot the workspace does not exclude is refused",
+           changed("Cargo.toml", f', "{SLOT_DIR}"]', "]"), f"does not exclude {SLOT_DIR}")
+    expect("a slot that inherits a field from the workspace is refused",
+           changed(slot_toml, f'name = "{SLOT}"\n', f'name = "{SLOT}"\nversion.workspace = true\n'),
+           "inherits from the workspace")
+    expect("a slot that inherits a dependency from the workspace is refused",
+           changed(slot_toml, face_path, "{ workspace = true }"), "inherits from the workspace")
+    # Out of the members, the slot is held to the face in the one lock by the crates that read it
+    # by path (6), whose graph the lock records: a lock that lost the slot is refused.
+    expect("a lock that no longer holds the slot is refused",
+           changed("Cargo.lock", f'\n[[package]]\nname = "{SLOT}"\nversion = "0.1.0"\ndependencies = [\n "{FACE}",\n]\n', ""),
+           f"Cargo.lock: {SLOT} depends on None")
     reader_slot = f'{SLOT} = {{ path = "../{SLOT}" }}'
     expect("a reader that names the slot by version is refused",
            changed("crates/reader/Cargo.toml", reader_slot, f'{SLOT} = "0.1.0"'), "not declared by its path")

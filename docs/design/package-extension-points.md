@@ -60,7 +60,10 @@ The path comes from the configuration, as the session profiles a build declares 
 (`docs/design/limit-layers.md`, `CONFIG_WZ_SESSION_PROFILES_FILE`):
 
 - A Kconfig string, `CONFIG_WZ_PACKAGE_SLOT`, empty by default, which the package's profile file
-  (`--profile-file`, `scripts/lib/profile_input.py`) sets.
+  (`--profile-file`, `scripts/lib/profile_input.py`) sets. A relative path is read from the
+  directory of the configuration file that states it (the last of the merge to state it), not
+  from this tree's root: a package builds on a core checkout it does not write, and keeps its
+  crate beside its profile.
 - `wz_config.resolved_build`, the one place a configuration becomes a build, turns it into the
   `--config` argument. So `wz_package.py`, `pico_windows_package.py` and `ship_image.py` take it
   with no reader of their own. Both places in it are absolute, so the argument is computed on the
@@ -75,10 +78,30 @@ warning: the configuration that names a package hands the build the name, and a 
 face compared with the linked `Selected`'s stops a build that linked the tree's slot instead. It
 comes with the first point a package fills.
 
+**The slot is no member of the workspace.** Cargo puts no patch in the place of a workspace
+member: with the slot a member, the patch above fails for every package ("failed to select a
+version for `wz-package-slot`"), whatever the package's crate holds. So the root excludes
+`crates/wz-package-slot` (a path dependency under the root is made a member unless excluded), and
+its manifest states its own fields, inheriting none. It stays in `Cargo.lock` all the same, as a
+path dependency of the crates that read it, so nothing that held it to the face is lost: the lock
+records it, and `scripts/lib/package_face_gate.py` refuses a tree where it is a member, is not
+excluded, inherits from the workspace, or is missing from the lock.
+
 **The lock holds the package to the face.** `Cargo.lock` records the slot with its dependencies:
 the face, and nothing else. A build with `--locked` (every release build is one) refuses a package
 crate whose name, version or dependencies differ, because the lock would have to change. A package
 crate can therefore reach no wz crate and no wz type.
+
+The face the lock names is this tree's, by its path. A package's crate, kept in its own repository,
+names its face however its own tests reach it: by git, from crates.io, or by a path into its own
+checkout. Each of those is another source, so cargo would add a second face to the lock and
+`--locked` would refuse the build. The configuration therefore hands a second patch with the
+first (`wz_config.package_face_args`): it reads the package crate's manifest with
+`cargo metadata --no-deps` and patches the source it names for the face with this tree's face. A
+crate that already names this tree's face by its path needs none. With both patches, the slot
+resolves to the package's crate and its face to this tree's, and the lock is unchanged. A crate
+that is not `wz-package-slot`, one that names no face, and a face from a source no patch can name
+are refused before cargo runs.
 
 ### What was weighed and not taken
 
