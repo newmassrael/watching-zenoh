@@ -70,9 +70,18 @@ of work inside one area of one case, read from the explain report the size ledge
   bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
   why it was withdrawn (`reason`).
 - `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
+- `[[generic]]`: the owner of one generic function's copies (`function`, the name the explain
+  report gives it, its generic arguments taken off), in the `cases` it names (`*` every case):
+  the lane (`owner`), the steps of the register that make its copies one body (`steps`) and why
+  what no step still to land takes stays (`reason`: an owner's ruling, the reading a design gives
+  of copies that each hold their own work, or the step of another lane not yet a row of this
+  register); one of the two at least.
 - `[[document]]`: every document under `docs/size/`, with what it is and what it replaces.
-- `[[reading]]` and `[[row]]`: a case's file under the readings, written by `--refresh`; below the
-  mark in the composed text.
+- `[[reading]]`, `[[row]]` and `[[instance]]`: a case's file under the readings, written by
+  `--refresh`; below the mark in the composed text. An instance row is one generic function whose
+  copies in the case's image hold `excess` bytes past the largest copy of each area (the explain
+  report's `generics`), over `bodies` copies, written where the excess is `INSTANCE_FLOOR` bytes
+  or more.
 
 ## Landing
 
@@ -130,7 +139,10 @@ names its change and none whose change the history holds is left unfiled, and ev
 measurement a step states is of an image of the verdict or a case it names, and none where its landed
 row says why it has none (whether a landed step has its record is `--measured`'s); (d) the rows are what the explain reports give (with `--explain`), and every
 row's case has its reading; (e) no two steps still to land delete one body of one family and case
-unless one follows the other (`after`), so no byte is counted twice. A clone with no history (shallow) or no branches cannot answer (b) for commits
+unless one follows the other (`after`), so no byte is counted twice; (f) every instance row is owned by a generic of the register
+whose step is still to land or which gives a reason, so a generic compiled into copies anew is
+refused at the reading that finds them, and with `--explain` the instance rows are the reports'.
+A clone with no history (shallow) or no branches cannot answer (b) for commits
 or branches: the gate says so and checks the rest. A lane's branch lives in the clone its lane works
 in, not in a hosted checkout or the landing's: a branch the clone lacks is said, and refused only
 with `--branches`, which the clone that holds the lanes' branches runs.
@@ -205,6 +217,9 @@ LANDED_HEAD = """# The size steps that landed, each named by the Change-Id of th
 """
 KINDS = ("P", "M", "W", "PM", "unread")
 REST = "rest"
+#: The excess, in bytes past the largest copy, from which a generic's copies are an instance row of
+#: a reading: below it the copies are a call's glue, which no step takes apart.
+INSTANCE_FLOOR = 100
 SIDES = ("wz", "pico")
 MARK = "# ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----"
 MEASURED = re.compile(r"([A-Za-z0-9_.-]+)=([+-]\d+)")
@@ -226,17 +241,21 @@ KEYS = {
              "estimate": list, "measured": list, "deletes": list, "after": list,
              "into": list, "reason": str, "change": str},
     "accept": {"case": str, "area": str, "family": str, "reason": str},
+    "generic": {"function": str, "cases": list, "owner": str, "steps": list, "reason": str},
     "document": {"path": str, "about": str, "replaces": list},
     "reading": {"case": str, "commit": str, "date": str, "pin": str},
     "row": {"case": str, "area": str, "family": str, "wz": int, "pico": int},
+    "instance": {"case": str, "function": str, "excess": int, "bodies": int},
 }
 REQUIRED = {
     "family": ("id", "kind", "areas", "wz", "pico", "about"),
     "step": ("id", "title", "design", "families", "cases", "owner"),
     "accept": ("case", "area", "family", "reason"),
+    "generic": ("function", "cases", "owner"),
     "document": ("path", "about"),
     "reading": ("case", "commit", "date", "pin"),
     "row": ("case", "area", "family", "wz", "pico"),
+    "instance": ("case", "function", "excess", "bodies"),
 }
 
 
@@ -384,13 +403,17 @@ def at_commit(git: Git, rev: str) -> Tree:
                 lambda directory: sorted(p.name for p in git.files_at(rev, directory)))
 
 
-def render_reading(reading: dict, rows: list[dict]) -> str:
-    """A case's file under READINGS: its reading and its rows by area and family."""
+def render_reading(reading: dict, rows: list[dict], instances: list[dict] | tuple = ()) -> str:
+    """A case's file under READINGS: its reading, its rows by area and family, and its instance rows
+    by function."""
     out = [READING_HEAD.format(case=reading["case"]), ""]
     out += [f"{key} = {toml_string(reading[key])}" for key in REQUIRED["reading"] if key != "case"]
     for row in sorted(rows, key=lambda r: (r["area"], r["family"])):
         out += ["", "[[row]]", f"area = {toml_string(row['area'])}", f"family = {toml_string(row['family'])}",
                 f"wz = {row['wz']}", f"pico = {row['pico']}"]
+    for instance in sorted(instances, key=lambda r: r["function"]):
+        out += ["", "[[instance]]", f"function = {toml_string(instance['function'])}",
+                f"excess = {instance['excess']}", f"bodies = {instance['bodies']}"]
     return "\n".join(out) + "\n"
 
 
@@ -409,7 +432,7 @@ def compose(tree: Tree) -> tuple[str | None, list[str]]:
         return None, [f"{REGISTER.as_posix()} does not read: {err}"]
     found = [f"{REGISTER.as_posix()}: a {kind} stands here; it is a file under "
              f"{(STEPS if kind == 'step' else READINGS).as_posix()}"
-             for kind in ("step", "reading", "row") if kind in tables]
+             for kind in ("step", "reading", "row", "instance") if kind in tables]
     if MARK in head:
         found.append(f"{REGISTER.as_posix()}: holds the mark; the readings are files under {READINGS.as_posix()}")
     parts = [head.rstrip("\n")]
@@ -436,6 +459,7 @@ def compose(tree: Tree) -> tuple[str | None, list[str]]:
         parts.append(f"[[step]]\nid = {toml_string(step)}\n{text.strip()}")
     readings: list[dict] = []
     rows: list[dict] = []
+    instances: list[dict] = []
     for name in tree.names(READINGS):
         label = (READINGS / name).as_posix()
         case = name.removesuffix(".toml")
@@ -449,10 +473,12 @@ def compose(tree: Tree) -> tuple[str | None, list[str]]:
             found.append(f"{label}: does not read: {err}")
             continue
         own = keys.pop("row", [])
+        copies = keys.pop("instance", [])
         reading = {"case": case, **keys}
         mine = [{"case": case, **row} for row in own if isinstance(row, dict)]
+        mine_copies = [{"case": case, **row} for row in copies if isinstance(row, dict)]
         try:
-            again = render_reading(reading, mine)
+            again = render_reading(reading, mine, mine_copies)
         except (KeyError, TypeError):
             again = None
         if text != again:
@@ -460,7 +486,8 @@ def compose(tree: Tree) -> tuple[str | None, list[str]]:
             continue
         readings.append(reading)
         rows += mine
-    return "\n\n".join(parts) + "\n\n" + render_records(readings, rows), found
+        instances += mine_copies
+    return "\n\n".join(parts) + "\n\n" + render_records(readings, rows, instances), found
 
 
 def split(text: str) -> tuple[str, dict[str, str], dict[str, str]]:
@@ -512,10 +539,12 @@ def split(text: str) -> tuple[str, dict[str, str], dict[str, str]]:
     head.extend(pending)
     readings = read_records(records, "reading") if MARK in records else []
     rows = read_records(records, "row") if MARK in records else []
-    stray = sorted({row["case"] for row in rows} - {reading["case"] for reading in readings})
+    instances = read_records(records, "instance") if MARK in records else []
+    stray = sorted({row["case"] for row in rows + instances} - {reading["case"] for reading in readings})
     if stray:
         raise ValueError(f"rows of a case with no reading: {', '.join(stray)}")
-    cases = {r["case"]: render_reading(r, [row for row in rows if row["case"] == r["case"]]) for r in readings}
+    cases = {r["case"]: render_reading(r, [row for row in rows if row["case"] == r["case"]],
+                                       [i for i in instances if i["case"] == r["case"]]) for r in readings}
     return re.sub(r"\n{3,}", "\n\n", "\n".join(head)).strip("\n") + "\n", steps, cases
 
 
@@ -690,12 +719,29 @@ def rows_of(families: list[dict], report: dict) -> dict[tuple[str, str], list[in
     return cells
 
 
+def instances_of(report: dict) -> dict[str, tuple[int, int]]:
+    """A case's instance rows from its explain report: each generic function whose copies hold
+    INSTANCE_FLOOR bytes or more past the largest copy of each area, to that excess and the most
+    copies an area holds."""
+    import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
+    held: dict[str, list[int]] = {}
+    for area, sides in report["areas"].items():
+        if area in (ledger.UNCLASSIFIED_AREA, ledger.UNATTRIBUTED_AREA):
+            continue
+        for generic in sides["wz"].get("generics", []):
+            cell = held.setdefault(generic["function"], [0, 0])
+            cell[0] += generic["bytes"] - generic["largest"]
+            cell[1] = max(cell[1], generic["bodies"])
+    return {name: (excess, bodies) for name, (excess, bodies) in held.items() if excess >= INSTANCE_FLOOR}
+
+
 def toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def render_records(readings: list[dict], rows: list[dict]) -> str:
-    """The text below the mark: the readings by case, the rows by case, area and family."""
+def render_records(readings: list[dict], rows: list[dict], instances: list[dict] | tuple = ()) -> str:
+    """The text below the mark: the readings by case, the rows by case, area and family, and the
+    instance rows by case and function."""
     out = [MARK, ""]
     for reading in sorted(readings, key=lambda r: r["case"]):
         out.append("[[reading]]")
@@ -709,6 +755,13 @@ def render_records(readings: list[dict], rows: list[dict]) -> str:
         out.append(f"family = {toml_string(row['family'])}")
         out.append(f"wz = {row['wz']}")
         out.append(f"pico = {row['pico']}")
+        out.append("")
+    for instance in sorted(instances, key=lambda r: (r["case"], r["function"])):
+        out.append("[[instance]]")
+        out.append(f"case = {toml_string(instance['case'])}")
+        out.append(f"function = {toml_string(instance['function'])}")
+        out.append(f"excess = {instance['excess']}")
+        out.append(f"bodies = {instance['bodies']}")
         out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
 
@@ -728,13 +781,16 @@ def refresh(text: str, reports: dict[str, dict], commit: str) -> str:
     families = register.all("family")
     readings = [r for r in register.all("reading") if r["case"] not in reports]
     rows = [r for r in register.all("row") if r["case"] not in reports]
+    instances = [r for r in register.all("instance") if r["case"] not in reports]
     for case, report in reports.items():
         readings.append({"case": case, "commit": commit, "date": report["date"],
                          "pin": report["pin"]})
         for (area, family), (wz, pico) in sorted(rows_of(families, report).items()):
             rows.append({"case": case, "area": area, "family": family, "wz": wz, "pico": pico})
+        for function, (excess, bodies) in sorted(instances_of(report).items()):
+            instances.append({"case": case, "function": function, "excess": excess, "bodies": bodies})
     head, _ = split_text(text)
-    return head.rstrip("\n") + "\n\n" + render_records(readings, rows)
+    return head.rstrip("\n") + "\n\n" + render_records(readings, rows, instances)
 
 
 def reach(step: dict, case: str, family: str) -> bool:
@@ -981,10 +1037,11 @@ def check(text: str, root: pathlib.Path, git: Git,
     if MARK not in text:
         found.append("the register has no mark before its readings and rows")
     else:
-        again = render_records(read_records(records, "reading"), read_records(records, "row"))
+        again = render_records(read_records(records, "reading"), read_records(records, "row"),
+                               read_records(records, "instance"))
         if records.rstrip("\n") + "\n" != again:
             found.append("the readings and rows are not as --refresh writes them: written by hand?")
-        if any(kind in read_decl_toml(head) for kind in ("reading", "row")):
+        if any(kind in read_decl_toml(head) for kind in ("reading", "row", "instance")):
             found.append("a reading or a row stands above the mark")
 
     read_cases = {r["case"] for r in register.all("reading")}
@@ -1004,6 +1061,36 @@ def check(text: str, root: pathlib.Path, git: Git,
             found.append(f"row {label}: no area of the ledger")
         if row["family"] not in family_ids:
             found.append(f"row {label}: no family of the register")
+    copies_seen: set[tuple[str, str]] = set()
+    for instance in register.all("instance"):
+        key = (instance["case"], instance["function"])
+        label = "/".join(key)
+        if key in copies_seen:
+            found.append(f"instance {label} is there twice")
+        copies_seen.add(key)
+        if instance["case"] not in read_cases:
+            found.append(f"instance {label}: its case has no reading")
+    generics = register.all("generic")
+    owned: dict[tuple[str, str], int] = {}
+    for at, generic in enumerate(generics):
+        label = f"generic {at + 1} ({generic['function']})"
+        if not generic["function"].strip():
+            found.append(f"{label}: names no function")
+        for case in generic["cases"]:
+            if case != "*" and case not in cases:
+                found.append(f"{label}: `{case}` is no case of the ledger")
+        for case in cases if "*" in generic["cases"] else set(generic["cases"]) & set(cases):
+            owned[(case, generic["function"])] = owned.get((case, generic["function"]), 0) + 1
+        if not generic.get("steps") and "reason" not in generic:
+            found.append(f"{label}: names neither the steps that make it one body nor a reason")
+        for step in generic.get("steps", []):
+            if step not in step_ids:
+                found.append(f"{label}: step `{step}` is no step of the register")
+        if "reason" in generic and not generic["reason"].strip():
+            found.append(f"{label}: an empty reason")
+    for (case, function), count in sorted(owned.items()):
+        if count > 1:
+            found.append(f"generic {function}: owned twice in `{case}`")
 
     status_known = True
     shallow = git.shallow()
@@ -1103,6 +1190,20 @@ def check(text: str, root: pathlib.Path, git: Git,
                     and not any(reach(s, row["case"], row["family"]) for s in live):
                 found.append(f"row {'/'.join(key)} loses ({row['wz']} B against {row['pico']} B) and "
                              "no step to land reaches it, nor is it accepted")
+        live_ids = {s["id"] for s in live}
+        for instance in register.all("instance"):
+            if instance["excess"] < INSTANCE_FLOOR:
+                continue
+            owners = [g for g in generics if g["function"] == instance["function"]
+                      and ("*" in g["cases"] or instance["case"] in g["cases"])]
+            label = f"instance {instance['case']}/{instance['function']}"
+            if not owners:
+                found.append(f"{label}: {instance['excess']} B past its largest copy, over "
+                             f"{instance['bodies']} copies, and no generic of the register owns it")
+            elif not any("reason" in g or set(g.get("steps", [])) & live_ids for g in owners):
+                found.append(f"{label}: {instance['excess']} B past its largest copy, and no step "
+                             f"that owns it ({', '.join(s for g in owners for s in g.get('steps', []))}) "
+                             "is still to land")
         for first_at, first in enumerate(live):
             for second in live[first_at + 1:]:
                 if first["id"] in second.get("after", []) or second["id"] in first.get("after", []):
@@ -1143,6 +1244,15 @@ def check(text: str, root: pathlib.Path, git: Git,
                 moved = sorted(set(want) ^ set(have) | {k for k in want if k in have and want[k] != have[k]})
                 found.append(f"rows of {case} are not its explain report's (at {', '.join('/'.join(k) for k in moved[:6])}"
                              f"{', ...' if len(moved) > 6 else ''}): --refresh")
+            want_copies = instances_of(report)
+            have_copies = {r["function"]: (r["excess"], r["bodies"])
+                           for r in register.all("instance") if r["case"] == case}
+            if want_copies != have_copies:
+                moved_copies = sorted(set(want_copies) ^ set(have_copies)
+                                      | {k for k in want_copies if want_copies[k] != have_copies.get(k)})
+                found.append(f"instance rows of {case} are not its explain report's (at "
+                             f"{', '.join(moved_copies[:4])}{', ...' if len(moved_copies) > 4 else ''}): "
+                             "--refresh")
             reading = next((r for r in register.all("reading") if r["case"] == case), None)
             if reading is not None and reading["pin"] != report["pin"]:
                 found.append(f"reading of {case}: pin {reading['pin']}, the report's {report['pin']}")
@@ -1268,6 +1378,21 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
                    f"{', '.join(step['cases'])} | {estimate} | "
                    + "".join(f"{images.get(image, '-')} | " for image in VERDICT_IMAGES)
                    + f"{', '.join(other) or '-'} | [{where}]({link}) | {step['owner']} |")
+    copies = register.all("instance")
+    if copies:
+        out += ["", "## Generic copies", "",
+                f"Each generic function whose copies hold {INSTANCE_FLOOR} B or more past the largest copy of each",
+                "area, and the lane and steps that make them one body.", "",
+                "| case | function | copies | excess | owner | steps |", "|---|---|---:|---:|---|---|"]
+        for instance in sorted(copies, key=lambda r: (r["case"], -r["excess"], r["function"])):
+            owners = [g for g in register.all("generic") if g["function"] == instance["function"]
+                      and ("*" in g["cases"] or instance["case"] in g["cases"])]
+            steps_named = [s for g in owners for s in g.get("steps", [])]
+            if any("reason" in g for g in owners):
+                steps_named.append("reason")
+            out.append(f"| {instance['case']} | `{instance['function']}` | {instance['bodies']} | "
+                       f"{instance['excess']:,} | {', '.join(g['owner'] for g in owners) or '-'} | "
+                       f"{', '.join(steps_named) or '-'} |")
     out += ["", "## Documents", "", "| document | what it is | replaces |", "|---|---|---|"]
     for document in sorted(register.all("document"), key=lambda d: d["path"]):
         where = document["path"].removeprefix(f"{DOCS.as_posix()}/")
@@ -1337,6 +1462,12 @@ owner = "size"
 estimate = [100, 300]
 deletes = ["Session::declare_row"]
 
+[[generic]]
+function = "a::Session::lend"
+cases = ["*"]
+owner = "size"
+reason = "the owner ruled it"
+
 [[document]]
 path = "docs/size/steps/s1.md"
 about = "the declare"
@@ -1356,15 +1487,19 @@ def fixture_tree(base: pathlib.Path) -> pathlib.Path:
     return base
 
 
-def fixture_report(declare_wz: int) -> dict:
+def fixture_report(declare_wz: int, lend_wz: int = 500) -> dict:
     import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
     return {"schema": ledger.EXPLAIN_SCHEMA, "case": "peer", "pin": "abc", "date": "2026-12-10",
             "areas": {"sessions": {"wz": {"symbols": [
                 {"name": "<a::Session<b::C>>::declare_row::<X>", "bytes": declare_wz},
-                {"name": "a::other", "bytes": 50}]},
+                {"name": "a::other", "bytes": 50}],
+                "generics": [{"function": "a::Session::lend", "bytes": lend_wz, "bodies": 3, "largest": 200},
+                             {"function": "a::small", "bytes": 120, "bodies": 2, "largest": 60}]},
                 "pico": {"symbols": [{"name": "_z_declare_subscriber", "bytes": 200},
                                      {"name": "_z_open", "bytes": 70}]}},
-                "codec": {"wz": {"symbols": [{"name": "a::encode", "bytes": 30}]},
+                "codec": {"wz": {"symbols": [{"name": "a::encode", "bytes": 30}],
+                                 "generics": [{"function": "a::Session::lend", "bytes": 90, "bodies": 2,
+                                               "largest": 50}]},
                           "pico": {"symbols": [{"name": "_z_encode", "bytes": 40}]}},
                 ledger.UNCLASSIFIED_AREA: {"wz": {"symbols": [{"name": "a::stray", "bytes": 8}]},
                                            "pico": {"symbols": []}}}}
@@ -1820,6 +1955,41 @@ def selftest() -> int:
         refused("two steps deleting one body of one family are refused", second, "both delete")
         found_now, _ = check(second.replace('owner = "other"', 'owner = "other"\nafter = ["S1"]'), root, git)
         expect("a step that follows the other passes", found_now == [], found_now)
+        # (f) the copies of a generic function and their owner.
+        expect("an instance row is a generic's excess past its largest copy in each area, summed, "
+               "and none below the floor",
+               [(r["function"], r["excess"], r["bodies"]) for r in register.all("instance")]
+               == [("a::Session::lend", 340, 3)], register.all("instance"))
+        owned = text.replace('reason = "the owner ruled it"\n\n[[document]]', 'steps = ["S1"]\n\n[[document]]', 1)
+        found_now, _ = check(owned, root, git)
+        expect("an instance owned by a step still to land passes", found_now == [], found_now)
+        refused("an instance whose owning step is withdrawn is refused",
+                owned.replace('status = "not-started"', 'status = "withdrawn"\nreason = "measured"')
+                .replace("[[step]]", '[[accept]]\ncase = "peer"\narea = "sessions"\nfamily = "declare"\n'
+                         'reason = "ruled"\n\n[[step]]', 1),
+                "is still to land")
+        refused("an instance no generic owns is refused",
+                text.replace('function = "a::Session::lend"', 'function = "a::Session::other"', 1),
+                "no generic of the register owns it")
+        refused("a generic of a case not its instance's does not own it",
+                text.replace('cases = ["*"]\nowner = "size"', 'cases = ["client"]\nowner = "size"'),
+                "no generic of the register owns it")
+        refused("a generic naming no step and no reason is refused",
+                text.replace('reason = "the owner ruled it"\n\n[[document]]', '\n[[document]]', 1),
+                "names neither the steps")
+        refused("a generic naming a step the register lacks is refused",
+                owned.replace('steps = ["S1"]', 'steps = ["S9"]'), "step `S9` is no step of the register")
+        refused("a generic owned twice in one case is refused",
+                text.replace("[[document]]", '[[generic]]\nfunction = "a::Session::lend"\ncases = ["peer"]\n'
+                             'owner = "other"\nreason = "again"\n\n[[document]]', 1), "owned twice")
+        refused("instance rows another report gives are refused", text, "instance rows of peer",
+                {"peer": fixture_report(400, 501)})
+        dropped = text.replace('[[instance]]\ncase = "peer"\nfunction = "a::Session::lend"\nexcess = 340\n'
+                               'bodies = 3\n', "")
+        refused("instance rows the --refresh did not write are refused", dropped, "instance rows of peer",
+                {"peer": fixture_report(400)})
+        expect("the view lists the copies and their owner",
+               "| peer | `a::Session::lend` | 3 | 340 | size | reason |" in view, view[-600:])
         # the view is the landing's derive, not a fact --check judges.
         (root / VIEW).write_text(view + "edited\n", encoding="utf-8")
         found_now, _ = check(text, root, git)
