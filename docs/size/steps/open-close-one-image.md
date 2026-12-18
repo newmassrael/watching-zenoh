@@ -1537,8 +1537,11 @@ spike alone, the images' function bytes by the explain's line table:
 | client | 2,747 to 2,819 (+72) | 248 to 220 (-28) | 225 (0) | 194,073 to 193,396 (-677) |
 | peer | 3,832 to 3,771 (-61) | 543 to 521 (-22) | 321 (0) | 240,843 to 240,226 (-617) |
 
-A body of the face table the explain matched at OI-10's tip (client 265, peer 317) is no body of
-its own at the spike, and the client's `assemble` grew; where those bytes went is not read yet.
+A body of the face table the explain matched at OI-10's tip (client 265, peer 317), its `take`
+with `assemble`'s closure, is no body of its own at the spike: the compiler inlined it into
+`assemble`, whose client body holds the same lines (`face_table.rs`, `placed_rows.rs`,
+`registry.rs`, the open's take of the face) for about 227 bytes of the 265, which is the
+client's `assemble` growing by 72 while the image shrinks.
 The rest of each image shrank where the read gathered into a `Vec` (`IdleWait::wait` among them:
 peer -132, client -32). pdef and ship, and
 RAM: **M** (the size verdict).
