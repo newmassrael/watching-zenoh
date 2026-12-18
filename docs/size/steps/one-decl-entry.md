@@ -189,7 +189,46 @@ compiles no filter arm and one that declares both pays the kind-free part once. 
 is; this step grows an image if the kind-free part is not out of line, which the probe's sizes
 decide before it is built.
 
-## 5. Where it ends
+## 5. The base probe: where the declaration grew
+
+Branch `probe-decl-base-1218` at `253807a657` (one commit on the merge-base `3a0dd0cf41`, as
+`git merge-base` gives it for this branch and `origin/main`; abandoned after it was read): the
+same marks on the base's bodies of the same names. nostd, base probe -> tip probe, B; the image
+is 202,459 -> 207,510. By what each group of bodies does:
+
+| role | base probe bodies | B | tip probe bodies | B | delta |
+|---|---|---:|---|---:|---:|
+| the entity, judged and written | `declare` 1,320, `declare_listener_on` 458, `put_entity_filter` 1,950, `plane_room` 241, `EntityPlace::put` (a filter's) 225, `put_listener` (an entity's) 271, `EntityPlace::write` 323 + 439 | 5,227 | `declare` 4,252, `admit_filter` 1,717, `EntityParts::admit_listener` 679, `EntityPlace::write` 622 + 705, `FilterPlace::put` 339, `filter_room` 320, `put_entity` 92 | 8,726 | +3,499 |
+| the key, judged and written | `name_key` 234, `declare_keyexpr_on` 1,154, `evict_retired_keyexpr` 336, `give_back` 310, `untell_keyexpr` 51, `declare_own` 425, `admit_key` 681, `number_and_hold` 306 | 3,497 | `judge_own` 1,233, `judge_key` 369, `place_keyexpr` 423, `find_declarations` 402, `hold_again` 160, `KeyexprPlace::put` 131, `tell_own` 112, `declare_own` 501, `admit_key` 612, `number_and_hold` 176, `RowPlace::refused` 229, `RowPlace::put` 135, `name_made` 117 | 4,600 | +1,103 |
+| the matching listener | `SessionTables::admit_listener` 615, `put_listener` (a listener's) 237, `Session::declare_matching` 935 | 1,787 | `SessionTables::admit_listener` 400, `Session::declare_matching` 741, `entity_word` 194, `kept_write_filter_mut` 58 | 1,393 | -394 |
+| the engine | `declare_row` 2,791, `order_of` 75, `declare_entity` 444, `declare_filtered` 787 | 4,097 | `declare_row` 3,012, `declare_entity` 301, `declare_filtered` 653 | 3,966 | -131 |
+
+The growth is the entity's body, +3,499 of it. In the base each kind's admission and write were
+one body (`declare_listener_on` and `put_listener`, `put_entity_filter`): what was admitted was
+written where it was found. Judged whole first, the tip admits into a place (`SubscriberPlace`,
+`FilterPlace`: the slot taken and the borrows of the tables its write needs), carries it in
+`RowPending` and `RowPlace` across the key's place, and writes it after: the two `EntityPlace::write`
+bodies grew 323 -> 622 and 439 -> 705, and the declaration's own body carries both kinds' places
+by value through its matches (4,252 against 1,320 with the arms out). The key's part is +1,103: the
+judgment (`judge_own`, `judge_key`) and the write (`place_keyexpr`, `KeyexprPlace::put`,
+`hold_again`) are two bodies each where `declare_keyexpr_on` was one, with the refusal's place
+given back (`RowPlace::refused`) in place of the base's `give_back` of what was taken.
+
+### 5.1 D6: a judgment that answers where, not a place that holds the tables
+
+The judgment answers small values: the slot it found free in each table, the key's handle or
+its new row's slot, the entity's id, all `Copy`, holding no borrow of the tables. The write then
+takes `&mut self` and those values and writes each row where the judgment found room, which
+nothing can refuse by then. `SubscriberPlace`, `FilterPlace` and `KeyexprPlace` stop carrying
+the tables' borrows from the admission to the write, `RowPending` and `RowPlace` become the
+kind's judged values (D5's kind type), and `RowPlace::refused` goes: a judgment that took nothing
+gives nothing back. The target is the base's shape (admission and write as one body per kind,
+5,227 + 3,497 B) with the judgment ahead of it: the entity's part back near 5,227 (-3,000 to
+-3,500), the key's near 3,497 (-700 to -1,100). Of the steps, D6 is the one that pays the gap; D1
+to D5 make the paths one, and D5 and D6 are one step where they meet (the kind's type carries the
+judged values).
+
+## 6. Where it ends
 
 | step | deletes (nostd B now) | estimate nostd |
 |---|---|---:|
@@ -197,18 +236,12 @@ decide before it is built.
 | D2 | `Session::declare_matching` 741, `SessionTables::admit_listener` 400, the core's matching declaration | -500 to -800 |
 | D3 | `Session::declare_entity` 301, `Session::declare_filtered` 653, `door::declare_entity` 685 (its ABI part stays) | -400 to -700 |
 | D4 | the door's second read of the key (`wire_key_on` 148 and its leg) | -150 to -300 |
-| D5 | the kind's variant and its matches | -200 to -500 |
+| D5 + D6 | the kind's variant, the places that carry the tables' borrows, `RowPlace::refused` | -3,700 to -4,600 |
 
-The five steps' estimates sum to -2,550 to -3,600 B nostd (D1 from the probe, D2 to D5 as
-estimated), against the declaration's +4,993. So these steps alone leave the nostd image about
-+1,400 to +2,450 B over the merge-base, and the other images by the same order: **the four
-images do not reach the merge-base's bytes by D1 to D5 alone.** What is left is the own body of
-`SessionTables::declare` (4,252 B nostd once its callees are out) with `judge_own` (1,233) against
-the base's `SessionTables::declare` (4,831 with its callees inlined) and `declare_keyexpr_on`
-(1,154), and the write filter's arm (3,134), which the base declared through bodies of other names
-(`order_of` -585, `give_back` -325, `name_key` -234, `number_and_hold` -130 among the drops). Which
-of these grew is read by the same probe on the merge-base (the base's callees of the declaration
-out of line), the next measure this note asks for; the step that pays the rest is named from it.
+D1 to D4 are -2,350 to -3,100 B nostd; D5 and D6 together -3,700 to -4,600 (section 5.1). The
+sum, -6,050 to -7,700, is over the declaration's +4,993, so the nostd image ends under the
+merge-base's bytes by about 1,000 to 2,700 B when D6 lands near its target, pdef and api
+are read the same way when the base probe's receipts of them come. D6 decides it: without it the four images stay about +1,400 to +2,450 B over.
 
-RAM: no step adds a field to a row or a holder; D5 moves the kind from a value to a type, so a
-row of the pending declaration loses the variant's tag.
+RAM: no step adds a field to a row or a holder; D5 and D6 make the pending declaration a few
+`Copy` values on the stack in place of the places that hold the tables' borrows.
