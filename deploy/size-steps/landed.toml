@@ -768,3 +768,57 @@ commit = "4bb84b141b"
 [[landed]]
 step = "G0-f1"
 change = "I463ae319945f367ffb20cd0aa14162201de68416"
+
+[[landed]]
+step = "ADV-B"
+change = "I5a2614aeee5c8641b48d9cc5ec16535fe879964d"
+commit = "65a2814bf5"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "BW-1"
+change = "I32b169ae9660602092b8415cfb0653d1f159a899"
+
+[[landed]]
+step = "TB-1"
+change = "Ib9d15ed45c49636bdecb9ba8199555846a4deda3"
+commit = "e2e14700e8"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-2a"
+change = "I99c8b3fe21036859b60121a317060708c10a6cce"
+commit = "c55d3939db"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-2b"
+change = "I17e7d1b1bb1e1d1f3f94d96632f1f95639947104"
+commit = "d52d07cee7"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-3a"
+change = "I2515c75f79b0a22ccf4afc18854a6321b3115178"
+commit = "82995e5096"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-3b"
+change = "I6fc25baabc3c2d55f01642cb0dd448123b5b8c22"
+commit = "c35493eb33"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-4"
+change = "If45ed5dfa79c70b5545dc4c541f2ea199e442249"
+commit = "9e5f52a038"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "codec-tx-S2"
+change = "Ia8738c91a6dbd5fd3ac5f2129485479d22652918"
+
+[[landed]]
+step = "OI-Z"
+change = "I02159efdf1b65da3a6cda89158eaa93c17993afe"

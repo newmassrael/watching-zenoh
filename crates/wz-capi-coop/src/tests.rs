@@ -6362,12 +6362,13 @@ const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
 impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
-    fn lent_from(
-        lend: &mut wz_session_core::bounded::Placer<'_>,
+    fn laid(
+        laid: &wz_session_core::bounded::Laid,
+        mut at: wz_session_core::bounded::At,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
-            lent: TWO_PLACES.map(|row| Some(row.lend(lend, rows))),
+            lent: TWO_PLACES.map(|row| Some(row.lend(laid, &mut at, rows))),
             counts: TWO_PLACES.map(|row| row.count(rows)),
         }
     }
@@ -6529,7 +6530,11 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
-    fn lent_from(_: &mut wz_session_core::bounded::Placer<'_>, _: &wz_capi_port::KindRows) -> Self {
+    fn laid(
+        _: &wz_session_core::bounded::Laid,
+        _: wz_session_core::bounded::At,
+        _: &wz_capi_port::KindRows,
+    ) -> Self {
         Self
     }
 

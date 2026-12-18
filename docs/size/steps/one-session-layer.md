@@ -239,7 +239,7 @@ receipts of `e54abad383`, nostd / pdef / api:
 
 | op | the engine's bodies that go | bytes | zenoh-pico's op, client / api / peer | row |
 |---|---|---:|---:|---|
-| declaration | `declare_row`, `declare_entity`, `declare_filtered`, `Declarations::{tell_keys, undo, tell_gone, tell_key_gone}`, `undeclare_row_as` with the core's copies (DT note, 4.2) | 13,496 / 16,808 / 16,662 declared, 3,965 / 5,884 / 5,693 undeclared, to about 5,200 and 2,200 | 4,561 / 4,974 / 4,561 (own) | DT-1 to DT-5 |
+| declaration | `declare_row`, `declare_entity`, `declare_filtered`, `Declarations::{tell_keys, undo, tell_gone, tell_key_gone}`, `undeclare_row_as` with the core's copies (DT note, 4.2) | 13,496 / 16,808 / 16,662 declared, 3,965 / 5,884 / 5,693 undeclared, to about 5,200 and 2,200 | 4,561 / 4,974 / 4,561 (own) | DT-1 to DT-7 |
 | put | `decide_put`, `put_on_faces`, `put_on_links`, `send_by_passes`, `hand_lent_push_held`, `call_pinned`, `pin_walk`, `decide_alone`, `next_peer`, `wait_links_room`, `LinkLeg::send_as`, `RequestLeg::send_on` | 4,815 / 18,067 / 19,384 | 4,069 / 4,398 / 4,069 (every area) | OL-3a, OL-8d, OL-8d1 |
 | read | `session_turn`, `SessionState::look`, `link_wait`, `row_turn`, `pump`, `RowRecord::hand`, `Session::look` | 5,749 / 19,871 / 24,059 | 1,914 / 3,183 / 3,006 (every area) | OL-3b, OL-8b |
 | get | `get_on`, `retire_gets_by`, `hand_reply`, `reply_query`, `registry::admit_to`, `Dispatch::pin_request`, `take_get`, `settle_leg`, `entity_call_ended`, `entity_as` | 0 / 19,302 / 20,201 | - / 14,226 / - | OL-2c, OL-3c, OL-8e |
@@ -255,25 +255,27 @@ come from; the core body that takes the op is new and is counted against it.
 
 ## 6. The proof and the steps
 
-**The proof is one monomorphic experiment, DT-1** (`one-declaration-table.md` section 5). The
-declaration is moved whole into the core:
+**The proof is one monomorphic experiment per step**, measured by the size verdict on nostd and
+api. It holds when `new - deleted <= 0` on every image and RAM does not grow; when either fails, the
+later steps do not start and this note is read again.
 
-- one body declares and one undeclares;
-- one sink is implemented once by the engine's legs, with no seam trait for it;
-- the engine's copy is deleted in the same commit.
+**The first experiment failed, and what it measured redraws section 5.** DT-1
+(`one-declaration-table.md` sections 3 and 5) moved the declaration's telling whole into one core
+body over a trait the engine implements once, and deleted the engine's copy and the records
+between the layers. nostd grew by 480 B (RAM +0). The engine's half moved about byte for byte, and
+the telling the records had let both callers share was inlined at each caller once they were gone.
 
-It is measured by the size verdict on nostd, pdef and api. It proves the structure when
-`new - deleted <= 0` on every image and RAM does not grow. It disproves it when either fails; the
-later steps then do not start, and this note is read again.
-
-The declaration is the first experiment because it is the one op read line by line on both sides
-and the one whose two halves both live in the area. Every later op repeats its shape: the op whole
-in the core, the engine's half and its seam trait deleted in the same commit, the same
-measurement. Each step's measured delta goes to its row.
+- **Moving an op's engine half into the core deletes nothing by itself.** A step deletes bytes only
+  where a body does the same work twice, in one layer or across two.
+- **The engine side's 85 % of the gap (section 1) is where the bytes are, not why.** Each op's step
+  first reads its bodies by line, inlined callees counted, and names the lines it deletes before
+  its experiment.
+- **The order stands: the declaration first.** Its next experiment is the one the line reading
+  names (`one-declaration-table.md` section 5).
 
 | order | step | rows (owner) | the bodies it deletes (section 5) |
 |---:|---|---|---|
-| 1 | the declaration, one table | DT-1 to DT-5 (decl-table-1218) | the declaration's |
+| 1 | the declaration, one table | DT-1 to DT-7 (decl-table-1218) | the declaration's |
 | 2 | the engine's view out | OL-2d (ws-conn-1216) | the view, its seam traits |
 | 3 | the put, one method | OL-3a, OL-8d, OL-8d1 (perf-tx) | the put's |
 | 4 | the read, one method | OL-3b, OL-8b (readturn) | the read's |

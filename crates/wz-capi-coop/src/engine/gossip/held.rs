@@ -15,7 +15,7 @@ use wz_router_core::gossip::rows::{
     owed_span_bytes, FaceSlotOf, HeldGossipStore, NodeSlot, NodeSlotOf, OwedRecords,
 };
 #[cfg(not(wz_on_use))]
-use wz_session_core::bounded::Placer;
+use wz_session_core::bounded::{At, Laid};
 
 use super::*;
 use crate::arena::GossipRowCounts;
@@ -48,14 +48,16 @@ pub(crate) struct GossipRows {
 }
 
 impl GossipRows {
-    /// The rows `counts` counts, placed by `lend` as the plan laid them out
-    /// (`ArenaPlan::lay_out`).
+    /// The rows `counts` counts, made in `laid` from `at` as the plan laid them out
+    /// (`ArenaPlan::lay_out`): the node rows, the face rows after them, then the span it owes in.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn lent(lend: &mut Placer<'_>, counts: GossipRowCounts) -> Self {
+    pub(crate) fn laid(laid: &Laid, at: At, counts: GossipRowCounts) -> Self {
+        let faces_at = at.past_rows(counts.nodes, core::mem::size_of::<NodeRowOf>());
+        let owed_at = faces_at.past_rows(counts.faces, core::mem::size_of::<FaceRowOf>());
         Self {
-            nodes: lend.table(counts.nodes),
-            faces: lend.table(counts.faces),
-            owed: lend.table(counts.owed_bytes),
+            nodes: laid.table(at, counts.nodes),
+            faces: laid.table(faces_at, counts.faces),
+            owed: laid.table(owed_at, counts.owed_bytes),
             counts,
         }
     }

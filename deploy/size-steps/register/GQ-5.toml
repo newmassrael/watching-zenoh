@@ -1,0 +1,10 @@
+title = "the replies held per key, as zenoh-pico holds them"
+design = "docs/size/steps/one-get-method.md"
+section = "5"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "perf-tx"
+estimate = [800, 1300]
+deletes = ["reply_hold::consolidate"]
+after = ["GQ-4"]

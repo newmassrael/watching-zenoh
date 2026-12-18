@@ -5,4 +5,4 @@ status = "folded"
 into = ["TB-3a", "TB-3b"]
 families = ["doors"]
 cases = ["*"]
-owner = "e2e-core-c-1215"
+owner = "doors-struct-1218"

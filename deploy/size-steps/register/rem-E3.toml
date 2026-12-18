@@ -1,8 +1,7 @@
 title = "a wait told to no link ends where it is made, a socket's ends written where it keeps them"
 design = "docs/design/sessions-remainder.md"
 section = "5"
-status = "branch"
-branch = "sessionsback-e4r-1211"
+change = "I1338c6cae5d01ab723207471564ead61620a445f"
 families = ["read-turn", "links"]
 cases = ["pico-client-coop-nostd"]
 owner = "sessionsback"

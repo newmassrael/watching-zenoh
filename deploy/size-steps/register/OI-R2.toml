@@ -7,4 +7,4 @@ cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
 estimate = [400, 900]
 deletes = ["ArenaPlan::len", "ArenaPlan::refused"]
-after = ["OI-1", "OI-R1"]
+after = ["OI-1", "OI-Z"]

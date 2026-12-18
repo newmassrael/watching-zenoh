@@ -327,6 +327,10 @@ reassembly cleared, its row of the face's tables given back and its place freed,
 the session's lock as today. The end of the faces tells every row and drains them side by side as
 `drain_closes` does (close-drain section 2), over the loop of 6.1, and ends each row by that one end.
 
+Read again by its completion proof (`docs/size/steps/link-set-life.md` section 6): what follows
+deletes at most api 174, client 14, peer 157 B by itself; the layers' clears go with WW-ROW's one
+record, and PR-2's row holds the re-read scope.
+
 Deletes: `FaceLinks::remove_face`, `FaceLinks::lose_link` and `DirectFace::drop_link` as three bodies
 (one is kept, the row's end), `FaceTable::release` and `TablePlace::clear` (the place freed by the row's
 end), `FaceRow::give_back` (given back by it), `close_held` and `SiteFacts::clear` (the send half's close

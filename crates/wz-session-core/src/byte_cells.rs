@@ -618,6 +618,18 @@ pub(crate) unsafe fn lay_record(at: NonNull<u8>, size: usize, count: usize) -> b
         && unsafe { CellClass::<Cell<bool>>::lay(at, size, count, true) }.is_some()
 }
 
+/// Write at `at` the shape of a table of `count` cells of `size` bytes over zeroed memory, its
+/// list and its links already zero, every cell free: what [`lay_record`] writes there, with none of
+/// its tests, for a table whose plan laid it out under them ([`crate::bounded::Laid`]).
+///
+/// # Safety
+/// As [`lay_record`]'s, and `count` is at most [`MOST_CELLS`], as a plan lays a table out.
+pub(crate) unsafe fn write_shape(at: NonNull<u8>, size: u32, count: u32) {
+    // SAFETY: the caller's, which are `shape_zeroed`'s: `lay_record`'s, the shape one a record
+    // holds and `at` on sixteen.
+    unsafe { CellClass::<Cell<bool>>::shape_zeroed(at, size, count) };
+}
+
 impl LentByteCells {
     /// The bytes of a table's record, at the start of its span: the same for every form of its
     /// head, and a whole number of an arena's alignment.

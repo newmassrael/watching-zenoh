@@ -1,10 +1,11 @@
-title = "a declared key held once by its row, the row numbered once"
+title = "a declaration's order carries its key's cut, made once where the door makes it"
 design = "docs/size/steps/one-declaration-table.md"
-section = "6"
+section = "5"
 status = "not-started"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-table-1218"
-estimate = [1200, 2200]
-deletes = ["number_and_hold", "take_holds", "KeyForm::handed", "SessionTables::declare_own"]
-after = ["DT-3"]
+estimate = [300, 450]
+deletes = ["DeclareOrder::cut"]
+# Read by line on 40e52bfc6e (section 5, D6): the cut is compiled into Session::declare_row
+# (268 B nostd), SessionTables::declare (312) and name_key (156); one copy stays in order_of.

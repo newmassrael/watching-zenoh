@@ -1,0 +1,10 @@
+title = "the peers' pools made at their offsets by their shape alone"
+design = "docs/size/steps/open-close-one-image.md"
+section = "8.2"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [300, 489]
+deletes = ["lend_peer_pools"]
+after = ["OI-Z"]

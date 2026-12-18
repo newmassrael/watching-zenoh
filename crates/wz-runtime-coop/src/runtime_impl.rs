@@ -448,6 +448,28 @@ impl<C: ClockSource> CoopRuntime<C> {
         if place.bytes < parts.layout.size() || off_alignment {
             return None;
         }
+        // SAFETY: the span holds the layout of `rows`, on its alignment, tested above.
+        Some(unsafe { Self::placed_laid(clock, rows, place) })
+    }
+
+    /// The runtime [`Self::placed`] makes, in a span its owner laid out for
+    /// [`Self::placed_layout`] of `rows` when it laid out the memory the span lies in, once: none
+    /// of `placed`'s tests is made again here, and nothing is refused.
+    ///
+    /// # Safety
+    /// As [`Self::placed`]'s, and `place` holds [`Self::placed_layout`] of `rows`, which is not
+    /// `None`, at least, starting on its alignment.
+    #[inline(always)]
+    pub unsafe fn placed_laid(
+        clock: C,
+        rows: RuntimeRows,
+        place: RuntimePlace,
+    ) -> (Self, crate::local::CoopLocalSet<C>) {
+        let Some(parts) = PlacedParts::of::<C>(rows) else {
+            // SAFETY: the caller's: the layout of `rows` is not `None`.
+            unsafe { core::hint::unreachable_unchecked() }
+        };
+        let at = place.at.as_ptr();
         let store_block = if parts.laid.layout().size() == 0 {
             ptr::null_mut()
         } else {
@@ -517,7 +539,7 @@ impl<C: ClockSource> CoopRuntime<C> {
                 &place.memory,
             )
         };
-        Some((runtime, local))
+        (runtime, local)
     }
 }
 

@@ -4,5 +4,5 @@ section = "5.1"
 status = "not-started"
 families = ["doors"]
 cases = ["*"]
-owner = "e2e-core-c-1215"
+owner = "doors-struct-1218"
 estimate = [0, 60]
