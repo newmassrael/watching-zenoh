@@ -2,7 +2,8 @@
 # the parameter counted from 1 (0 for the one cell "call" of a function of no parameter), the
 # classes those of the parameter's family in families.toml. The verdicts and their forms are
 # those of scripts/lib/capi_pico_differential.py (docs/capi-pico-differential.md, section 5): a
-# function has a row for every cell or none, and with none it is listed in not-compared.toml.
+# function has a row for every cell or none, and with none it is listed in not-compared.toml. A
+# function wz does not export has the one cell "<function> 0 missing", which only an exemption judges.
 
 "z_entity_global_id_new 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_entity_global_id_new 1 valid" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

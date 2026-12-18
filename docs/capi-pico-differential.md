@@ -69,40 +69,59 @@ is the board this lane adds a figure to (section 5), and `docs/upstream-parity.m
 
 ## 2. The inventory: every function zenoh-pico exports, with its parameter types
 
-### 2.1 One reading, already in the tree
+### 2.1 Drawn from the reference itself (owner 2026-12-18)
 
-The ABI baseline gate reads zenoh-pico's headers through the `config.h` of every pico-ABI arm, for
-every target, from DWARF of a probe compiled by the pinned compiler, and commits what it read
-(`docs/design/capi-abi-baseline.md:25-53`, `:54-114`): `docs/abi/capi-pico/<arm>--<target>.json`,
-whose `functions` map each name to its prototype. The population's roots are
-`vendor/zenoh-pico/include` and wz's own include tree (`:390-429`), and wz names its own doors
-`zext_*` (`docs/design/zext-conventions.md`); that wz exports no `z_*` / `zp_*` / `ze_*` name
-upstream does not declare is held by the census
-(`wz_exports_nothing_upstream_does_not_declare`, `pico_abi_symbol_census.rs:381`). So the functions
-of those baselines named `z_` or `zp_` are zenoh-pico's API as wz carries it, with prototypes,
-read by one method. The baselines read no `ze_` name: the baseline gate keeps the prefixes
-`z_`, `zp_` and `zext_` (`FN_PREFIXES`, `scripts/lib/capi_abi_baseline_gate.py`), so zenoh-pico's
-serialization API (`ze_serialize_*`, `ze_deserialize_*`, `ze_serializer_*`, `ze_deserializer_*`)
-is in no baseline and in no figure of this note yet (2.2).
+The inventory is drawn from zenoh-pico itself, built as the release is, and from nothing wz writes:
+`deploy/capi-pico-differential/reference.json`, which `capi_pico_differential.py --draw TREE`
+writes from a tree `pico_upstream_programs.py --host-library host-peer-ext-admin --build-into
+TREE` built (the `build` leg of Layer Zpu). In that tree zenoh-pico is built at the pin with every
+switch the release profile's features answer for the host (`reference_library`,
+`wz_config.pico_reference`) and its values (`library_values`), as a shared library, beside the
+release library of the same profile. A switch a session's policy holds is off in that control, as
+a size reading needs it; the drawing refuses the tree where such a switch's capability is in the
+release, so the reference never leaves out a function the release carries (`held_refusals`).
+Today the one held switch, `Z_FEATURE_MULTICAST_DECLARATIONS`, has a capability the release
+leaves off, and the two readings agree.
 
-The inventory is that set, read at check time from the committed baselines, every arm and target
-at once. No second file is written: a second reading would be a second truth to drift. Measured on
-`cc769bff7e`: 748 functions over the 42 baseline files, each with one prototype across all of them.
+The two candidate readings answer different questions. The library's exported symbols (`nm`,
+`.dynsym`) are what a linker resolves against: a program that names a function the library does
+not define does not link, whatever a header says. The public headers' declarations are what a
+program can write: a body a header defines `static inline` is compiled into the program and is
+not the library's at all, while a call it makes is. Neither alone is the drop-in's obligation:
+`.dynsym` holds Mbed TLS, linked into the library, and zenoh-pico's internal plane, which no
+program writes; the headers hold inline bodies and declarations of functions the build does not
+define. The textbook answer is the one a linker gives for a program: the link closure of the
+headers. A probe includes `zenoh-pico.h` through the build's `config.h` and takes the address of
+every function the headers declare under a name a program may write (ISO C 7.1.3 reserves the
+names an underscore begins for the implementation, which is how zenoh-pico marks its internal
+plane); compiled by the pinned compiler, the object it leaves is exactly what such a program asks
+the dynamic linker for, a call an inlined body makes included. The inventory is every name the
+object leaves undefined that zenoh-pico's library exports as a function (`elf_facts.undefined_symbols`,
+`elf_facts.exported_functions`). Linkability decides membership; the headers decide the roots,
+and give each function its prototype, read as the ABI baselines read theirs
+(`capi_abi_baseline_gate.py`'s `extract`, `docs/design/capi-abi-baseline.md` section 11).
 
-### 2.2 What it does not hold yet
+The drawing tells apart, for a reader of a pin move's diff, what it leaves out and why:
+`header_bodies` (declared and defined by the headers themselves), `unlinkable` (declared and not
+defined by this build: a program naming one does not link against zenoh-pico either) and
+`unreached` (exported and reached by no program: Mbed TLS and the internal plane). `wz_lacks`
+names each inventory function wz's library of the same profile does not export: its one cell is
+`missing` (5.1).
 
-A function zenoh-pico defines under a switch no wz arm turns on is in no baseline. The oracle's own
-reading is the later half: the names the oracle library defines (`defined_dynamic_symbols`,
-`pico_abi_symbol_census.rs:82`, `:152-156`), with prototypes from `capi_abi_baseline_gate.py
---extract --population <file>` over the oracle arm's CMake-written `config.h`
-(`capi-abi-baseline.md:390-457`, section 11, which exists so that another library's headers are
-read by the same method and notation). When that lands, the inventory is the union, and the census
-reads its names from the same reading.
+Measured on the oracle build of the `zenoh-pico` fixture (`target/zenoh-pico-build`, the unstable,
+connectivity and advanced planes on), not the release reference: 792 functions (649 `z_`, 107
+`ze_`, 17 `zp_`, and 19 of the internal plane that bodies of the headers call:
+`_z_fifo_mt_*`, `_z_ring_mt_*`, `_z_rc_*`, `_z_cancellation_token_*`,
+`_z_sync_group_notifier_drop`), 91 header bodies, 4 unlinkable, 2,406 unreached. The release
+reference's figures are the committed file's.
 
-The `ze_` names are the other half missing now: the census counts them (`pico_abi_symbol_census.rs`
-reads `z_`, `zp_` and `ze_`), the baselines do not. They enter when the baseline gate keeps `ze_`
-too and the baselines are read again; the list then grows by a cause that is not a pin move, which
-the base-aware arm (5.2) refuses until the owner names that cause as a second one.
+### 2.2 What it does not hold
+
+Data objects the library exports (`ZP_ENCODING_*`, `ENCODING_VALUES_ID_TO_STR`) are linked as
+functions are and are no function: a cell needs a call. The single-threaded release
+(`host-peer-ext-admin-st`) is not drawn: a function only its build exports is outside the
+inventory until it is. A macro of the headers that expands to a call is not a root of the probe;
+the functions it calls are, where the headers declare them under a name a program may write.
 
 ## 3. Input classes, defined once per type
 
@@ -133,8 +152,9 @@ or two families match is a finding (section 5). The spellings of the inventory n
 | `cursor` | `[const] z_bytes_reader_t *`, `z_bytes_slice_iterator_t *` | null; fresh; partly read; exhausted |
 | `callback`, `context` | closure call and drop pointers, deleters, task bodies; `void *` | null, counting; null, sentinel |
 
-A function of no parameter has one cell, `call`. With these families the 748 functions have 4,661
-cells.
+A function of no parameter has one cell, `call`. With these families the 748 functions of the first
+inventory, read from wz's baselines, had 4,661 cells; the drawn inventory's figures are the
+check's (5.2).
 
 ### 3.2 Roles: classes of meaning on top of the type
 
@@ -224,7 +244,7 @@ equal) and turned on (the expected record its test states).
 
 ### 5.1 What it reads and what it refuses
 
-`scripts/lib/capi_pico_differential.py --check` reads the inventory (2.1), the families (3.1) and
+`scripts/lib/capi_pico_differential.py --check` reads the drawn reference (2.1), the families (3.1) and
 two row tables in the form of `scripts/lib/row_table.py`, one fact a line. One lane writes them, so
 the landing queue's text merge is enough and no merge driver is declared for them:
 
@@ -241,9 +261,14 @@ the landing queue's text merge is enough and no merge driver is declared for the
 
 It builds nothing and runs in seconds, in Layer C0. It is red when:
 
-- an inventory function has no row in either table: a new export is red until its cells have rows
-  or it is listed in `not-compared.toml`, which is allowed for an export a pin move of zenoh-pico
-  brought and for no other cause (owner 2026-12-18; 5.2 says how that is held);
+- the reference is not drawn, not in the form `--draw` writes, or drawn at another pin than the
+  tree's gitlink of `vendor/zenoh-pico`;
+- an inventory function wz does not export has no row `"<function> 0 missing"` exempting it with a
+  reason, or has another row or a line in `not-compared.toml`: a missing function is red until wz
+  exports it or a reason exempts it (owner 2026-12-18);
+- an inventory function wz exports has no row in either table: a new function is red until its
+  cells have rows or it is listed in `not-compared.toml`, which is allowed for a function the
+  commit's drawing gained and for no other cause (owner 2026-12-18; 5.2 says how that is held);
 - a function has a row in `cells.toml` and a cell of it has none: a function is compared whole or
   listed whole, and an exemption is a row with its reason;
 - a parameter spelling matches no family, or two;
@@ -255,20 +280,24 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
 
 ### 5.2 The number, as a ratchet
 
-The number it prints is how many of the inventory's functions are not yet compared with zenoh-pico.
-`not-compared.toml` is that number written out function by function, and the gate keeps the two
+The number it prints is how many of the inventory's functions wz exports are not yet compared with
+zenoh-pico; beside it, how many wz does not export and how many of those a reason exempts.
+`not-compared.toml` is the first number written out function by function, and the gate keeps the two
 equal: a function in neither table is red whatever else changed in the same commit, so a classified
 function cannot pay for a new one, and when a function's cells get rows its line goes in the same
-commit. The list grows only by a line a commit adds, which is allowed for an export a pin move of
-zenoh-pico brought (owner 2026-12-18): such a commit shows the rise in the printed number and the
-line in its diff. That a growing line came with a pin move is held mechanically by the gate's
-`--added BASE..HEAD` (step 2 of 9.3), which reads the two commits: a line the base's list lacks is
-refused unless the range moves the `vendor/zenoh-pico` gitlink and the base's inventory lacks the
-function. The landing's preflight asks it of every item that changes the list (gate `pico-diff` of
-`scripts/lib/land_preflight.py`), as it asks `abi_register.py --added`; no lane after the landing
+commit. The list grows only by a line a commit adds for a function the commit's drawing gained:
+absent from the base's drawn list and present in the head's (owner 2026-12-18). One rule covers
+both causes a drawing gains a function by, a pin move of zenoh-pico and a better reading of it, and
+a function the base already drew, compared or listed, cannot return to the list. It is held
+mechanically by the gate's `--added BASE..HEAD` (step 2 of 9.3), which reads the two commits: a line
+the base's list lacks is refused when the base's `reference.json` holds the function, when the
+head's does not, or when the base's `cells.toml` has rows for it; a base that draws no reference
+draws nothing. The landing's preflight asks it of every item that changes the list (gate `pico-diff`
+of `scripts/lib/land_preflight.py`), as it asks `abi_register.py --added`; no lane after the landing
 can, since a lane reads one tree.
 
-It starts at every function of the inventory: 748 of 748, 4,661 cells, none compared through this table. The twice-and-diff
+It started at every function of the inventory as wz's baselines read it, 748 of 748, 4,661 cells,
+none compared through this table. The twice-and-diff
 legs of section 0 compare some cells already; they enter the table when a row names the test that
 shows each cell, never by a count.
 
@@ -428,13 +457,15 @@ red.
 
 ### 9.3 Steps, each landable alone
 
-1. The completeness gate over the baselines' inventory, the families, the two row tables, the
-   number as a ratchet (section 5). Built with this note.
+1. The completeness gate over the inventory, the families, the two row tables, the number as a
+   ratchet (section 5). Built with this note.
 2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
-   refused unless the commit moves the `vendor/zenoh-pico` gitlink and the base's inventory lacks
-   the function, read from the two commits as `abi_register.py --added BASE..HEAD` reads them, and
-   asked by the landing's preflight (gate `pico-diff`). Built.
-3. The oracle's half of the inventory (2.2); the census reads its names from the same reading.
+   refused unless the commit's drawing gained the function, read from the two commits as
+   `abi_register.py --added BASE..HEAD` reads them, and asked by the landing's preflight (gate
+   `pico-diff`). Built.
+3. The inventory drawn from the reference (2.1), its `missing` cells, and Layer Zpu's leg
+   `pico-reference` that holds the committed drawing to the tree it builds. Built; the census
+   reading its names from the same drawing is not.
 4. Cell generator and runner, constructors and readers first, then the owned families; the
    owned-type walk of `pico_owned_gravestone_twice_and_diff.rs` is then a subset of the cells and is
    deleted in the same step, so the old path does not stay beside the new; the scoreboard's fifth
@@ -523,7 +554,8 @@ What it still would not catch:
   cannot align on it; only the property (a clean error, no leak) is compared, in the sanitizer arm.
 - **The `zext_*` doors**: no zenoh-pico counterpart, no oracle; their own suites and Layer Cmut hold
   them.
-- **Functions no wz arm carries**: until step 3 the inventory is what wz's arms declare (2.2).
+- **Functions of other builds**: the inventory is the release's build of zenoh-pico (2.1); a
+  function only another arm's build exports is outside it (2.2).
 - **Which side is right**: the differential says two answers differ; a `pico-defect` row or a
   policy is a person's judgement, held afterwards in both directions but not made by the gate.
 - **MCU builds and Windows** until step 9: the cells run on the host arms.
@@ -544,6 +576,13 @@ What it still would not catch:
    its own porting layer `ZENOH_GENERIC` (6.2).
 6. The kill-rate floor of the mutants other than body replacements is the first measured rate,
    held as the ratchet's row (8).
-7. An export a pin move of zenoh-pico brings may enter `not-compared.toml`, where the number shows
-   it; no other cause grows the list (5.1, 5.2, step 2 of 9.3).
+7. A function may enter `not-compared.toml` only in a commit whose drawing of zenoh-pico gained it:
+   absent from the base's drawn list and present in the head's. This generalises the first form of
+   the decision, an export a pin move brought: a pin move and a better reading of the reference are
+   both a drawing that gains, and a function the base drew, compared or listed, cannot return
+   (5.1, 5.2, step 2 of 9.3).
 8. The cell lane starts postsubmit and earns presubmit by a measurement within 300 s (9.1).
+9. The inventory is drawn from the reference itself: every function zenoh-pico built with the
+   release configuration lets a program bind, read from the built library and its headers, never
+   by a prefix of names (2.1). A function zenoh-pico exports there and wz does not is a red
+   `missing` cell until wz exports it or a reason exempts it (5.1).

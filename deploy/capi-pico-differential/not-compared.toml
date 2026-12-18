@@ -1,9 +1,9 @@
-# The functions of the inventory no row of cells.toml names yet: zenoh-pico's API as wz carries it,
-# not yet compared with zenoh-pico cell by cell (docs/capi-pico-differential.md, section 5). A
-# function its cells' rows cover leaves it in the same commit; a line is added only for an export a
-# pin move of zenoh-pico brought (owner 2026-12-18). scripts/lib/capi_pico_differential.py --check
-# holds it equal to the functions with no cell row, and its --added BASE..HEAD, asked by the
-# landing's preflight, refuses a line no pin move brought.
+# The functions of the inventory (reference.json) wz exports and no row of cells.toml names yet, not
+# yet compared with zenoh-pico cell by cell (docs/capi-pico-differential.md, section 5). A function
+# its cells' rows cover leaves it in the same commit; a line is added only for a function the
+# commit's drawing of zenoh-pico gained (owner 2026-12-18). scripts/lib/capi_pico_differential.py
+# --check holds it equal to the functions with no cell row, and its --added BASE..HEAD, asked by the
+# landing's preflight, refuses a line for a function the base's drawing already held.
 
 "z_bytes_clone" = "not compared"
 "z_bytes_copy_from_buf" = "not compared"
