@@ -872,6 +872,93 @@ pub mod network_message {
     ));
 }
 
+// The transport message of any kind, read by its dispatch (`TransportMessageView::dispatch_with`):
+// each kind's arm is under the feature its codec is, so the module is in every build.
+pub mod transport_message {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/transport_message.rs"
+    ));
+}
+
+// A consumer that implements `transport_message::TransportMessageVisitor` writes each arm's method
+// under this crate's feature of that arm, which the consumer's own features need not follow: a
+// feature of this crate may be on by unification where the consumer's is off. Each macro below
+// keeps the tokens it is handed where this crate's feature is on, and drops them where it is off.
+#[cfg(feature = "codec-init-body")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_init_body {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(feature = "codec-init-body"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_init_body {
+    ($($t:tt)*) => {};
+}
+#[cfg(feature = "codec-open-body")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_open_body {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(feature = "codec-open-body"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_open_body {
+    ($($t:tt)*) => {};
+}
+#[cfg(feature = "codec-close")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_close {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(feature = "codec-close"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_close {
+    ($($t:tt)*) => {};
+}
+#[cfg(feature = "codec-keep-alive")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_keep_alive {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(feature = "codec-keep-alive"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_keep_alive {
+    ($($t:tt)*) => {};
+}
+#[cfg(feature = "codec-fragment")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_fragment {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(feature = "codec-fragment"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_fragment {
+    ($($t:tt)*) => {};
+}
+#[cfg(feature = "codec-join")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_join {
+    ($($t:tt)*) => { $($t)* };
+}
+#[cfg(not(feature = "codec-join"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! when_codec_join {
+    ($($t:tt)*) => {};
+}
+
 // R311qm — P4 linkstate-peer topology codecs. `linkstate_link` is the
 // bare-VLE-u64 element wrapper for the `links` repeat (SCE repeats only
 // codec types, not scalars); `linkstate` is one LinkState entry
