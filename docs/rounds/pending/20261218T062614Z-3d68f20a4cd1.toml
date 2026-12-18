@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reading: the sessions rest cell (api 2,055 / client 1,122 / peer 1,146 B against pico 0) is 13 bodies whose work belongs to other families (declare, read-turn, text, matching, connectivity, open-close); patterns move them, OL-8j is withdrawn with its reason.
+'''
+changes = '''
+docs/size/steps/sessions-rest-map.md section 7; sessions-one-layer.md OL-8j row; family patterns; register OL-8j withdrawn.
+'''
+verification = '''
+Docs and register only; size_register_gate --check and 8 static gates rc 0 (lane); a diff of every family shows bodies move only out of rest.
+'''
+carry = '''
+next --refresh moves those bytes into their families.
+'''
