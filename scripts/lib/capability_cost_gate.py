@@ -1658,6 +1658,22 @@ CASES: tuple[Case, ...] = (
               "moved to that reading and 5,500. 1,064,448 with the gate that gives a link's "
               "session nothing between its handshake and the decision (+888), the budget "
               "moved to that reading and 5,500 again"),
+    # The cooperative peer with its tables on use (`tables-on-use`): pico-peer-coop's package,
+    # profile and features, its moment alone apart, so the size ledger steps from that case to this
+    # one by `tables-on-use`, as it steps from pico-client-coop-nostd to its on-use twin. Read for
+    # the register's PF-2, the peer's one table body on use (docs/size/steps/peer-as-pico.md 6).
+    Case("pico-peer-coop-on-use", "wz-capi-pico", "libwz_capi_pico.so",
+         # 2026-12-18 -- added before its first reading: pico-peer-coop's budget until that
+         # reading sets its own.
+         "os-host,link-udp,link-tcp,peer,scout,single-thread,tables-on-use", 1_208_400,
+         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
+                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
+                 HANDSHAKE_SIEVE, *COOP_REMOVED),
+         require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
+         **NOSTD_FORM,
+         note="pico-peer-coop with its tables on use: the listening peer whose face table, its "
+              "open and its assemble are the on-use bodies and no lent form, the reading the "
+              "register's PF-2 is judged against pico-peer-coop by"),
     # The like-for-like library of the Windows release (`pico_windows_package.LIKE_PROFILE`, the
     # release's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the release
     # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
