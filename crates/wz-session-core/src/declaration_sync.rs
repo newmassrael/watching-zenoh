@@ -35,6 +35,8 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+use crate::policy_binding::in_build;
+
 /// One interest sent whose final has not arrived.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +207,7 @@ pub const fn watch_expiry(
     begun: bool,
 ) -> WatchExpiry {
     if matches!(
-        mode,
+        in_build(mode),
         crate::policy::ReliableGapReconnect::UntilDeclarationsSyncedWhenBegun
     ) && accepted
         && !begun
@@ -228,7 +230,7 @@ pub fn stall_deadline(
     baseline_ms: u64,
     window_ms: u64,
 ) -> Option<u64> {
-    let reacts = !matches!(mode, crate::policy::ReliableGapReconnect::Off);
+    let reacts = !matches!(in_build(mode), crate::policy::ReliableGapReconnect::Off);
     generated::declaration_stall_deadline(reacts, peer_settled, baseline_ms, window_ms)
 }
 
@@ -247,7 +249,7 @@ pub fn episode_deadline(
     progress_ms: Option<u64>,
     timeout_ms: u64,
 ) -> Option<u64> {
-    match (mode, established_ms) {
+    match (in_build(mode), established_ms) {
         (crate::policy::DeclarationSyncTimeout::LoseLink, Some(at)) if !peer_settled => {
             Some(at.max(progress_ms.unwrap_or(0)).saturating_add(timeout_ms))
         }

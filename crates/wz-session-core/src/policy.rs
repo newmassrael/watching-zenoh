@@ -42,6 +42,8 @@
 
 use core::num::NonZeroU64;
 
+use crate::policy_binding::in_build;
+
 #[path = "policy_generated.rs"]
 mod generated;
 
@@ -126,7 +128,7 @@ impl QueryForm {
 
     /// Whether a Request written in this form carries the target its asker states.
     pub const fn carries_target(self) -> bool {
-        matches!(self.target, RequestTarget::Carry)
+        matches!(in_build(self.target), RequestTarget::Carry)
     }
 }
 
@@ -319,7 +321,7 @@ impl LivelinessInterestKeyexprs {
     /// under either value whatever the forms: a link that names keys otherwise reads the peer's
     /// answers named whole.
     pub const fn admitted(self, every_link_shared: bool) -> bool {
-        match self {
+        match in_build(self) {
             Self::Ask => true,
             Self::Omit => every_link_shared,
         }
