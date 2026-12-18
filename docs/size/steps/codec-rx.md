@@ -130,8 +130,9 @@ merge-base, read by the coordination session: api -80 B, RAM 0; pdef not read (t
 fingerprints differed), nostd not measured.
 
 **(c)** -80 B in api, below the estimate: the inlined `take_record` and the shells were mostly the
-calls that stay. The step is folded into the receive-side structure of the codec-tx lane (merging
-the `lend_view` instances), which takes `hand_over` as its base rather than landing it alone. **Holds:** the pull's walk tests and the in-place dispatch tests of each plane,
+calls that stay. The step keeps its row: the codec-tx lane's hand reads of each kind (its rows RXH-*: the
+kinds' read bodies and the `PushRead`, `RequestRead` and `ResponseRead` defaults) build on
+`hand_over`, and `ext_admit`'s `ChainAdmission` stays with row C9-fin. Each body is one row's. **Holds:** the pull's walk tests and the in-place dispatch tests of each plane,
 unchanged; no byte on the wire and no record handed changes.
 
 ## Not in this note
@@ -139,4 +140,6 @@ unchanged; no byte on the wire and no record handed changes.
 Parts 4 to 6 (target structure with its deleted bytes, the spike-measured proof, the step plan). The
 SR31 spikes are three branches on one base: `codec-rx-sr31-base` (SCE `a71526308b4`, the parent of
 S1), `codec-rx-sr31-s1` and `codec-rx-sr31-s2`; S1 and S2 are read against the base, because the
-base itself moves SCE 97 commits past the pin of main.
+base itself moves SCE 97 commits past the pin of main. Their figures, and C2's, are read before the
+codec-tx lane's RXH steps: a kind whose generated read those steps take out of an image leaves less
+for SR31 and C2 to take in it.
