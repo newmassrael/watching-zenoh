@@ -2234,6 +2234,17 @@ pub(crate) fn give_back(place: NonNull<u8>) -> bool {
     })
 }
 
+/// The bytes of the payload block the pools hand for `bytes`: the smallest of their sizes that
+/// holds them; `None` past the largest. A test's own blocks are sized by it.
+#[cfg(test)]
+pub(crate) fn payload_block_of(bytes: usize) -> Option<usize> {
+    PAYLOAD_BLOCKS
+        .iter()
+        .copied()
+        .filter(|&size| size >= bytes)
+        .min()
+}
+
 /// A payload block of at least `bytes` bytes, aligned to 16, and the bytes it has: one of the
 /// smallest pool of payload blocks that holds them and has one free; `None`, counted, when none
 /// has. Given back as any slot is ([`give_back`]). The blocks lie in the region, which a block
