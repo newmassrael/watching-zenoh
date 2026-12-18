@@ -1,9 +1,10 @@
-title = "the declaration's sink, and a subscriber declared and undeclared through it"
+title = "the declaration's telling in one core body over one host, the records between the layers deleted"
 design = "docs/size/steps/one-declaration-table.md"
-section = "5"
-status = "not-started"
+section = "3"
+status = "withdrawn"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-table-1218"
-# The replacement's experiment: the new bodies read by symbol on the four images against
-# the old bodies they replace; its pass decides DT-2. Its deltas are recorded here.
+measured = ["pico-client-coop-nostd=+480"]
+# The spike measured nostd +480, RAM +0: the engine's telling moved about byte for byte and the
+# telling the records shared was inlined at each caller. Abandoned as dt1-host-1218.
