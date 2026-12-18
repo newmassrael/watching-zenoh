@@ -2093,6 +2093,43 @@ mod lent_tests {
         assert_eq!(space.counts().used, 0, "every key given back");
     }
 
+    /// A lent table answers the row its bind wrote, so no caller finds it again: a new id's row
+    /// and not held, a held id's row with its new value and held, and, where the bind is asked to
+    /// keep a held id, the row with its value as it was. Turned red by a bind that answers a row
+    /// other than the one its walk reached, or one asked to keep that replaces.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn a_lent_table_answers_the_row_it_binds_and_keeps_a_held_one_where_asked() {
+        use crate::id_map::{key_text_as, AliasRow, IdRead, PeerAliases, PeerIds};
+
+        let space = keys(1024);
+        pools(4, space);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let slot = PeerSlot::Aliases;
+        let row = |text: &str| AliasRow::new(key_text_as::<Lent>(&keys, text).expect("room"));
+        let mut table = PeerAliases::<Lent>::default();
+        let mut bind = |text: &str, keep: bool| {
+            // SAFETY: the table's rows lie in the space the keys name for the aliases' slot.
+            let bound = unsafe {
+                PeerIds::bind_lent_row(&mut table, &keys, slot, 3, row(text), keep, |_| true)
+            }
+            .expect("a row of the pool");
+            let text = bound
+                .row
+                .map(|row| std::string::String::from(row.key().as_str()));
+            (text, bound.held)
+        };
+        assert_eq!(bind("demo/3", false), (Some("demo/3".into()), false));
+        assert_eq!(bind("demo/3b", false), (Some("demo/3b".into()), true));
+        assert_eq!(bind("demo/3c", true), (Some("demo/3b".into()), true));
+        // SAFETY: as above.
+        let read = unsafe { PeerIds::lend_ref(&table, &keys, slot) };
+        assert_eq!(read.count(), 1, "one id, one row");
+        // SAFETY: as above.
+        unsafe { PeerIds::reset_lent(&mut table, &keys, slot) };
+        assert_eq!(space.counts().used, 0, "every key given back");
+    }
+
     /// A peer's alias table whose rows lie in the session's pools is walked in one call and counted
     /// with no space read: the walk hands out every bound id with its own value, in the order they
     /// were bound, as the table it lends does; the counts are the same whatever the keys name; and a

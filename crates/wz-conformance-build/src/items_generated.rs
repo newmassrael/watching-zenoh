@@ -225,6 +225,9 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("declaration-refusal-excludes", &["core", "pico"]),
     ("get-legs-by-face", &["core", "pico", "c"]),
     ("unheld-token-retraction", &["core", "pico"]),
+    ("declaration-repeats-once", &["core", "pico"]),
+    ("sourced-tokens", &["core", "pico"]),
+    ("unknown-retraction-count", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose

@@ -1,0 +1,3 @@
+summary = '''A peer's retraction of a subscriber or queryable id the session does not hold counted for a reader of the session's tables, in a build with unknown-retraction-count (off by default, as in the zenoh-pico preset); without it nothing is counted.'''
+change = "addition"
+adds = ["unknown-retraction-count"]

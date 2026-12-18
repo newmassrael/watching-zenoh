@@ -504,6 +504,14 @@ declaration-refusal-excludes = []
 # this engine's runtime takes the session core with its defaults, which tell it, so the feature
 # only carries the capability's name.
 unheld-token-retraction = []
+# A peer's entity under a second id told once, a token declared by its keyexpr held for each
+# keyexpr and a retraction of an id not held counted (`wz-capi-pico/declaration-repeats-once`,
+# `wz-capi-pico/sourced-tokens`, `wz-capi-pico/unknown-retraction-count`): this engine's runtime
+# takes the session core with its defaults, which do each, so each feature only carries the
+# capability's name.
+declaration-repeats-once = []
+sourced-tokens = []
+unknown-retraction-count = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []

@@ -7,5 +7,5 @@ families = ["query"]
 cases = ["*"]
 owner = "perf-tx"
 estimate = [3000, 5000]
-after = ["OL-2d", "OL-2c"]
+after = ["OL-2a", "OL-2c"]
 # Folded 2026-12-18 into the replacement GQ (docs/size/steps/one-get-method.md).

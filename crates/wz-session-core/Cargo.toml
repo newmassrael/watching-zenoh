@@ -117,6 +117,9 @@ default = [
     "scouting-ext-read-past",
     "outbound-key-canon",
     "unheld-token-retraction",
+    "declaration-repeats-once",
+    "sourced-tokens",
+    "unknown-retraction-count",
     "key-matching-listener",
     "shared-application-half",
     "link-end-names",
@@ -307,6 +310,34 @@ outbound-key-canon = []
 # default; the pico ABI's capability of the same name (deploy/wz-config.toml) turns it on there.
 # Gate-only.
 unheld-token-retraction = []
+
+# `declaration-repeats-once`: a peer that declares one subscriber or queryable entity under a
+# second id (an announcement and its answer to an interest) is told to the application once, and
+# told gone when its last declaration goes, under the id it was told by, as zenoh's hat holds one
+# registration per face and resource (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+# `fn register_subscriber`). Each declaration and retraction then walks the kind's rows for the
+# same keyexpr. Without it each id is an entity, told and retracted under its own id, as
+# zenoh-pico's session holds a declaration by its id and kind
+# (`vendor/zenoh-pico/src/session/interest.c` @ `prev_decl->_complete = msg.is_complete;`). On
+# by default; the pico ABI's capability of the same name turns it on there.
+declaration-repeats-once = ["alloc"]
+
+# `sourced-tokens`: a token a peer declares by its keyexpr (id `0`, as a node that brokers tokens
+# sends them) is held under an id of the table's own for each keyexpr, and a retraction by keyexpr
+# finds it again. Without it such a token is held under `0`, as zenoh-pico keeps a token by the id
+# it came by (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`): a second
+# one is a repeat of the first. On by default; the pico ABI's capability of the same name turns it
+# on there.
+sourced-tokens = ["alloc"]
+
+# `unknown-retraction-count`: a peer's retraction of a subscriber or queryable id its table does
+# not hold is counted (`RemoteSubscribers::unknown_undeclares`). Without it nothing is counted, as
+# zenoh-pico's session answers such a retraction with an error alone
+# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`);
+# either way it is told to no one. On by default; the pico ABI's capability of the same name turns
+# it on there.
+unknown-retraction-count = []
 
 # `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
 # filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of
