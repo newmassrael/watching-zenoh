@@ -440,6 +440,17 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         Ok(core::mem::replace(&mut self.store, store))
     }
 
+    /// Lay the groups' range over the places of `groups` in place of the store's it was over,
+    /// while none of its places is held: the store it was over, or `groups` handed back where a
+    /// group's place is held. What an open does once the groups' rows are made, after the table.
+    pub fn replace_group_store(&mut self, groups: G) -> Result<G, G> {
+        let links = self.ranges().links();
+        if self.kinds.iter().skip(links).any(Option::is_some) {
+            return Err(groups);
+        }
+        Ok(core::mem::replace(&mut self.groups, groups))
+    }
+
     /// The face of place `at` goes, whatever its kind: what `Self::let_go` does for every place
     /// but the dial role's, and what the table's end does for each. Out of line, the one body both
     /// step through.

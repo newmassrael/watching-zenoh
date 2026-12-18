@@ -510,3 +510,54 @@ fn a_table_written_in_place_holds_nothing_and_its_drop_lets_every_place_go() {
         "each held place, the last of the kinds among them"
     );
 }
+
+/// The groups' range is laid over other rows only while none of its places is held: a held
+/// group's place refuses the new store and hands it back, a range with none held takes it and
+/// hands back the one it was over, and the places after are the new store's. Turned red by a
+/// store replaced under a held group, or by a range still read off the store it was over.
+#[test]
+fn the_groups_range_is_laid_over_other_rows_while_no_group_is_held() {
+    type Table = FaceTable<Place, Strided<Place>, 4, (), Place, Strided<Place>>;
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let links = strided(&mut lender, 2, 0);
+    let first = strided(&mut lender, 1, 0);
+    let second = strided(&mut lender, 2, 0);
+    let second_at = second.made(1).expect("the second store's place 1");
+    let mut table = MaybeUninit::<Table>::uninit();
+    // SAFETY: the place is a whole table's, aligned; written whole, it is read out once.
+    let mut table = unsafe {
+        Table::write_ranged_in(NonNull::from(&mut table).cast(), links, first, ());
+        table.assume_init()
+    };
+    assert_eq!(table.ranges(), PeerRanges::new(2, 1));
+    let group = |tag| {
+        let dropped = Rc::clone(&dropped);
+        move |place: &mut MaybeUninit<Place>| {
+            place.write(Place {
+                row: Row { tag, dropped },
+                told: 0,
+            });
+        }
+    };
+    // SAFETY: `group` writes the place whole.
+    assert!(unsafe { table.take_group(0, group(20)) }.is_some());
+    let second = match table.replace_group_store(second) {
+        Err(second) => second,
+        Ok(_) => panic!("a store replaced under a held group"),
+    };
+    assert_eq!(table.group(0).map(|place| place.row.tag), Some(20));
+    assert!(table.let_go_group(0));
+    assert_eq!(dropped.get(), 1, "the group went with its value");
+    let Ok(over) = table.replace_group_store(second) else {
+        panic!("no group is held, and the store was refused");
+    };
+    assert_eq!(over.places(), 1, "the store it was over is handed back");
+    assert_eq!(table.ranges(), PeerRanges::new(2, 2));
+    // SAFETY: as above.
+    let taken = unsafe { table.take_group(1, group(21)) }.map(|place| NonNull::from(&*place));
+    assert_eq!(taken, Some(second_at), "the place is the new store's");
+    assert_eq!(table.kind(3), Some(FaceKind::Group));
+    drop(table);
+    assert_eq!(dropped.get(), 2, "the table's drop lets the group go");
+}
