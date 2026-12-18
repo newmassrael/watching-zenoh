@@ -8330,7 +8330,7 @@ mod member_interest {
     /// each answered once under either value: under `answer-once` the answer put off for the first
     /// is written as the second is read, as the answer owed is gone on with before a new ask, and
     /// the second at the frame's end. Turned red by a put-off ask that finds the group's one answer
-    /// owed taken and drops its own (`GroupNotes::answer_member` counting a dropped reply where
+    /// owed taken and drops its own (`GroupNotes::put_off_member` counting a dropped reply where
     /// the owed answer was written whole).
     #[test]
     fn a_frame_of_two_ids_has_each_answered_once_where_a_group_keeps_one_answer() {

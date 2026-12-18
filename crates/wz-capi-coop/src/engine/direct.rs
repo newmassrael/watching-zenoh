@@ -812,6 +812,14 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     moved: bool,
 }
 
+/// `f`, called out of line: the part of a path only a session of one policy value takes, held as
+/// a call in the body every session runs rather than as its own code there.
+#[cfg(feature = "group")]
+#[inline(never)]
+fn out_of_line<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DirectSink<'a, L, C, Abi>
 {
@@ -1837,8 +1845,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the answer is written under that place whole or up to the reply its socket refused, and
     /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
     /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
-    /// its frame instead (`group::GroupNotes::answer_member`), and an Interest that asks no
-    /// CURRENT half lets go of the one of its member's id. A closed session answers nothing.
+    /// its frame instead (`group::GroupNotes::put_off_member`), out of line, and an Interest that
+    /// asks no CURRENT half lets go of the one of its member's id. A closed session answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         let Some(group) = &self.group else {
@@ -1869,15 +1877,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 if let Some(mut held) = session.live() {
                     // Read here, under the lock, and not captured from before: a capture is a
                     // field of the closure, which a build without `answer-once` would carry.
-                    let once = super::replay::ANSWER_ONCE_ALLOWED
+                    if super::replay::ANSWER_ONCE_ALLOWED
                         && held.0.engine.policy.repeated_current_interest()
-                            == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
-                    if let Some(asked) = record.interest().filter(|asked| once && !asked.c()) {
-                        notes.let_go_member_ask(record.sender(), asked.interest_id);
+                            == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce
+                    {
+                        out_of_line(|| {
+                            if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
+                                notes.let_go_member_ask(record.sender(), asked.interest_id);
+                            }
+                            held.0.hand().member_ask(face, record, |tables, ask| {
+                                notes.put_off_member(tx, tables, ask, record.sender());
+                            });
+                        });
+                    } else {
+                        held.0.hand().member_ask(face, record, |tables, ask| {
+                            notes.answer_member(tx, tables, ask);
+                        });
                     }
-                    held.0.hand().member_ask(face, record, |tables, ask| {
-                        notes.answer_member(tx, tables, ask, once.then(|| record.sender()));
-                    });
                 }
             }),
         );
@@ -1997,10 +2013,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the step's hold let go of first, as each takes the session's lock after its place, and a
     /// link's taken again after it where the step is made under it.
     #[cfg(any(feature = "interest-answer", feature = "group"))]
+    #[inline(never)]
     fn answer_put_off(&mut self) {
-        if !super::replay::ANSWER_ONCE_ALLOWED {
-            return;
-        }
         // A group's records owe through its notes, and never through the link's mark.
         #[cfg(feature = "group")]
         if self
@@ -2451,7 +2465,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // the answers its frame put off (`Self::answer_put_off`).
     fn end_records(&mut self) {
         #[cfg(any(feature = "interest-answer", feature = "group"))]
-        self.answer_put_off();
+        if super::replay::ANSWER_ONCE_ALLOWED {
+            self.answer_put_off();
+        }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(false);
         #[cfg(wz_push_runs)]
@@ -13489,24 +13505,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return super::replay::OwedAnswers::default();
         };
         let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
-        let mut owed = owed;
-        if let Some(record) = read.filter(|_| self.answers_current_once()) {
-            match held.0.hand().owe_link_interest_once(
-                records.face,
-                record,
-                owed.head.take(),
-                keeps,
-            ) {
-                Ok(put_off) => return put_off,
-                // No row of the peer's side could keep it owed: it is answered as it is read, as
-                // a session that answers each one answers it, by the one step below.
-                Err(head) => owed.head = head,
+        // Put off out of line where the session answers an id once while its answer is owed; one
+        // no row could keep owed is answered as it is read, by the step every session makes.
+        let head = match read {
+            Some(record) if super::replay::ANSWER_ONCE_ALLOWED && self.answers_current_once() => {
+                match held
+                    .0
+                    .hand()
+                    .owe_link_interest_once(records.face, record, owed.head, keeps)
+                {
+                    Ok(put_off) => return put_off,
+                    Err(head) => head,
+                }
             }
-        }
+            _ => owed.head,
+        };
         held.0.hand().step_link_answer(
             records.face,
             read,
-            owed.head,
+            head,
             keeps,
             sink,
             #[cfg(all(wz_plans, wz_face_places))]

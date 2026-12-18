@@ -2445,6 +2445,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// where no row could keep it owed, for it to be answered as it is read; a face the face table
     /// no longer holds owes nothing.
     #[cfg(feature = "interest-answer")]
+    #[inline(never)]
     pub(super) fn owe_link_interest_once(
         &mut self,
         face: HeldFace,
