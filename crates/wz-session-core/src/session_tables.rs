@@ -80,7 +80,9 @@ use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, Key
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
-use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
+use crate::policy::{
+    ConsolidationTie, DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy,
+};
 use crate::policy_binding::{Bound, PolicyValue};
 use crate::publish_options::QosLevels;
 use crate::pubsub::{
@@ -4467,6 +4469,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     keyexpr_rules: KeyexprRules,
     /// What the session's policies rule of its own declarations ([`Self::rule`]).
     declare_rules: own_key::DeclareRules,
+    /// `consolidation-tie` as the session's policy holds it ([`Self::rule`]): which reply of a key
+    /// its gets keep of a tie. In no byte where the build's domain is one value.
+    consolidation_tie: Bound<ConsolidationTie, { ConsolidationTie::HELD }>,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
@@ -5195,6 +5200,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
+            // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
+            // until the open rules the tables.
+            consolidation_tie: Bound::or_build_default(
+                ConsolidationTie::First,
+                ConsolidationTie::First as usize,
+            ),
             subscriber_epoch: 0,
             declared_epoch: 0,
             filter_moves: crate::declare::remote::FilterMoves::default(),
@@ -5684,12 +5695,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Rule the session's declarations by its policies, `policy`, at its open, before anything is
-    /// declared: their life on the wire ([`KeyexprStage`]) and what each declaration of the
-    /// session's own is asked and refused ([`SessionTables::declare`]). The tables read each
-    /// policy as `policy` holds it, a copy of no other form.
+    /// declared: their life on the wire ([`KeyexprStage`]), what each declaration of the
+    /// session's own is asked and refused ([`SessionTables::declare`]), and which reply of a key
+    /// its gets keep of a tie ([`Self::admit_reply`]). The tables read each policy as `policy`
+    /// holds it, a copy of no other form.
     pub fn rule(&mut self, policy: &SessionPolicy) {
         self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
         self.declare_rules = own_key::DeclareRules::of(policy);
+        self.consolidation_tie = Bound::inside(policy.consolidation_tie());
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -7626,6 +7639,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
+        let tie = self.consolidation_tie.get();
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
@@ -7642,6 +7656,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
+            tie,
             &mut self.held.lend(held).of(&mut row.held),
             reply,
             &mut |_| {},
