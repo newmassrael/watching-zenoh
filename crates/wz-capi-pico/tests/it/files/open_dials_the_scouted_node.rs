@@ -25,7 +25,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::scout::{Z_CONFIG_MULTICAST_LOCATOR_KEY, Z_CONFIG_SCOUTING_TIMEOUT_KEY};
-use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_zid};
+use wz_capi_pico::zid::{
+    z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_routers_zid, z_info_zid,
+};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_move, zp_config_insert,
@@ -116,20 +118,23 @@ unsafe extern "C" fn keep_zid(id: *const z_id_t, context: *mut c_void) {
     seen.lock().expect("the zids").push((*id).id);
 }
 
-/// The zids of the nodes `session` holds a link to (`z_info_peers_zid`).
+/// The zids of the nodes `session` holds a link to: the peers and the routers it lists
+/// (`z_info_peers_zid`, `z_info_routers_zid`), a client's links being its routers.
 unsafe fn peers_of(session: &z_owned_session_t) -> Vec<[u8; 16]> {
     let seen = Mutex::new(Vec::new());
-    let mut closure = std::mem::zeroed();
-    assert_eq!(
-        z_closure_zid(
-            &mut closure,
-            Some(keep_zid),
-            None,
-            &seen as *const Mutex<Vec<[u8; 16]>> as *mut c_void,
-        ),
-        Z_OK
-    );
-    let _ = z_info_peers_zid(z_session_loan(session), z_closure_zid_move(&mut closure));
+    for list in [z_info_peers_zid, z_info_routers_zid] {
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_zid(
+                &mut closure,
+                Some(keep_zid),
+                None,
+                &seen as *const Mutex<Vec<[u8; 16]>> as *mut c_void,
+            ),
+            Z_OK
+        );
+        let _ = list(z_session_loan(session), z_closure_zid_move(&mut closure));
+    }
     seen.into_inner().expect("the zids")
 }
 

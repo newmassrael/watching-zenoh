@@ -452,6 +452,11 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `sn_resolution_words` |  |  |  |  |  | .rs text | wired |
 | `soft_job_gate` |  |  | yes | JSON |  | git, YAML | wired |
 | `solo_plane_page_lint` |  |  |  |  |  | .rs text | wired |
+| `ssot_config_default_gate` |  |  |  | TOML |  | .rs text | wired |
+| `ssot_generated_twin_gate` |  |  |  | TOML |  | .rs text, XML | wired |
+| `ssot_second_form_gate` |  |  |  | TOML |  | .rs text | wired |
+| `ssot_type_twin_gate` |  |  |  | TOML |  | .rs text | wired |
+| `ssot_value_table_gate` |  |  |  | TOML |  | .rs text | wired |
 | `stack_bound_gate` |  |  |  | JSON |  | .rs text, git, ELF tools | wired |
 | `stack_frame_gate` |  |  |  |  |  | .rs text, ELF tools | wired |
 | `stalled_run_watch` |  |  |  | JSON |  |  | not |
