@@ -9531,6 +9531,36 @@
       "carry_forward_bullets": [
         "family pattern moves and two one-body-two-rows cases, by the same lane."
       ]
+    },
+    "Round 6297": {
+      "decision_summary": "Structural replacement PF-2 step (1) preparation: every heap block is taken by wz_heap's own name (8bebfeb5e7 of the stalled pool lane, cherry-picked with its Change-Id), and a size case pico-peer-coop-on-use (peer with tables-on-use) for the E1 spike.",
+      "changes_bullets": [
+        "wz-heap and wz-session-core on_use: take_block and give_block private, Block re-exported alone (wz-runtime-tokio uses it); scripts capability_cost_gate pico-peer-coop-on-use case (NOSTD_FORM, require ON_USE_ROWS, budget of pico-peer-coop until its first reading)."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings rc 0: session-core default, capi-coop default, capi-pico default and peer+tables-on-use; 14 static gates rc 0. size_register --check fails only on main's own WS-2c and interest-replay rows (items 2811, 2813)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "first reading of pico-peer-coop-on-use by size_register --refresh; capability_cost_gate --selftest red on main is owned by the group lane."
+      ]
+    },
+    "Round 6298": {
+      "decision_summary": "Register: give the connectivity cell rows (OL-8f, OL-4b, OL-5, OL-8j) to a live lane; move the rest cell's misplaced bodies to their families by pattern; send_by_passes named by WP-4 alone.",
+      "changes_bullets": [
+        "deploy/size_register.toml family patterns (connectivity, scouting, tasks, declare, open-close, publish-tx, query); register rows OL-8f, OL-4b, OL-5, OL-8j owners and OL-8f families; OL-8d deletes; docs/size/win-design/sessions-one-layer.md owners; sessions-rest-map.md."
+      ],
+      "verification_bullets": [
+        "Every area of the three explain reports reclassified by old and new patterns: only the bodies the map names move. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "readings --refresh by the coordinator after landing."
+      ]
     }
   },
   "inventory_entries": {
