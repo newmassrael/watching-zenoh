@@ -42,6 +42,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   to the cargo environment that states them
     --emit image-policies:IMAGE   print the policies an image reads as Kconfig (<dir>/Kconfig.policies,
                                   written only while the declaration names one for the image)
+    --emit image-forms            print deploy/image_forms.toml, the package, features and image of
+                                  each form of an image the size gate measures and the fact-owner
+                                  gate counts places in, a profile's form resolved as the Windows
+                                  package lane resolves it (`image_forms_declared`)
     --emit lane-forms             print scripts/lib/lane_forms_derived.toml, the forms of builds lanes
                                   make that other files decide: the c ABI's capabilities on its
                                   cooperative engine alone, the facade's domain-* bundles, and
@@ -5079,6 +5083,10 @@ PICO_HEADER_ARMS = ROOT / "scripts" / "lib" / "pico_header_arms.toml"
 #: The forms of the builds lanes make that other files decide (`--emit lane-forms`), read beside
 #: scripts/lib/lane_forms.toml (`row_table.FORMS_TABLES`).
 LANE_FORMS_DERIVED = ROOT / "scripts" / "lib" / "lane_forms_derived.toml"
+#: The forms of the images (`--emit image-forms`): what capability_cost_gate.py builds a form's case
+#: with and the fact-owner gate (tools/wz-verify) resolves a form's crates with, so neither holds a
+#: copy of a profile's features or of a form's stated ones.
+IMAGE_FORMS = ROOT / "deploy" / "image_forms.toml"
 #: The facade's manifest, whose `domain-*` features are bundles a lane builds one by one.
 WZ_MANIFEST = ROOT / "crates" / "wz" / "Cargo.toml"
 #: The text of zenoh-pico where its switches are defined, read through to the `configure_file` that
@@ -5461,6 +5469,98 @@ def emit_lane_forms(decl: dict) -> str:
     text = row_table.render(row_table.Table(header, tuple(sorted(rows, key=lambda row: row.key))))
     row_table.forms(row_table.parse(text), "pico-header-arms")
     return text
+
+
+class ImageForm(NamedTuple):
+    """A form of an image as `image_forms_declared` declares it: its features are `features`, or
+    those of the registered profile `profile` as the C library is built with them, or, with
+    neither, the package's default. `image` is the C library's image
+    (`capi_library_build.IMAGES`) whose level the form is built at, None for no C library."""
+    name: str
+    package: str
+    about: str
+    features: tuple[str, ...] | None = None
+    profile: str | None = None
+    image: str | None = None
+
+
+def image_forms_declared() -> tuple[ImageForm, ...]:
+    """The forms `IMAGE_FORMS` lists. A form of zenoh's engine that leaves the tree leaves with
+    its engine."""
+    import capi_library_build
+    import pico_windows_package
+
+    pico = pico_windows_package.CRATE
+    return (
+        ImageForm("pico-client-coop-nostd", pico,
+                  "The release's client library without `std`, on zenoh-pico's single-threaded arm.",
+                  features=("os-host", "link-udp", "link-tcp", "single-thread"),
+                  image=capi_library_build.HOST_IMAGE),
+        ImageForm("pico-default", pico, "The library of the crate's default, zenoh-pico's own default build.",
+                  image=capi_library_build.HOST_IMAGE),
+        ImageForm("pico-api-coop-nostd", pico,
+                  "The library of the Windows package's like-for-like profile.",
+                  profile=pico_windows_package.LIKE_PROFILE, image=capi_library_build.WINDOWS_IMAGE),
+        ImageForm("zenoh-default", "zenoh", "The family's zenoh of its default features."),
+        ImageForm("zenoh-coop", "zenoh", "The family's zenoh on the cooperative engine with TCP and UDP.",
+                  features=("engine-coop", "transport_tcp", "transport_udp")),
+    )
+
+
+def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict]) -> tuple[str, ...] | None:
+    """The features `form` is built with, None for its package's default. A profile's are resolved
+    by the pinned Kconfig interpreter; where none is provisioned and no job requires one
+    (`KCONFIG_REQUIRED`), they are the ones `standing`, the rows of `IMAGE_FORMS` as it stands,
+    gives the form under the same profile, so the rest of the file is still derived and held.
+    Raises `PresetError` when neither is there or the profile does not resolve."""
+    if form.profile is None:
+        return form.features
+    if kconfiglib_module() is None:
+        row = standing.get(form.name, {})
+        if KCONFIG_REQUIRED or row.get("profile") != form.profile or "features" not in row:
+            raise PresetError(f"image form {form.name}: kconfiglib is absent, so profile {form.profile} "
+                              "cannot be resolved (scripts/provision-kconfiglib.sh)")
+        return tuple(row["features"])
+    import pico_windows_package
+
+    try:
+        resolved = pico_windows_package.resolve_profile(decl, form.profile)
+        return tuple(pico_windows_package.library_features(
+            resolved["features"], manifest_features(MANIFESTS["pico"])))
+    except (pico_windows_package.Refusal, ValueError) as exc:
+        raise PresetError(f"image form {form.name}: profile {form.profile}: {exc}") from exc
+
+
+def image_form_rows(text: str) -> dict[str, dict]:
+    """The rows of an `IMAGE_FORMS` text by name."""
+    return {row["name"]: row for row in read_decl_toml(text).get("form", [])}
+
+
+def emit_image_forms(decl: dict, standing: str | None = None) -> str:
+    """deploy/image_forms.toml: each form of `image_forms_declared` with the features it is built
+    with (`image_form_features`, over `standing`, the file as it stands, None to read it)."""
+    if standing is None:
+        standing = IMAGE_FORMS.read_text(encoding="utf-8") if IMAGE_FORMS.is_file() else ""
+    rows = image_form_rows(standing)
+    lines = [
+        "# GENERATED by scripts/lib/wz_config.py --write (--emit image-forms). Do not edit:",
+        "# `wz_config.py --check` fails when this file is stale. The forms of the images, from",
+        "# `image_forms_declared` and, for a form of a profile, configs/profiles/<profile>.conf as",
+        "# the Windows package lane resolves it; read by scripts/lib/capability_cost_gate.py and",
+        "# the fact-owner gate of tools/wz-verify.",
+    ]
+    for form in image_forms_declared():
+        features = image_form_features(decl, form, rows)
+        lines += ["", "[[form]]", f"name = {json.dumps(form.name)}", f"package = {json.dumps(form.package)}",
+                  f"about = {json.dumps(form.about)}"]
+        if form.profile is not None:
+            lines.append(f"profile = {json.dumps(form.profile)}")
+        lines.append(f"default_features = {'true' if features is None else 'false'}")
+        if features is not None:
+            lines.append(f"features = [{', '.join(json.dumps(f) for f in features)}]")
+        if form.image is not None:
+            lines.append(f"image = {json.dumps(form.image)}")
+    return "\n".join(lines) + "\n"
 
 
 def pico_header_features(decl: dict, platform: str | None = None) -> set[str]:
@@ -8935,15 +9035,19 @@ EMITTED = {
 }
 
 
-def generated_files(decl: dict, tree: bool = True) -> dict[str, tuple[pathlib.Path, str]]:
+def generated_files(decl: dict, tree: bool = True, forms: bool = True) -> dict[str, tuple[pathlib.Path, str]]:
     """Every derived file, by the `--emit` kind that prints it: the host files and, for each
     declared image, its axes' Kconfig and the CMake that maps them to cargo. With `tree`, also
-    the files derived from the tree's other files beside the declaration (`lane-forms`), which a
-    declaration other than the tree's own does not derive.
+    the files derived from the tree's other files beside the declaration (`lane-forms`,
+    `image-forms`), which a declaration other than the tree's own does not derive; without `forms`,
+    not the image forms, whose profiles resolve through the Kconfig files the others hold
+    (`cmd_write` writes those first).
     """
     out = {kind: (path, emit(decl)) for kind, (path, emit) in GENERATED.items()}
     if tree:
         out["lane-forms"] = (LANE_FORMS_DERIVED, emit_lane_forms(decl))
+        if forms:
+            out["image-forms"] = (IMAGE_FORMS, emit_image_forms(decl))
         out.update(static_key_files())
     if global_axes(decl):
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
@@ -10628,6 +10732,9 @@ def cmd_check() -> int:
     except (ValueError, KeyError, OSError) as exc:
         print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
         return 1
+    if kconfiglib_module() is None:
+        print(f"  wz-config: the profiles' forms of {IMAGE_FORMS.relative_to(ROOT)} SKIP their resolution, "
+              "kconfiglib is absent (scripts/provision-kconfiglib.sh); held as they stand")
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
         if not path.is_file():
@@ -10763,7 +10870,7 @@ def write_package_fixtures(decl: dict, root: pathlib.Path | None = None) -> None
 def cmd_write() -> int:
     decl = load_decl()
     try:
-        files = generated_files(decl)
+        files = generated_files(decl, forms=False)
     except (ValueError, KeyError, OSError) as exc:
         print(f"  wz-config FAIL: a derived file cannot be derived, so none is written: {exc}", file=sys.stderr)
         return 1
@@ -10773,6 +10880,16 @@ def cmd_write() -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
+    # A profile's form resolves through the Kconfig files written above, which that copy does not
+    # hold before they are.
+    try:
+        forms = emit_image_forms(decl)
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"  wz-config FAIL: the image forms cannot be derived: {exc}", file=sys.stderr)
+        return 1
+    IMAGE_FORMS.parent.mkdir(parents=True, exist_ok=True)
+    IMAGE_FORMS.write_text(forms, encoding="utf-8")
+    print(f"  wz-config: wrote {IMAGE_FORMS.relative_to(ROOT)}")
     try:
         write_package_fixtures(decl)
     except (ValueError, KeyError, OSError) as exc:
@@ -16190,6 +16307,39 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            not set(EMITTED) & set(generated_files(decl))
            and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
            and mode("--emit", "statement-vectors", "x")[0] == 2)
+    # Red if a form is written otherwise than declared, or a profile's form is derived without its
+    # profile's features, or from features the file stands with under another profile.
+    declared = {form.name: form for form in image_forms_declared()}
+    like = next(form for form in declared.values() if form.profile is not None)
+    standing = f'[[form]]\nname = "{like.name}"\nprofile = "{like.profile}"\nfeatures = ["os-host"]\n'
+    written = image_form_rows(emit_image_forms(decl, standing))
+    expect("each image form is written as declared: its stated features over none of the default, "
+           "the default with none stated, a profile's form with its profile and features",
+           set(written) == set(declared)
+           and all((row["package"], row.get("image"), row.get("profile"))
+                   == (declared[name].package, declared[name].image, declared[name].profile)
+                   for name, row in written.items())
+           and all(row["default_features"] is False and tuple(row["features"]) == declared[name].features
+                   for name, row in written.items() if declared[name].features is not None)
+           and all(row["default_features"] is True and "features" not in row
+                   for name, row in written.items()
+                   if declared[name].features is None and declared[name].profile is None)
+           and written[like.name]["default_features"] is False and bool(written[like.name]["features"]))
+    held_interpreter = globals()["kconfiglib_module"]
+    globals()["kconfiglib_module"] = lambda: None
+    try:
+        taken = image_form_features(decl, like, image_form_rows(standing))
+        refused = []
+        for rows in ({}, image_form_rows(standing.replace(like.profile, "another-profile"))):
+            try:
+                image_form_features(decl, like, rows)
+            except PresetError:
+                refused.append(rows)
+    finally:
+        globals()["kconfiglib_module"] = held_interpreter
+    expect("without the interpreter a profile's form keeps the features the file stands with under "
+           "the same profile, and is refused with no row or a row of another profile",
+           taken == ("os-host",) and len(refused) == 2)
     # Red if the check does not see a package fixture that drifted from the declaration, or the
     # write does not make the corpus current.
     import tempfile
