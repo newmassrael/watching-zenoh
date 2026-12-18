@@ -1,8 +1,8 @@
 # The pico C ABI held to zenoh-pico cell by cell: a differential with a completeness gate
 
 Status: design note, 2026-12-18, on origin/main `cc769bff7e`. Sections 2 and 5 describe the first
-step as it is being built (`scripts/lib/capi_pico_differential.py`); the rest is the plan, and
-nothing of it is built or measured. Every figure is read from the tree at that commit and named as
+step as built (`scripts/lib/capi_pico_differential.py`); the rest is the plan, and nothing of it is
+built or measured. The owner decided the points of section 11 on 2026-12-18. Every figure is read from the tree at that commit and named as
 such. Line numbers of `vendor/zenoh-pico` are of the submodule at its pin (`6a881c21dad1`,
 zenoh-pico 1.10.2).
 
@@ -178,8 +178,8 @@ harness checks its own fixtures first, constructors and readers before verbs.
 
 | zenoh-pico's behaviour in the class | Verdict |
 |---|---|
-| defined (it checks the input, or the input is valid) | the two records are equal |
-| undefined: a NULL it dereferences, an enum it indexes past, junk it reads | the **stronger guarantee**, the same for every function: wz answers `_Z_ERR_NULL` for a NULL a parameter requires (`crates/wz-capi-pico/src/result.rs:127-129`) and `Z_EINVAL` (-75) for any other input it cannot use (`result.rs:172-175`, rule E2 of `docs/design/zext-conventions.md:331`); an owned out parameter holds the gravestone, so the program's drop is safe; a plain out parameter is untouched; a function returning a pointer returns NULL, a `bool` false, a size 0; nothing crashes, nothing leaks |
+| defined (it checks the input, or the input is valid) | the two records are equal, a return code to its exact value |
+| undefined: a NULL it dereferences, an enum it indexes past, junk it reads | the **stronger guarantee** (owner 2026-12-18), the same for every function: wz answers `_Z_ERR_NULL` for a NULL a parameter requires (`crates/wz-capi-pico/src/result.rs:127-129`) and `Z_EINVAL` (-75) for any other input it cannot use (`result.rs:172-175`, rule E2 of `docs/design/zext-conventions.md:331`); an owned out parameter holds the gravestone, so the program's drop is safe; a plain out parameter is untouched; a function returning a pointer returns NULL, a `bool` false, a size 0; nothing crashes, nothing leaks |
 | defective, named by a row (4.5) | wz equals the row's expected record |
 
 Which classes are undefined in zenoh-pico is a property of the class and the function's body, so
@@ -198,9 +198,11 @@ returns, a mutex locked twice by a non-recursive lock is a refusal on both), and
 ### 4.5 When zenoh-pico is the defective side
 
 A row of verdict `pico-defect` holds the cell, zenoh-pico's place as a path and a text of it (the
-anchor form, which survives a pin move that shifts lines), and the test that shows both answers; the test states what zenoh-pico answers, what wz answers, and the arbiter that
-says zenoh-pico is wrong (the header's own documentation of the function, zenoh-c at the pinned
-version, or zenoh at `UPSTREAM_VERSION`). The lane counts such cells apart, as `pico-defects`,
+anchor form, which survives a pin move that shifts lines), and the test that shows both answers.
+The test states what zenoh-pico answers, what wz answers, and the arbiter that says zenoh-pico is
+wrong, asked in this order (owner 2026-12-18): the header's own documentation of the function,
+then zenoh-c at its pinned version, then zenoh at `UPSTREAM_VERSION`. The first that speaks to the
+cell decides what wz answers. The lane counts such cells apart, as `pico-defects`,
 never as wz PARTIAL. The row is held both ways, as the decode differential holds its pinned
 disagreements (`scripts/run-ci.sh:20250-20256`): a pico-defect row whose cell stops diverging is
 red (zenoh-pico fixed it at a pin move, and wz is now the one that differs or the row is stale).
@@ -231,8 +233,9 @@ two row tables (the form of `scripts/lib/row_table.py`: one fact a line, merged 
 
 It builds nothing and runs in seconds, in Layer C0. It is red when:
 
-- an inventory function has no row in either table: a new export (a pin move of zenoh-pico, an arm
-  that turns a capability on) is red until its cells have rows;
+- an inventory function has no row in either table: a new export is red until its cells have rows
+  or it is listed in `not-compared.toml`, which is allowed for an export a pin move of zenoh-pico
+  brought and for no other cause (owner 2026-12-18; 5.2 says how that is held);
 - a function has a row in `cells.toml` and a cell of it has none: a function is compared whole or
   listed whole, and an exemption is a row with its reason;
 - a parameter spelling matches no family, or two;
@@ -245,16 +248,22 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
 ### 5.2 The number, as a ratchet
 
 The number it prints is how many of the inventory's functions are not yet compared with zenoh-pico.
-`not-compared.toml` is that number written out function by function: it may not grow (a function
-not in it and without rows is red, whatever else changed in the same commit, so a classified
-function cannot pay for a new one), and when a function's cells get rows its line must go in the
-same commit, so the number committed is always the number measured. It starts at every function
-of the inventory: 748 of 748, 4,661 cells, none compared through this table. The twice-and-diff
+`not-compared.toml` is that number written out function by function, and the gate keeps the two
+equal: a function in neither table is red whatever else changed in the same commit, so a classified
+function cannot pay for a new one, and when a function's cells get rows its line goes in the same
+commit. The list grows only by a line a commit adds, which is allowed for an export a pin move of
+zenoh-pico brought (owner 2026-12-18): such a commit shows the rise in the printed number and the
+line in its diff. That a growing line came with a pin move is held mechanically by step 2 of 9.3,
+which reads the base: a line the base's list lacks is refused unless the commit moves the
+`vendor/zenoh-pico` gitlink and the base's inventory lacks the function. Until it lands, the diff
+of the list is what shows it.
+
+It starts at every function of the inventory: 748 of 748, 4,661 cells, none compared through this table. The twice-and-diff
 legs of section 0 compare some cells already; they enter the table when a row names the test that
 shows each cell, never by a count.
 
 The figure joins `docs/completeness-scoreboard.md` as a fifth criterion when the cell runner
-lands (step 3 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
+lands (step 4 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
 reaches it.
 
 ## 6. Sessions, state and the wire: one deterministic world
@@ -297,7 +306,8 @@ world's; wz through its program doors, the transport
 (`crates/wz-capi-pico/src/entropy.rs:1-15`) and application drive
 (`crates/wz-capi-pico/src/drive_mode.rs:43`). That attach before `z_open` is the one place the two
 arms' programs differ; every call under test is the same text. The zenoh-pico arm is a new oracle
-arm of the `zenoh-pico` fixture, built from the pinned source with no line of it changed.
+arm of the `zenoh-pico` fixture, built from the pinned source with no line of it changed, and it
+is the oracle of the session cells (owner 2026-12-18).
 
 Topologies are classes of the world: a client dialing a peer of the same library, a client and a
 peer under a scripted router stand-in, two peers, a group of three on one datagram group. The
@@ -317,8 +327,12 @@ reachable in a library that cannot be one.
    Normalisation is a table of named fields, each with its reason: the batch boundaries, a link's
    first sequence number (compared as offsets from it), and nothing else unless a row adds it. Two
    messages are equal when their normalised decodings are equal and their bytes are equal outside
-   the normalised spans. Order is compared per link; across links it is compared only where a row
-   says zenoh-pico's order is a contract (an open question, section 11).
+   the normalised spans.
+
+Order is a contract within one link and within one entity, and not across them (owner 2026-12-18):
+the messages of a link and the calls of one entity's closures are compared in order, and the
+records are grouped by link and by entity before they are compared, so an order across links or
+across entities is never a finding.
 
 ## 7. Stateful sequence differential fuzzing
 
@@ -367,8 +381,9 @@ differential kills.
 - **What must die**: every mutant that replaces the body of an inventory function with a value of
   its type, all of them, at once: one that lives means the rows exercise nothing that function
   returns. The kill rate of the rest is held by the ratchet's existing rule (red when the rate falls
-  or the missed count rises, or when the row is null), first measured, then raised as rows are
-  added; the floor it must reach is the owner's (section 11).
+  or the missed count rises, or when the row is null). Its floor is the first measured kill rate,
+  held as the ratchet's row (owner 2026-12-18), and a run that measures more prints the tighter row
+  to commit.
 - **Controls**: each run first applies two known mutants (`z_bytes_len` answering 0, the NULL check
   of `z_entity_global_id_new` removed) and refuses the run unless both die, so a runner that linked
   the wrong library cannot report a rate.
@@ -383,7 +398,7 @@ of the real `not-compared.toml` and adds one export to the real inventory, and e
 | What | Where | Cost class | When |
 |---|---|---|---|
 | completeness check (5) | Layer C0 and the static gates a lane runs before it reports | seconds, no build | every landing |
-| cells: one class at a time, every cell; the corpus | new lane, class E (it reads the `zenoh-pico` fixture; `docs/design/two-tier-verification.md:85-124`) | two links and a fork per cell | presubmit once a measurement shows it within 300 s, postsubmit until then |
+| cells: one class at a time, every cell; the corpus | new lane, class E (it reads the `zenoh-pico` fixture; `docs/design/two-tier-verification.md:85-124`), its id given where step 4 declares it in `scripts/lib/lanes.toml` | two links and a fork per cell | postsubmit from its first day (owner 2026-12-18); presubmit once a measurement shows it within 300 s |
 | cells: all pairs of classes (a covering array), full product for three parameters or fewer | the same lane | larger | nightly |
 | sequences (7) for a budget of sequences | the same lane | the world on both arms | nightly; findings minimised into the corpus |
 | sanitizer arm: wz under AddressSanitizer and UndefinedBehaviorSanitizer, zenoh-pico under AddressSanitizer (4.3) | the same lane | sanitizer builds | nightly |
@@ -404,20 +419,24 @@ red.
 ### 9.3 Steps, each landable alone
 
 1. The completeness gate over the baselines' inventory, the families, the two row tables, the
-   number as a ratchet (section 5). Being built with this note.
-2. The oracle's half of the inventory (2.2); the census reads its names from the same reading.
-3. Cell generator and runner, constructors and readers first, then the owned families; the
+   number as a ratchet (section 5). Built with this note.
+2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
+   refused unless the commit moves the `vendor/zenoh-pico` gitlink and the base's inventory lacks
+   the function, read from the two commits as `abi_register.py --added BASE..HEAD` reads them, and
+   asked by the landing's preflight.
+3. The oracle's half of the inventory (2.2); the census reads its names from the same reading.
+4. Cell generator and runner, constructors and readers first, then the owned families; the
    owned-type walk of `pico_owned_gravestone_twice_and_diff.rs` is then a subset of the cells and is
    deleted in the same step, so the old path does not stay beside the new; the scoreboard's fifth
    criterion.
-4. Classification of the families without a session: bytes, slice, string, key expression,
+5. Classification of the families without a session: bytes, slice, string, key expression,
    encoding, ids, closures, options. Each step lowers the number.
-5. The world: the `ZENOH_GENERIC` oracle arm, the world's C source, wz's attach; session cells,
+6. The world: the `ZENOH_GENERIC` oracle arm, the world's C source, wz's attach; session cells,
    state and wire channels. The hand-written legs whose cells it covers
    (`pico_return_codes_twice_and_diff.rs` first) are retired one by one, each retirement naming the
    cells that replace it.
-6. Sequence generator, minimiser, corpus replay at landing.
-7. Mutation scope with the differential oracle.
+7. Sequence generator, minimiser, corpus replay at landing.
+8. Mutation scope with the differential oracle.
 8. Windows.
 
 ## 10. What each part would have caught, and what it still would not
@@ -455,24 +474,27 @@ What it still would not catch:
   cannot align on it; only the property (a clean error, no leak) is compared, in the sanitizer arm.
 - **The `zext_*` doors**: no zenoh-pico counterpart, no oracle; their own suites and Layer Cmut hold
   them.
-- **Functions no wz arm carries**: until step 2 the inventory is what wz's arms declare (2.2).
+- **Functions no wz arm carries**: until step 3 the inventory is what wz's arms declare (2.2).
 - **Which side is right**: the differential says two answers differ; a `pico-defect` row or a
   policy is a person's judgement, held afterwards in both directions but not made by the gate.
-- **MCU builds and Windows** until step 8: the cells run on the host arms.
+- **MCU builds and Windows** until step 9: the cells run on the host arms.
 
-## 11. Open questions for the owner
+## 11. Decided (owner 2026-12-18)
 
-1. Is an error code contract to its exact value (proposed: yes, as the canon status shows), or only
-   to its sign?
-2. The stronger guarantee of 4.3: `_Z_ERR_NULL` for a required NULL, `Z_EINVAL` otherwise, the
-   gravestone in an owned out parameter on refusal. Confirm, or name another rule.
-3. When zenoh-pico is defective, which arbiter decides what wz answers: the header's documentation,
-   zenoh-c at its pin, or zenoh at `UPSTREAM_VERSION`, and in which order?
-4. Is the order of callbacks across entities, and of messages across links, a contract?
-5. Does a build of the pinned zenoh-pico source through its `ZENOH_GENERIC` porting layer count as
-   the oracle for session cells?
-6. The kill-rate floor of section 8 for mutants other than body replacements.
-7. A new export is red until all its cells have rows (5.1): at a pin move of zenoh-pico that can be
-   tens of functions in one landing. Accept, or allow a new export into `not-compared.toml` with an
-   owner's row?
-8. The cell lane's name, and whether its landing half may start postsubmit until measured.
+1. An error code is contract to its exact value: a cell's records are equal only when the return
+   values are (4.3).
+2. Where zenoh-pico's behaviour is undefined, wz answers `_Z_ERR_NULL` for a NULL a parameter
+   requires and `Z_EINVAL` for any other input it cannot use, and an owned out parameter holds the
+   gravestone after a refusal (4.3).
+3. Where zenoh-pico is defective, what wz answers is decided by the header's documentation of the
+   function, then zenoh-c at its pin, then zenoh at `UPSTREAM_VERSION`, the first that speaks to the
+   cell (4.5).
+4. Order is a contract within one link and within one entity, and not across links or entities
+   (6.3).
+5. The oracle of the session cells is the pinned zenoh-pico, no line of it changed, built through
+   its own porting layer `ZENOH_GENERIC` (6.2).
+6. The kill-rate floor of the mutants other than body replacements is the first measured rate,
+   held as the ratchet's row (8).
+7. An export a pin move of zenoh-pico brings may enter `not-compared.toml`, where the number shows
+   it; no other cause grows the list (5.1, 5.2, step 2 of 9.3).
+8. The cell lane starts postsubmit and earns presubmit by a measurement within 300 s (9.1).

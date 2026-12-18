@@ -1,8 +1,8 @@
 # The functions of the inventory no row of cells.toml names yet: zenoh-pico's API as wz carries it,
-# not yet compared with zenoh-pico cell by cell (docs/capi-pico-differential.md, section 5). The
-# list may only shrink: a function its cells' rows cover leaves it in the same commit, and an
-# export that arrives is red until its cells have rows. scripts/lib/capi_pico_differential.py
-# --check holds it.
+# not yet compared with zenoh-pico cell by cell (docs/capi-pico-differential.md, section 5). A
+# function its cells' rows cover leaves it in the same commit; a line is added only for an export a
+# pin move of zenoh-pico brought (owner 2026-12-18). scripts/lib/capi_pico_differential.py --check
+# holds it equal to the functions with no cell row.
 
 "z_bytes_clone" = "not compared"
 "z_bytes_copy_from_buf" = "not compared"

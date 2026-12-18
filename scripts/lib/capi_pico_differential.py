@@ -47,9 +47,11 @@ the tree's anchor form, its text found in that file at the pin.
 
 `NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function no cell row
 names. A function of the inventory is compared whole (a row for every cell) or listed; one that is
-neither is red, so an export that arrives (a pin move, an arm that turns a capability on) is red
-until its cells have rows, and the list can only shrink. A listed function that has rows, or that
-the inventory no longer has, is red too, so the number the list states is the number measured.
+neither is red, so an export that arrives is red until its cells have rows or a line of the list
+names it. That line is allowed for an export a pin move of zenoh-pico brought and for no other
+cause (owner 2026-12-18); this check reads one tree, so it does not tell the cause, and the arm that
+reads the base is step 2 of the design's section 9.3. A listed function that has rows, or that the
+inventory no longer has, is red too, so the number the list states is the number measured.
 """
 
 from __future__ import annotations
@@ -245,7 +247,7 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
     for fn in sorted(inputs.inventory):
         if fn not in rowed and fn not in inputs.not_compared:
             findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row in "
-                            f"{CELLS}; {NOT_COMPARED} may not grow")
+                            f"{CELLS}, or, when a pin move of zenoh-pico brought it, a line in {NOT_COMPARED}")
     missing = sum(1 for fn in inputs.inventory if fn not in rowed)
     return findings, missing
 
