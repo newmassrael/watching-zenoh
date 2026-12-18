@@ -17,6 +17,14 @@ use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 
+/// The columns a feature of this build adds to a get's row, a bit each (`liveliness-get`,
+/// `storage-profile`, `addressed-gets`, `pubsub-ts-stack`): a reading of the row's bytes taken in
+/// one form of the build is held against a build of that form alone.
+pub const GET_ROW_FEATURES: u8 = cfg!(feature = "liveliness-get") as u8
+    | (cfg!(feature = "storage-profile") as u8) << 1
+    | (cfg!(feature = "addressed-gets") as u8) << 2
+    | (cfg!(feature = "pubsub-ts-stack") as u8) << 3;
+
 /// How a get stands: still taking replies, or how it ended. One column read by every call of the
 /// get's callback, so a stop written with the session held is seen by a call made after it with
 /// no lock held.

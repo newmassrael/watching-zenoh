@@ -633,6 +633,10 @@ use {
 mod column;
 #[cfg(feature = "query")]
 mod get;
+/// The bytes of a get's row against a reading taken before its holders folded into it, which each
+/// ABI judges with its own callbacks.
+#[cfg(feature = "query")]
+pub use get::{get_row_fits, GetRowReading};
 /// A get's callback in its row of the tables and the calls begun on that row ([`get::GetSink`]). A
 /// build that asks no query keeps no pending get, so it names none.
 #[cfg(feature = "query")]

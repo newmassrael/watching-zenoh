@@ -61,6 +61,19 @@ impl AbiCallbacks for PicoCallbacks {
     type DeclWatch = core::convert::Infallible;
 }
 
+/// The row of a get before its holders folded into it, read at 2075c50226 (the fold's base on main)
+/// by `bx -- cargo check -p wz-capi-pico` on x86_64: 192 bytes, its legs 4, its key 16, with the
+/// columns `liveliness-get` and `storage-profile` add. The library builds for no 32-bit target
+/// there, so none is read.
+#[cfg(feature = "query")]
+const BEFORE_FOLD: [wz_capi_coop::GetRowReading; 1] = [(64, 0b11, 192 - 4 - 16)];
+
+#[cfg(feature = "query")]
+const _: () = assert!(
+    wz_capi_coop::get_row_fits::<PicoCallbacks>(&BEFORE_FOLD),
+    "a get's one row takes more bytes than the records of the get it folds"
+);
+
 impl wz_capi_port::EngineCallbacks for PicoCallbacks {
     type Places = crate::session_places::PicoPlaces;
     /// A program's connectivity listeners, in their rows of the face plane.

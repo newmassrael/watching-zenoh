@@ -18,9 +18,11 @@
 
 use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
+use wz_session_core::bounded::Storage;
 use wz_session_core::callbacks::GetCallback;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::row_callback::{RowCall, RowCallback};
+use wz_session_core::session_tables::RowCallbacks;
 
 use super::CoopGet;
 
@@ -209,6 +211,46 @@ impl<Abi: EngineCallbacks> EndedGet<'_, Abi> {
         }
     }
 }
+
+/// A reading of a get's row taken before its holders folded into it, in one form of the build: the
+/// pointer's bits, the row's feature columns ([`row_form`]) and the row's bytes less its legs and
+/// its key, whose widths the build's configuration sets.
+pub type GetRowReading = (u32, u8, usize);
+
+/// The feature columns of a get's row in this build: the session's tables' own and the column hold
+/// `advanced` adds to the callback's.
+const fn row_form() -> u8 {
+    wz_session_core::session_tables::GET_ROW_FEATURES | (cfg!(feature = "advanced") as u8) << 4
+}
+
+/// Whether a get's row for `Abi` takes no more bytes than `before` read of it in this build's form,
+/// so a get's RAM does not grow as its holders fold into one row. A form `before` holds no reading
+/// of is not judged.
+pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> bool {
+    let bytes = size_of::<CoopGet<Abi>>()
+        - size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>()
+        - size_of::<Option<<crate::RowPolicy as Storage>::Key>>();
+    let mut at = 0;
+    while at < before.len() {
+        let (bits, form, was) = before[at];
+        if bits == usize::BITS && form == row_form() && bytes > was {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// The row of a get before the fold, read at 2075c50226 (its base on main) by
+/// `bx -- cargo check -p wz-capi-coop --features query` on x86_64 and with
+/// `--no-default-features --features query --target thumbv7em-none-eabihf`: 200 and 144 bytes, its
+/// legs 8 and 4, its key 16 and 12, with the column `storage-profile` adds.
+const BEFORE_FOLD: [GetRowReading; 2] = [(64, 0b10, 200 - 8 - 16), (32, 0b10, 144 - 4 - 12)];
+
+const _: () = assert!(
+    get_row_fits::<wz_capi_port::PortCallbacks>(&BEFORE_FOLD),
+    "a get's one row takes more bytes than the records of the get it folds"
+);
 
 #[cfg(test)]
 mod tests {

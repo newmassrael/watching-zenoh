@@ -521,6 +521,8 @@ pub use engine::SessionPhase;
 pub use engine::TaskAttributesRefused;
 /// What a session's transport is, which the doors a program steps answer by.
 pub use engine::TransportHeld;
+#[cfg(feature = "query")]
+pub use engine::{get_row_fits, GetRowReading};
 pub use engine::{
     AfterStart, BatchStepped, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks,
     CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold,
