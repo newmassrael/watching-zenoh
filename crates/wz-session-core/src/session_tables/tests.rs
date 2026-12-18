@@ -13297,8 +13297,12 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
 /// A write filter addressed to one node keeps no plain way, one kept before it was addressed and
 /// one stated after, as the plain way writes to every face; a filter addressed to none keeps it.
 /// Turned red by an address that leaves the way kept, or by a way kept once the filter is
-/// addressed.
-#[cfg(all(feature = "publish-statements", feature = "alloc"))]
+/// addressed. A build with no Push codec keeps no way to let go of.
+#[cfg(all(
+    feature = "publish-statements",
+    feature = "alloc",
+    feature = "codec-push"
+))]
 #[test]
 fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     use crate::publish_options::PlainPutParams;
@@ -15761,18 +15765,24 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
     let facts = unsafe { row.facts().as_ptr().read() };
     assert_eq!(facts, [made.id as usize], "facts");
-    let way = row.plain().expect("a way kept from the put");
     assert_eq!(
         row.filter_facts().levels(),
         crate::publish_options::QosLevels::of_plain(&params),
         "levels"
     );
-    #[cfg(not(feature = "codec-push"))]
-    let _ = way;
+    // A build with no Push codec sends no plain Put, so its rows keep no way.
+    assert_eq!(
+        row.plain().is_some(),
+        cfg!(feature = "codec-push"),
+        "a way kept from the put"
+    );
     #[cfg(feature = "codec-push")]
     assert_eq!(
-        way.head,
-        crate::lent_push::PutHead::new(mine.id, crate::sample::QosLevel::DEFAULT),
+        row.plain().map(|way| way.head),
+        Some(crate::lent_push::PutHead::new(
+            mine.id,
+            crate::sample::QosLevel::DEFAULT
+        )),
         "head"
     );
     assert_eq!(made.entity.loan, row.key_loan(), "loan");
