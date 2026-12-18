@@ -1069,13 +1069,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         }
         None => crate::link::LostCause::UnknownPriority,
     };
-    step_session(
-        engine,
-        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
-    );
-    on_event.event(crate::driver_loop::IterationEvent::Poll(
-        &DriverLoopOutcome::LinkLost(cause),
-    ));
+    end_by(engine, UnitEnd::Lost(cause), on_event);
     HeadAdmission::Ended
 }
 
@@ -1515,9 +1509,9 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
     match crate::compression::decompress_batch(datagram, actions.negotiated_batch_mtu()) {
         Some(batch) => Ok(Some(batch)),
         None => {
-            end_unread(
+            end_by(
                 engine,
-                crate::parse_error::InboundParseError::CompressionFailed,
+                UnitEnd::Unread(crate::parse_error::InboundParseError::CompressionFailed),
                 on_event,
             );
             Err(DatagramPath::Inflated)
@@ -2162,28 +2156,40 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
             note_rx_transport_message(actions);
         }
-        Err(parse_err) => end_unread(engine, parse_err, on_event),
+        Err(parse_err) => end_by(engine, UnitEnd::Unread(parse_err), on_event),
     }
     DatagramPath::LowLatencyInPlace
 }
 
-/// The records of a batch do not decode: the session takes `framing.error`, as both reference
-/// implementations end a batch they cannot read, then `on_event` is told why.
+/// Why a unit the receive reads no further ends its link ([`end_by`]).
+#[cfg(feature = "codec-frame")]
+#[derive(Clone, Copy)]
+enum UnitEnd {
+    /// The records of a batch do not decode: the session takes `framing.error`, as both reference
+    /// implementations end a batch they cannot read.
+    Unread(crate::parse_error::InboundParseError),
+    /// A gate of a `Frame` or a `Fragment` ends the link ([`refuse_frame`]).
+    Lost(crate::link::LostCause),
+}
+
+/// A unit the receive reads no further ends its link: the session's machine takes the event `end`
+/// names, then `on_event` is told why. One body for the gates that end a link and the batch that
+/// does not decode, so the machine's step and the report are compiled once for them.
 #[cfg(feature = "codec-frame")]
 #[cold]
 #[inline(never)]
-fn end_unread<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     engine: &mut SessionEngine<R, T>,
-    parse_err: crate::parse_error::InboundParseError,
+    end: UnitEnd,
     on_event: &mut F,
 ) {
-    step_session(
-        engine,
-        crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError,
-    );
-    on_event.event(crate::driver_loop::IterationEvent::Poll(
-        &DriverLoopOutcome::ParseError(parse_err),
-    ));
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let (event, outcome) = match end {
+        UnitEnd::Unread(parse_err) => (E::FramingError, DriverLoopOutcome::ParseError(parse_err)),
+        UnitEnd::Lost(cause) => (E::LinkLost, DriverLoopOutcome::LinkLost(cause)),
+    };
+    step_session(engine, event);
+    on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
 }
 
 /// How many bytes of a `Frame`'s `payload` its records take: all of it, or the bytes before the
@@ -2312,7 +2318,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // step reads from.
         Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
-            end_unread(engine, parse_err, on_event);
+            end_by(engine, UnitEnd::Unread(parse_err), on_event);
             (false, unit.len(), false)
         }
     }
