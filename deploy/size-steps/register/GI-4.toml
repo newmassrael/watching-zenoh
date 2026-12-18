@@ -1,10 +1,12 @@
-title = "the one group of a session asked in the hold that decides the get"
+title = "the one group of a session read at its place, asked in one round"
 design = "docs/size/steps/get-issue.md"
 section = "6.2"
-status = "not-started"
+status = "branch"
+branch = "gi4-1218"
+change = "I760e2934ee9eff1f2202701b6ada77397c5cbbc9"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "door-query"
-estimate = [300, 500]
-deletes = ["ask_legs's groups' rounds in the one-group form", "ISSUE_PLACE for the group", "the group's unsent_leg"]
+estimate = [200, 400]
+deletes = ["the walk of the group rows in the one-group form", "the further rounds of the groups' loop in that form"]
 after = ["GI-1"]
