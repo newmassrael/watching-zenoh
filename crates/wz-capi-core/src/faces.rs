@@ -9714,7 +9714,7 @@ mod matching_aggregate_tests {
         unsafe {
             assert_eq!(
                 lent_declaration(loan),
-                ("wz/wf/schema", 0, 0),
+                ("wz/wf/schema", 0),
                 "lent, with no declaration"
             );
             assert_eq!((*loan.as_ptr())[3], 0, "the owner's word left to the ABI");
@@ -9835,16 +9835,16 @@ mod matching_aggregate_tests {
     }
 
     /// What the loan at `words` lends, read where [`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)
-    /// writes it: the text, the address of the count of the declaration it is lent with (`0` for
-    /// none), and how many bytes of the key the declaration covers.
+    /// writes it: the text and the address of the count of the declaration it is lent with (`0`
+    /// for none), where its row keeps how many bytes of the key it covers.
     fn lent_declaration(
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> (&'static str, usize, usize) {
+    ) -> (&'static str, usize) {
         // SAFETY: every caller reads a standing entry's loan, before the entry goes.
         unsafe {
             let text = wz_session_core::session_tables::KeyLoan::lent_text(words);
             let read = *words.as_ptr();
-            (text, read[2], read[4])
+            (text, read[2])
         }
     }
 
@@ -9888,10 +9888,7 @@ mod matching_aggregate_tests {
             .expect("a session with ids left declares");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
         let loan = shared.filter_key_loan(filter).expect("the entry's words");
-        assert_eq!(
-            lent_declaration(loan),
-            (key, count_at(&shared, row), key.len())
-        );
+        assert_eq!(lent_declaration(loan), (key, count_at(&shared, row)));
         shared.undeclare_write_filter(filter);
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
         hold.release(&shared);
@@ -9939,10 +9936,7 @@ mod matching_aggregate_tests {
         let kept = |shared: &SharedSession| shared.lock().qbls.iter().any(|entry| entry.id == id);
         assert!(kept(&shared), "CONTROL: the entry stands");
         let loan = shared.entity_key_loan(id).expect("the entry's words");
-        assert_eq!(
-            lent_declaration(loan),
-            (key, count_at(&shared, row), key.len())
-        );
+        assert_eq!(lent_declaration(loan), (key, count_at(&shared, row)));
         wz_capi_port::SessionApi::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
