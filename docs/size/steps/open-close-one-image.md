@@ -1379,6 +1379,11 @@ the lend takes the image, that its row holds it, that it states nothing its read
 that the plan counts a row of its role for it, answering the same refusal by role and row as the
 write did; the write after the take (`write_into`) is then refused nothing in the region form
 (its error type is `Infallible`) and, where the tables take their memory on use, only the memory
-of a role's rows. Deletes: `write_into`'s `?` in the lend and `unwritten`. The lend's other
-refusals past the take (the lookup's room, the peers' pools and face rows) and the making half
-apart are its next steps.
+of a role's rows. Deletes: `write_into`'s `?` in the lend and `unwritten`.
+
+**OI-10b** judges the lookup's room the same way: `look_up::admit` asks, before the take, that the
+cells the plan gives the looks (`ArenaPlan::lookup_room_bytes`: its table of one, or a transmit
+slot of the links) hold a look's place, by the one test a lookup's holder is made by
+(`room_holds`); the lookup made after the take refuses nothing in the region form. The lend's
+refusals still past the take are the peers' pools and face rows, whose bytes the plan counts by the
+same lines the lend takes them by, and the making half apart; they are its next steps.
