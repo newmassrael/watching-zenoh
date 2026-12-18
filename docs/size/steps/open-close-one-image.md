@@ -1407,7 +1407,8 @@ captures into the closure takes about all the inlined makers gained by lying in 
 body apart is neutral in that form. The making half is therefore not a closure but a function that
 takes one value: the judging half borrows its inputs, so a refusal drops nothing it holds, and
 answers either its refusal, through one exit, or a single `Judged` value that holds what it made;
-the making half takes that value alone and refuses nothing (step OI-10d).
+the making half takes that value alone and refuses nothing (step OI-10d, withdrawn once the open
+was read past OI-10c, below).
 
 **OI-10a to OI-10c as first built, read.** Against their merge-base the three came to api +16, RAM
 0 (pdef and nostd unread), by the api image's symbols:
@@ -1450,7 +1451,7 @@ that borrows the inputs and answers through one exit leaves the inputs with its 
 them on that exit as this body does: it deletes no drop. What a refusal costs past its judgment is
 its error written in the return place, which a half apart writes too, and the spike above showed a
 body apart paying its arguments' copy. So OI-10d, the making half apart behind a `Judged` value,
-is not built. What is left of OI-10's structure is OI-7's: the heap's four takes before the image
+is withdrawn. What is left of OI-10's structure is OI-7's: the heap's four takes before the image
 (198 here, and their gives in the chain) made in the image, which leaves the image's take the one
 refusal of the open that holds anything.
 
@@ -1461,4 +1462,8 @@ line would add a call and the moves of its arguments.
 
 One judgment is read many times: `FacePeers::sets`, 158 B over its sites (the faces' admission,
 the rooms' places, the faces' rows and sets), each copying the peers out of the plan
-(`ArenaPlan::peers`, 28) and saturating again. Read once by the plan, it is a diet of this cell.
+(`ArenaPlan::peers`, 28) and saturating again. **OI-10e** reads it once: the plan keeps the count
+as it lays the peers out (`ArenaPlan::face_sets`), the open and the plan's own lays read it at each
+site, `Sets::laid` takes it, and `ArenaPlan::peers` lends the peers rather than copying them.
+OI-10 is then OI-10a to OI-10c and OI-10e, judged whole; past it, the open's one structure left of
+this kind is OI-7's.
