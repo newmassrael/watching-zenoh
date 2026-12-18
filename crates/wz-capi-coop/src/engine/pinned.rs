@@ -334,13 +334,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if get::hands_ended::<Abi>(taken) {
                     self.deliveries.hand(|| get::hand_ended::<Abi>(taken));
                 }
-                // The row in hand is dropped here, with no lock held, and a call ends by the one
-                // end of a get's calls.
-                if let Removal::Taken(row) =
-                    core::mem::replace(&mut taken.removal, Removal::AfterCalls)
-                {
-                    drop(row);
-                }
+                // The callback its row left is dropped here, with no lock held, and a call ends by
+                // the one end of a get's calls.
+                drop(taken.callback.take());
                 if let Some(call) = taken.call.take() {
                     self.get_call_ended(GetCall::<Abi>::new(call).end());
                 }

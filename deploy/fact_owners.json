@@ -1395,7 +1395,8 @@
         "wz-capi-pico::querier::QuerierHandle",
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::session_tables::SessionTables"
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::get_row::GetRow"
       ]
     },
     {

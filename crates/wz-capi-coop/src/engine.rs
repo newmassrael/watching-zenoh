@@ -653,7 +653,6 @@ use {
     wz_session_core::session_tables::{
         EndsGets, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
-    wz_session_core::slot_map::Removal,
 };
 
 /// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
@@ -19672,7 +19671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // to come with no lock held: owed until they are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
             let _owed = ended_walk.then(|| self.deliveries.owe());
-            let after_calls = matches!(taken.removal, Removal::AfterCalls);
+            let after_calls = taken.callback.is_none();
             drop(core);
             // What it held, then its timeout, by the end's walk of the one hand-out, from its row
             // in hand or through the call begun where one of it ran.

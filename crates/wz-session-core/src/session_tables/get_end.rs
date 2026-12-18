@@ -6,12 +6,13 @@
 //! Every end of gets (the hand-out of the gets a hold ended, the cancel of one get, an owner's
 //! cancel of its gets, the close) takes them out of the gets' table here, one under each hold it
 //! takes, its ender picking the get as a filter of the table: marked as the ender says, retired,
-//! its row handed back by value where no call of it runs, with what it held back lent whole and
-//! the reply its deadline owes. The engine makes the calls once it let the session go, so no
+//! its row let go of where no call of it runs and its callback handed back, with what it held back
+//! lent whole and the reply its deadline owes. The engine makes the calls once it let the session go, so no
 //! callback runs under the session's lock and no part of a get's end is read outside its row.
 
 use super::{
-    EndedGets, GetFate, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks, SessionTables,
+    EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
+    SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::HeldRepliesAtDeadline;
@@ -58,8 +59,8 @@ impl GetsPicked {
 
 /// A get taken out of the gets' table ([`SessionTables::take_get`]), for its caller to hand out
 /// once it let the tables go.
-// Not stored: returned once a take and matched at once by its caller, on its stack; boxing the row
-// would take the heap once a get, which the engine's tables never do.
+// Not stored: returned once a take and matched at once by its caller, on its stack. It keeps no
+// row: a row let go of leaves its callback alone, so nothing of a get is kept outside its table.
 pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// The get.
     pub handle: PendingGetHandle,
@@ -68,9 +69,12 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub end: GetFate,
     /// How its caller is told of its deadline.
     pub told: DeadlineTold,
-    /// How its row left: handed back by value where no call of it ran, its key let go of, else let
-    /// go of by the call that ends last ([`SessionTables::release_get`]).
-    pub removal: Removal<PendingGet<F, P>>,
+    /// The callback of a row let go of as it was taken, no call of it running, for its caller to
+    /// hand what the get is owed through and drop with no lock held; `None` where a call of it
+    /// runs, whose last end lets the row go ([`SessionTables::release_get`]).
+    pub callback: Option<ReplyCallback<F>>,
+    /// Whether a reply is handed with its timestamp, read off the row as it was taken.
+    pub expose: bool,
     /// The reply its deadline owes it, after what it held: only of a get of a claim that its
     /// deadline ended and that is told by reply.
     pub timeout: Option<ReplyRef<'static>>,
@@ -116,6 +120,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             None => end,
         };
         let told = row.told;
+        let expose = row.expose;
         let running = row.callback.running();
         let timeout = if claim {
             row.timeout_reply(handle)
@@ -144,22 +149,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             None
         };
-        let removal = match self.retire_marked(handle, &mut |callback| ender.mark(callback, end))? {
-            // The row's key is the key arena's, let go of here under the hold: the row leaves with
-            // what its end is handed by and nothing the tables keep.
-            Removal::Taken(mut row) => {
-                row.gate = None;
-                Removal::Taken(row)
-            }
-            Removal::AfterCalls => Removal::AfterCalls,
-        };
+        // The row is let go of here, under the hold, its key the key arena's: only its callback
+        // leaves the table, to be handed through and dropped once the session is let go.
+        let callback =
+            match self.retire_marked(handle, &mut |callback| ender.mark(callback, end))? {
+                Removal::Taken(GetRow { callback, .. }) => Some(callback),
+                Removal::AfterCalls => None,
+            };
         let mut next = *cursor;
         let more = self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {
             handle,
             end,
             told,
-            removal,
+            callback,
+            expose,
             timeout,
             #[cfg(feature = "storage-profile")]
             held,

@@ -3954,7 +3954,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         crate::policy::HeldRepliesAtDeadline::Deliver,
         &mut ender,
     ) {
-        assert!(matches!(get.removal, Removal::Taken(_)), "no call runs");
+        assert!(get.callback.is_some(), "no call runs");
         assert!(get.timeout.is_none(), "a pick's take hands no timeout");
         assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
@@ -4023,7 +4023,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         )
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
-    assert!(matches!(retired.removal, Removal::AfterCalls));
+    assert!(retired.callback.is_none(), "a call runs");
     assert!(retired.call.is_none(), "a pick's take begins no call");
     assert!(!retired.more, "no other get stands");
     assert!(ended(call), "the last call of a retired get");
@@ -4276,8 +4276,8 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         &mut ender,
     ) {
         assert!(
-            matches!(get.removal, Removal::Taken(_)),
-            "no call of it runs, so its row is in hand"
+            get.callback.is_some(),
+            "no call of it runs, so its callback is in hand"
         );
         assert!(get.call.is_none(), "and no call is begun");
         if get.handle == replied && delivers {
@@ -4385,7 +4385,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         )
         .expect("the claim's get");
     assert!(
-        matches!(taken.removal, Removal::AfterCalls),
+        taken.callback.is_none(),
         "a call runs, so the get leaves after its calls"
     );
     assert!(taken.timeout.is_some(), "a get told by reply");
@@ -4506,7 +4506,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
             taken.timeout.is_some(),
             "{at_deadline:?}: the timeout is owed under either value"
         );
-        assert!(matches!(taken.removal, Removal::Taken(_)));
+        assert!(taken.callback.is_some());
         tables.give_held_back(taken.held);
         assert_eq!(
             held(&mut tables),
