@@ -1,0 +1,15 @@
+title = "a filter's plain way made in one body out of the declaration's"
+design = "docs/size/steps/one-filtered-declaration.md"
+section = "7.4"
+status = "branch"
+branch = "doors-fd3-1218"
+change = "I2592fb92103849ed15f22f57ec16494180ab64ff"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "doors-struct-1218"
+estimate = [50, 250]
+after = ["D1-a"]
+# The put carries the way's facts and the declaration that names the key, and the way is made by
+# one body out of line, which the entity's restatement calls too, so the tables' one declaration
+# makes no way inline beside every other kind it declares.
+deletes = ["PlainWay::of inlined into SessionTables::declare", "the made way carried through put_entity_filter and put_filter"]
