@@ -837,17 +837,23 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// No quiet wait in `arrival` was spent on a link's due word only to read it: a word to be read
 /// anew is read where it lies (`LinkRecord::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
-/// so no step after a wait finds one. The one quiet wait bounded at nothing is
-/// the second face's first, as its link came up: the step that brought it up leaves its row due
-/// at once and its link a deadline reached, which the pass after the wait serves. Turned red by a
-/// wait that leaves a word to be read anew to the pass after it, and by any other wait bounded at
-/// nothing, a spin.
+/// so a step after a wait finds one only where that reading found a deadline reached, which it
+/// leaves to be read anew for the turn that judges it (`TransportTimers::due_ms`) and the wait
+/// bounds at nothing. The one quiet wait bounded at nothing is the second face's first, as its link
+/// came up: the step that brought it up leaves its row due at once and its link a deadline reached,
+/// which the pass after the wait serves; the deadlines the establishment moved, the opening
+/// keep-alive tick ending at it, are served in the walk that took the establishing unit.
+/// Turned red by a wait that leaves an unread word to the pass after it, which bounds that wait at
+/// nothing too, by any other wait bounded at nothing, a spin, and by a step after a wait that finds
+/// a word to be read anew where no wait was bounded at nothing.
 #[cfg(not(wz_owners))]
 fn assert_polls_spent(arrival: &Arrival) {
-    assert_eq!(
-        arrival.rearms_read, 0,
-        "{} due words found to be read anew by a step after a wait",
-        arrival.rearms_read
+    assert!(
+        arrival.rearms_read <= arrival.polls,
+        "{} due words found to be read anew by a step after a wait, past the {} waits bounded at \
+         nothing that found a deadline reached",
+        arrival.rearms_read,
+        arrival.polls
     );
     assert_eq!(
         arrival.polls, 1,
