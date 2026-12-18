@@ -5,5 +5,5 @@ status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "l3-readturn"
-after = ["l3-W2-PW2"]
+after = ["l3-W2-PW1"]
 deletes = ["Session::end_wait", "FoundPorts"]
