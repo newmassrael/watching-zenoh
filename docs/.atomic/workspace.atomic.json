@@ -9891,6 +9891,36 @@
       "carry_forward_bullets": [
         "OI-10 spike; the inlined makers."
       ]
+    },
+    "Round 6321": {
+      "decision_summary": "Gate and design: one body per generic. size_register_gate gains [[generic]] owner rows and readings [[instance]] (instance excess per area at least 100 B, written by --refresh from the explain generics); an instance with no owner, or one pointing at a landed or withdrawn step with no reason, is refused. Design note generic-one-body.md with 12 owner rows and RXD-G1.",
+      "changes_bullets": [
+        "scripts/lib/size_register_gate.py [[generic]], [[instance]], check (f), view table, selftest (f) 10 cases; docs/size/steps/generic-one-body.md; deploy/size-steps/register generics and RXD-G1."
+      ],
+      "verification_bullets": [
+        "Lane: size_register_gate --check rc 0, --selftest ok; 15 static gates rc 0; an in-memory refresh from explain-main-1218 finds 22 instances, all owned."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RXD-G1 measurement; owners turn reasons into steps as rows land."
+      ]
+    },
+    "Round 6322": {
+      "decision_summary": "Defect fix: the links open steps lo-1..lo-4 are renamed lopen-1..lopen-4, since the register also holds LO-1..LO-4 and the two sets collide on a case-insensitive checkout (Windows, macOS); c_header_ascii_gate refuses any two tracked paths, or directories, that differ by case alone.",
+      "changes_bullets": [
+        "deploy/size-steps/register lopen-1..4 (git mv), links-open.md references; scripts/lib/c_header_ascii_gate.py case_collisions with five selftest cases; run-ci C0 comment."
+      ],
+      "verification_bullets": [
+        "Lane: 14 static gates, size_register_gate --check, c_header_ascii_gate --selftest and --check rc 0 (7,290 paths, 0 colliding); git ls-tree | sort -f | uniq -di empty."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
