@@ -246,6 +246,57 @@ Measured in section 1's libraries:
   5,885 B in 11 bodies of `pico-api-coop-nostd`;
 - the pool and the on-use open's bodies are not measured yet. Step (1)'s reading is their first.
 
+**The completion proof (read 2026-12-18 at `40e52bfc`).** The list above was read at
+`0e010a5642`; at `40e52bfc` most of its functions are `const` (the plan's `lay_*`), inlined into
+`Session::assemble`, or gone, so a body's name alone no longer finds its bytes. The bytes step (2)
+deletes are read here from the line table of the explain report, by the source function every byte
+of a body lies in, api / client / peer:
+
+| what goes in step (2) | how it links | api | client | peer |
+|---|---|---:|---:|---:|
+| `SetSource::build` | its own body | 280 | 60 | 280 |
+| `RawRows::bind_place`, `detach` | their own bodies | 445 | 0 | 445 |
+| `ChainSlots::take`, `lent_at`, `release` | their own bodies | 542 | 0 | 542 |
+| the lent ids of `RawRows` (`row_pool.rs` @ `get_lent_id`, `remove_lent_id`, `take_lent_id`, `bind_lent_id`, `find_lent_id`) | inlined into the declarations' readers and their own bodies | 983 | 0 | 682 |
+| the peer's part of `open/region.rs` @ `lend_session` | inlined into `Session::assemble` and its closure; the client's 857 B stay for step (3) | 734 | 0 | 529 |
+| `arena.rs` @ `sets_of` | inlined into `Session::assemble` | 122 | 0 | 116 |
+| **step (2), whole** | | **3,106** | **0** | **2,594** |
+
+The client column is 0 by construction: its form is the region's until step (3). `SetSource::build`'s
+60 B there are step (3)'s. `peer_tables::lend_peer_pools` (233 B in api and peer) is also the lent
+form's, but OI-Z2 (`docs/size/steps/open-close-one-image.md`) names it and this step does not.
+
+What the on-use form adds in its place is the experiment's to read, not an estimate's. The experiment is
+the peer case built in the on-use form, `pico-peer-coop`'s features with `tables-on-use`, measured
+against `pico-peer-coop` by the coordinating session. It reads the single body in the heap's form. The
+pool adds its take and give-back (`wz_heap::pool`, already linked wherever `chunks` is) and the lay
+of its classes at the open:
+
+| | api | peer |
+|---|---:|---:|
+| the at-open bodies deleted (above) | -3,106 | -2,594 |
+| the on-use bodies the form adds (the experiment) | to be read | to be read |
+| the pool's lay at the open (step (1)'s rest) | to be read | to be read |
+| **the step** | the sum | the sum |
+
+The low end of this row's estimate (1,500 B in the peer) holds only where the on-use bodies and the
+lay add less than about 1,100 B in the peer. The on-use client's reading (+3,702 over its D12 twin,
+section 6 above) says they may not: then step (2) is read body by body before it lands, as section 5
+holds every step.
+
+**RAM.** The pool's bytes are `pool_bytes` of the classes the open states, and the classes are cut
+from the counts the region lays out today, so the RAM does not grow where every take has a class.
+Four takes of the census have none yet (the keys by text, the tables of pages, a declaration's copy
+of its key, a subscriber's sink). Until they do, the pool form's RAM is not proven equal to the
+region's; it is read with the experiment's pool form, not claimed.
+
+**What is already landed of step (1).** `wz_heap::pool` (`BlockPool`, `ClassSpec`,
+`pool_bytes`) and the `block-pool` feature of `wz-heap` that routes `take_block` and
+`give_block` to it: commits `45be736539`, `7d2bdd89d4` and `0165d7920f`. No crate turns the
+feature on and nothing lays `POOL` yet. What is left of step (1): the pico ABI's form of the pool
+(its feature naming `wz-heap/block-pool`, the heap off) and the open laying `POOL` from the
+plan's counts.
+
 **The tests.** None moves to another storage: the region's tests become the pool's, run in the
 same builds.
 
