@@ -1286,6 +1286,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "discard",
     ),
     (
+        "consolidation-tie",
+        "WZ_POLICY_CONSOLIDATION_TIE",
+        &["first", "last"],
+        "first",
+    ),
+    (
         "held-payload-pieces",
         "WZ_POLICY_HELD_PAYLOAD_PIECES",
         &["whole", "fragments"],
@@ -1646,6 +1652,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh", "stamped"),
     ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh-c", "deliver"),
     ("WZ_POLICY_HELD_REPLIES_AT_DEADLINE", "zenoh", "deliver"),
+    ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh-c", "last"),
+    ("WZ_POLICY_CONSOLIDATION_TIE", "zenoh", "last"),
     ("WZ_POLICY_KEYEXPR_CANONICAL_ONLY", "zenoh-c", "on"),
     ("WZ_POLICY_KEYEXPR_CANONICAL_ONLY", "zenoh", "on"),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-c", "once"),

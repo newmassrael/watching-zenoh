@@ -805,7 +805,7 @@ pub(crate) fn open_router_blocking(
     // each subscriber is an interest the router answers (`LocalLiveliness::subscribe`).
     let (liveliness, face_sink) = LocalLiveliness::start(
         forwarder.downgrade(),
-        session_policy.held_replies_at_deadline(),
+        wz_session_core::reply_hold::HoldRules::of(&session_policy),
     )
     .map_err(|error| {
         log_open_failure("the face of the router node", &error);

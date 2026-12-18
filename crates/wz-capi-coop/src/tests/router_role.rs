@@ -428,9 +428,8 @@ fn a_put_prepared_before_the_router_is_made_is_left_to_the_router() {
             "the make of the router forgot the prepared put"
         );
         let ready = prepared();
-        assert_eq!(
-            bare_put(),
-            FilteredPut::NotPlain,
+        assert!(
+            matches!(bare_put(), FilteredPut::Sent(Ok(_))),
             "the put after it is left to the general way, which the router routes"
         );
         assert_eq!(prepared(), ready, "and is not sent as prepared");

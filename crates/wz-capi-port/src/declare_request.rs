@@ -316,6 +316,12 @@ pub enum InterestRule {
     /// Only while some peer of the session is a router, for answers one by one: zenoh-pico's
     /// peer, which otherwise learns what its peers volunteer.
     WhileRouterPeer,
+    /// Always, for answers one by one: zenoh's publisher, whose declaration asks every face for
+    /// what stands on its key and what comes (`zenoh/src/api/session.rs` @
+    /// `fn declare_publisher_inner`).
+    OneByOne,
+    /// Never: the entity sends to its own session alone, which no peer's declaration reaches.
+    Never,
 }
 
 impl InterestRule {
@@ -331,7 +337,8 @@ impl InterestRule {
         let aggregate = match self {
             Self::Aggregated => true,
             Self::WhileRouterPeer if router_peer() => false,
-            Self::WhileRouterPeer => return None,
+            Self::OneByOne => false,
+            Self::WhileRouterPeer | Self::Never => return None,
         };
         let (mapping_id, suffix) = wire.names_in(keyexpr);
         Some(InterestAsk {
@@ -786,9 +793,10 @@ mod tests {
 
     /// zenoh-pico's rule for a write filter's Interest: a client asks always, for an aggregated
     /// answer, and reads nothing of its peers to decide; a peer asks for answers one by one, and
-    /// only while a router is among its peers. Both name the key as the entity's wire names it.
-    /// Turned red by an aggregate read the other way, a peer that asks with no router peer, or a
-    /// client that reads the peers.
+    /// only while a router is among its peers. zenoh's publisher asks always, one by one, and one
+    /// that sends to its own session alone never. Each names the key as the entity's wire names
+    /// it. Turned red by an aggregate read the other way, a peer that asks with no router peer, a
+    /// client that reads the peers, or a rule of zenoh's that reads them or asks the other way.
     #[test]
     fn a_filters_interest_is_asked_by_the_rule_of_the_sessions_role() {
         let key = "demo/pub";
@@ -806,6 +814,18 @@ mod tests {
             Some((5, None, false))
         );
         assert_eq!(fields(InterestRule::WhileRouterPeer, false), None);
+        for router in [false, true] {
+            assert_eq!(
+                fields(InterestRule::OneByOne, router),
+                Some((5, None, false)),
+                "one by one, router peer {router}"
+            );
+            assert_eq!(
+                fields(InterestRule::Never, router),
+                None,
+                "router peer {router}"
+            );
+        }
         let client = InterestRule::Aggregated.ask(
             || panic!("a client asks whatever its peers are"),
             key,

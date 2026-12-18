@@ -3722,6 +3722,10 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
+    /// The bare puts not plain on the session, sent the general way by their row's facts
+    /// (`Session::publish_as_kept`).
+    #[cfg(feature = "push")]
+    pub(crate) kept: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
     /// (`direct`).
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
@@ -17667,6 +17671,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.link_polls.get()
     }
 
+    /// Whether a read of the session waits on its wake now (`direct::RowWake::reader_waits`):
+    /// what a test that has a put meet a waiting read waits for, rather than a time it guesses
+    /// the read takes to reach its wait.
+    #[cfg(all(test, wz_tx_coalesce))]
+    pub(crate) fn a_read_waits_on_the_wake(&self) -> bool {
+        self.readers_waiting.load(Ordering::Acquire) > 0
+    }
+
     /// How often the faces' tables were handed out to a write since the open
     /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts,
     /// and one of what a peer's declaration moves. Read under the lock, uncounted as a take.
@@ -23233,8 +23245,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // declaration (`DeclareOrder::interest_name`).
         let literal = WireKey::literal();
         let asks = match interest {
-            wz_capi_port::InterestRule::Aggregated => Asking::Always,
+            wz_capi_port::InterestRule::Aggregated | wz_capi_port::InterestRule::OneByOne => {
+                Asking::Always
+            }
             wz_capi_port::InterestRule::WhileRouterPeer => Asking::WhileRouterPeer,
+            wz_capi_port::InterestRule::Never => Asking::Never,
         };
         let filter = filter_row(
             plane,

@@ -670,13 +670,11 @@ impl wz_capi_port::SessionApi for Script {
         &self,
         _filter: FilterId,
         _payload: &[u8],
-        write: FilteredWrite<'_>,
+        _write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        // The script keeps no write filter's key, and sends nothing, as its general publish does.
-        match write {
-            FilteredWrite::Options(_) => FilteredPut::Sent(Ok(0)),
-            FilteredWrite::Bare(_) => FilteredPut::NotPlain,
-        }
+        // The script keeps no write filter's key, and sends nothing, as its general publish does,
+        // which a bare write goes where it is not plain.
+        FilteredPut::Sent(Ok(0))
     }
 
     fn batch_all(&self, _step: BatchStep) -> usize {

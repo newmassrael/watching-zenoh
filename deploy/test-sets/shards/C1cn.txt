@@ -2,4 +2,4 @@
 # (scripts/lib/test_sets.py, "The census's jobs"). Written by the landing queue's
 # test-sets action; the workflow's plan job reads it for the census job's matrix.
 
-"hosted-ubuntu22" = "52"
+"hosted-ubuntu22" = "53"

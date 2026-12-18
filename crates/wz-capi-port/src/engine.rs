@@ -28,6 +28,8 @@ use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapsho
 use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
+// The plain way's facts reach the port only where it pushes.
+#[cfg(feature = "push")]
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
@@ -866,10 +868,12 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// caller keeps neither. Nothing is sent when the filter holds the write back
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
-    /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
-    /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
-    /// ([`SessionApi::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
-    /// caller to send it again with the options it is sent with the general way. The provided
+    /// own (`FilteredWrite::Options`) goes the general way. A bare one (`FilteredWrite::Bare`)
+    /// goes as its filter's row keeps it: the plain way the row keeps
+    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else the general way
+    /// with the options the row's facts keep
+    /// ([`wz_session_core::session_tables::FilterFacts::options`]); it is never answered
+    /// `NotPlain`. The provided
     /// answer is [`crate::FanoutError::NoPush`], nothing sent, as [`Self::publish_on_wire_all`]'s
     /// is.
     #[cfg(feature = "push")]

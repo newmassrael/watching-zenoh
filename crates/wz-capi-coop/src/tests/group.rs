@@ -1321,7 +1321,7 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
-    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilteredPut, FilteredWrite};
     use wz_session_core::qos::CongestionControl;
 
     let network = Arc::new(Network::default());
@@ -1370,7 +1370,10 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         .with_congestion_control(CongestionControl::Block)
         .plain_put_params()
         .expect("a plain put");
-    let bare = || FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+        &params,
+    ));
+    let bare = || FilteredWrite::Bare(facts);
     assert_eq!(
         first.put_plain_filtered(filter, b"control", &params),
         FilteredPut::Sent(Ok(0)),
@@ -5674,6 +5677,7 @@ mod woken {
     fn a_datagram_handed_in_wakes_a_read_that_waits_on_the_group() {
         let (member, stack, transport) = open_alone(host::Clock, 5_000);
         let link = stack.link.lock().unwrap().expect("the group was joined");
+        let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();
             std::thread::spawn(move || {
@@ -5681,7 +5685,11 @@ mod woken {
                 Instant::now()
             })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        // The datagram is handed in once the read made its wait on the inputs, however long its
+        // thread takes to reach it.
+        eventually("the read to wait on its inputs", || {
+            member.takes.polls.load(Ordering::SeqCst) > waits_before
+        });
         let handed_in = Instant::now();
         transport
             .received(link, &[0u8; 4], Some(source(9).as_str()))
@@ -5801,8 +5809,8 @@ mod woken {
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
-    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is still answered
-    /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
+    /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
+    /// way by its facts (`Session::publish_as_kept`). Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]
@@ -5828,10 +5836,12 @@ mod woken {
                 .id
         };
         let bare = declare();
-        assert_eq!(
-            member.publish_filtered(bare, b"general", crate::tests::bare()),
-            wz_capi_port::FilteredPut::NotPlain,
-            "CONTROL: a row that keeps no plain way sends nothing itself"
+        assert!(
+            matches!(
+                member.publish_filtered(bare, b"general", crate::tests::bare()),
+                wz_capi_port::FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: a row that keeps no plain way is sent the general way"
         );
         let filter = declare();
         let params = PublishOptions::put()
@@ -5888,13 +5898,18 @@ mod woken {
         let (member, stack, transport) =
             open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::Off));
         let link = stack.link.lock().unwrap().expect("the group was joined");
+        let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();
             std::thread::spawn(move || {
                 SessionDrive::read(&*member, false).expect("the session is open");
             })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        // The put is made once the read made its wait on the inputs, however long its thread
+        // takes to reach it.
+        eventually("the read to wait on its inputs", || {
+            member.takes.polls.load(Ordering::SeqCst) > waits_before
+        });
         let started = Instant::now();
         put(&member, "demo/group/now", b"while-a-read-waits");
         let took = started.elapsed();
@@ -5942,7 +5957,12 @@ mod woken {
             })
         };
         let reader = reading.thread().id();
-        std::thread::sleep(Duration::from_millis(300));
+        // Only a read that waits on the session's wake has the put leave its frame open
+        // (`GroupTx::coalesces`): the put is made once the read is in that wait, however long the
+        // read's thread takes to reach it.
+        eventually("the read to wait on the session's wake", || {
+            member.a_read_waits_on_the_wake()
+        });
         put(&member, "demo/group/now", b"left-for-the-read");
         eventually("the read to write the put", || {
             stack

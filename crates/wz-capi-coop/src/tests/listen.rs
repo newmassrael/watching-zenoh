@@ -3180,7 +3180,7 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 #[test]
 fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
     use super::sim::room_again;
-    use wz_capi_port::{BareWrite, FanoutError, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 
     const KEY: &str = "demo/behind/prepared";
     each_seed(|seed| {
@@ -3232,7 +3232,9 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let bare = FilteredWrite::Bare(crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+        ));
         let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
         let ways = || listener.takes.ways.load(Ordering::SeqCst);
 
@@ -3336,7 +3338,7 @@ fn a_prepared_put_is_written_to_every_face_of_its_lane_once() {
 /// The run of `a_prepared_put_is_written_to_every_face_of_its_lane_once` with `faces` clients.
 #[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 fn prepared_lane_of(seed: u64, faces: u8) {
-    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilteredPut, FilteredWrite};
 
     const KEY: &str = "demo/lane/prepared";
     let every = usize::from(faces);
@@ -3378,7 +3380,9 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         )),
     );
     sim.turns_to_rest();
-    let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let bare = FilteredWrite::Bare(crate::tests::facts_of(
+        wz_session_core::publish_options::QosLevels::of_plain(&params),
+    ));
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
     let takes = &listener.takes;
 
@@ -3549,7 +3553,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 #[test]
 #[cfg(feature = "push")]
 fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
-    use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -3591,7 +3595,9 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
             )),
         );
         sim.turns_to_rest();
-        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let bare = FilteredWrite::Bare(crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+        ));
         let heard_each = || {
             let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
             each.sort_unstable();

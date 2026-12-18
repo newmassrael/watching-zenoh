@@ -80,13 +80,15 @@ use crate::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text_with, Key
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
-use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
+use crate::policy::{
+    ConsolidationTie, DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy,
+};
 use crate::policy_binding::{Bound, PolicyValue};
-use crate::publish_options::QosLevels;
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
 };
+use crate::qos::QosLevels;
 #[cfg(all(
     feature = "alloc",
     feature = "declare-queryable",
@@ -1861,11 +1863,21 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 // `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
-    words: core::cell::UnsafeCell<[u32; FILTER_FACTS_WORDS]>,
+    /// Atomic so the facts are shared between the threads that write through the entity with no
+    /// promise of their own; each is laid out as the `u32` the ABI reads it as.
+    words: [AtomicU32; FILTER_FACTS_WORDS],
     /// Stored whole and read with no lock of the session: a write reads it before it takes any,
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
 }
+
+// The ABI reads the words through `FilterFacts::words` as plain words.
+const _: () = assert!(
+    core::mem::size_of::<[core::sync::atomic::AtomicUsize; FILTER_FACTS_WORDS]>()
+        == core::mem::size_of::<[usize; FILTER_FACTS_WORDS]>()
+        && core::mem::align_of::<core::sync::atomic::AtomicUsize>()
+            == core::mem::align_of::<usize>()
+);
 
 impl FilterFacts {
     /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
@@ -1886,10 +1898,23 @@ impl FilterFacts {
         Self::of(0, 0)
     }
 
+    /// The word of an entity that writes with `levels`, declared with the encoding of packed id
+    /// `encoding` (`None` for none), the declaring ABI's bits clear: what the ABI stores
+    /// ([`Self::word`]). `None` for a packed id past the [`Self::ENCODING_BITS`] the word keeps it
+    /// in, which no encoding of a 16-bit id and its schema's mark is.
+    pub fn word_of(levels: QosLevels, encoding: Option<u32>) -> Option<u32> {
+        let encoding = match encoding {
+            Some(packed_id) if packed_id >> Self::ENCODING_BITS != 0 => return None,
+            Some(packed_id) => packed_id << Self::ENCODING_AT | Self::HAS_ENCODING,
+            None => 0,
+        };
+        Some(levels.to_bits() | encoding)
+    }
+
     /// The facts of the entity numbered `entity`, its word `word`.
     const fn of(entity: EntityId, word: u32) -> Self {
         Self {
-            words: core::cell::UnsafeCell::new([entity]),
+            words: [AtomicU32::new(entity)],
             word: AtomicU32::new(word),
         }
     }
@@ -1907,7 +1932,39 @@ impl FilterFacts {
             .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
     }
 
+    /// The options a write of kind `kind` of the entity is sent the general way with, as the word
+    /// keeps them: its QoS and destination ([`QosLevels::apply`]) and, for a put, the encoding it
+    /// was declared with and that encoding's schema, which `schema` reads only for a packed id that
+    /// says it has one. What an engine sends a write that brings nothing of its own by where it is
+    /// not plain on the node, and what a door's own options start from. A build that carries no
+    /// encoding in a publish (`pubsub-encoding`) sends none.
+    // Out of line: every door and every engine that sends a write of the facts reads them by it.
+    #[cfg(feature = "alloc")]
+    #[inline(never)]
+    pub fn options<'s>(
+        &self,
+        kind: crate::sample::SampleKind,
+        schema: impl FnOnce() -> Option<&'s [u8]>,
+    ) -> crate::publish_options::PublishOptions<'s> {
+        let mut opts = crate::publish_options::PublishOptions::put().with_kind(kind);
+        self.levels().apply(&mut opts);
+        #[cfg(feature = "pubsub-encoding")]
+        if let Some(packed_id) = self
+            .encoding()
+            .filter(|_| kind == crate::sample::SampleKind::Put)
+        {
+            // The packed id's low bit says the encoding has a schema
+            // (`crate::sample::EncodingHint::packed_id`).
+            let schema = if packed_id & 1 == 1 { schema() } else { None };
+            opts.set_encoding_ref(crate::sample::EncodingRef { packed_id, schema });
+        }
+        #[cfg(not(feature = "pubsub-encoding"))]
+        let _ = schema;
+        opts
+    }
+
     /// Keep `levels` in the word, its other bits as they are.
+    #[cfg(feature = "alloc")]
     fn keep_levels(&self, levels: QosLevels) {
         let bits = levels.to_bits();
         // The closure always answers a word, so the update cannot fail.
@@ -1920,8 +1977,8 @@ impl FilterFacts {
 
     /// The words, where they lie.
     pub fn words(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
-        // SAFETY: an `UnsafeCell`'s pointer is never null.
-        unsafe { core::ptr::NonNull::new_unchecked(self.words.get()) }
+        // Each atomic word is laid out as a `u32` and mutable through a shared borrow.
+        core::ptr::NonNull::from(&self.words).cast()
     }
 
     /// The ABI's word of what every write of the entity is sent with, zero until the ABI stores
@@ -1933,10 +1990,7 @@ impl FilterFacts {
     /// The id of the entity the facts are of, written as the entity is declared and never after;
     /// zero for a filter declared apart from an entity.
     pub fn entity(&self) -> EntityId {
-        // SAFETY: the id word is written only as the entity is declared, before any handle to it
-        // is answered, and read whole here.
-        let [entity] = unsafe { self.words.get().read() };
-        entity
+        self.words[0].load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
@@ -4476,6 +4530,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     keyexpr_rules: KeyexprRules,
     /// What the session's policies rule of its own declarations ([`Self::rule`]).
     declare_rules: own_key::DeclareRules,
+    /// `consolidation-tie` as the session's policy holds it ([`Self::rule`]): which reply of a key
+    /// its gets keep of a tie. In no byte where the build's domain is one value.
+    consolidation_tie: Bound<ConsolidationTie, { ConsolidationTie::HELD }>,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
@@ -5631,6 +5688,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
+            // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
+            // until the open rules the tables.
+            consolidation_tie: Bound::or_build_default(
+                ConsolidationTie::First,
+                ConsolidationTie::First as usize,
+            ),
             subscriber_epoch: 0,
             declared_epoch: 0,
             filter_moves: crate::declare::remote::FilterMoves::default(),
@@ -6150,12 +6213,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Rule the session's declarations by its policies, `policy`, at its open, before anything is
-    /// declared: their life on the wire ([`KeyexprStage`]) and what each declaration of the
-    /// session's own is asked and refused ([`SessionTables::declare`]). The tables read each
-    /// policy as `policy` holds it, a copy of no other form.
+    /// declared: their life on the wire ([`KeyexprStage`]), what each declaration of the
+    /// session's own is asked and refused ([`SessionTables::declare`]), and which reply of a key
+    /// its gets keep of a tie ([`Self::admit_reply`]). The tables read each policy as `policy`
+    /// holds it, a copy of no other form.
     pub fn rule(&mut self, policy: &SessionPolicy) {
         self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
         self.declare_rules = own_key::DeclareRules::of(policy);
+        self.consolidation_tie = Bound::inside(policy.consolidation_tie());
     }
 
     /// State whether the session's undeclarations from here on are its close's, `begun`, or,
@@ -8079,6 +8144,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
+        let tie = self.consolidation_tie.get();
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
@@ -8095,6 +8161,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
+            tie,
             &mut self.held.lend(held).of(&mut row.held),
             reply,
             &mut |_| {},

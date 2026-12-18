@@ -53,18 +53,9 @@ pub(crate) struct KeyexprState {
 impl KeyexprState {
     /// An UNDECLARED keyexpr: a literal with no wire alias behind it.
     pub(crate) fn new(keyexpr: String) -> Self {
-        Self::aliased(keyexpr, None)
-    }
-
-    /// A keyexpr that names `mapping`, a declaration it holds no part of: a copy of the
-    /// caller's declared key kept by an entity, or one whose declaration the session keeps.
-    pub(crate) fn aliased(
-        keyexpr: String,
-        mapping: Option<wz_session_core::wire_id::ExprId>,
-    ) -> Self {
         Self {
             keyexpr,
-            mapping,
+            mapping: None,
             #[cfg(feature = "os-host")]
             hold: None,
         }
@@ -998,6 +989,42 @@ pub(crate) unsafe fn keyexpr_mapping(
     }
     // SAFETY: a live `KeyexprState` this crate leaked.
     unsafe { &*(handle as *const KeyexprState) }.mapping
+}
+
+/// The declaration `z_declare_keyexpr` bound the key `ke` lends, as a request that declares an
+/// entity on `engine`'s session names the caller's ([`wz_capi_port::FilteredRequest::held`]): its
+/// id, its row and the whole key it covers. `None` for a view, a key no one declared, and one
+/// declared on another session, whose id names nothing on this one.
+///
+/// # Safety
+/// `ke` must be null or a valid loaned keyexpr whose handle is live.
+#[cfg(feature = "os-host")]
+pub(crate) unsafe fn held_declaration(
+    ke: *const z_loaned_keyexpr_t,
+    engine: &crate::session::Engine,
+) -> Option<wz_capi_port::HeldDeclaration> {
+    if ke.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's contract.
+    let handle = unsafe { (*ke).handle };
+    if handle.is_null() || is_view_alias_handle(handle) {
+        // A view is never declared.
+        return None;
+    }
+    // SAFETY: a live `KeyexprState` this crate leaked.
+    let state = unsafe { &*(handle as *const KeyexprState) };
+    let (declared_on, hold) = state.hold.as_ref()?;
+    if !std::ptr::eq::<crate::session::Engine>(&**declared_on, engine) {
+        return None;
+    }
+    Some(wz_capi_port::HeldDeclaration {
+        declaration: wz_session_core::session_tables::KeyexprRef {
+            id: hold.mapping_id(),
+            row: hold.row(),
+        },
+        prefix_len: state.keyexpr.len(),
+    })
 }
 
 /// Declare a keyexpr, binding it to a numerical id on every connected peer
