@@ -4,7 +4,7 @@ section = "6"
 status = "not-started"
 families = ["doors", "query"]
 cases = ["pico-api-coop-nostd"]
-owner = "door-query"
+owner = "reds-1215"
 # Written with GQ's hand_reply: the engine reads a Response into a SampleRef, the row's callback
 # hands marshal_sample's view inside the loaned reply.
 estimate = [900, 1300]

@@ -4,6 +4,6 @@ section = "6"
 status = "not-started"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "door-query"
+owner = "reds-1215"
 estimate = [400, 700]
 deletes = ["write_deferred_copy", "clone_query_marshal"]
