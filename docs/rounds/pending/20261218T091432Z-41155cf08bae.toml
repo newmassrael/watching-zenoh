@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement l3-W2 (pass and wait): steps B2 to B4 and PW-1, with the PW-1..3 design note and rows.
+'''
+changes = '''
+LinkSupervisor::idle_wait deleted (B4); seat_wait gathers the faces half first, holding neither lock nor session, and stops at a row holding input (FacesWaited::holds), so the held-input walk inlined in seat_wait is gone. Rows l3-W2-PW1..3 registered; docs/size/steps/pass-wait.md holds the pico line table and per-case targets.
+'''
+verification = '''
+Lane: runtime-coop named test 1 passed; capi-coop host_group and direct_receive 37 passed; listen/direct_receive/step 151 passed with one failure that is red on main 6eb30e98ae too (owned by this lane, separate fix); clippy -D warnings rc 0 on six forms; 14 static gates rc 0.
+'''
+carry = '''
+PW-2 (seat in every build) and PW-3 (the wait marks what it found) follow; the step.rs:316 red on main is this lane's next defect fix.
+'''

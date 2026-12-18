@@ -332,7 +332,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
 /// does not rest (`Session::turn_rows`), or a wait that leaves a face's link out
-/// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
+/// (`face_waits`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;
@@ -750,10 +750,10 @@ fn a_pass_on_the_seat_reads_the_faces_dues_once() {
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
 /// second face stands. The first client's lease is long, so the listener's keep-alive to it is
 /// due past that deadline too. No wait is bounded at nothing, and none is spent on a due word
-/// only to read it (`assert_polls_spent`). CONTROL: the first face was found quiet and its quiet read was
-/// waiting. Turned red by a quiet pass's wait on its face's link alone
-/// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
-/// deadline.
+/// only to read it (`assert_polls_spent`). CONTROL: the first face was found quiet and its
+/// quiet read was waiting. Turned red by a quiet pass's wait on its face's link alone
+/// (`LinkSupervisor::put_session_waits` leaving the port out), which takes the connection only
+/// at its deadline.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(not(wz_owners))]
@@ -4136,7 +4136,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
 /// session's own entry. The first client's lease and the seat's wait bound are long, so nothing
 /// else ends that wait before the second face stands. CONTROL: the first face owned, and every
 /// owner waiting. Turned red by a seat whose wait leaves the port out once its faces are owned
-/// (`LinkSupervisor::idle_wait`), which takes the connection only at its bound.
+/// (`LinkSupervisor::put_session_waits`), which takes the connection only at its bound.
 #[cfg(wz_owners)]
 #[test]
 fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {

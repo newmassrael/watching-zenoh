@@ -1802,7 +1802,7 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
 /// keeps take a batch or less, so what its peer wrote to it leaves the stream and the peer finds
 /// room for what it owes in turn. CONTROL: each callback answers. Turned red by a read that stops
 /// while its link is owed answers and keeps less than a batch (`DirectSink::takes_another`), or a
-/// wait for that link's room alone (`LinkSupervisor::idle_wait`): each session then waits for
+/// wait for that link's room alone (`row_wait`): each session then waits for
 /// room only the other's read makes, and neither reads.
 #[cfg(all(feature = "queryable", feature = "listen", feature = "query"))]
 #[cfg(wz_owes_answers)]
