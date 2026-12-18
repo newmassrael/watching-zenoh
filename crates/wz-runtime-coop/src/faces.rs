@@ -76,8 +76,8 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::FoundPorts;
 pub use wait::{
-    face_waits, seat_wait, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent, RowsLent,
-    SeatWaits, WaitRoom, WaitedFaces,
+    face_waits, head_wait, seat_wait, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent,
+    RowsLent, SeatHead, SeatWaits, WaitRoom, WaitedFaces,
 };
 
 /// The number a session knows one of its faces by.
@@ -14705,6 +14705,100 @@ mod tests {
         assert_eq!(asked.get(), 2, "let go, the port is asked");
         assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
         assert!(seat_of(&mut faces), "and named by the seat written then");
+    }
+
+    /// A wait written anew for one read puts the session's half in that wait's own buffer, after
+    /// the faces' half, and what it adds beside it in a head that lies in no seat: the port after
+    /// the face, the head's bound the one the turn wrote, and the buffer back in the room once the
+    /// wait is put back, so such a session reserves no seat beside the room. Where a face holds
+    /// input, nothing of the session's half is put and the head stays unwritten: the wait is none.
+    /// CONTROL: the faces' half alone is the face. Turned red by a session's half put before the
+    /// faces' or in another buffer (`LinkSupervisor::seat_into`), by a head not written
+    /// (`SeatHead::write`), or by a session's half put behind a face that holds input.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_wait_written_anew_puts_the_sessions_half_after_the_faces_in_its_own_buffer() {
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(Rc::new(Cell::new(0)), false),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        let port = LinkWait::port(WaitOn::Socket(9), 0, false);
+        let face = LinkWait::input(WaitOn::Socket(3)).of_face(1);
+        let entry = || FaceEntry::Wait {
+            on: face,
+            #[cfg(wz_link_steps)]
+            left_ms: None,
+        };
+        let control = head_wait(
+            face_waits(&mut faces.room, [entry()]),
+            &SeatHead::new(),
+            NoRowsLent,
+            10_000,
+            0,
+        );
+        assert!(
+            matches!(control, IdleWait::Input { ref on, .. } if *on == [face]),
+            "CONTROL: the faces' half alone is the face"
+        );
+        faces.room.put_back(control);
+
+        let mut gathered = face_waits(&mut faces.room, [entry()]);
+        let mut head = SeatHead::new();
+        faces.links.seat_into(
+            &mut gathered,
+            &mut head,
+            WaitedFaces::beside(&faces.table, NoRowsLent),
+            [],
+            None,
+            10_000,
+            0,
+        );
+        assert_eq!(head.most_us(), 10_000, "the bound the turn wrote");
+        let wait = head_wait(gathered, &head, NoRowsLent, 10_000, 0);
+        assert!(
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [face, port]),
+            "the port after the face, in the wait's own buffer"
+        );
+        faces.room.put_back(wait);
+        assert!(faces.room.holds_buffer(), "the buffer is back in the room");
+
+        let mut held = face_waits(&mut faces.room, [FaceEntry::Holds]);
+        let mut head = SeatHead::new();
+        faces.links.seat_into(
+            &mut held,
+            &mut head,
+            WaitedFaces::beside(&faces.table, NoRowsLent),
+            [],
+            None,
+            10_000,
+            0,
+        );
+        assert_eq!(
+            head.most_us(),
+            u64::MAX,
+            "nothing written behind held input"
+        );
+        assert!(matches!(
+            head_wait(held, &head, NoRowsLent, 10_000, 0),
+            IdleWait::None
+        ));
+        assert!(
+            faces.room.holds_buffer(),
+            "a wait that is none keeps no buffer"
+        );
     }
 
     /// A session that listens on no port has none to hold: a hold changes nothing and counts no
