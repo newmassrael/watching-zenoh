@@ -267,18 +267,24 @@ The comparison alone, `Some(peer) if peer == source` on a `SocketAddr`, is 95 B.
 ### 7.3 The structure
 
 - **A dialled datagram link connects its socket, as zenoh's does.** `DatagramSocket` gains
-  `connect(peer)` and a constant that says whether the stack connects. The posix stack does;
-  every other stack keeps the provided answer, does not connect, and is judged as it is today.
-- **A build without `udp-listen` that connects judges no source.** Every link it holds is
-  dialled and its socket connected, so the binding keeps only its peer: no accepting arm, no
-  comparison and no counts of strays or refused `InitSyn`s, all of which the kernel now does.
+  `connect(peer)` and a constant, `CONNECTS`, that says whether the stack connects; the dial
+  (`dial_socket`) connects a socket of such a stack. The posix stack does on Linux and Android,
+  whose send names its destination on a connected socket as on any other, so the send is
+  unchanged; a system that refuses an address on a connected socket (`EISCONN`) does not
+  connect. Every other stack keeps the provided answer and is judged as it is today.
+- **A link over a socket the dial connected judges no source.** A place that holds one datagram
+  type reads whether it connects as a constant (`OneSocket::connects`), so a link over it admits
+  what the socket hands it: no accepting arm, no comparison and no counts of strays or refused
+  `InitSyn`s, all of which the kernel now does. A listener's links share a socket of a type that
+  does not connect (`LaneSocket`), so a build with `udp-listen` judges its sources as it did.
   The count of datagrams cut to the buffer stays: it is a fact of the read, not of the source.
 - **A refusal the kernel reports on a connected socket is a lost datagram.** Linux reports an
   ICMP port unreachable as `ECONNREFUSED` on the next receive or send of a connected socket. An
   unconnected socket never saw it, and zenoh-pico's never does. So the link reads it as a lost
-  datagram and is not ended by it: the link keeps today's behaviour, and the lease decides.
-  zenoh's link ends on a read error; whether wz's zenoh profile should follow that is the
-  coordinator's decision, not this step's.
+  datagram and is not ended by it: the link keeps today's behaviour, and the lease decides. On
+  a send the report takes the datagram and clears itself, so that datagram is lost. Every
+  profile keeps this (coordinator, 2026-12-18); zenoh ends its link there, and
+  `docs/upstream-parity.md` section 7 holds the difference.
 
 The source read back from the kernel (101 B) stays. The posix receive is shared with the
 scouting socket, whose sources are read, so a second receive with no source would add a body
@@ -320,11 +326,15 @@ It deletes, in a build without `udp-listen` over a stack that connects:
 - `ends_fit` in `StreamFlow::admit`, which only an accepting link reads;
 - in the named bind, the `SocketAddr` built from the entry's `IpAddr`.
 
-Steps, one commit each, each with its tests and measured on api, client, peer and pdef:
+Steps, each with its tests:
 
-1. K3a: `DatagramSocket::connect` and its constant; the posix stack connects a dialled
-   socket and reads `ECONNREFUSED` as a lost datagram. This is a behaviour step and grows each
-   image by the call.
-2. K3b: the binding of a build without `udp-listen` over a connecting stack keeps its peer
-   alone.
-3. K3c: the named bind from its entry.
+1. K3a and K3b, one step (`edge-PX1`): `DatagramSocket::connect` and `CONNECTS`; the posix
+   stack connects a dialled socket and reads `ECONNREFUSED` as a lost datagram; a link over a
+   connecting socket type admits every datagram. K3a alone grows each image by the call, so
+   the two were measured as one spike first (`size-verdict.sh` against its merge base):
+   nostd -304, pdef -112, api -192, RAM 0. Ship was not read: its action fails at the base
+   (the capi-pico ABI register is absent from its measured tree). The peer case is no image of
+   the verdict. In that spike a refused send was sent once more, and the loop was inlined into
+   every posix sender, the scout's and the group's too (+47, +59, +85); the step loses that
+   datagram instead.
+2. K3c (`drv-K1`): the named bind from its entry, after K3a and K3b.
