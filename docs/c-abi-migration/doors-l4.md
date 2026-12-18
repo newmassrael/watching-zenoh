@@ -743,7 +743,9 @@ rare path takes the session's lock twice and may be refused for no room in the a
 
 ### 12.7 D1-a: a declaration's key canonized where the tables keep it
 
-Status: drawn, lane edge-doors; the coordinator's decision of 2026-12-18. What it changes is structure only. Behaviour,
+Status: the publisher's and the querier's on branch `doors-d1a-1218` (register row D1-a); the
+advanced publisher's is not, for the reason at the end of this section. Lane edge-doors; the
+coordinator's decision of 2026-12-18. What it changes is structure only. Behaviour,
 refusals and RAM stay as they are today: a publisher, a querier and an advanced publisher declared on a
 text not in canon form keep, announce and answer its canon form (the declaration message's key and
 `z_publisher_keyexpr`, `z_querier_keyexpr`, `ze_advanced_publisher_keyexpr`). The step deletes
@@ -792,3 +794,15 @@ Left open there: the local subscribers' delivery reads the key before the writer
 drawn only once that is read. Until then, put and get keep their rewriting; the door-query lane's
 non-generic cold reader for get (`ask_canonized`) is a separate, interim form for those two, not
 for the declarations.
+
+**What the step did not take: the advanced publisher.** Its block writes the `@adv/pub/...` keys
+from the key's text before anything is declared (`Block::begin`: the widest key's length and the
+outbound gate first, then the beacon's), so the door needs the form's text before the engine keeps
+it. Reading it from the inner publisher's row would declare first and retract on a refused derived
+key, which a peer sees. So `declare_advanced_publisher` keeps `with_sent_key` until its derived
+keys are written where the engine keeps the form. `canonized_then` itself stays for put and get.
+The pins as written: `a_key_not_in_canon_form_is_declared_and_lent_in_its_canon_form` (pico: both
+keys lent in the form, the declaration each names on the wire covering the whole form, a text
+with no form refused with `Z_EINVAL`), `a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form`
+(coop: the form takes what its own text takes, and shares its block) and the arena's
+`a_texts_form_is_one_block_found_again_from_any_text_of_it`.

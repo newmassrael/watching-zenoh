@@ -87,7 +87,7 @@ other engines run, through the trait's calls.
 | FD-1 | the engine keeps the id and the plain way, answers the loan (this note, section 4) | nothing yet: the door still writes them | -300 to 0 |
 | DS-5 | the door asks once and writes the loan and the handle | `write_filter::declare_filtered`'s loan, facts and refusal; `PlainPublisher::declare`'s `keep_plain`; the door's calls of `filter_key_loan`, `filter_facts`, `keep_write_filter_plain` | measured, section 7 |
 | FD-2 | the id, the plain way and the loan written as the row is made, under `declare_row`'s take (section 7.3) | FD-1's second take of the session in `Session::declare_filtered`, its undeclaration on refusal | 400 to 600 |
-| D1-a | the declarations' keys canonized where the tables keep them (`docs/c-abi-migration/doors-l4.md` 12.6) | `canonized_then` of `declare_publisher_into`, `declare_querier_into`, `declare_advanced_publisher` | 100 to 200 (api 600 to 950) |
+| D1-a | the declarations' keys canonized where the tables keep them (`docs/c-abi-migration/doors-l4.md` 12.7) | `canonized_then` of `declare_publisher_into` and `declare_querier_into`; the advanced publisher's stays (12.7's last paragraph) | 100 to 200 (api 400 to 750) |
 | DS-6 | the plain way read off the declared levels, not a put's options laid over a bare put | `PublisherQos::plain_way`'s `put_options`, `apply` and `plain_put_params` round | 100 to 200 |
 
 FD-1 grows the images alone; it is a step of a structural replacement and is judged with the
@@ -175,8 +175,8 @@ which other engines run, keeps its refusal).
 |---|---:|---:|---|
 | FD-1 and DS-5 (measured) | -64 | +464 | section 7.1 |
 | FD-2 | -460 to -660 | -140 to +60 | `declare_filtered` back to its base and the writes in `SessionTables::declare`, 50 to 150 |
-| D1-a | -560 to -860 | -740 to -890 | `canonized_then` of the declarations deleted (nostd 227, api 1,101 with DS-5), their closures once in the caller |
-| DS-6 | -660 to -1,060 | -840 to -1,090 | the plain way off the levels, no `PublishOptions` made at a declaration |
+| D1-a | -560 to -860 | -395 to -545 | `canonized_then` of the publisher's and the querier's declarations deleted (nostd 227, api 756 with DS-5), their closures once in the caller; the advanced publisher's 345 stays (`docs/c-abi-migration/doors-l4.md` 12.7) |
+| DS-6 | -660 to -1,060 | -495 to -745 | the plain way off the levels, no `PublishOptions` made at a declaration |
 
 RAM: the request and `RowAsk::WriteFilter` carry one `Option<PlainPutParams>` on the stack, the
 answer one word; no row, table or arena grows. The finished replacement is judged at DS-6; the
