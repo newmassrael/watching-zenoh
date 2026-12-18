@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement put lane, step S3-5c: the put has one body (18 commits of the put lane), merged onto main twice with no adaptation.
+'''
+changes = '''
+wz-session-core put path to one body; wz-capi-coop engine put; tests and legs of the step; register row S3-5c.
+'''
+verification = '''
+Lane on 7b28265754: clippy -D warnings session-core default and transport-batching,session-multicast,codec-push, capi-coop, capi-pico rc 0; named tests 18/18 (session-core 9 tx-lend-only + 2 multicast, capi-coop 1 + 3 + 2 + 1 across no-default forms); 17 static gates rc 0 including size_register_gate, wz_config, abi_register. Size measured into the row after landing (structural steps land as ready).
+'''
+carry = '''
+size of S3-5c into its row; capability-query tests of capi-pico after the ABI record.
+'''
