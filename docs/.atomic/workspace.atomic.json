@@ -10176,6 +10176,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6340": {
+      "decision_summary": "Defect fix: 66df27e308 left the listen-in-background Apart branch of port_refused calling self.port_moved() while ports.edit() still borrowed self (E0499), so wz-runtime-coop did not compile in that form and the capi-pico it leg and the capi-c default form broke. The Apart branch now counts by fields like the Held branch; the count is the same.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop faces.rs port_refused Apart branch."
+      ],
+      "verification_bullets": [
+        "Lane: check -p wz-runtime-coop --features listen-in-background --all-targets rc 0; clippy same form -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
