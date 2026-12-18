@@ -19972,11 +19972,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The key step and the row in one take of the tables, every kind written by the
                 // tables' one declaration, judged whole before anything is kept: refused at
                 // either, nothing of the tables changed, and what the order handed is let go of
-                // after the lock. A full table, a
-                // plane at its own bound (a publisher's MAX_PUBLISHERS, a querier's MAX_QUERIERS,
-                // in the one table lent for both), a key the session cannot hold, or an Interest it
-                // cannot hold or number refuses a write filter, with nothing held, asked or
-                // numbered; its row holds the declaration its key is named by, so the entity keeps
+                // after the lock. A full table, a plane at its own bound (a publisher's
+                // MAX_PUBLISHERS, a querier's MAX_QUERIERS, in the one table lent for both), a key
+                // the session cannot hold, or an Interest it cannot hold or number refuses a write
+                // filter, with nothing held, asked or numbered; its row holds the declaration its key is named by, so the entity keeps
                 // no hold of its key and lends it from the row.
                 let made = match key_step(core, |tables, usable, mut side| {
                     let made = tables.declare(&ask, entity, make, usable, &mut side);
