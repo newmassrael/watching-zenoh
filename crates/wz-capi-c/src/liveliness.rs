@@ -856,4 +856,103 @@ mod tests {
             close(session);
         }
     }
+
+    /// A token and a liveliness subscriber declared on a closed session are refused with the
+    /// closed-session code, as zenoh-pico refuses each where it registers the key's resource
+    /// (`vendor/zenoh-pico/src/session/resource.c` @
+    /// `_Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));`), the subscriber's C closure let go
+    /// of once within the call. CONTROL: the same declarations on the open session are taken. Red
+    /// on a door that answers a closed session with another code, or keeps the closure.
+    #[test]
+    fn a_closed_session_refuses_a_token_and_a_liveliness_subscriber_by_its_closed_code() {
+        use std::ffi::CString;
+
+        use crate::abi::{z_moved_subscriber_t, z_owned_session_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::{z_close, z_session_loan, z_session_loan_mut};
+
+        static SUB_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_sub_drop(_context: *mut c_void) {
+            SUB_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        // SAFETY: a session, a key view, closures, a subscriber and tokens this test makes, each a
+        // local moved once.
+        unsafe {
+            let mut session = open();
+            let key = CString::new("wz/live/closed").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let declare = |session: &z_owned_session_t| {
+                let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+                let token_rc = z_liveliness_declare_token(
+                    z_session_loan(session),
+                    &mut token,
+                    z_view_keyexpr_loan(&view),
+                    std::ptr::null(),
+                );
+                let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+                crate::sub::z_closure_sample(
+                    &mut closure,
+                    None,
+                    Some(count_sub_drop),
+                    std::ptr::null_mut(),
+                );
+                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+                let subscriber_rc = z_liveliness_declare_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                );
+                if subscriber_rc == Z_OK {
+                    assert_eq!(
+                        crate::sub::z_undeclare_subscriber(
+                            (&mut subscriber as *mut z_owned_subscriber_t)
+                                .cast::<z_moved_subscriber_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+                if token_rc == Z_OK {
+                    assert_eq!(
+                        z_liveliness_undeclare_token(
+                            (&mut token as *mut z_owned_liveliness_token_t)
+                                .cast::<z_moved_liveliness_token_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+                (token_rc, subscriber_rc)
+            };
+            assert_eq!(
+                declare(&session),
+                (Z_OK, Z_OK),
+                "CONTROL: an open session's"
+            );
+            let dropped = SUB_DROPS.load(Ordering::SeqCst);
+
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                declare(&session),
+                (
+                    crate::result::Z_ESESSION_CLOSED,
+                    crate::result::Z_ESESSION_CLOSED
+                ),
+                "a closed session's"
+            );
+            assert_eq!(
+                SUB_DROPS.load(Ordering::SeqCst),
+                dropped + 1,
+                "the refused subscriber's closure let go of within the call"
+            );
+            close(session);
+        }
+    }
 }
