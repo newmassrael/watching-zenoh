@@ -190,7 +190,17 @@ case "${HOME:-/}" in
   /) ;;
   *) marks+=(-e "$HOME/") ;;
 esac
-comments() { readelf -p .comment -- "$1" 2> /dev/null | sed -n 's/^ *\[ *[0-9a-f]*\] *//p'; }
+# The strings of the named sections of an ELF file or of each member of an archive, one a line. Only the string
+# entries are kept: for an archive, readelf also prints each member's name after the archive's own path, which is a
+# path of this build but is not in the file.
+section_strings() {
+  local f=$1 section
+  local asked=()
+  shift
+  for section; do asked+=(-p "$section"); done
+  readelf -z "${asked[@]}" -- "$f" 2> /dev/null | sed -n 's/^ *\[ *[0-9a-f]*\] *//p'
+}
+comments() { section_strings "$1" .comment; }
 printf 'int ident;\n' > "$work/ident.c"
 "$tree/bin/cc" -c -o "$work/ident.o" "$work/ident.c" || refuse "it cannot compile a C file"
 {
@@ -210,7 +220,7 @@ while IFS= read -r -d '' f; do
     177ELF*|'!<arch>\n') ;;
     *) continue ;;
   esac
-  readelf -z -p .debug_str -p .debug_line_str -- "$f" > "$work/strings" 2> /dev/null || true
+  section_strings "$f" .debug_str .debug_line_str > "$work/strings" || true
   ! grep -qaF "${marks[@]}" "$work/strings" ||
     echo "its debug information names a path of this build: $at" >> "$work/differs"
   comments "$f" | grep -vxF -f "$work/compilers" | sed "s|^|built by another compiler ($at): |" \
