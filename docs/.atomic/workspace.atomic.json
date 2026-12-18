@@ -10825,6 +10825,51 @@
       "carry_forward_bullets": [
         "M3b let-go due comparison; P4 spike after PW-3 lands; PF-2 on-use experiment."
       ]
+    },
+    "Round 6383": {
+      "decision_summary": "Structural replacement get-order step 2 of 3: issue_get one body reads life, link refusal and filter scope and calls get_on; canon form answers through a generic FnOnce.",
+      "changes_bullets": [
+        "wz-capi-coop issue_get; Session::issue_on, its closure and the handed record deleted; in_canon_form generic; publish_in_form closure body moved into the instance. New test for an order with no form within the bound."
+      ],
+      "verification_bullets": [
+        "coop get 3, filter_scope 7, pico noncanon, get_completion, querier 15 pass; clippy coop three forms and pico check rc 0; 4 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size verdict of GO-1 and GO-2 when the pinned cc is built; GO-3 retires GetAsk and get_on."
+      ]
+    },
+    "Round 6384": {
+      "decision_summary": "Structural replacement WP-1 design and PW-2 read by line: WP-1 restated to 750 to 1,500 B peer, the rest owned by other rows.",
+      "changes_bullets": [
+        "docs pass-wait.md section 8; docs/size/steps/wp1-one-face-table.md; register WP-1 estimate and deletes; size_register docs entry."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0 including size_register."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WP-1a dial at the dial role edge; WP-1b after the spike; PW-2a after RD-1 entries."
+      ]
+    },
+    "Round 6385": {
+      "decision_summary": "Structural replacement OL-8c folded into the G0 rows and a new row G0-r for the job bytes in no body; the look group arms belong to G0-f.",
+      "changes_bullets": [
+        "register OL-8c folded into G0-f, G0-g, G0-L, G0-lt, G0-o, G0-r; new G0-r; group-one-face.md section 0.7 finding 2 restated."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-f second half: completion table then code."
+      ]
     }
   },
   "inventory_entries": {
