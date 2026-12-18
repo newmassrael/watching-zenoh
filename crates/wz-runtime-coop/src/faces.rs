@@ -5597,7 +5597,7 @@ mod tests {
         fn test_life(&mut self) -> &mut UnicastLink;
     }
 
-    impl<K: PeerParts> TestLife for PeerLocked<K> {
+    impl<K: PeerParts<Life = FaceLife>> TestLife for PeerLocked<K> {
         fn test_life(&mut self) -> &mut UnicastLink {
             self.life.unicast_mut()
         }
