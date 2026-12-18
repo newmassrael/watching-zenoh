@@ -861,6 +861,9 @@ through the same body the join calls.
    (`GroupOpen::Joined`), `join_group` opens the session it wrote (`GroupPlace::open`) and
    its caller places the send part. The look's seat (`GroupPump::seat`, `group_after`'s
    seat, `group_last`'s placing, `group_first`'s hold for it) is built with `app-link` alone.
+   **G0-s1b** takes it out of that build too: a program's later answer is the life's pending dial
+   answered, and it opens the session through the body the join calls. With it the seat is gone
+   from every build, so no old path stands beside the new one.
 2. **G0-s2, the row's one turn.** With no seat owed before a step, a group's row turns by
    `row_turn` (step, then look); `group_turn` and `group_look` go, and `group_step` is
    `walk`'s arm.
