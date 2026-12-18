@@ -1,0 +1,13 @@
+title = "the peers' pools and the faces' places laid over the spans the plan laid out, with no refusal"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.8"
+status = "branch"
+branch = "oi10b-1218"
+change = "Id696122d56d88fa2372d2823a77e2bb43e7c4301"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate: the two lends' refusal lines (72) and the share of the lend's drops
+# that was theirs, the last refusals past the take in the region form.
+estimate = [70, 250]
+deletes = ["the lend's refusal of the peers' pools", "the lend's refusal of the faces' places", "Sets::reserved and SetSource::reserved outside the tests"]

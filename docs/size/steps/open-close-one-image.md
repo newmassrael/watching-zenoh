@@ -1384,6 +1384,17 @@ of a role's rows. Deletes: `write_into`'s `?` in the lend and `unwritten`.
 **OI-10b** judges the lookup's room the same way: `look_up::admit` asks, before the take, that the
 cells the plan gives the looks (`ArenaPlan::lookup_room_bytes`: its table of one, or a transmit
 slot of the links) hold a look's place, by the one test a lookup's holder is made by
-(`room_holds`); the lookup made after the take refuses nothing in the region form. The lend's
-refusals still past the take are the peers' pools and face rows, whose bytes the plan counts by the
-same lines the lend takes them by, and the making half apart; they are its next steps.
+(`room_holds`); the lookup made after the take refuses nothing in the region form.
+
+**OI-10c** takes the last two: the peers' pools and the faces' places are made over the spans the
+plan laid out, through the plan's certificate, the `Laid` arena (`Laid::over`, unsafe, whose
+contract is that the plan laid each table it is handed): `peer_tables::lay_peer_pools` lends the
+pools of the plan's rows at their offset, and `registry::Sets::laid` takes the faces' run as
+`Laid::span` gives it; neither can refuse, and each checks its span only by a debug assertion
+inside it. The pools' span is the plan's own count of the same rows; the faces' run is the plan's
+place bytes, which a region laid out for another engine may hold fewer of, so the open judges this
+engine's place against the span before the take (`admit_face_rows`, the refusal the lend gave).
+`lend_peer_pools` over a free arena and `Sets::reserved` stay for the tests. Past it the region
+form's lend refuses after the take only where a feature takes the heap or judges a limit there
+(the gossip's fill, the udp ports' book, the late rows' commit, the declaration watches' rows, the
+chains that grow with the peers); the making half apart is the step after.
