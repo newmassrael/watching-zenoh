@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design: a get is one method of the core session, GQ-1 to GQ-6, with pico's _z_query read by line and the bodies the replacement deletes.
+'''
+changes = '''
+- New note one-get-method.md; register rows GQ-1 to GQ-6, and OL-3c, OL-2c, OL-8e folded into them.
+- size_register document row for the note.
+'''
+verification = '''
+- Static gates rc0; docs and register only.
+- Kind: structural replacement design note (GQ step 0).
+'''
+carry = '''
+- GQ-1 spike measuring the completion proof.
+'''
