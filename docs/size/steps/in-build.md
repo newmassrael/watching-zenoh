@@ -1,7 +1,7 @@
 # in-build: a branch on a policy's value reads it by the build's domain
 
-Structural replacement `in-build`. Owner: driver-links. Its steps: lo-4 (step 1, its row in
-`deploy/size-steps/register/lo-4.toml`, design links-open.md 5.1), the gate (step 2), ib-3 to ib-5
+Structural replacement `in-build`. Owner: driver-links. Its steps: lopen-4 (step 1, its row in
+`deploy/size-steps/register/lopen-4.toml`, design links-open.md 5.1), the gate (step 2), ib-3 to ib-5
 (section 5).
 
 ## 1. The leak
@@ -81,7 +81,7 @@ step's commit names that reading per row.
 
 ## 5. Steps
 
-Rows at the gate's tip (on lo-4 and origin/main): 90 branches in 83 rows.
+Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 
 - In crates the pico images link (`cargo tree -p wz-capi-pico` in the client and peer cases:
   wz-capi-pico, wz-capi-coop, wz-runtime-coop, wz-runtime-posix, wz-session-core, wz-session-mcu),
@@ -93,7 +93,7 @@ Rows at the gate's tip (on lo-4 and origin/main): 90 branches in 83 rows.
 
 | step | rows | lands | bytes |
 | --- | --- | --- | --- |
-| 1 (lo-4) | posix `keep_alive`, udp_link `dial_socket` / `listen_socket` | branch links-open-e3-1218 | estimate 130-150 client, peer |
+| 1 (lopen-4) | posix `keep_alive`, udp_link `dial_socket` / `listen_socket` | branch links-open-e3-1218 | estimate 130-150 client, peer |
 | 2 (gate) | none: the gate and its table | this commit's branch | 0: no Rust |
 | ib-3 | links, handshake, group (5.3) | not started | measured |
 | ib-4 | declarations, keys, interests (5.4) | not started | measured |
