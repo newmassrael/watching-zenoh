@@ -1,0 +1,10 @@
+title = "the bind of a peer's declaration answers the row it bound"
+design = "docs/size/steps/remote-one-relation.md"
+section = "4"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-deliver-1218"
+estimate = [100, 250]
+# Deletes: the find of a declaration's row after its bind (apply_declared) and a token's find
+# before and after its bind (bound_as, told_declared).

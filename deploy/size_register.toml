@@ -379,6 +379,10 @@ path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
 
 [[document]]
+path = "docs/size/steps/remote-one-relation.md"
+about = "Lane RXD, its REMOTE part: what a peer declares, held and read, against zenoh-pico's one list of declarations"
+
+[[document]]
 path = "docs/size/steps/core-inline.md"
 about = "the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell"
 
