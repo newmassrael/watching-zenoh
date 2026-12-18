@@ -1272,6 +1272,15 @@ DEFERRED: dict[str, dict[str, str]] = {
             "`cfg(not(...))` twin, so the feature swaps a function body rather than removing a "
             "path, and the type that does disappear (`IdAliases`) is behind an `all(..)`"
         ),
+        # `listen-set` gives a listener entry a budget of handshakes of its own. The one public path
+        # it gates under a simple cfg, `listen_shares::ListenShares`, has a `cfg(not(..))` twin of
+        # the same name that states no entry, so the path resolves in every build; the rest it
+        # gates is the METHODS of that type (`of`, `share`, `states_any`, `kept`).
+        "listen-set": (
+            "@defer cfg-not-twin -- the one public path it gates under a simple cfg "
+            "(`listen_shares::ListenShares`) has a `cfg(not(...))` twin, so the feature swaps "
+            "a type's body rather than removing a path; the rest is METHODS of that type"
+        ),
         # `initial_sn::derive_initial_sn` is declared twice, once under the feature (a compact pure
         # function of the two zids) and once under `not` (zenoh's SHAKE128), so turning the feature
         # off swaps the body and leaves the path in place: nothing disappears for rustc to annotate.

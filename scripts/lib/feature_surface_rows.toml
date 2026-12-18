@@ -209,6 +209,10 @@
 # `listen-in-background` joins with its OFF_AXIS row: methods of `LinkSupervisor` in
 # `pub mod faces` (the pace of a port refused after the open).
 "axis_reachable wz-runtime-coop listen-in-background" = ""
+
+# `listen-set` joins with its OFF_AXIS row: methods of `LinkSupervisor` in `pub mod faces` (the
+# hold of the ports of a listener entry whose handshakes are as many as it admits).
+"axis_reachable wz-runtime-coop listen-set" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
 
@@ -1208,6 +1212,11 @@
 # feature of the same name, which the zenoh crate's engine turns on.
 "off_axis wz-runtime-coop listen-host-names" = ""
 "off_axis wz-runtime-coop listen-in-background" = ""
+
+# `listen-set` joins: the hold of the ports of a listener entry whose handshakes are as many as it
+# admits (`LinkSupervisor::hold_rows`, `rows_hold_owed`), methods inside an `impl` of
+# `pub mod faces`, selected by `wz-capi-coop`'s feature of the same name.
+"off_axis wz-runtime-coop listen-set" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
 # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
