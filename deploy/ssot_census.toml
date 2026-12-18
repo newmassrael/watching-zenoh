@@ -6532,6 +6532,21 @@ register = ["QP-3"]
 why = "9 field(s) copied by showing"
 
 [[second_form]]
+key = "form:wz-runtime-coop::once_rows::BlockRows~wz-runtime-coop::once_rows::UnmadeBlockRows"
+count = 2
+bytes = 1043
+linked = { api = 314, client = 0, peer = 300 }
+images = ["api", "peer"]
+allow = "a typestate: the unmade rows are consumed into the table, so one value holds the span at a time"
+sites = [
+  "crates/wz-runtime-coop/src/once_rows.rs:242",
+  "crates/wz-runtime-coop/src/once_rows.rs:356",
+]
+source = "crates/wz-runtime-coop/src/once_rows.rs"
+register = []
+why = "3 field(s) copied by rows"
+
+[[second_form]]
 key = "form:wz-session-core::pubsub::RowRef~wz-session-core::session_tables::SubscriberRow"
 count = 2
 bytes = 392
