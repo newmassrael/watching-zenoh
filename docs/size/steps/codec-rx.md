@@ -1,7 +1,8 @@
 # Codec receive side: what a read written by hand deletes beyond SR31
 
-Status: reading, 2026-12-18. Parts 1 to 3 of the six-part note; parts 4 to 6 follow once the SR31
-spikes are measured. Nothing here was built or measured by this lane.
+Status: reading, 2026-12-18. Parts 1 to 3 of the six-part note, and section 4, C3's step with its
+deleted bodies; the measured shapes follow as the spikes are read. Nothing here was measured by this
+lane.
 
 Basis: the size ledger's `--explain` of main `40e52bfc6e`, case `pico-api-coop-nostd` (codec area:
 wz 57,152 B, zenoh-pico 32,742 B, +24,410), and its line table (bytes per body per source line). Every
@@ -101,6 +102,34 @@ Together about -4,500 to -6,300 B *est.* beyond SR31, against a receive-side gap
 most of the gap is the reads themselves, generated and runtime lines that a hand read of zenoh-pico's
 shape writes in fewer bytes, not a second read.
 C2 and C1 are SCE's runtime and templates (requests to SCE, not wz edits); C3 is wz's side of the seam.
+
+## 4. C3: one hand-over for every record kind (register row AX-6)
+
+**Shape.** Each kind keeps its own `lend_view` instance, so the frame a record is handed from holds
+its own kind's view and no larger one; after the read it calls `hand_over`, one body generic over the
+sink alone (one instance a program), which refuses the record for the namespace or hands it to
+`EachRecord::take_record`. `EachRecord::take_record_apart` and `LentView::HANDED_IN_PLACE` go: the
+Declare kind held the consumer's `take_record` inline, a second copy beside `take_record_apart`'s.
+It is built on today's walk (`lend_next`), so it does not wait on codec-C8; the generated record pull
+changes what calls `lend_view`, not this body.
+
+**(a) The bodies it deletes or shrinks**, by the line table of main `40e52bfc6e`:
+
+| what | api | client | peer |
+|---|---:|---:|---:|
+| `take_record_apart` (becomes `hand_over`, kept) | 1,229 | 476 | 476 |
+| the consumer's `take_record` inlined in `lend_view<DeclareView>` (`direct.rs`, `registry.rs`, `region.rs`, `engine.rs`) | 125 | 137 | 276 |
+| `pull.rs` shell of the copies (Declare, Interest, Response final, OAM, Response, Request, Push) | 97, 188, 121, 109, 75, 75, 75: 740 | 549 | 539 |
+
+What can go: the inlined `take_record` and the part of each copy's shell that was the two hand-over
+branches; *est.* -300 to -700 B a case. Not here: the `PushRead`, `RequestRead` and `ResponseRead`
+defaults (203, 204, 263 B), a view with an arm read in place, which is SR31's cell (section 3, C1).
+
+**(b) The new shape, measured**: the spike `a5fc7a61d1` (branch `codec-rx-c3`), measured by the
+coordination session; its figures are entered here and in the row when read.
+
+**(c)** pending (b). **Holds:** the pull's walk tests and the in-place dispatch tests of each plane,
+unchanged; no byte on the wire and no record handed changes.
 
 ## Not in this note
 
