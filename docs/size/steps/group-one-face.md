@@ -253,7 +253,7 @@ probes, and the rest named), the job lands at about 11,200 B. Getting from there
 target above zenoh-pico's own body.
 
 OL-8c then deletes no body of its own. Its row is folded into G0-f, G0-g, G0-L, G0-lt and G0-o,
-and into the row the rest's read names. It is the measure they are judged by: the job `multicast`
+and into G0-r, the row of the rest until its read moves each line to the row that inlines it. It is the measure they are judged by: the job `multicast`
 at 10,701 B or less in `api`, every body of the "goes" column of 0.4 gone with none standing
 beside what replaced it, and no image's RAM grown.
 
