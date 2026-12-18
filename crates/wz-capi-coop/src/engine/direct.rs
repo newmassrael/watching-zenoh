@@ -6575,6 +6575,10 @@ impl LeftWord {
     }
 }
 
+/// The engine a face row's words are of, named by no value: what `DirectWords` owes its types to
+/// in a form where none of its words names them.
+type WordsOf<L, C, Abi> = fn() -> (L, C, Abi);
+
 /// What the engine keeps of a face's row beside its parts (`PeerRow::words`): the row's place in
 /// the table of faces, its marks, and the words its reads and sends share with no hold of the
 /// session.
@@ -6584,7 +6588,7 @@ pub(super) struct DirectWords<
     Abi: EngineCallbacks,
 > {
     /// The engine the row is of, whose types the words of some forms name.
-    _of: PhantomData<fn() -> (L, C, Abi)>,
+    _of: PhantomData<WordsOf<L, C, Abi>>,
     /// The face's row in the session's table of faces, which its life and its link lie at: fixed
     /// at the open, so it is read with no hold of the face.
     row: usize,
