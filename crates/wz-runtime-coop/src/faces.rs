@@ -1364,6 +1364,9 @@ fn wake_reader<P: WireParts>(parts: &P) {
 /// ([`SiteFacts::wrote`]): whether their link owes its stack a write, nothing owed where they hold
 /// no link, and `None`, nothing to tell, while another holder has the link's send half
 /// ([`LentLink::owes_write_if_free`]): that holder tells what it left.
+// Out of line: the parts read their link's facts off the link itself, whose answer each teller
+// (a send's let-go, a close) would otherwise inline whole.
+#[inline(never)]
 fn told_owes<P: WireParts>(parts: &P) -> Option<bool> {
     parts
         .link()

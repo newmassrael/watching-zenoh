@@ -94,7 +94,7 @@ use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
-use wz_runtime_coop::session_drive::{InPlace, LinkReadiness};
+use wz_runtime_coop::session_drive::InPlace;
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::{LinkBody, PlacedBody};
 use wz_runtime_coop::session_runtime::CoopActions;
@@ -4589,14 +4589,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowTx<L, C> {
 
 /// What a link's parts keep beside its session (`DirectParts`).
 struct LinkCells<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The facts of the link a holder of the place reads (`WireParts::link`), by a reference on
-    /// the link, so it goes before the cell the link lies in.
-    facts: CellRef<dyn LinkReadiness, LinkCount>,
     /// The actions of the link and the link, which lie in the face's row, dropped there as these
-    /// parts go, after the session, which holds a reference to them: held for that drop alone,
-    /// read by none. A send that holds the place reads the link through the face's gate, and the
-    /// parts go only with the place free of every send.
-    _placed: PlacedActions<L, C, Abi>,
+    /// parts go, after the session, which holds a reference to them. A holder of the place reads
+    /// the link's facts off it (`WireParts::link`); a send reads the link through the face's gate,
+    /// and the parts go only with the place free of every send.
+    placed: PlacedActions<L, C, Abi>,
     /// What wakes the reader that waits on the link (`Session::link_reader`).
     #[cfg(feature = "threads")]
     reader: Option<core::task::Waker>,
@@ -4715,8 +4712,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     }
 }
 
-// SAFETY: the handles on cells of the link that the parts hold (the session's actions, the link's facts and the link's
-// place in the row, `PlacedActions::link`) are made by the link's making (`Session::place_link_session`), under
+// SAFETY: the handles on cells of the link that the parts hold (the session's actions and the link's
+// place in the row, `PlacedActions::link`, whose facts a holder reads off it) are made by the link's making (`Session::place_link_session`), under
 // the session's lock with the read's slot held, and dropped under a hold of the place, by the read
 // with its slot held (`DirectFace::drop_link`) or by the send that held the place as the read let
 // the link go, as it lets go (`FaceSite::empty_or_next`): the
@@ -4771,7 +4768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
     fn link(&self) -> Option<LentLink<'_, LinkSessionOf<C, L>>> {
         Some(LentLink {
             session: self.tx.wire()?,
-            facts: &*self.link.as_ref()?.facts,
+            facts: self.link.as_ref()?.placed.link.facts(),
         })
     }
 
@@ -14429,7 +14426,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )?;
         let PlacedWire {
             session,
-            facts,
             input_wait: input,
             room_wait: room,
             dispatch,
@@ -14469,7 +14465,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Input of the link another link's read takes off the socket the two share wakes the row's
         // reader, whichever thread it is by then.
         #[cfg(feature = "udp-listen")]
-        facts.fact_wake_on_input(&face.reader.input_waker(self));
+        link_cell
+            .facts()
+            .fact_wake_on_input(&face.reader.input_waker(self));
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
@@ -14479,8 +14477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let make = move || DirectParts {
             tx: RowSend::of(RowTx::Link(session)),
             link: Some(LinkCells {
-                facts,
-                _placed: placed,
+                placed,
                 #[cfg(feature = "threads")]
                 reader,
             }),

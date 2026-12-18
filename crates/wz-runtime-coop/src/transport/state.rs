@@ -615,9 +615,6 @@ pub struct PlacedWire<
 > {
     /// The session's half of the link.
     pub session: K::Session,
-    /// The facts of the link the face's place reads, by a reference on the link that counts
-    /// nothing: read while the link's owner lives ([`Self::held`]).
-    pub facts: HandleOn<T, dyn LinkReadiness>,
     /// What the owner waits on for the link's input, when its stack gives one, read off the link
     /// without the gates ([`SessionDatagramLink::input_wait`]).
     pub input_wait: Option<WaitOn>,
@@ -642,13 +639,25 @@ pub type HeldOf<T> = RowLink<BodyOf<T>, CountOf<T>, DueWordOf<T>>;
 /// owner lets it go only once every reference on the link its parts and its read held went.
 pub struct RowLink<B: LinkBody<N>, N: CountKind, W: WordCell> {
     place: RowPlace<<B::Pump as SharedPump<N>>::Sink, W>,
-    _body: PlacedBody<B, N>,
+    body: PlacedBody<B, N>,
 }
 
 impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
     /// The row's handle on the link.
     pub fn place(&self) -> RowPlace<<B::Pump as SharedPump<N>>::Sink, W> {
         self.place
+    }
+
+    /// The facts of the link, read behind the table of [`LinkReadiness`] alone, as the link's
+    /// pump shares it ([`SharedPump::share`]): what a holder of the face's place reads, off the
+    /// link the row holds, so the place keeps no handle of its own on them.
+    pub fn facts(&self) -> &dyn LinkReadiness {
+        // SAFETY: the pump is read here alone, while this owns the body it reads.
+        let link = <B::Pump as SharedPump<N>>::share(unsafe { self.body.pump() });
+        let facts = <<B::Pump as SharedPump<N>>::Link as DynLink>::ref_into_facts(link);
+        // SAFETY: the link lies in the body this owns, which stays where it lies until this
+        // drops, so it outlives the borrow of `self`.
+        unsafe { &*CellRef::as_ptr(&facts) }
     }
 }
 
@@ -667,7 +676,6 @@ struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<
     fields: LinkFields<T, HandleOn<T, K::Link>>,
     dispatch: K::Dispatch,
     session: K::Session,
-    link: HandleOn<T, K::Link>,
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
     held: HeldOf<T>,
@@ -776,7 +784,7 @@ impl<T: TransportFaces> TransportState<T> {
         };
         let placed = PlacedActions {
             actions: handle,
-            held: RowLink { place, _body: sink },
+            held: RowLink { place, body: sink },
         };
         // Every link has its row, the policy off included: the dial role's is refused by the
         // links the admission holds rows of, whichever way they went.
@@ -1138,7 +1146,6 @@ impl<T: TransportFaces> TransportState<T> {
         written.keep();
         Ok(PlacedWire {
             session: built.session,
-            facts: <K::Link as DynLink>::ref_into_facts(built.link),
             input_wait: built.input_wait,
             room_wait: built.room_wait,
             dispatch: built.dispatch,
@@ -1376,7 +1383,6 @@ impl<T: TransportFaces> TransportState<T> {
             },
             dispatch,
             session,
-            link,
             input_wait,
             room_wait,
             held,
