@@ -2540,7 +2540,7 @@ mod stalled_link {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            let sender = opened_on_a_stalling_link(&sim, 0xc3);
+            let sender = opened_on_a_stalling_link(&sim, 0xbe);
             let _ = put_takes(&sender);
             let (at_once, answer) = put_takes(&sender);
             assert!(
