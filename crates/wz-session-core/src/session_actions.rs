@@ -16800,7 +16800,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn retraction_form(&self, kind: DeclaredKind) -> wz_package_face::RetractionName {
         retraction_name::<wz_package_slot::Selected>(
-            self.params.policy.retraction_naming().in_build(),
+            crate::policy_binding::in_build(self.params.policy.retraction_naming()),
             kind,
         )
     }
