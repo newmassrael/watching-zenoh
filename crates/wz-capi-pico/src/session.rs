@@ -3863,9 +3863,9 @@ mod dial_set_tests {
 /// the one it states to listen on, each as the program wrote it: the engine writes of it what its
 /// one reading reads (`wz_capi_coop::locator_text::endpoint_extent`, judged at `read_open`),
 /// as it writes each locator a lookup finds where the config states none to connect to.
-fn unicast_endpoints<'a>(
+fn unicast_endpoints<'a, 'v: 'a>(
     dial: &'a [&'a str],
-    listen: &'a ListenTexts<'a>,
+    listen: &'a ListenTexts<'v>,
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
     use wz_capi_coop::open_source::{EndpointTextList, OpenEndpoints};
     OpenEndpoints {
