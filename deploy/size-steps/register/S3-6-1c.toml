@@ -7,4 +7,4 @@ cases = ["*"]
 owner = "perf-tx"
 estimate = [1000, 3000]
 deletes = ["LinkLeg", "Session::put_by_passes", "Session::legs_unheld", "walk_lent_legs", "face_leg", "LinkLeg::send_alone", "LinkLeg::send_to", "LinkLeg::send_as", "LinkLeg::push_on"]
-after = ["S3-6-1b"]
+after = ["S3-5c"]

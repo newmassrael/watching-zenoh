@@ -7,4 +7,4 @@ cases = ["*"]
 owner = "perf-tx"
 estimate = [0, 800]
 deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words", "Session::prepared_body", "Session::send_prepared", "put_options", "SendParts::fold"]
-after = ["S3-5c"]
+after = ["S3-6-3"]

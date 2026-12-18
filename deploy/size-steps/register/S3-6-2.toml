@@ -7,4 +7,4 @@ cases = ["*"]
 owner = "perf-tx"
 estimate = [500, 2000]
 deletes = ["SessionLinkActions::put_by", "SessionLinkActions::dispatch_asked", "PutOnRow", "SenderInside"]
-after = ["S3-6-1c"]
+after = ["S3-6-4"]

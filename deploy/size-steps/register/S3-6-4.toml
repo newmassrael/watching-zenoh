@@ -1,0 +1,10 @@
+title = "a batch window opened and closed by one word and one flush"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8"
+status = "not-started"
+families = ["transport"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [0, 800]
+deletes = ["batch_link", "BatchSteps"]
+after = ["S3-6-1c"]

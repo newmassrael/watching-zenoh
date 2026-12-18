@@ -274,8 +274,10 @@ is stale builds it and takes the same body. 2 and 2b are each one replacement of
 
 ## 8. The replacement as approved (2026-12-18)
 
-The coordinator approved steps 1b, 1c, 2 and 3 as one structural replacement, each landed as it
-is ready and the whole judged when it is done. Each is a row of the size register:
+The coordinator approved steps 1b, 1c, 2, 3 and the window's door as one structural replacement,
+each landed as it is ready and the whole judged when it is done, in the order 1c, 4, 2, 3, 1b:
+1c and 4 move the two arms' largest losses, 1b moves the package arm alone. Each is a row of the
+size register:
 
 | row | step | what it is | where |
 |---|---|---|---|
@@ -283,6 +285,7 @@ is ready and the whole judged when it is done. Each is a row of the size registe
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
 | `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4 and 7.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
+| `S3-6-4` | 4 | the window's door | section 8.1 |
 
 Section 7 reads the face-places form, the release library's. The default arm's form shares the
 session's send lock (`wz_send_lock`), whose prepared puts are kept as plain values under that
@@ -295,8 +298,9 @@ lock reads it, and calls `send_put`. `send_by_passes` and `legs_after_take` stay
 request's (`own_after_take`), another message.
 
 **What the whole is judged by.** In the default arm a put at or under zenoh-pico's 2,227 and a put
-of the window at or under 1,640; in the package arm no put slower than at the base the replacement
-began on; every body the four rows delete gone; the RAM of no image grown.
+of the window at or under 1,640; in the package arm a put of the window at or under 1,640 and no
+put slower than at the base the replacement began on; every body the five rows delete gone; the
+RAM of no image grown.
 
 **What a lane may not hide.** Two facts a put reads today become facts a lane is built from, and a
 test of each holds that its write makes every lane stale, so the put after it takes the session:
@@ -306,3 +310,21 @@ test of each holds that its write makes every lane stale, so the put after it ta
 - a waiter standing in the line of a face of the lane, and one leaving it (today
   `BehindWaiters` and `passes_over_owing`, read for each face of each put where sends do not end
   in their calls).
+
+### 8.1 The window's door
+
+The package arm at main `b7a12b4b06` (2026-12-18, `PICO_CMP_OPPROF_INCLUSIVE=40`, the window of
+16): a put 1,987 against zenoh-pico's 2,227, a put of the window 1,655 against 1,640. Inside the
+put of the window wz is the cheaper: the door's own work about 378 against zenoh-pico's 422, the
+session and transport (`put_on_links`) 845 against `_z_write`'s 983. What loses is the window's
+door: `zp_batch_start` and `zp_batch_stop` (`batch_door`) take 138 a put, about 2,200 a window,
+where zenoh-pico's are under the run's fortieth function (45 a put).
+
+zenoh-pico opens its one transport's window by a flag and closes it by one flush of its buffer
+under its transmit lock. wz's start stores the session's window word, takes the session to read
+the faces that are up, walks them each under its place and opens each face's window
+(`batch_link`); its stop does the same walk to flush, and a client then takes the session again
+in `batch_written` and a third time in `has_transport`. The step: a start is the session's word
+alone, which a face's first write of the window reads to open its own window; a stop flushes each
+face that wrote in the window and reads what a client's link owes in the same take. The target is
+`batch_door` at or under 45 a put.
