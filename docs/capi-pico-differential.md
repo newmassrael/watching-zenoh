@@ -79,8 +79,11 @@ whose `functions` map each name to its prototype. The population's roots are
 `zext_*` (`docs/design/zext-conventions.md`); that wz exports no `z_*` / `zp_*` / `ze_*` name
 upstream does not declare is held by the census
 (`wz_exports_nothing_upstream_does_not_declare`, `pico_abi_symbol_census.rs:381`). So the functions
-of those baselines named `z_`, `zp_` or `ze_` are zenoh-pico's API as wz carries it, with
-prototypes, read by one method.
+of those baselines named `z_` or `zp_` are zenoh-pico's API as wz carries it, with prototypes,
+read by one method. The baselines read no `ze_` name: the baseline gate keeps the prefixes
+`z_`, `zp_` and `zext_` (`FN_PREFIXES`, `scripts/lib/capi_abi_baseline_gate.py`), so zenoh-pico's
+serialization API (`ze_serialize_*`, `ze_deserialize_*`, `ze_serializer_*`, `ze_deserializer_*`)
+is in no baseline and in no figure of this note yet (2.2).
 
 The inventory is that set, read at check time from the committed baselines, every arm and target
 at once. No second file is written: a second reading would be a second truth to drift. Measured on
@@ -95,6 +98,11 @@ reading is the later half: the names the oracle library defines (`defined_dynami
 (`capi-abi-baseline.md:390-457`, section 11, which exists so that another library's headers are
 read by the same method and notation). When that lands, the inventory is the union, and the census
 reads its names from the same reading.
+
+The `ze_` names are the other half missing now: the census counts them (`pico_abi_symbol_census.rs`
+reads `z_`, `zp_` and `ze_`), the baselines do not. They enter when the baseline gate keeps `ze_`
+too and the baselines are read again; the list then grows by a cause that is not a pin move, which
+the base-aware arm (5.2) refuses until the owner names that cause as a second one.
 
 ## 3. Input classes, defined once per type
 

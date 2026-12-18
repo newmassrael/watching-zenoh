@@ -20,7 +20,8 @@ Design: docs/capi-pico-differential.md, sections 2, 3, 5 and 9.4 (the cell runne
 The ABI baselines of the pico C ABI (`docs/abi/capi-pico/<arm>--<target>.json`) are zenoh-pico's
 headers, and wz's, read through the config.h of every pico-ABI arm for every target by the pinned
 compiler (docs/design/capi-abi-baseline.md, sections 2 and 3). Their functions named `z_`, `zp_` or
-`ze_` are zenoh-pico's API as wz carries it: wz's own doors are `zext_*`, and that wz names no
+`ze_` are zenoh-pico's API as wz carries it (the baselines keep no `ze_` name yet, so zenoh-pico's
+serialization API is outside the inventory; design, 2.2): wz's own doors are `zext_*`, and that wz names no
 pico-prefixed function zenoh-pico does not declare is the census's
 (`wz_exports_nothing_upstream_does_not_declare` in pico_abi_symbol_census.rs). The inventory is
 read from those files at every check and written nowhere else, so there is one reading of it. A
