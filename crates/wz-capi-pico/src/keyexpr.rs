@@ -407,42 +407,15 @@ pub(crate) unsafe fn joined_wire_key_of(
     }
 }
 
-/// The hold of a pico `_z_keyexpr_wire_declaration_t`, ONE keyexpr declaration on ONE session,
-/// that a key keeps: every key that names it holds it (the owned keyexpr `z_declare_keyexpr`
-/// returns, its clones, the keys `z_keyexpr_concat` / `z_keyexpr_join` build on it, and an entity
-/// declared on it), and the last to let go retracts it, as pico's refcount does
-/// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `void _z_keyexpr_wire_declaration_clear(`).
-///
-/// Each holder keeps one hold of the engine's own count of the declaration's holders
-/// ([`KeyHold`]), as its parts ([`KeyHold::into_parts`]): the row the hold was taken in and the
-/// address of the row's count, where a copy takes one more and a drop gives its own back, so the
-/// count has one owner and a holder keeps nothing on the heap. The id and the links are read at the
-/// count ([`wz_session_core::session_tables::KeyexprFacts`]), and the engine is the one the key's
-/// text holds, which only the last holder's release reaches the session through. That keeps the
-/// engine's memory, not the session open: its close retracts every count where it lies
-/// ([`SessionTables::close_keyexpr_counts`](wz_session_core::session_tables::SessionTables::close_keyexpr_counts)),
-/// so a copy made after it holds no count, and a hold given back after it gives nothing back.
-#[derive(Clone, Copy)]
-struct Declaration {
-    /// The row the hold was taken in, `None` for a hold that holds nothing.
-    row: Option<wz_session_core::session_tables::KeyexprHandle>,
-    /// The address of the row's count, `0` for a hold that holds nothing.
-    head: usize,
-}
-
-impl Declaration {
-    /// The hold of a key that names no declaration.
-    const NONE: Self = Self { row: None, head: 0 };
-
-    /// Give the hold back to `engine`, the engine the key that keeps it holds, once: at the row's
-    /// count, or to the session when it is the last. A hold with no engine went with its session.
-    fn give_back(self, engine: Option<&Engine>) {
-        if let Some(engine) = engine {
-            // SAFETY: the parts are a hold's that its one holder keeps apart and gives back here,
-            // and the engine it was taken of stands for the call, held by the caller.
-            let hold = unsafe { KeyHold::from_parts(self.row, self.head) };
-            hold.release(engine);
-        }
+/// Give a key's hold of its declaration back to `engine`, the engine the key holds, once: at the
+/// row's count, or to the session when it is the last, as pico's refcount retracts the
+/// declaration with its last holder
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `void _z_keyexpr_wire_declaration_clear(`). A hold
+/// with no engine went with its session.
+fn give_back(hold: KeyHold, engine: Option<&Engine>) {
+    match engine {
+        Some(engine) => hold.release(engine),
+        None => hold.outlived_its_session(),
     }
 }
 
@@ -536,17 +509,18 @@ impl DeclaredKeyexpr {
     #[inline(never)]
     fn keeping(
         engine: Option<&crate::session::EngineHold>,
-        held: Declaration,
+        held: KeyHold,
         literal: &str,
     ) -> Result<Self, ZResult> {
-        let (text, engine) = match (held.row, engine) {
-            (Some(_), Some(engine)) if covers_at(held.head) == literal.len() => {
+        let (text, engine) = match (held.row(), engine) {
+            (Some(_), Some(engine)) if covers_at(held.row_address()) == literal.len() => {
                 // SAFETY: a hold that names its row names the row's count, of a session of this
                 // build's engine type which `engine` keeps; the key made here keeps that hold and
                 // the engine with the text, and never hands the text to an arena or frees it
                 // (`Self::reads_its_row`).
                 let text = unsafe {
-                    let count = held.head as *const wz_session_core::session_tables::KeyexprCount;
+                    let count =
+                        held.row_address() as *const wz_session_core::session_tables::KeyexprCount;
                     HeldKey::at_row(Engine::key_held(&*count))
                 };
                 (text, Some(engine.clone()))
@@ -575,18 +549,19 @@ impl DeclaredKeyexpr {
                 match kept {
                     Ok(text) => text,
                     Err(code) => {
-                        held.give_back(engine.map(|engine| &**engine));
+                        give_back(held, engine.map(|engine| &**engine));
                         return Err(code);
                     }
                 }
             }
         };
+        let (row, marks) = held.into_parts();
         Ok(Self {
             text,
-            marks: held.head,
+            marks,
             engine,
             unread: 0,
-            row: held.row,
+            row,
         })
     }
 
@@ -607,12 +582,12 @@ impl DeclaredKeyexpr {
     #[inline(never)]
     pub(crate) fn made_of(from: Option<&Self>, literal: &str) -> Result<Self, ZResult> {
         let Some(from) = from else {
-            return Self::keeping(None, Declaration::NONE, literal);
+            return Self::keeping(None, KeyHold::NONE, literal);
         };
         let held = if from.begins(literal) {
             from.take()?
         } else {
-            Declaration::NONE
+            KeyHold::NONE
         };
         Self::keeping(from.engine.as_ref(), held, literal)
     }
@@ -634,23 +609,22 @@ impl DeclaredKeyexpr {
     /// (the close took it) holds nothing, and so does one of a key that holds no declaration or no
     /// engine. This key's hold is its own still, an entity's its row's, and is given back by no one
     /// here.
-    fn take(&self) -> Result<Declaration, ZResult> {
+    fn take(&self) -> Result<KeyHold, ZResult> {
         use wz_session_core::session_tables::{KeyexprCount, RowHoldRefused};
 
         let head = self.row_address();
         let Some(row) = self.row.filter(|_| head != 0 && self.engine.is_some()) else {
-            return Ok(Declaration::NONE);
+            return Ok(KeyHold::NONE);
         };
         // SAFETY: a non-zero address is the count of the row this key holds, or its entity's row
         // holds, where it lies while the key is lent, in tables the key's engine keeps.
         let count = unsafe { &*(head as *const KeyexprCount) };
         match count.retain(row) {
-            Ok(()) => Ok(Declaration {
-                row: Some(row),
-                head,
-            }),
+            // SAFETY: the hold just taken is of the row the count heads, which the engine keeps
+            // where it is.
+            Ok(()) => Ok(unsafe { KeyHold::taken(row, count) }),
             Err(RowHoldRefused::Full) => Err(crate::result::Z_ERR_OVERFLOW),
-            Err(RowHoldRefused::Released) => Ok(Declaration::NONE),
+            Err(RowHoldRefused::Released) => Ok(KeyHold::NONE),
         }
     }
 
@@ -820,15 +794,13 @@ impl DeclaredKeyexpr {
         // `_z_keyexpr_declare_prefix`); a refused one sent nothing and answers pico's code for its
         // cause.
         let held = if literal.is_empty() {
-            Declaration::NONE
+            KeyHold::NONE
         } else {
-            let (row, head) = shared
+            shared
                 .acquire_keyexpr_on(literal, links)
                 .map_err(|refused| {
                     crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
                 })?
-                .into_parts();
-            Declaration { row, head }
         };
         Self::keeping(Some(shared), held, literal)
     }
@@ -855,11 +827,12 @@ impl DeclaredKeyexpr {
     #[inline(never)]
     unsafe fn let_go(&self, engine: Option<&Engine>) {
         let at_row = self.reads_its_row();
-        Declaration {
-            row: self.row,
-            head: self.row_address(),
-        }
-        .give_back(engine);
+        // SAFETY: the parts are the hold this key keeps apart, given back here once, and the engine
+        // it was taken of stands for the call, held by the caller.
+        give_back(
+            unsafe { KeyHold::from_parts(self.row, self.row_address()) },
+            engine,
+        );
         if at_row {
             return;
         }
@@ -908,7 +881,7 @@ impl PlacedKey {
     pub(crate) unsafe fn of(key: Option<&DeclaredKeyexpr>) -> Result<Self, ZResult> {
         let made = DeclaredKeyexpr::keeping(
             key.and_then(|key| key.engine.as_ref()),
-            Declaration::NONE,
+            KeyHold::NONE,
             key.map_or("", DeclaredKeyexpr::literal),
         )?;
         let mut made = core::mem::ManuallyDrop::new(made);
@@ -943,7 +916,7 @@ impl Drop for PlacedKey {
 /// it, as a [`PlacedKey`] does, and given back to it as it goes.
 #[cfg(feature = "advanced")]
 pub(crate) struct PlacedHold {
-    held: Declaration,
+    held: KeyHold,
     engine: Option<crate::session::EngineUnder>,
 }
 
@@ -968,7 +941,10 @@ impl PlacedHold {
 #[cfg(feature = "advanced")]
 impl Drop for PlacedHold {
     fn drop(&mut self) {
-        self.held.give_back(self.engine.as_deref());
+        give_back(
+            core::mem::replace(&mut self.held, KeyHold::NONE),
+            self.engine.as_deref(),
+        );
     }
 }
 
@@ -3983,7 +3959,7 @@ mod arena_key_tests {
     /// names no id), or by an owner not written in slot 3 (read as a view, a copy of its own).
     #[test]
     fn a_rows_loan_is_read_as_a_key_and_copied_through_the_same_body() {
-        use wz_session_core::session_tables::{KeyLoan, KeyexprCount, LentDeclaration};
+        use wz_session_core::session_tables::{KeyLoan, KeyexprCount};
 
         let (session, engine) = listening();
         let shared = crate::session::EngineHold::as_ref(&engine);
@@ -3996,7 +3972,7 @@ mod arena_key_tests {
         let count = unsafe { &*(count_at as *const KeyexprCount) };
         let text = "demo/rowloan/**";
         let loan = KeyLoan::zero();
-        let held = LentDeclaration { handle: row, count };
+        let held = (row, count);
         // SAFETY: the words stand to the end of the test and no one else writes them; the text is
         // static, the declaration's row stands while `declared` holds it, and the engine while
         // `engine` holds it.
@@ -4494,17 +4470,16 @@ mod arena_key_tests {
         let (mut session, engine) = listening();
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
         assert_eq!(
-            DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, &"k".repeat(longest + 1))
-                .err(),
+            DeclaredKeyexpr::keeping(Some(&engine), KeyHold::NONE, &"k".repeat(longest + 1)).err(),
             Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
-        let held = DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, "demo/a")
-            .expect("a short key");
+        let held =
+            DeclaredKeyexpr::keeping(Some(&engine), KeyHold::NONE, "demo/a").expect("a short key");
         assert!(held.is_session());
         // SAFETY: the session is live and owned here.
         let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
         assert_eq!(closed, Z_OK);
-        let copy = DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, "demo/b")
+        let copy = DeclaredKeyexpr::keeping(Some(&engine), KeyHold::NONE, "demo/b")
             .expect("a copy of its own");
         assert!(!copy.is_session());
         assert_eq!(held.share().expect("a share").literal(), "demo/a");

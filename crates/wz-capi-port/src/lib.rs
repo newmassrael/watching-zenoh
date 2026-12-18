@@ -130,8 +130,8 @@ pub use drive::{
     SessionDrive, StepRefused, TransmitHoldRefused,
 };
 pub use engine::{
-    in_canon_form, EngineHolder, FilterLinks, FilterWords, GetOf, GetOrder, KeyHolds,
-    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
+    in_canon_form, EngineHolder, FilterLinks, FilterWords, GetOf, GetOrder, RedeclareRefusal,
+    Retraction, SessionApi, Tickers, TokenState,
 };
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
@@ -151,6 +151,9 @@ pub use scout_ask::ScoutAsk;
 // its doors name it here as they did before it moved.
 pub use wz_session_core::callbacks::EngineDeliveries;
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
+// A hold on a declaration and what it asks of its session are the core's, where the count it is
+// one of lies: every ABI's object of a declaration keeps this one hold.
+pub use wz_session_core::session_tables::{KeyHold, KeyHolds};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
@@ -1857,152 +1860,6 @@ impl core::fmt::Debug for WireKey {
     }
 }
 
-/// One hold on a keyexpr declaration of a session, counted by the count of holders at the head of
-/// the declaration's row ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)), the
-/// declaration's one count, whose last hold goes back to the session ([`KeyHolds::release_keyexpr`]).
-///
-/// It is the row of the session's tables the hold was taken in, by which it is given back, and
-/// the address of that row's count, where the declaration's id is read: a declaration retracted
-/// whatever held it leaves its id to a later one once the ids wrap, and the row, whose generation
-/// moved on, names no declaration but its own.
-/// It names no session and lets nothing go when it is dropped, so the object of the ABI's that
-/// keeps it names its session beside it and gives it back to that session ([`Self::release`]); it
-/// is neither copied nor cloned, so each hold is given back once, and one dropped unused is warned
-/// of where it is made. What a session records holds its declarations in the same count itself,
-/// and takes no `KeyHold` ([`WireKey`]).
-///
-/// Every engine keeps its rows in place, so a hold names the address of its row's count
-/// ([`Self::taken`]): a copy takes its hold, and a holder that is not the last gives its own
-/// back, at the row itself, with no lock of the session.
-#[must_use = "a hold is given back to its session (`KeyHold::release`), or its declaration stays"]
-#[derive(Debug, PartialEq, Eq)]
-pub struct KeyHold {
-    /// The row the hold was taken in; `None` for a copy its session took no hold for.
-    row: Option<wz_session_core::session_tables::KeyexprHandle>,
-    /// The address of the row's count of holders
-    /// ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)), `0` where the engine
-    /// named none or the hold holds nothing.
-    head: usize,
-}
-
-impl KeyHold {
-    /// The hold an engine took in `row` of its tables
-    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on, named by `head`, the
-    /// count of the row's head, where a copy takes its hold and a holder that is not the last gives
-    /// its own back.
-    ///
-    /// # Safety
-    /// `head` is the count of the head of `row`
-    /// ([`KeyexprHead::count`](wz_session_core::session_tables::KeyexprHead::count)), and stays
-    /// at its address while the row stands and the session's tables do: the engine's table keeps
-    /// its rows in place (a region, what it was lent, or the growable policy's chunks,
-    /// [`Chunked`](wz_session_core::slot_map::Chunked)).
-    pub unsafe fn taken(
-        row: wz_session_core::session_tables::KeyexprHandle,
-        head: &wz_session_core::session_tables::KeyexprCount,
-    ) -> Self {
-        Self {
-            row: Some(row),
-            head: head as *const wz_session_core::session_tables::KeyexprCount as usize,
-        }
-    }
-
-    /// The address of the row's count ([`Self::taken`]), `0` for none: what a lent key names
-    /// its declaration by.
-    pub fn row_address(&self) -> usize {
-        self.head
-    }
-
-    /// The row's count, reached with no lock of the session ([`Self::taken`]); `None` for a hold
-    /// that names none, which holds nothing.
-    ///
-    /// # Safety
-    /// The session this hold was taken of stands (the caller holds it), so its tables, and the
-    /// row this hold counts, are where they were.
-    pub unsafe fn head<'a>(&self) -> Option<&'a wz_session_core::session_tables::KeyexprCount> {
-        if self.head == 0 {
-            return None;
-        }
-        // SAFETY: a non-zero address is the head `taken` was given, which stays where it is
-        // while the row stands, and the row stands while this hold counts it in tables the caller
-        // keeps standing.
-        Some(unsafe { &*(self.head as *const wz_session_core::session_tables::KeyexprCount) })
-    }
-
-    /// The id of the declaration held, read at its row's count
-    /// ([`KeyexprFacts`](wz_session_core::session_tables::KeyexprFacts)), where the row keeps it:
-    /// `0` for a hold that names no count, which holds nothing.
-    ///
-    /// # Safety
-    /// As [`Self::head`]: the session this hold was taken of stands.
-    pub unsafe fn mapping_id(&self) -> wz_session_core::wire_id::ExprId {
-        // SAFETY: the caller's; every count lies first in its row's facts.
-        unsafe { self.head() }.map_or(0, |count| unsafe { count.facts() }.id())
-    }
-
-    /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
-    /// the address of the row's count ([`Self::row_address`]), still a hold, which nothing gives
-    /// back while it is apart; [`Self::from_parts`] makes it a hold again.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Option<wz_session_core::session_tables::KeyexprHandle>,
-        usize,
-    ) {
-        let Self { row, head } = self;
-        (row, head)
-    }
-
-    /// The hold [`Self::into_parts`] kept apart, a hold again.
-    ///
-    /// # Safety
-    /// `row` and `head` are what `into_parts` gave for a hold that has not been made one again
-    /// since, of a session that stands for the call, so a count it names lies where it was.
-    pub unsafe fn from_parts(
-        row: Option<wz_session_core::session_tables::KeyexprHandle>,
-        head: usize,
-    ) -> Self {
-        Self { row, head }
-    }
-
-    /// The row the hold was taken in, `None` when it holds nothing.
-    pub fn row(&self) -> Option<wz_session_core::session_tables::KeyexprHandle> {
-        self.row
-    }
-
-    /// A copy of a hold whose session is gone, which holds nothing.
-    pub fn unheld(&self) -> Self {
-        Self { row: None, head: 0 }
-    }
-
-    /// Give the hold back to `session`, the session it was taken of; the last one retracts the
-    /// declaration. A hold that names where its row lies and is not the last is given back there,
-    /// with no lock of the session; the last goes back to the session, whose table removes the row.
-    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) {
-        let Some(row) = self.row else {
-            return;
-        };
-        // SAFETY: `session` is the session this hold was taken of, standing for the call.
-        if unsafe { self.head() }.is_some_and(|head| head.release_shared(row)) {
-            return;
-        }
-        session.release_keyexpr(row);
-    }
-
-    /// Let go of a hold whose session is gone: the count it was one of went with the session, so
-    /// there is nothing to give it back to.
-    pub fn outlived_its_session(self) {
-        let Self { row: _, head: _ } = self;
-    }
-
-    /// Let go of a hold the session's record of an entity took over: the key the entity was
-    /// declared with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so
-    /// the record gives it back with its row, and this holder gives it back to no one.
-    pub fn handed_over(self) {
-        let Self { row: _, head: _ } = self;
-    }
-}
-
 /// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
 /// length because they are lent past the engine's lock, the record keeping them at one address
 /// while the entity stands (a publisher's schema, [`crate::SessionApi::filter_schema`]).
@@ -2275,7 +2132,7 @@ impl WireKey {
         self.handing_own_at(wz_session_core::session_tables::KeyexprRef {
             // SAFETY: the caller's.
             id: unsafe { hold.mapping_id() },
-            row: hold.row,
+            row: hold.row(),
         })
     }
 
@@ -3609,8 +3466,7 @@ mod tests {
             "a declaration named alone is not handed"
         );
         hold.outlived_its_session();
-        // SAFETY: as above.
-        let empty = unsafe { KeyHold::from_parts(Some(row), 0) }.unheld();
+        let empty = KeyHold::NONE;
         // SAFETY: the hold names no count, so no row is reached.
         let unheld = unsafe { WireKey::literal().handing_own(&empty) };
         assert!(!unheld.hands_own());

@@ -33,7 +33,7 @@ use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
-use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
+use wz_session_core::session_tables::{KeyHolds, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
@@ -127,32 +127,6 @@ impl Retraction {
             Self::Unknown
         }
     }
-}
-
-/// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
-/// engine's own count of the declaration's holders. Apart from [`SessionApi`], so a hold names
-/// its session by these two operations alone, and a build whose doors reach the engine as its own
-/// type makes no table of every operation of the session for it.
-///
-/// A hold names the declaration by its row, generation and all, not by its id: a declaration
-/// retracted whatever held it leaves its id to a later one once the ids wrap, and a hold of the
-/// first is then no hold of the second.
-pub trait KeyHolds: Send + Sync {
-    /// Let go of one hold on the declaration in row `row`; the last one retracts it. A row that
-    /// went, whatever row took its slot since, is let go of by nothing.
-    fn release_keyexpr(&self, row: KeyexprHandle);
-
-    /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
-    /// bytes of `key` it covers, read in the session's tables
-    /// ([`SessionTables::declared_prefix`](wz_session_core::session_tables::SessionTables::declared_prefix)).
-    /// `None` for a row that went, one that declares another key, or a closed session: the key is
-    /// then named whole. The one reading of a lent key's declaration, which names its row and no
-    /// session, so a row another session's holder named is judged by what this session declares.
-    fn declared_prefix(
-        &self,
-        row: KeyexprHandle,
-        key: &str,
-    ) -> Option<(wz_session_core::wire_id::ExprId, usize)>;
 }
 
 /// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the

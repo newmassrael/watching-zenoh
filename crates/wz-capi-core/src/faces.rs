@@ -2279,12 +2279,7 @@ unsafe fn lend_entry_key(
         .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| !row.links().restriction().is_restricted())
         .filter(|(_, row)| key.as_bytes().starts_with(row.key().as_bytes()))
-        .map(
-            |(handle, row)| wz_session_core::session_tables::LentDeclaration {
-                handle,
-                count: row.head().count(),
-            },
-        );
+        .map(|(handle, row)| (handle, row.head().count()));
     // SAFETY: the caller's for the loan and the text; the growable table keeps its rows in chunks
     // that are only ever added (`Chunked`), so a row stays where it was put while it stands, and
     // the entry holds the declaration until the entity is retracted.
