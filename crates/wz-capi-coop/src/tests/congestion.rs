@@ -1317,7 +1317,6 @@ mod stalled_link {
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare_form::InterestAsk;
     use wz_session_core::locality::Locality;
-    #[cfg(feature = "listen")]
     use wz_session_core::policy::HeldPublishDrop;
     use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
     use wz_session_core::publish_options::PublishOptions;
@@ -1490,16 +1489,17 @@ mod stalled_link {
 
     /// A client publisher whose queue is `tx_queue` brings its session up with the stand-in, whose
     /// link then takes nothing more; a blocking publish holds the session waiting for room on it,
-    /// and a droppable one with `options` is made inside that wait. The session is stepped until
-    /// it closes after the blocking publish.
+    /// and a droppable one with `options` is made inside that wait. The session opens under
+    /// `held-publish-drop = held` and is stepped until it closes after the blocking publish.
     fn behind_a_blocking_publish(
         seed: u64,
         tx_queue: TxQueueConf,
+        held: HeldPublishDrop,
         options: PublishOptions<'static>,
     ) -> Behind {
         let sim = Sim::new(seed);
         let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let publisher = stalling_publisher(&sim, 0xb7, tx_queue);
+        let publisher = stalling_publisher_under(&sim, 0xb7, tx_queue, held);
         sim.rest(&publisher);
         sim.withhold_room(STAND_IN_AT);
         let beside = beside_the_wait(&sim, &publisher, "demo/stall", b"dropped", options);
@@ -3608,15 +3608,20 @@ mod stalled_link {
         dropped.expect("CONTROL: the droppable publish ran while the blocking one waited for room")
     }
 
-    /// Under zenoh's profile, while a blocking publish holds the session waiting for room on the
-    /// full link, a droppable one asks the link for room out of its own `wait_before_drop`, finds
+    /// Under zenoh's profile and zenoh's `held-publish-drop`, `held-faces`, while a blocking
+    /// publish holds the session waiting for room on the full link, a droppable one asks the link for room out of its own `wait_before_drop`, finds
     /// none, and returns with success within it, closing nothing; the blocking one waits out its
     /// `wait_before_close`, and the session is closed after it. Turned red by a droppable publish
     /// that waits for the session (the blocking one's whole wait), or one that asks no room.
     #[test]
     fn a_droppable_publish_is_not_held_behind_a_blocking_one_on_a_full_link() {
         each_seed(|seed| {
-            let seen = behind_a_blocking_publish(seed, zenohs(), publish(CongestionControl::Drop));
+            let seen = behind_a_blocking_publish(
+                seed,
+                zenohs(),
+                HeldPublishDrop::HeldFaces,
+                publish(CongestionControl::Drop),
+            );
             let dropped = ran_beside(seen.dropped);
             assert_eq!(
                 dropped.answer,
@@ -3645,7 +3650,7 @@ mod stalled_link {
         });
     }
 
-    /// Under zenoh's profile, a droppable publish that finds the session held by a blocking one
+    /// Under zenoh's profile and `held-faces`, a droppable publish that finds the session held by a blocking one
     /// waiting for room on the full link asks the link for room and is dropped, and allocates
     /// nothing of the heap doing so: what a session does after its open takes no memory. CONTROL:
     /// the publish was dropped, the ask made. Turned red by an ask that copies the faces it asks
@@ -3653,7 +3658,12 @@ mod stalled_link {
     #[test]
     fn a_droppable_publish_behind_a_held_session_allocates_nothing() {
         each_seed(|seed| {
-            let seen = behind_a_blocking_publish(seed, zenohs(), publish(CongestionControl::Drop));
+            let seen = behind_a_blocking_publish(
+                seed,
+                zenohs(),
+                HeldPublishDrop::HeldFaces,
+                publish(CongestionControl::Drop),
+            );
             let dropped = ran_beside(seen.dropped);
             assert_eq!(
                 dropped.answer,
@@ -3680,7 +3690,8 @@ mod stalled_link {
                     schema: Some(b"text".to_vec()),
                 })
                 .with_attachment(b"att");
-            let seen = behind_a_blocking_publish(seed, zenohs(), options);
+            let seen =
+                behind_a_blocking_publish(seed, zenohs(), HeldPublishDrop::HeldFaces, options);
             let dropped = ran_beside(seen.dropped);
             assert_eq!(
                 dropped.answer,
@@ -3694,8 +3705,9 @@ mod stalled_link {
         });
     }
 
-    /// Under the pico profile, read when the session was opened, a droppable publish that finds
-    /// the session held is dropped at once and its caller is told, as pico's put fails when its
+    /// Under the pico profile, read when the session was opened, and zenoh-pico's
+    /// `held-publish-drop`, `every-face`, a droppable publish that finds the session held is
+    /// dropped at once and its caller is told, as pico's put fails when its
     /// held transmit lock drops the message. It asks the link nothing, so it takes none of the
     /// session's clock: the profile's own `wait_before_drop` is `wait_before_close`'s five
     /// seconds, which an ask on the full link would spend before it answered.
@@ -3712,7 +3724,12 @@ mod stalled_link {
             "CONTROL: an ask would wait this long"
         );
         each_seed(|seed| {
-            let seen = behind_a_blocking_publish(seed, picos(), publish(CongestionControl::Drop));
+            let seen = behind_a_blocking_publish(
+                seed,
+                picos(),
+                HeldPublishDrop::EveryFace,
+                publish(CongestionControl::Drop),
+            );
             let dropped = ran_beside(seen.dropped);
             assert_eq!(dropped.answer, Err(FanoutError::HeldConduit));
             assert_eq!(
@@ -4255,7 +4272,6 @@ mod stalled_link {
     }
 
     /// [`stalling_publisher`] opened under `held-publish-drop = held`.
-    #[cfg(feature = "listen")]
     fn stalling_publisher_under(
         sim: &Sim,
         zid: u8,
@@ -4363,8 +4379,9 @@ mod stalled_link {
         });
     }
 
-    /// Under either profile a blocking publish waits for room on one face's full link with nothing
-    /// of the session held, so a droppable publish made inside that wait reaches the other face,
+    /// Under either profile and `held-publish-drop = held-faces` a blocking publish waits for room
+    /// on one face's full link with nothing of the session held, so a droppable publish made inside
+    /// that wait reaches the other face,
     /// whose link has room, within the wait: that face's peer has heard it before the blocking
     /// publish returns, as each of zenoh-pico's peers is written under its own transmit lock.
     /// CONTROL: the droppable publish ran inside the blocking one's wait, which was its whole
@@ -4378,7 +4395,8 @@ mod stalled_link {
                 let sim = Sim::new(seed);
                 let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let reading = Rc::new(sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held));
-                let publisher = stalling_publisher(&sim, 0xba, tx_queue);
+                let publisher =
+                    stalling_publisher_under(&sim, 0xba, tx_queue, HeldPublishDrop::HeldFaces);
                 publisher
                     .attach_face(&format!("tcp/{SECOND_AT}"))
                     .expect("the second stand-in is dialled");
@@ -4429,7 +4447,7 @@ mod stalled_link {
         });
     }
 
-    /// Under the pico queue profile and `held-publish-drop = held-faces`, the policy's default, a
+    /// Under the pico queue profile and `held-publish-drop = held-faces`, zenoh's value, a
     /// droppable publish beside a blocking one that is sending on one face is dropped at once on
     /// that face alone, as each of upstream's transports drops on its own queue; the session's
     /// other face is still sent it, once, and its caller is answered as sent, as a caller told of
@@ -4438,11 +4456,6 @@ mod stalled_link {
     #[cfg(feature = "listen")]
     #[test]
     fn under_the_pico_profile_a_publish_held_on_one_face_still_reaches_the_other() {
-        assert_eq!(
-            SessionPolicy::defaults().held_publish_drop(),
-            HeldPublishDrop::HeldFaces,
-            "CONTROL: the tests' sessions open under held-faces"
-        );
         each_seed(|seed| {
             let seen = beside_a_blocking_publish(seed, picos(), HeldPublishDrop::HeldFaces);
             assert_eq!(
