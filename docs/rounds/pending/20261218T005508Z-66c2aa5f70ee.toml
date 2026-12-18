@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: payload block tests no longer hold the process pool's blocks, so tests running beside them cannot run out of room.
+'''
+changes = '''
+- A refused block is refused on the test's own thread; the largest-room test takes its own heap blocks.
+- Test-only changes in bytes.rs and process_pool.rs.
+'''
+verification = '''
+- 20 runs with different thread counts, each ran=53 passed=53; clippy rc0; static gates rc0.
+- Kind: defect fix (flake), image bytes 0.
+'''
+carry = '''
+- None.
+'''
