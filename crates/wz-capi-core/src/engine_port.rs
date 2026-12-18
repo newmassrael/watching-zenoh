@@ -302,7 +302,6 @@ impl wz_capi_port::SessionApi for SharedSession {
                 })
                 .map(|id| Declared {
                     id: EntityRow::by_id(id),
-                    key: wz_capi_port::KeyView::ABSENT,
                 }),
             #[cfg(feature = "liveliness")]
             OrderKind::LivelinessSubscriber { history, sink } => {
@@ -487,13 +486,6 @@ impl wz_capi_port::SessionApi for SharedSession {
 
     fn next_entity_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
         SharedSession::next_entity_id(self)
-    }
-
-    // Read off the entry the id names, whose text stays where it is while the entry does.
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
-            SharedSession::entity_key(self, id)
-        })
     }
 
     // Each entry of the registry keeps the words in a box of its own, found by the entity's id.

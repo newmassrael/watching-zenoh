@@ -7087,22 +7087,31 @@ mod tests {
             .expect("the block holds its handle")
             .row();
         let shared = crate::session::EngineHold::as_ref(&engine);
-        let record = wz_capi_port::SessionApi::entity_key(shared, row);
-        let own = record.own.expect("the record holds the own declaration");
+        // SAFETY: the loan is live until the subscriber is let go of below.
+        let lent = unsafe { crate::session::z_subscriber_keyexpr(loaned) };
+        // SAFETY: as above; the door wrote the loan's owner, so it reads as a key of the session.
+        let record = unsafe { crate::keyexpr::declared_of(lent) }
+            .expect("the record's key names its session");
+        let held = record
+            .held_on(shared, wz_session_core::link_restriction::RowLinks::ANY)
+            .expect("the record holds the own declaration");
+        let (own_row, mapping) = (
+            held.declaration.row.expect("the declaration's row"),
+            held.declaration.id,
+        );
         assert_eq!(
-            wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
-            Some((own.mapping, own.prefix_len)),
+            wz_capi_port::KeyHolds::declared_prefix(shared, own_row, key),
+            Some((mapping, held.prefix_len)),
             "CONTROL: the record's hold keeps the declaration standing"
         );
         assert_eq!(
-            own.prefix_len,
+            held.prefix_len,
             "demo/lent/sub".len(),
             "the key's non-wild start"
         );
         // SAFETY: the loan is live until the subscriber is let go of below, and the row its slot 2
         // names stands while the record holds the declaration.
         unsafe {
-            let lent = crate::session::z_subscriber_keyexpr(loaned);
             assert_eq!(
                 lent.cast::<usize>(),
                 wz_capi_port::SessionApi::entity_key_loan(shared, row)
@@ -7112,20 +7121,20 @@ mod tests {
                     .cast_const(),
                 "the loan lies in the row's own words"
             );
-            assert_eq!((*lent)._start, record.start, "the bytes the record keeps");
+            assert_ne!((*lent)._start, key.as_ptr(), "not the caller's bytes");
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
             assert_eq!(
                 (*lent)._handle,
-                own.row_address(),
+                record.row_address(),
                 "slot 2 names the declaration's count, with no mark of a view's"
             );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
-                wire.mapping_id, own.mapping,
+                wire.mapping_id, mapping,
                 "named on the wire by the declaration"
             );
 
-            let count = &*(own.row_address() as *const KeyexprCount);
+            let count = &*(record.row_address() as *const KeyexprCount);
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
@@ -7136,7 +7145,7 @@ mod tests {
             );
             assert_eq!(
                 (*z_keyexpr_loan(&copy))._handle,
-                own.row_address(),
+                record.row_address(),
                 "at its row"
             );
             assert_eq!(
@@ -7146,7 +7155,7 @@ mod tests {
             z_keyexpr_drop(z_keyexpr_move(&mut copy));
             assert_eq!(count.holds(), holds, "the copy gave its hold back");
 
-            let taken = core::iter::from_fn(|| count.retain(own.row).ok()).count();
+            let taken = core::iter::from_fn(|| count.retain(own_row).ok()).count();
             let mut refused = z_owned_keyexpr_t::null_value();
             assert_eq!(
                 z_keyexpr_clone(&mut refused, lent),
@@ -7155,14 +7164,14 @@ mod tests {
             );
             assert!(!z_internal_keyexpr_check(&refused), "nothing is made");
             for _ in 0..taken {
-                count.release_shared(own.row);
+                count.release_shared(own_row);
             }
             assert_eq!(count.holds(), holds, "CONTROL: the test's holds went back");
         }
         // SAFETY: the subscriber made above, let go of once here.
         unsafe { z_subscriber_drop(z_subscriber_move(&mut owned)) };
         assert_eq!(
-            wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
+            wz_capi_port::KeyHolds::declared_prefix(shared, own_row, key),
             None,
             "retracted, the record and its hold of the key are gone: the declaration went with them"
         );

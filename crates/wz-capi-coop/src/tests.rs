@@ -280,6 +280,32 @@ fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprI
     unsafe { hold.mapping_id() }
 }
 
+/// What the loan at `words` lends, read where the engine lent it
+/// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)): the text, the id of the
+/// declaration it is lent with, read at the count it names (`0` for none), and how many bytes of
+/// the key the declaration covers.
+// Every loan a test reads is of a record that test holds standing past the read.
+fn lent_of(
+    words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+) -> (String, wz_session_core::wire_id::ExprId, usize) {
+    // SAFETY: the words are a standing record's loan, written as the record was made; a non-zero
+    // count is the head of the declaration's row, which the record holds while it stands.
+    unsafe {
+        let read = *words.as_ptr();
+        let count = read[2] as *const wz_session_core::session_tables::KeyexprCount;
+        let id = if count.is_null() {
+            0
+        } else {
+            (*count).facts().id()
+        };
+        (
+            wz_session_core::session_tables::KeyLoan::lent_text(words).to_owned(),
+            id,
+            read[4],
+        )
+    }
+}
+
 /// The lease a router stand-in's session advertises unless its node states another.
 const ROUTER_LEASE_MS: u64 = 10_000;
 

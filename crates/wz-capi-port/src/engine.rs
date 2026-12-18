@@ -326,11 +326,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// full table, a key the session cannot hold, or a closed session; [`Refusal::NotBuilt`] for
     /// a kind the engine keeps no row of in this build.
     ///
-    /// Declared, it answers its row ([`EntityRow`]) with its key as the engine keeps it
-    /// ([`Declared::key`]): its text where the engine's record of the entity holds it, and the
-    /// declaration the record holds that the key begins with, when it holds one; valid until the
-    /// entity is retracted. A token answers no key ([`KeyView::ABSENT`](crate::KeyView::ABSENT)):
-    /// no door lends a token's key. The record holds the declarations `wire` and `retraction`
+    /// Declared, it answers its row ([`EntityRow`]); the record lends the entity's key from its
+    /// making on ([`Self::entity_key_loan`]). The record holds the declarations `wire` and `retraction`
     /// name until the entity is retracted, so the entity keeps none of its own. A callback the
     /// order hands is let go of by the engine once it is done with it, after its last call has
     /// returned; a queryable's is called with the holder of the face each query came in on, and
@@ -491,8 +488,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands.
+    /// filter's record: the engine lends the key in them as it makes the record, the ABI writes its
+    /// own word, and they lie at one address while the filter stands.
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
@@ -773,20 +770,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         let _ = self.undeclare_entity(row);
     }
 
-    /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
-    /// where the engine's record of the entity keeps it, with the declaration the record holds
-    /// that the key begins with, read where the record holds both, valid while the entity stands.
-    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for an entity retracted and one of a closed
-    /// session; an engine whose records of a token keep no key answers it for a token, whose key
-    /// no door lends.
-    fn entity_key(&self, row: EntityRow) -> crate::KeyView;
-
     /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
     /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
-    /// engine's record of the entity: zero until the ABI writes them, and at one address while the
-    /// entity stands, as a record holds them in place. `None` for an entity retracted and one of a
-    /// closed session; an engine whose records of a token keep no key may answer none for a token,
-    /// whose key no door lends.
+    /// engine's record of the entity: the engine lends the key in them as it makes the record
+    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)), the ABI writes its own
+    /// word, and they lie at one address while the entity stands. `None` for an entity retracted
+    /// and one of a closed session; an engine whose records of a token keep no key may answer none
+    /// for a token, whose key no door lends.
     fn entity_key_loan(
         &self,
         row: EntityRow,
@@ -1482,6 +1472,12 @@ impl FilterWords {
             loan: wz_session_core::session_tables::KeyLoan::zero(),
             facts: wz_session_core::session_tables::FilterFacts::zero(),
         }
+    }
+
+    /// The loan, which the engine lends the filter's key in as it makes the record
+    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)).
+    pub fn key_loan(&self) -> &wz_session_core::session_tables::KeyLoan {
+        &self.loan
     }
 
     /// The words of the loan, where they lie: at this value's own address.

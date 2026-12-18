@@ -609,13 +609,9 @@ mod tests {
         )
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
         let loan = declared.loan;
-        // SAFETY: the record keeps the text, a `str` there, until the filter is retracted below.
-        let keyexpr = unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                declared.key.start,
-                declared.key.len,
-            ))
-        };
+        // SAFETY: the engine lent the key in the record's words, which stand until the filter is
+        // retracted below.
+        let keyexpr = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
         assert_eq!(keyexpr, "demo/filtered");
         assert_ne!(
             declared.own.id, 0,
@@ -630,7 +626,7 @@ mod tests {
         // SAFETY: the words hold the loan written at the declaration, standing until the retract.
         unsafe {
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some("demo/filtered"));
-            assert_eq!((*lent)._start, declared.key.start, "the record's text");
+            assert_eq!((*lent)._start, keyexpr.as_ptr(), "the record's text");
         }
         let facts = filter
             .facts(pico.engine)

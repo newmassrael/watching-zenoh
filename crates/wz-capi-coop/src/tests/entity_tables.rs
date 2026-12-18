@@ -2098,9 +2098,8 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
 
 /// The words the ABI keeps beside an entity lie in the session's row of it
 /// (`wz_capi_port::SessionApi::entity_key_loan`): lending the entity's key when it is declared, with no
-/// owner, the owner written and read back at one address while it stands, and none once it is undeclared or its session closed; its key
-/// (`wz_capi_port::SessionApi::entity_key`) is read off the same row, and absent once it went. The CONTROL
-/// is the entity's id, read off the same row. Turned red by an engine that answers words from a
+/// owner, the owner written and read back at one address while it stands, and none once it is
+/// undeclared or its session closed. The CONTROL is the entity's id, read off the same row. Turned red by an engine that answers words from a
 /// place other than the row, or answers them past the entity.
 #[test]
 fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
@@ -2127,13 +2126,6 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
             engine.entity_id_of(row).is_some(),
             "CONTROL: the row stands"
         );
-        let key = engine.entity_key(row);
-        // SAFETY: the view names the row's text, which stands while the row does.
-        let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
-        assert_eq!(
-            text, b"demo/loan/**",
-            "the row's key, read where the row keeps it"
-        );
         let at = engine.entity_key_loan(row).expect("the row's words");
         // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
         unsafe {
@@ -2155,7 +2147,6 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
         );
         engine.undeclare_entity(row);
         assert_eq!(engine.entity_key_loan(row), None, "none once undeclared");
-        assert!(engine.entity_key(row).is_absent(), "nor its key");
         let again = declare(&engine);
         assert!(
             engine.entity_key_loan(again).is_some(),

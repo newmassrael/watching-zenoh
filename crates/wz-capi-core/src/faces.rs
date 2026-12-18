@@ -2260,29 +2260,40 @@ fn declaration_handed(wire: &WireKey) -> KeyexprRef {
     }
 }
 
-/// `key`, the text an entry of the registry keeps, lent with the declaration the entry holds that
-/// the key begins with: that of the entity's own key, or else the one its key is named by, as
-/// `declarations_named` puts the own one second when it is another.
-fn lent_entry_key(
+/// Lend `key`, the text an entry of the registry keeps, in the entry's `loan`, with the
+/// declaration the entry holds that the key begins with: that of the entity's own key, or else
+/// the one its key is named by, as `declarations_named` puts the own one second when it is
+/// another.
+///
+/// # Safety
+/// As [`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend): `loan` is the entry's,
+/// lent to no one yet, and `key` is the entry's heap text, which stays where it is while the
+/// entry stands.
+unsafe fn lend_entry_key(
     tables: &SessionTables<CoreRows, Heap>,
+    loan: &wz_session_core::session_tables::KeyLoan,
     key: &str,
     held: [Option<KeyexprHandle>; 2],
-) -> wz_capi_port::KeyView {
+) {
     // A declaration on a set names the key only on the links of its set, so the program, which
-    // may name the key on any link, is lent the text alone.
+    // may name the key on any link, is lent the text alone; and a key the declaration does not
+    // begin cannot be named by it.
     let lent = held[1]
         .or(held[0])
         .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
-        .filter(|(_, row)| !row.links().restriction().is_restricted());
-    match lent {
-        // SAFETY: the growable table keeps its rows in chunks that are only ever added
-        // (`Chunked`), so a row stays where it was put while it stands; and the entry holds the
-        // declaration until the entity is retracted.
-        Some((handle, row)) => unsafe {
-            wz_capi_port::KeyView::holding(key, handle, row.key(), row.id(), row.head().count())
-        },
-        None => wz_capi_port::KeyView::literal(key),
-    }
+        .filter(|(_, row)| !row.links().restriction().is_restricted())
+        .filter(|(_, row)| key.as_bytes().starts_with(row.key().as_bytes()))
+        .map(
+            |(handle, row)| wz_session_core::session_tables::LentDeclaration {
+                handle,
+                count: row.head().count(),
+                covers: row.key().len(),
+            },
+        );
+    // SAFETY: the caller's for the loan and the text; the growable table keeps its rows in chunks
+    // that are only ever added (`Chunked`), so a row stays where it was put while it stands, and
+    // the entry holds the declaration until the entity is retracted.
+    unsafe { loan.lend(key, lent) }
 }
 
 // The witness that a build without `liveliness` keeps no table of the session's tokens or of its
@@ -6663,9 +6674,10 @@ impl SharedSession {
             Vec::new()
         };
         let leg = (!history.is_empty()).then(|| sink());
-        // The text is the entry's heap buffer, which stays where it is when the entries move and
-        // goes with the entry.
-        let key = lent_entry_key(&guard.tables, &keyexpr, held);
+        let loan = Box::new(wz_session_core::session_tables::KeyLoan::zero());
+        // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer,
+        // which stays where it is when the entries move and goes with the entry.
+        unsafe { lend_entry_key(&guard.tables, &loan, &keyexpr, held) };
         guard.live_subs.push(LiveSubEntry {
             held,
             id,
@@ -6676,7 +6688,7 @@ impl SharedSession {
             wire,
             sink,
             row,
-            loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
+            loan,
         });
         drop(guard);
         // What the groups already held is told to the subscription now, on this thread and
@@ -6694,7 +6706,7 @@ impl SharedSession {
                 });
             }
         }
-        Ok(wz_capi_port::Declared { id, key })
+        Ok(wz_capi_port::Declared { id })
     }
 
     /// The legs of the liveliness subscriptions that the token on `keyexpr` is told to, one per
@@ -7802,15 +7814,15 @@ impl SharedSession {
         // the literal.
         #[cfg(feature = "multicast-transport")]
         Self::subscribe_on_groups(&mut guard, &entry);
-        // The text is the entry's heap buffer, which stays where it is when the entries move and
-        // goes with the entry.
-        let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer,
+        // which stays where it is when the entries move and goes with the entry.
+        unsafe { lend_entry_key(&guard.tables, &entry.loan, &entry.keyexpr, entry.held) };
         guard.subs.push(entry);
         drop(guard);
         // The row re-judged the half's matching watches as it was registered: the listeners
         // that count the session's own subscribers hear it on this thread.
         self.local.drain_registration_fires(staging);
-        Ok(wz_capi_port::Declared { id, key: lent })
+        Ok(wz_capi_port::Declared { id })
     }
 
     /// Record a C matching listener in the SSOT and install it on every live
@@ -8185,7 +8197,9 @@ impl SharedSession {
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let keyexpr: Arc<str> = Arc::from(keyexpr);
-        let key = lent_entry_key(&guard.tables, &keyexpr, [held, None]);
+        let words = Box::new(wz_capi_port::FilterWords::new());
+        // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer.
+        unsafe { lend_entry_key(&guard.tables, words.key_loan(), &keyexpr, [held, None]) };
         guard.filters.push(FilterEntry {
             id,
             plane,
@@ -8198,11 +8212,11 @@ impl SharedSession {
             cache: None,
             plain: None,
             held,
-            words: Box::new(wz_capi_port::FilterWords::new()),
+            words,
             schema: None,
             links: LinkRestriction::Any,
         });
-        Ok(wz_capi_port::Declared { id, key })
+        Ok(wz_capi_port::Declared { id })
     }
 
     /// Limit every write of the entity holding write filter `id` that states no set of its own to
@@ -8775,26 +8789,6 @@ impl SharedSession {
             .map(|entry| entry.links)
     }
 
-    /// The key of the entity `id` names as its declaration lent it: the entry's text, which stays
-    /// where it is while the entry does, with the declaration the entry holds that the key begins
-    /// with ([`lent_entry_key`]); absent for a token, whose key no door lends, and an id no list
-    /// holds.
-    pub(crate) fn entity_key(&self, id: EntityId) -> wz_capi_port::KeyView {
-        let guard = self.lock();
-        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
-            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
-        }
-        #[cfg(feature = "liveliness")]
-        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
-            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
-        }
-        #[cfg(feature = "queryable")]
-        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
-            return lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
-        }
-        wz_capi_port::KeyView::ABSENT
-    }
-
     /// The words the ABI keeps beside the entity `id` names ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in its
     /// entry's box: a subscriber's, a liveliness subscriber's or a queryable's, which a door lends
     /// the key of; `None` for a token, whose key no door lends, and an id no list holds.
@@ -9091,15 +9085,15 @@ impl SharedSession {
         // reaches it, and its replies leave on the group.
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
         Self::answer_on_groups(&mut guard, &entry);
-        // The text is the entry's heap buffer, which stays where it is when the entries move and
-        // goes with the entry.
-        let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
+        // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer,
+        // which stays where it is when the entries move and goes with the entry.
+        unsafe { lend_entry_key(&guard.tables, &entry.loan, &entry.keyexpr, entry.held) };
         guard.qbls.push(entry);
         drop(guard);
         // The row re-judged the half's matching watches as it was registered: the listeners
         // that count the session's own queryables hear it on this thread.
         self.local.drain_registration_fires(staging);
-        Ok(wz_capi_port::Declared { id, key: lent })
+        Ok(wz_capi_port::Declared { id })
     }
 
     /// Drop a C queryable: remove it from the SSOT so no future face replays
@@ -9479,7 +9473,6 @@ impl SharedSession {
                 .id
                 .as_id()
                 .expect("the registry names its entities by their ids"),
-            key: declared.key,
         })
     }
 
@@ -9675,11 +9668,11 @@ mod matching_aggregate_tests {
     }
 
     /// Through the engine port a write filter's entry keeps its entity's schema as given, a
-    /// non-UTF-8 one included, and the ABI's words in a box of the entry's: its key loan, apart from
-    /// another filter's, and its facts, zero when declared; none of them is answered once the filter
-    /// is undeclared. The CONTROL is a filter declared with no schema. Turned red by a schema kept as
-    /// other bytes or not kept (`schema`), a loan shared between filters (`loan`), or words
-    /// answered past the filter (`gone`).
+    /// non-UTF-8 one included, and the ABI's words in a box of the entry's: its key loan, lent as
+    /// the entry is made and apart from another filter's, and its facts, zero when declared; none of
+    /// them is answered once the filter is undeclared. The CONTROL is a filter declared with no
+    /// schema. Turned red by a schema kept as other bytes or not kept (`schema`), a loan not lent
+    /// (`lent`) or shared between filters (`loan`), or words answered past the filter (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
         use wz_session_core::session_tables::FILTER_FACTS_WORDS;
@@ -9720,7 +9713,12 @@ mod matching_aggregate_tests {
             wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
-            assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+            assert_eq!(
+                lent_declaration(loan),
+                ("wz/wf/schema", 0, 0),
+                "lent, with no declaration"
+            );
+            assert_eq!((*loan.as_ptr())[3], 0, "the owner's word left to the ABI");
             assert_eq!(
                 *facts.as_ptr(),
                 [0; FILTER_FACTS_WORDS],
@@ -9837,6 +9835,29 @@ mod matching_aggregate_tests {
         );
     }
 
+    /// What the loan at `words` lends, read where [`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)
+    /// writes it: the text, the address of the count of the declaration it is lent with (`0` for
+    /// none), and how many bytes of the key the declaration covers.
+    fn lent_declaration(
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> (&'static str, usize, usize) {
+        // SAFETY: every caller reads a standing entry's loan, before the entry goes.
+        unsafe {
+            let text = wz_session_core::session_tables::KeyLoan::lent_text(words);
+            let read = *words.as_ptr();
+            (text, read[2], read[4])
+        }
+    }
+
+    /// The address of the count of the declaration in `row` of `shared`'s tables, `0` for none.
+    fn count_at(shared: &SharedSession, row: KeyexprHandle) -> usize {
+        shared
+            .lock()
+            .tables
+            .keyexpr(row)
+            .map_or(0, |row| core::ptr::from_ref(row.head().count()) as usize)
+    }
+
     /// A write filter's entry keeps its key and holds the declaration the key is named by, which the
     /// entity's key is lent with, from the filter's declaration until its undeclaration, when the
     /// hold goes back. Turned red by an entry that takes no hold, lends another text or no
@@ -9856,10 +9877,7 @@ mod matching_aggregate_tests {
         let row = hold.row().expect("a hold names its row");
         let holds =
             |shared: &SharedSession| shared.lock().tables.keyexpr(row).map(|row| row.holds());
-        let wz_capi_port::Declared {
-            id: filter,
-            key: lent,
-        } = shared
+        let wz_capi_port::Declared { id: filter } = shared
             .declare_write_filter(
                 FilterPlane::Subscribers,
                 key.to_owned(),
@@ -9870,15 +9888,10 @@ mod matching_aggregate_tests {
             )
             .expect("a session with ids left declares");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
-        // SAFETY: the entry keeps the text where it lent it until the filter is undeclared below.
-        let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
-        assert_eq!(text, key.as_bytes());
-        let own = lent.own.expect("lent with the declaration the entry holds");
-        // SAFETY: the hold was taken of `shared`, which stands for the read.
-        let mapping = unsafe { hold.mapping_id() };
+        let loan = shared.filter_key_loan(filter).expect("the entry's words");
         assert_eq!(
-            (own.row, own.mapping, own.prefix_len),
-            (row, mapping, key.len())
+            lent_declaration(loan),
+            (key, count_at(&shared, row), key.len())
         );
         shared.undeclare_write_filter(filter);
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
@@ -9905,38 +9918,31 @@ mod matching_aggregate_tests {
         let row = hold.row().expect("a hold names its row");
         let holds =
             |shared: &SharedSession| shared.lock().tables.keyexpr(row).map(|row| row.holds());
-        let wz_capi_port::Declared {
-            id: entity,
-            key: lent,
-        } = wz_capi_port::SessionApi::declare_entity_on_wire(
-            &shared,
-            key,
-            // SAFETY: the hold was taken of `shared`, which stands for the read.
-            WireKey::aliased_tail(unsafe { hold.mapping_id() }, 0).at_row(Some(row)),
-            None,
-            wz_capi_port::EntityOrder::queryable(
-                Locality::Any,
-                false,
-                false,
-                wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
-            ),
-        )
-        .expect("a session with ids left declares");
+        let wz_capi_port::Declared { id: entity } =
+            wz_capi_port::SessionApi::declare_entity_on_wire(
+                &shared,
+                key,
+                // SAFETY: the hold was taken of `shared`, which stands for the read.
+                WireKey::aliased_tail(unsafe { hold.mapping_id() }, 0).at_row(Some(row)),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+                ),
+            )
+            .expect("a session with ids left declares");
         let id = entity
             .as_id()
             .expect("the registry names its entities by their ids");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
         let kept = |shared: &SharedSession| shared.lock().qbls.iter().any(|entry| entry.id == id);
         assert!(kept(&shared), "CONTROL: the entry stands");
-        // SAFETY: the entry keeps the text where it lent it until the queryable is retracted below.
-        let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
-        assert_eq!(text, key.as_bytes());
-        let own = lent.own.expect("lent with the declaration the entry holds");
-        // SAFETY: the hold was taken of `shared`, which stands for the read.
-        let mapping = unsafe { hold.mapping_id() };
+        let loan = shared.entity_key_loan(id).expect("the entry's words");
         assert_eq!(
-            (own.row, own.mapping, own.prefix_len),
-            (row, mapping, key.len())
+            lent_declaration(loan),
+            (key, count_at(&shared, row), key.len())
         );
         wz_capi_port::SessionApi::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
