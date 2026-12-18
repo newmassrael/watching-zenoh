@@ -11846,6 +11846,21 @@
       "carry_forward_bullets": [
         "A flaky test seen while checking it, node_advanced's replay of history and what follows (1 of 50 runs loses a sample), is being attributed by the same lane."
       ]
+    },
+    "Round 6450": {
+      "decision_summary": "Defect: in every form with the router feature, a test of a put beside a run of declarations hung for ever. Every link read there goes through a wrapping hand (Around), and the hand passed on every method of EventSink but runs_on and takes_units, which fell back to their default of doing nothing; so a peer's run of units was taken one unit at a time, the session lock let go between units, and the test's hook at a declaration run's end never fired. The defaults are removed, so every impl states both: each wrapping hand (Around, ReadSink, GatedSink, the router's FaceRead, the tokio drive sink and the test wrappers) passes them to the hand it wraps, and each end hand states its answer with its reason. A routed face now takes a run of units in one take too.",
+      "changes_bullets": [
+        "crates/wz-session-core (driver_loop.rs trait, face_read/walk.rs), crates/wz-router-core (router_forward.rs), crates/wz-runtime-tokio, crates/wz-capi-coop and the other impls of EventSink; the hung test waits with a timeout; two tests that fail when a wrapper drops either method."
+      ],
+      "verification_bullets": [
+        "On the tip b41f0f3751: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: the hung test passes in threads,router, threads and the nine-feature form; a_walk_through_another_hand_takes_units_as_that_hand_says 3 passed; the_read_of_a_face_takes_units_as_the_engines_hand_says 2 passed; clippy rc 0 for session-core (two forms), router-core (two forms), coop threads,router and the wide form, capi-core, runtime-tokio, mcu-session-acceptor, session-mcu; capi-c router-node check rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two dead-code lines were seen in one wide session-core form that no lane builds (driver_loop.rs test_batch, multicast_dispatch.rs lent_from); not from this change."
+      ]
     }
   },
   "inventory_entries": {
