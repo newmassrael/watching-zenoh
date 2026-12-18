@@ -45,6 +45,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind};
+use wz_session_core::session_tables::FilterFacts;
 use wz_session_core::sink::SampleRef;
 
 use crate::abi::{
@@ -1790,11 +1791,10 @@ pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publish
 #[repr(C)]
 pub(crate) struct PlainPublisher {
     filter: WriteFilter,
-    /// What it sends every write with ([`PublisherBits`]): beside the filter's id, the two the
-    /// 32 bits each of a handle's typed split. One word, so a write reads it whole with no lock and
-    /// a change of the publisher's settings stores it whole.
-    bits: AtomicU32,
-    /// The loan of its key, in the words of the filter's row, written at its declaration. A row
+    /// The loan of its key, in the words of the filter's row, written at its declaration, with
+    /// the row's facts of the publisher beside it: its id and the word of what it sends every
+    /// write with ([`PublisherBits`]), which a write reads whole with no lock and a change of its
+    /// settings stores whole ([`FilterFacts::beside_loan`]). A row
     /// stays where it was put while it stands under every storage policy (`Storage::Rows`: a
     /// fixed or lent buffer, an on-use column taken whole at its first row, a growable one's
     /// chunks only ever added), and an engine that keeps its filters apart boxes their words, so
@@ -1802,11 +1802,11 @@ pub(crate) struct PlainPublisher {
     loan: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 }
 
-/// What a pico publisher is declared with, and sends with on every put and
-/// delete it makes: its default encoding, congestion control, priority, express
-/// flag and reliability.
+/// The QoS and the destination a publisher's declaration, a session's put and a session's delete
+/// state: the fields their three options structs share, the core's [`QosLevels`], read by one body
+/// ([`PicoLevels::stated`]) and laid over a publish's options by one body ([`QosLevels::apply`]).
 ///
-/// pico stores them in the publisher at declare
+/// pico stores a publisher's in the publisher at declare
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `publisher->_congestion_control = congestion_control;`) and `z_publisher_put`
 /// and `z_publisher_delete` send with THOSE (`vendor/zenoh-pico/src/api/api.c` @
@@ -1815,39 +1815,47 @@ pub(crate) struct PlainPublisher {
 /// info, and no priority, no congestion control, no express flag and no
 /// reliability, so there is nothing else for a publisher's QoS to come from. The
 /// encoding is the one exception, a put's own encoding winning when it has one.
-///
-/// The publisher owns the values rather than each caller composing them into the
-/// options it passes, so an advanced publisher, which pico builds out of a plain
-/// one, cannot send a publisher's samples with different QoS than the publisher
-/// it wraps.
-#[derive(Debug)]
-pub(crate) struct PublisherQos {
-    /// The encoding the publisher was declared with, its constant or kept in its own slot of the pool
-    /// of encodings for as long as the publisher stands, and lent to each put that names none.
-    encoding: Option<OwnedEncoding>,
-    /// Its congestion control, priority, express flag, reliability and destination, read as a
-    /// session's put and delete read theirs ([`QosLevels::stated`]).
-    levels: QosLevels,
-}
+/// A publisher's are kept in its filter's row, in the word it sends every write with
+/// ([`PublisherBits`]), so an advanced publisher, which pico builds out of a plain one, cannot
+/// send a publisher's samples with different QoS than the publisher it wraps.
+pub(crate) use wz_session_core::publish_options::QosLevels;
 
-/// The QoS and the destination a publisher's declaration, a session's put and a session's delete
-/// state: the fields their three options structs share, read by one body ([`Self::stated`]) and
-/// laid over a publish's options by one body ([`Self::apply`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QosLevels {
-    pub(crate) congestion_control: wz_session_core::qos::CongestionControl,
-    pub(crate) priority: wz_session_core::qos::Priority,
-    pub(crate) is_express: bool,
-    pub(crate) reliability: Reliability,
-    /// Where the samples may go: `allowed_destination` with `locality-options-sub`
-    /// (`publisher->_allowed_destination` upstream), remote only without it.
-    pub(crate) destination: Locality,
-}
-
-impl QosLevels {
+/// What the door reads of [`QosLevels`] from C, and how a write of them rides.
+pub(crate) trait PicoLevels: Sized {
     /// What an options struct states in the fields every one of them has: one body every
     /// declare, put and delete reads its options' QoS through, out of line so that none holds a
     /// copy of the four conversions.
+    fn stated(
+        priority: crate::qos::z_priority_t,
+        congestion_control: crate::qos::z_congestion_control_t,
+        is_express: bool,
+        reliability: z_reliability_t,
+        destination: Locality,
+    ) -> Self;
+
+    /// pico's `z_publisher_options_default`, which is what a NULL options
+    /// pointer means (`vendor/zenoh-pico/src/api/api.c` @
+    /// `z_publisher_options_default(&opt);`) and what the heartbeat publisher of
+    /// an advanced publisher is declared with.
+    fn pico_default() -> Self;
+
+    /// What one C `z_publisher_options_t` declares, consuming its moved
+    /// encoding: pico steals it at declare (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`),
+    /// so the caller's slot is empty afterwards whatever else the declare does. A
+    /// NULL pointer is the default. The encoding is held until the publisher's filter's row keeps
+    /// what it sends of it ([`PlainPublisher::declare`]).
+    ///
+    /// # Safety
+    /// `options` must be null or a valid publisher-options struct.
+    unsafe fn declared_by(options: *const z_publisher_options_t) -> (Self, Option<OwnedEncoding>);
+
+    /// How a write of these levels that brings nothing of its own rides on a full link: its
+    /// reliability and congestion control, which the engine judges whether it may be dropped by.
+    fn rides(self) -> wz_capi_port::BareWrite;
+}
+
+impl PicoLevels for QosLevels {
     #[inline(never)]
     fn stated(
         priority: crate::qos::z_priority_t,
@@ -1865,182 +1873,46 @@ impl QosLevels {
         }
     }
 
-    /// Their congestion control.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn congestion_control(self) -> wz_session_core::qos::CongestionControl {
-        self.congestion_control
-    }
-
-    /// These with `congestion_control` in place of theirs.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn with_congestion_control(
-        self,
-        congestion_control: wz_session_core::qos::CongestionControl,
-    ) -> Self {
-        Self {
-            congestion_control,
-            ..self
-        }
-    }
-
-    /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
-    /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
-    /// (6) and the destination (7, 8). Within 16 bits, so a word of any target holds them.
-    fn to_bits(self) -> u32 {
-        u32::from(self.priority.wire_byte() & 0b111)
-            | u32::from(self.congestion_control.nodrop_flag()) << 3
-            | u32::from(self.congestion_control.block_first_flag()) << 4
-            | u32::from(self.is_express) << 5
-            | u32::from(self.reliability == Reliability::Reliable) << 6
-            | u32::from(self.destination as u8 & 0b11) << 7
-    }
-
-    /// The levels [`Self::to_bits`] wrote as `bits`.
-    fn of_bits(bits: u32) -> Self {
-        let bit = |at: u32| bits >> at & 1 == 1;
-        Self {
-            congestion_control: wz_session_core::qos::CongestionControl::from_flags(bit(3), bit(4)),
-            // Three bits, the mask's: the cast keeps them all.
-            priority: wz_session_core::qos::Priority::from_wire((bits & 0b111) as u8),
-            is_express: bit(5),
-            reliability: Reliability::from_reliable_bool(bit(6)),
-            destination: match bits >> 7 & 0b11 {
-                1 => Locality::SessionLocal,
-                2 => Locality::Remote,
-                _ => Locality::Any,
-            },
-        }
-    }
-
-    /// How a write of these levels that brings nothing of its own rides on a full link: its
-    /// reliability and congestion control, which the engine judges whether it may be dropped by.
-    fn rides(self) -> wz_capi_port::BareWrite {
-        wz_capi_port::BareWrite {
-            reliable: self.reliability == Reliability::Reliable,
-            congestion: self.congestion_control,
-        }
-    }
-
-    /// Lay these over `opts`, where they lie. One body for the publisher's sends and both session
-    /// doors, out of line so that none holds a copy of the five setters.
-    #[inline(never)]
-    fn apply(self, opts: &mut PublishOptions<'_>) {
-        opts.set_priority(self.priority);
-        opts.set_congestion_control(self.congestion_control);
-        opts.set_express(self.is_express);
-        opts.reliability = self.reliability;
-        opts.allowed_destination = self.destination;
-    }
-}
-
-impl PublisherQos {
-    /// pico's `z_publisher_options_default`, which is what a NULL options
-    /// pointer means (`vendor/zenoh-pico/src/api/api.c` @
-    /// `z_publisher_options_default(&opt);`) and what the heartbeat publisher of
-    /// an advanced publisher is declared with.
-    ///
-    /// Read from the options `z_publisher_options_default` writes, so the defaults are stated
-    /// once, where C reads them.
-    pub(crate) fn pico_default() -> Self {
+    // Read from the options `z_publisher_options_default` writes, so the defaults are stated
+    // once, where C reads them.
+    fn pico_default() -> Self {
         let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
         // SAFETY: the default writes every field of the options, which hold no moved encoding, so
         // reading them consumes nothing.
         unsafe {
             z_publisher_options_default(options.as_mut_ptr());
-            Self::declared_by(options.as_ptr())
+            Self::declared_by(options.as_ptr()).0
         }
     }
 
-    /// The levels it was declared with.
-    #[cfg(all(test, feature = "advanced"))]
-    pub(crate) fn levels(&self) -> QosLevels {
-        self.levels
-    }
-
-    /// Where the publisher sends, which says whose subscribers its write filter and matching
-    /// status count: pico's `ctx->allow_local` and `ctx->allow_remote`, both read off the
-    /// destination its declaration stated.
-    pub(crate) fn destination(&self) -> Locality {
-        self.levels.destination
-    }
-
-    /// The plain way a put of the publisher that brings nothing of its own is sent, which its
-    /// write filter's row keeps from the declaration: read off the declared levels as a put they
-    /// are laid over ([`QosLevels::apply`]) states it, with no put made to read it from. None for
-    /// a publisher `addressed` to one node, as the plain way writes to every face, and for one
-    /// declared with an encoding, which a plain Put does not carry: its puts go the general way.
-    #[inline(always)]
-    fn plain_way(
-        &self,
-        addressed: bool,
-    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
-        if addressed || self.encoding.is_some() {
-            return None;
-        }
-        let levels = self.levels;
-        wz_session_core::publish_options::PlainPutParams::of_qos(
-            levels.destination,
-            levels.reliability == Reliability::Reliable,
-            Some(wz_session_core::sample::QosLevel::from_parts(
-                levels.priority,
-                levels.congestion_control,
-                levels.is_express,
-            )),
-        )
-    }
-
-    /// These, of a publisher addressed to one node: its writes reach none of the session's own
-    /// subscribers, so its destination is `Remote`, which its settings read back and its write
-    /// filter counts by. `Z_EINVAL` for a publisher declared for the session's own subscribers
-    /// alone, which no node is.
-    pub(crate) fn addressed(self) -> Result<Self, ZResult> {
-        if self.levels.destination == Locality::SessionLocal {
-            return Err(Z_EINVAL);
-        }
-        Ok(Self {
-            levels: QosLevels {
-                destination: Locality::Remote,
-                ..self.levels
-            },
-            ..self
-        })
-    }
-
-    /// What one C `z_publisher_options_t` declares, consuming its moved
-    /// encoding: pico steals it at declare (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`),
-    /// so the caller's slot is empty afterwards whatever else the declare does. A
-    /// NULL pointer is the default.
-    ///
-    /// # Safety
-    /// `options` must be null or a valid publisher-options struct.
-    pub(crate) unsafe fn declared_by(options: *const z_publisher_options_t) -> Self {
+    unsafe fn declared_by(options: *const z_publisher_options_t) -> (Self, Option<OwnedEncoding>) {
         if options.is_null() {
-            return Self::pico_default();
+            return (Self::pico_default(), None);
         }
-        let options = &*options;
-        Self {
-            encoding: crate::encoding::take_moved_encoding(options.encoding),
-            levels: QosLevels::stated(
+        // SAFETY: the caller's: a valid options struct.
+        let options = unsafe { &*options };
+        (
+            Self::stated(
                 options.priority,
                 options.congestion_control,
                 options.is_express,
                 options.reliability(),
                 options.allowed_destination(),
             ),
-        }
+            // SAFETY: the caller's: the options' moved encoding is theirs to give.
+            unsafe { crate::encoding::take_moved_encoding(options.encoding) },
+        )
     }
 
-    /// The schema of the encoding the publisher is declared with, which its filter's row keeps;
-    /// `None` for none or one with no schema.
-    pub(crate) fn schema(&self) -> Option<&[u8]> {
-        self.encoding
-            .as_ref()
-            .and_then(|encoding| encoding.view().schema)
+    fn rides(self) -> wz_capi_port::BareWrite {
+        wz_capi_port::BareWrite {
+            reliable: self.reliability == Reliability::Reliable,
+            congestion: self.congestion_control,
+        }
     }
 }
 
-/// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
+/// What a publisher sends every write with, as its write filter's row keeps it in its facts:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
 /// with an encoding (bit 9), that encoding's packed id (bits 10 to 26), whether it takes no matching
 /// listener (bit 27), whether its session lets a write be addressed to a set of nodes (bit 28), whether a record of the publisher's says more of
@@ -2053,10 +1925,10 @@ impl PublisherQos {
 #[repr(transparent)]
 pub(crate) struct PublisherBits(u32);
 
-/// The bit that says the publisher was declared with an encoding.
-const HAS_ENCODING: u32 = 1 << 9;
-/// Where the encoding's packed id starts.
-const ENCODING_AT: u32 = 10;
+/// The bit that says the publisher was declared with an encoding, the core's.
+const HAS_ENCODING: u32 = FilterFacts::HAS_ENCODING;
+/// Where the encoding's packed id starts, the core's.
+const ENCODING_AT: u32 = FilterFacts::ENCODING_AT;
 /// The bit that says the publisher's session lets a publish state a retry for links with no room
 /// (policy `publisher-admission-retry`), read off the session's policy as the publisher is
 /// declared: the policy stands for the session's life, and a door on a publisher reaches the
@@ -2075,9 +1947,10 @@ const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// The bit that says the publisher takes no matching listener, as a change of its settings last
 /// left it (`crate::publisher_settings`); a publisher is declared without it.
 const NO_MATCHING: u32 = 1 << (u32::BITS - 5);
-/// How many bits the encoding's packed id is kept in: those between `ENCODING_AT` and
-/// `NO_MATCHING`.
-const ENCODING_BITS: u32 = u32::BITS - 5 - ENCODING_AT;
+/// How many bits the encoding's packed id is kept in, the core's.
+const ENCODING_BITS: u32 = FilterFacts::ENCODING_BITS;
+// The publisher's own bits lie where the core leaves the word to the entity's kind.
+const _: () = assert!(NO_MATCHING >> FilterFacts::KIND_AT == 1);
 
 /// What a live publisher's settings change (`crate::publisher_settings`).
 #[cfg(feature = "publisher-settings")]
@@ -2141,13 +2014,6 @@ impl Sends {
 }
 
 impl PublisherBits {
-    /// The bits a publisher declared with `declared` sends with: `Z_EINVAL` for an encoding whose
-    /// packed id the bits cannot hold, refused before anything is declared.
-    fn declared(declared: &PublisherQos) -> Result<Self, ZResult> {
-        let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
-        Self::of(declared.levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)
-    }
-
     /// The bits of `levels` and `encoding`, the packed id of the encoding a publisher is declared
     /// with, its session letting no publish state a retry; `None` for a packed id past the
     /// `ENCODING_BITS` it is kept in (an encoding id is 16 bits and its schema's mark one more,
@@ -2164,6 +2030,26 @@ impl PublisherBits {
     /// The QoS the publisher sends with.
     fn levels(self) -> QosLevels {
         QosLevels::of_bits(self.0)
+    }
+
+    /// The levels a put of the publisher that brings nothing of its own is sent the plain way
+    /// with, which its write filter's row keeps from the declaration and reads its plain way off
+    /// ([`QosLevels::plain_params`]). None for a publisher `addressed` to one node, as the plain
+    /// way writes to every face, and for one declared with an encoding, which a plain Put does not
+    /// carry: its puts go the general way.
+    #[inline(always)]
+    fn plain_levels(self, addressed: bool) -> Option<QosLevels> {
+        (!addressed && self.encoding().is_none()).then(|| self.levels())
+    }
+
+    /// The facts the plain way of [`Self::plain_levels`] is sent from.
+    #[cfg(test)]
+    fn plain_way(
+        self,
+        addressed: bool,
+    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
+        self.plain_levels(addressed)
+            .and_then(QosLevels::plain_params)
     }
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
@@ -2258,12 +2144,13 @@ impl PublisherBits {
 
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` (`existing` when the caller's key is that declaration
-    /// already) that sends with `declared`, on the links of `links`, addressed to `node` alone
-    /// (`None` for every node): its write filter, which counts subscribers, keeps the schema of the
-    /// encoding it is declared with, the loan of its key and its id, and the plain way a put that
-    /// brings nothing of its own is sent ([`PublisherQos::plain_way`]), all kept by the one request
-    /// that declares it — pico's order in `z_declare_publisher`, the key's declaration then the
-    /// filter; the QoS and the encoding's packed id are the publisher's own ([`PublisherBits`]).
+    /// already) that sends with `declared`'s levels and encoding, on the links of `links`, addressed to
+    /// `node` alone (`None` for every node): its write filter, which counts subscribers, keeps the
+    /// schema of the encoding, the loan of its key, its id, the word of what it sends every write
+    /// with ([`PublisherBits`]) and the plain way a put that brings nothing of its own is sent
+    /// ([`PublisherBits::plain_way`]), all kept by the one request that declares it — pico's order
+    /// in `z_declare_publisher`, the key's declaration then the filter. `Z_EINVAL` for an encoding
+    /// whose packed id the word cannot hold, refused before anything is declared.
     // Out of line: the publisher's door, and an advanced publisher for its own publisher and for
     // its heartbeat's, declare through this one body.
     #[inline(never)]
@@ -2271,12 +2158,14 @@ impl PlainPublisher {
         session: PicoSession<'_>,
         keyexpr: &str,
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-        declared: &PublisherQos,
+        (levels, encoding): (QosLevels, Option<&OwnedEncoding>),
         links: wz_session_core::link_restriction::EntityLinks,
         node: Option<wz_session_core::session_zid::SessionZid>,
         canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     ) -> Result<Self, ZResult> {
-        let bits = PublisherBits::declared(declared)?;
+        let encoding = encoding.map(OwnedEncoding::view);
+        let bits = PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id))
+            .ok_or(Z_EINVAL)?;
         let crate::write_filter::Filtered {
             filter,
             declared: entity,
@@ -2285,18 +2174,22 @@ impl PlainPublisher {
             FilterPlane::Subscribers,
             keyexpr,
             existing,
-            declared.destination(),
-            declared.schema(),
+            levels.destination,
+            encoding.and_then(|encoding| encoding.schema),
             links,
             node,
-            declared.plain_way(node.is_some()),
+            bits.plain_levels(node.is_some()),
             canon,
         )?;
-        Ok(Self {
+        let publisher = Self {
             filter,
-            bits: AtomicU32::new(bits.0),
             loan: entity.loan,
-        })
+        };
+        // Stored before the publisher is answered, so nothing reads the row's word before it.
+        if let Some(word) = publisher.word(session.engine) {
+            word.store(bits.0, Ordering::Relaxed);
+        }
+        Ok(publisher)
     }
 
     /// The engine's name of the publisher's write filter, which an advanced publisher's gate on its
@@ -2306,34 +2199,38 @@ impl PlainPublisher {
         self.filter.id()
     }
 
-    /// The publisher, keeping whether its session lets a publish state a retry (`admits`, the
-    /// session's `publisher-admission-retry`), which its own doors admit a retry by.
+    /// Keep in the publisher's word whether its session lets a publish state a retry (`admits`,
+    /// the session's `publisher-admission-retry`), which its own doors admit a retry by. Made as
+    /// it is declared, before anything else reads the word.
     #[cfg(feature = "publish-retry")]
-    pub(crate) fn admitting_retry(mut self, admits: bool) -> Self {
-        let bits = self.bits().admitting_retry(admits);
-        *self.bits.get_mut() = bits.0;
-        self
+    pub(crate) fn admit_retry(&self, engine: &crate::session::EngineHold, admits: bool) {
+        if let Some(word) = self.word(engine) {
+            let bits = PublisherBits(word.load(Ordering::Relaxed)).admitting_retry(admits);
+            word.store(bits.0, Ordering::Relaxed);
+        }
     }
 
     /// Whether the publisher's session lets a publish state a retry.
     #[cfg(feature = "publish-retry")]
-    pub(crate) fn admits_retry(&self) -> bool {
-        self.bits().admits_retry()
+    pub(crate) fn admits_retry(&self, engine: &crate::session::EngineHold) -> bool {
+        self.bits(engine).admits_retry()
     }
 
-    /// The publisher, keeping whether its session lets a write be addressed to a set of nodes
-    /// (`admits`, the session's `targeted-publication`), which its own doors admit a set by.
+    /// Keep in the publisher's word whether its session lets a write be addressed to a set of
+    /// nodes (`admits`, the session's `targeted-publication`), which its own doors admit a set by.
+    /// Made as it is declared, before anything else reads the word.
     #[cfg(feature = "publication-targets")]
-    pub(crate) fn admitting_targets(mut self, admits: bool) -> Self {
-        let bits = self.bits().admitting_targets(admits);
-        *self.bits.get_mut() = bits.0;
-        self
+    pub(crate) fn admit_targets(&self, engine: &crate::session::EngineHold, admits: bool) {
+        if let Some(word) = self.word(engine) {
+            let bits = PublisherBits(word.load(Ordering::Relaxed)).admitting_targets(admits);
+            word.store(bits.0, Ordering::Relaxed);
+        }
     }
 
     /// Whether the publisher's session lets a write be addressed to a set of nodes.
     #[cfg(feature = "publication-targets")]
-    pub(crate) fn admits_targets(&self) -> bool {
-        self.bits().admits_targets()
+    pub(crate) fn admits_targets(&self, engine: &crate::session::EngineHold) -> bool {
+        self.bits(engine).admits_targets()
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
@@ -2364,7 +2261,7 @@ impl PlainPublisher {
         #[cfg(feature = "publisher-settings")]
         let bits = sends.bits;
         #[cfg(not(feature = "publisher-settings"))]
-        let bits = self.bits();
+        let bits = self.bits(engine);
         bits.levels().apply(opts);
         #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
@@ -2491,7 +2388,7 @@ impl PlainPublisher {
         // anything: a write that may be dropped is not held behind a send that waits for room.
         let write = match opts.as_deref() {
             Some(opts) => FilteredWrite::Options(opts),
-            None => FilteredWrite::Bare(self.bits().levels().rides()),
+            None => FilteredWrite::Bare(self.bits(engine).levels().rides()),
         };
         let sent = |sent: Result<usize, FanoutError>| {
             if let Some(stated) = stated {
@@ -2535,14 +2432,7 @@ impl PlainPublisher {
         &self,
         engine: &crate::session::EngineHold,
     ) -> wz_session_core::wire_id::EntityId {
-        let Some(words) = self.filter.facts(engine) else {
-            return 0;
-        };
-        // SAFETY: the words lie in the filter's row, which stands while the publisher does, and
-        // were written whole at its declaration, before anything could read them.
-        let [eid] = unsafe { words.as_ptr().read() };
-        // Written from an `EntityId`: the cast gives it back whole.
-        eid as wz_session_core::wire_id::EntityId
+        self.facts(engine).map_or(0, FilterFacts::entity)
     }
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
@@ -2609,16 +2499,38 @@ impl PlainPublisher {
         self.filter.retract(engine);
     }
 
-    /// What it sends every write with, read whole.
-    fn bits(&self) -> PublisherBits {
-        PublisherBits(self.bits.load(Ordering::Relaxed))
+    /// The facts its filter's row keeps of it beside the loan of its key, read where they lie
+    /// with no lock of the session taken; `None` once its session on `engine` is closed, which
+    /// undeclares the row.
+    fn facts<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a FilterFacts> {
+        if engine.is_closed() {
+            return None;
+        }
+        // SAFETY: the loan is the row's, which stands while the publisher does on an open
+        // session: its owner retracts the filter only as it lets the publisher go.
+        Some(unsafe { FilterFacts::beside_loan(self.loan) })
+    }
+
+    /// The word of what it sends every write with ([`PublisherBits`]), in its filter's row;
+    /// `None` once its session on `engine` is closed.
+    fn word<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a AtomicU32> {
+        self.facts(engine).map(FilterFacts::word)
+    }
+
+    /// What it sends every write with, read whole; nothing set once its session on `engine` is
+    /// closed, where no write of it is sent.
+    fn bits(&self, engine: &crate::session::EngineHold) -> PublisherBits {
+        PublisherBits(
+            self.word(engine)
+                .map_or(0, |word| word.load(Ordering::Relaxed)),
+        )
     }
 
     /// What it sends every write with, its record read with its word where the word says the
     /// record says something.
     #[cfg(feature = "publisher-settings")]
     fn sends(&self, engine: &crate::session::EngineHold) -> Sends {
-        let bits = self.bits();
+        let bits = self.bits(engine);
         #[cfg(wz_publisher_record)]
         if bits.records() {
             return self.recorded(engine, false).0;
@@ -2632,7 +2544,7 @@ impl PlainPublisher {
     /// for none.
     #[cfg(feature = "publisher-settings")]
     fn sending<'h>(&'h self, engine: &'h crate::session::EngineHold) -> (Sends, LentMetadata<'h>) {
-        let bits = self.bits();
+        let bits = self.bits(engine);
         #[cfg(wz_publisher_record)]
         if bits.records() {
             return self.recorded(engine, true);
@@ -2653,11 +2565,11 @@ impl PlainPublisher {
         lends: bool,
     ) -> (Sends, LentMetadata<'h>) {
         let Some(record) = crate::publisher_record::Record::of(&self.filter, engine) else {
-            return (Sends::of(self.bits()), LentMetadata::default());
+            return (Sends::of(self.bits(engine)), LentMetadata::default());
         };
         record.with(|fields| {
             let sends = Sends {
-                bits: self.bits(),
+                bits: self.bits(engine),
                 retry: fields.retry(),
             };
             #[cfg(feature = "publisher-metadata")]
@@ -2671,17 +2583,17 @@ impl PlainPublisher {
         })
     }
 
-    /// Store `next` over `seen`, the retry in `record` where either states one; whether what the
-    /// publisher sends was still `seen`.
+    /// Store `next` over `seen` in `word`, the publisher's, the retry in `record` where either
+    /// states one; whether what the publisher sends was still `seen`.
     #[cfg(wz_publisher_record)]
     fn store(
-        &self,
+        word: &AtomicU32,
         record: Option<crate::publisher_record::Record<'_>>,
         seen: Sends,
         next: Sends,
     ) -> bool {
         let Some(record) = record else {
-            return self.swap(seen.bits, next.bits);
+            return Self::swap(word, seen.bits, next.bits);
         };
         record.with(|fields| {
             let before = fields.retry();
@@ -2689,7 +2601,7 @@ impl PlainPublisher {
                 return false;
             }
             fields.keep_retry(next.retry);
-            let stored = self.swap(seen.bits, next.bits.recording(fields.says()));
+            let stored = Self::swap(word, seen.bits, next.bits.recording(fields.says()));
             if !stored {
                 fields.keep_retry(before);
             }
@@ -2697,12 +2609,19 @@ impl PlainPublisher {
         })
     }
 
-    /// Store `next` over `seen`; whether the word was still `seen`.
+    /// Store `next` over `seen` in `word`, the publisher's; whether the word was still `seen`.
     #[cfg(feature = "publisher-settings")]
-    fn swap(&self, seen: PublisherBits, next: PublisherBits) -> bool {
-        self.bits
-            .compare_exchange(seen.0, next.0, Ordering::Relaxed, Ordering::Relaxed)
+    fn swap(word: &AtomicU32, seen: PublisherBits, next: PublisherBits) -> bool {
+        word.compare_exchange(seen.0, next.0, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
+    }
+
+    /// The word of what it sends every write with ([`Self::word`]) under `_held`, a hold of its
+    /// session that its filter's row stands under.
+    #[cfg(feature = "publisher-settings")]
+    fn word_held<'a>(&'a self, _held: &crate::session::HeldFilter<'_>) -> &'a AtomicU32 {
+        // SAFETY: the hold is of the row, which stands for it, and the loan is the row's.
+        unsafe { FilterFacts::beside_loan(self.loan) }.word()
     }
 
     /// What its settings have it send its writes with.
@@ -2752,6 +2671,7 @@ impl PlainPublisher {
         change: &impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<Option<wz_session_core::locality::Locality>, ZResult> {
         let addressed = held.addressed();
+        let word = self.word_held(held);
         let mut seen = self.sends_held(held);
         loop {
             let next = change(seen.live(), addressed)?;
@@ -2787,11 +2707,11 @@ impl PlainPublisher {
             held.withdraw_plain();
             // A build that keeps no record has no retry to keep: the change states none.
             #[cfg(wz_publisher_record)]
-            let stored = self.store(record, seen, Sends { bits, retry });
+            let stored = Self::store(word, record, seen, Sends { bits, retry });
             #[cfg(not(wz_publisher_record))]
             let stored = {
                 let _ = retry;
-                self.swap(seen.bits, bits)
+                Self::swap(word, seen.bits, bits)
             };
             if stored {
                 let destination = levels.destination;
@@ -2804,20 +2724,19 @@ impl PlainPublisher {
     /// [`Self::sends`] under the hold `held` is lent under.
     #[cfg(feature = "publisher-settings")]
     fn sends_held(&self, held: &crate::session::HeldFilter<'_>) -> Sends {
-        let bits = self.bits();
+        let word = self.word_held(held);
+        let bits = PublisherBits(word.load(Ordering::Relaxed));
         #[cfg(wz_publisher_record)]
         if bits.records() {
             // The word read again under the record's lock, which a change stores it under.
             return match crate::publisher_record::Record::of_held(held) {
                 Some(record) => record.with(|fields| Sends {
-                    bits: self.bits(),
+                    bits: PublisherBits(word.load(Ordering::Relaxed)),
                     retry: fields.retry(),
                 }),
-                None => Sends::of(self.bits()),
+                None => Sends::of(PublisherBits(word.load(Ordering::Relaxed))),
             };
         }
-        #[cfg(not(wz_publisher_record))]
-        let _ = held;
         Sends::of(bits)
     }
 
@@ -2831,7 +2750,7 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
     ) -> Option<EncodingRef<'a>> {
-        let bits = self.bits();
+        let bits = self.bits(engine);
         #[cfg(feature = "publisher-metadata")]
         if let Some(changed) = bits
             .records()
@@ -2879,6 +2798,7 @@ impl PlainPublisher {
     ) -> Result<(), ZResult> {
         change.fits(self.metadata_room(engine))?;
         let record = crate::publisher_record::Record::kept(&self.filter, engine)?;
+        let word = self.word(engine).ok_or(Z_ERR_GENERIC)?;
         let changing = record.change()?;
         // SAFETY: it fits the room, which stands for the publisher's life, and its bytes are the
         // caller's or the record's own.
@@ -2886,9 +2806,9 @@ impl PlainPublisher {
         self.filter.keep_plain(engine, None);
         changing.end(|fields| {
             if fields.says() {
-                self.bits.fetch_or(RECORDS, Ordering::Relaxed);
+                word.fetch_or(RECORDS, Ordering::Relaxed);
             } else {
-                self.bits.fetch_and(!RECORDS, Ordering::Relaxed);
+                word.fetch_and(!RECORDS, Ordering::Relaxed);
             }
         });
         Ok(())
@@ -2920,7 +2840,7 @@ const _: () = assert!(
     "a publisher's block holds its handle"
 );
 // pico's block is four pointers: sixteen bytes on a 32-bit target, which the engine, the filter's
-// id and the publisher's bits fill.
+// id and the loan of its key fill.
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(
     core::mem::size_of::<z_owned_publisher_t>() == 16
@@ -2951,10 +2871,15 @@ impl PublisherHandle {
         })
     }
 
-    /// Whether a matching listener may be declared on the publisher, as its settings last left it.
+    /// Whether a matching listener may be declared on the publisher, as its settings last left
+    /// it; yes for one whose session is gone or closed, whose declaration answers that.
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn takes_matching(&self) -> bool {
-        self.publisher.bits().matching()
+        self.reach().is_none_or(|on| {
+            on.publisher
+                .word(&on.engine)
+                .is_none_or(|word| PublisherBits(word.load(Ordering::Relaxed)).matching())
+        })
     }
 }
 
@@ -2963,7 +2888,7 @@ impl PublisherOn<'_> {
     /// ([`PlainPublisher::admits_retry`]).
     #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
     pub(crate) fn admits_retry(&self) -> bool {
-        self.publisher.admits_retry()
+        self.publisher.admits_retry(&self.engine)
     }
 
     /// What the publisher's settings have it send its writes with ([`PlainPublisher::settings`]).
@@ -3752,7 +3677,7 @@ mod put_options_tests {
     /// `PUBLISHER_DELETE_SEND`), or a body that reads a field from another row's offsets.
     #[test]
     fn every_write_row_reads_its_own_struct() {
-        use super::QosLevels;
+        use super::{PicoLevels, QosLevels};
         use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP};
         let encoding = || {
@@ -4030,7 +3955,7 @@ mod put_options_tests {
     /// starts from. Turned red by a default and a read that disagree on a field's place or value.
     #[test]
     fn a_write_default_reads_back_as_pico_states_it() {
-        use super::QosLevels;
+        use super::{PicoLevels, QosLevels};
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
         let levels = Some(QosLevels::stated(
             Z_PRIORITY_DEFAULT,
@@ -4203,46 +4128,44 @@ mod put_options_tests {
 
     /// A publisher states the plain way of its declared QoS, which its write filter's row keeps,
     /// unless it is addressed to one node, where it states none. CONTROL: a build that sends no put
-    /// plain states none either. Turned red by `PublisherQos::plain_way` answering a way for an
+    /// plain states none either. Turned red by `PublisherBits::plain_way` answering a way for an
     /// addressed publisher, or laying the default QoS over the put rather than the declared one.
     #[test]
     fn a_publisher_states_its_plain_way_unless_addressed_to_a_node() {
-        use super::{put_options, PublisherQos, QosLevels};
+        use super::{put_options, PicoLevels, PublisherBits, QosLevels};
         use wz_session_core::reliability::Reliability;
-        let reliable = PublisherQos::pico_default();
-        let best_effort = PublisherQos {
-            encoding: None,
-            levels: QosLevels {
+        let reliable = PublisherBits::of(QosLevels::pico_default(), None).unwrap();
+        let best_effort = PublisherBits::of(
+            QosLevels {
                 reliability: Reliability::BestEffort,
-                ..PublisherQos::pico_default().levels
+                ..QosLevels::pico_default()
             },
-        };
+            None,
+        )
+        .unwrap();
         assert_eq!(reliable.plain_way(true), None, "addressed: no plain way");
         assert_eq!(best_effort.plain_way(true), None, "addressed: no plain way");
         if put_options().plain_put_params().is_none() {
             assert_eq!(reliable.plain_way(false), None, "CONTROL: no put is plain");
             return;
         }
-        let way = |qos: &PublisherQos| qos.plain_way(false).map(|way| way.reliable);
-        assert_eq!(way(&reliable), Some(true), "the declared reliability");
-        assert_eq!(way(&best_effort), Some(false), "the declared reliability");
+        let way = |bits: PublisherBits| bits.plain_way(false).map(|way| way.reliable);
+        assert_eq!(way(reliable), Some(true), "the declared reliability");
+        assert_eq!(way(best_effort), Some(false), "the declared reliability");
     }
 
     /// The plain way a publisher keeps from its declaration is the one a put its levels are laid
     /// over states, for every level the levels' bits can say, addressed to no node. Turned red by
-    /// `PublisherQos::plain_way` reading a level apart from `QosLevels::apply`, such as its
+    /// `PublisherBits::plain_way` reading a level apart from `QosLevels::apply`, such as its
     /// congestion control left out of the QoS byte or its reliability inverted.
     #[test]
     fn a_publishers_plain_way_is_the_one_a_put_of_its_levels_states() {
-        use super::{put_options, PublisherQos, QosLevels};
+        use super::{put_options, PublisherBits, QosLevels};
         for bits in 0..1u32 << 9 {
             let levels = QosLevels::of_bits(bits);
             let mut stated = put_options();
             levels.apply(&mut stated);
-            let declared = PublisherQos {
-                encoding: None,
-                levels,
-            };
+            let declared = PublisherBits::of(levels, None).unwrap();
             assert_eq!(
                 declared.plain_way(false),
                 stated.plain_put_params(),
@@ -4254,11 +4177,11 @@ mod put_options_tests {
     /// A publisher declared with an encoding keeps no plain way, its encoding with a schema or
     /// without one, as a put its levels and its encoding are laid over states none: a plain Put
     /// carries no encoding, so a put of the publisher that brings nothing of its own is sent the
-    /// general way, with the declared encoding. Turned red by `PublisherQos::plain_way` answering
+    /// general way, with the declared encoding. Turned red by `PublisherBits::plain_way` answering
     /// a way for a publisher declared with an encoding, whose bare puts then leave without it.
     #[test]
     fn a_publisher_declared_with_an_encoding_keeps_no_plain_way() {
-        use super::PublisherQos;
+        use super::{PicoLevels, PublisherBits, QosLevels};
         use crate::encoding::{
             z_encoding_from_str, z_encoding_loan_mut, z_encoding_move,
             z_encoding_set_schema_from_substr, z_owned_encoding_t,
@@ -4286,20 +4209,21 @@ mod put_options_tests {
                 z_publisher_options_default(options.as_mut_ptr());
                 let mut options = options.assume_init();
                 options.encoding = z_encoding_move(&mut encoding).cast();
-                PublisherQos::declared_by(&options)
+                QosLevels::declared_by(&options)
             };
-            let Some(encoding) = declared.encoding.as_ref() else {
+            let (levels, Some(encoding)) = &declared else {
                 panic!("CONTROL: the declaration keeps its encoding");
             };
             let mut stated = put_options();
-            declared.levels.apply(&mut stated);
+            levels.apply(&mut stated);
             stated.set_encoding_ref(encoding.view());
             assert_eq!(
                 stated.plain_put_params(),
                 None,
                 "CONTROL: a put that carries an encoding is not plain"
             );
-            assert_eq!(declared.plain_way(false), None, "with a schema: {schema}");
+            let bits = PublisherBits::of(*levels, Some(encoding.view().packed_id)).unwrap();
+            assert_eq!(bits.plain_way(false), None, "with a schema: {schema}");
         }
     }
 
@@ -4309,31 +4233,24 @@ mod put_options_tests {
     /// keeps a destination admitting the session's own, or one that drops another level.
     #[test]
     fn a_publisher_for_one_node_is_remote_only() {
-        use super::{PublisherQos, QosLevels};
+        use super::{PicoLevels, QosLevels};
         use wz_session_core::locality::Locality;
-        let of = |destination: Locality| PublisherQos {
-            encoding: None,
-            levels: QosLevels {
-                is_express: true,
-                destination,
-                ..PublisherQos::pico_default().levels
-            },
+        let of = |destination: Locality| QosLevels {
+            is_express: true,
+            destination,
+            ..QosLevels::pico_default()
         };
         for destination in [Locality::Any, Locality::Remote] {
             let addressed = of(destination).addressed().expect("a remote destination");
             assert_eq!(
-                addressed.levels,
+                addressed,
                 QosLevels {
                     destination: Locality::Remote,
-                    ..of(destination).levels
+                    ..of(destination)
                 }
             );
-            assert_eq!(addressed.destination(), Locality::Remote);
         }
-        assert_eq!(
-            of(Locality::SessionLocal).addressed().map(|qos| qos.levels),
-            Err(crate::result::Z_EINVAL)
-        );
+        assert_eq!(of(Locality::SessionLocal).addressed(), None);
     }
 
     /// A publisher declared with no options, or with null ones, takes what
@@ -4342,14 +4259,13 @@ mod put_options_tests {
     /// states another value.
     #[test]
     fn a_publisher_with_no_options_takes_the_c_defaults() {
-        use super::{reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE};
+        use super::{reliability_from_pico, PicoLevels, QosLevels, Z_RELIABILITY_RELIABLE};
         use crate::qos::congestion_from_pico;
         // SAFETY: a null options pointer is the default.
-        for declared in [PublisherQos::pico_default(), unsafe {
-            PublisherQos::declared_by(core::ptr::null())
+        for (levels, encoding) in [(QosLevels::pico_default(), None), unsafe {
+            QosLevels::declared_by(core::ptr::null())
         }] {
-            assert!(declared.encoding.is_none());
-            let levels = declared.levels;
+            assert!(encoding.is_none());
             assert_eq!(
                 levels.congestion_control,
                 congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
@@ -4678,7 +4594,9 @@ mod put_options_tests {
     /// options sent. Turned red by a field dropped between the reader and the options.
     #[test]
     fn the_stated_qos_reach_the_options_sent() {
-        use super::{put_options, QosLevels, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
+        use super::{
+            put_options, PicoLevels, QosLevels, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE,
+        };
         use wz_session_core::reliability::Reliability;
         let destination = crate::locality::default_locality!("local-subscriber");
         let mut sent = put_options();
@@ -5565,7 +5483,7 @@ unsafe fn send_on_publisher<'a>(
     };
     #[cfg(feature = "publish-retry")]
     if let Some(retry) = retry {
-        if !handle.publisher.admits_retry() {
+        if !handle.publisher.admits_retry(&handle.engine) {
             return crate::result::ZEXT_ERR_POLICY_OFF;
         }
         opts.admission_retry = Some(retry);
@@ -5578,9 +5496,10 @@ unsafe fn send_on_publisher<'a>(
     // A set of nodes is admitted by what the publisher kept of its session's policy as it was
     // declared, and refused on a publisher declared for one node, whose writes go to it alone.
     #[cfg(feature = "publication-targets")]
-    if let Err(code) =
-        stated.targets_admitted(|| handle.publisher.admits_targets(), || handle.addressed())
-    {
+    if let Err(code) = stated.targets_admitted(
+        || handle.publisher.admits_targets(&handle.engine),
+        || handle.addressed(),
+    ) {
         return code;
     }
     // As a session's put, on the key the publisher was declared on.
@@ -5682,7 +5601,7 @@ pub unsafe extern "C" fn z_publisher_delete(
 /// in this module's tests.
 ///
 /// `z_declare_publisher` READS these fields and the publisher then sends every
-/// put and delete with them (`PublisherQos`), as pico's does. The struct is
+/// put and delete with them (`PublisherBits`), as pico's does. The struct is
 /// also what an advanced publisher's options embed
 /// (`crate::advanced::ze_advanced_publisher_options_t`), so the two are one
 /// layout.
@@ -5783,12 +5702,12 @@ unsafe fn declare_publisher_into(
 ) -> Result<(), ZResult> {
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
-    let declared = unsafe { PublisherQos::declared_by(options.cast()) };
+    let (levels, encoding) = unsafe { QosLevels::declared_by(options.cast()) };
     let links = stated.links.admitted_links()?;
     let node = stated.node.admitted()?;
-    let declared = match node {
-        Some(_) => declared.addressed()?,
-        None => declared,
+    let levels = match node {
+        Some(_) => levels.addressed().ok_or(Z_EINVAL)?,
+        None => levels,
     };
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
@@ -5817,16 +5736,22 @@ unsafe fn declare_publisher_into(
         session,
         entity.key,
         entity.existing.filter(|_| canon.is_none()),
-        &declared,
+        (levels, encoding.as_ref()),
         entity.links,
         node,
         canon,
     )?;
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
-    let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());
+    publisher.admit_retry(
+        session.engine,
+        entity.handle.ext.policy.publisher_admission_retry(),
+    );
     #[cfg(feature = "publication-targets")]
-    let publisher = publisher.admitting_targets(entity.handle.ext.policy.targeted_publication());
+    publisher.admit_targets(
+        session.engine,
+        entity.handle.ext.policy.targeted_publication(),
+    );
     // The room its door stated for its metadata, and the matching listeners, which are its own for
     // its life; either refused, the publisher goes as it came.
     #[cfg(feature = "publisher-metadata")]

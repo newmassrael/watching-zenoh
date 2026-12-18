@@ -1510,7 +1510,13 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                WireKey::literal().declared(),
+            )),
+        );
         // Lifted, the filter holds no write back, so a bare put goes as its row's way says.
         assert!(engine.lift_write_filter(filter), "lifted");
         let bare = wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));

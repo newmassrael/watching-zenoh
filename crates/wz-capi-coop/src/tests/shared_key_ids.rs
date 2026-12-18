@@ -1267,7 +1267,13 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             let params = PublishOptions::put()
                 .plain_put_params()
                 .expect("a plain put");
-            listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+            listener.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    wire.declared(),
+                )),
+            );
             let (plans, heads) = (
                 listener.takes.plans.load(SeqCst),
                 listener.takes.planned.load(SeqCst),

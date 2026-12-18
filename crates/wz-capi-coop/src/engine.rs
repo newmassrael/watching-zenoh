@@ -6697,7 +6697,7 @@ fn filter_row<'k, C>(
     name: InterestName<'k>,
     asks: Asking,
     schema: Option<&'k [u8]>,
-    plain: Option<wz_session_core::publish_options::PlainPutParams>,
+    plain: Option<wz_session_core::publish_options::QosLevels>,
 ) -> Option<RowAsk<'k, 'static, C>> {
     filter_built(plane, destination).then(|| RowAsk::WriteFilter {
         plane: plane_of(plane),
@@ -23681,7 +23681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn keep_write_filter_plain(
         &self,
         filter: FilterId,
-        plain: Option<(wz_session_core::publish_options::PlainPutParams, KeyexprRef)>,
+        plain: Option<(wz_session_core::publish_options::QosLevels, KeyexprRef)>,
     ) {
         let Some(core) = self.live() else {
             return;
@@ -26201,7 +26201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn keep_write_filter_plain(
         &self,
         filter: FilterId,
-        plain: Option<(wz_session_core::publish_options::PlainPutParams, KeyexprRef)>,
+        plain: Option<(wz_session_core::publish_options::QosLevels, KeyexprRef)>,
     ) {
         Session::keep_write_filter_plain(self, filter, plain)
     }

@@ -1136,7 +1136,13 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         FilteredPut::Sent(Ok(0)),
         "CONTROL: the first plain put is sent"
     );
-    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let frames = || {
         network
             .datagrams
@@ -1184,7 +1190,13 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "a datagram of the member's carries each put"
     );
 
-    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let (taken, ready) = (takes(), prepared());
     bare_puts(2);
     assert_eq!(
@@ -1245,7 +1257,13 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
         FilteredPut::Sent(Ok(0)),
         "CONTROL: the first plain put is sent"
     );
-    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    member.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let frames = || {
         network
             .datagrams
@@ -1358,7 +1376,13 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         FilteredPut::Sent(Ok(0)),
         "CONTROL: the first plain put is sent"
     );
-    first.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    first.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            WireKey::literal().declared(),
+        )),
+    );
     let prepared = || first.takes.prepared.load(Ordering::SeqCst);
     let bare_put = || first.publish_filtered(filter, b"v", bare());
     let kept_now = |what: &str| {
@@ -5812,7 +5836,13 @@ mod woken {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        member.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        member.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         let sent_before = stack.sent.lock().unwrap().len();
         let (takes, namings) = (
             member.takes.core.load(SeqCst),

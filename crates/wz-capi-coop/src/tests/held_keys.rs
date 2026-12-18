@@ -1685,7 +1685,9 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             .expect("a put with no options of its own is plain");
         let stated = engine
             .declare_filtered(FilteredRequest {
-                plain: Some(params),
+                plain: Some(wz_session_core::publish_options::QosLevels::of_plain(
+                    &params,
+                )),
                 ..publisher_request("demo/plain/stated", None)
             })
             .expect("a filter with room");
@@ -1704,11 +1706,16 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
                 core::num::NonZeroU32::new(filter)
                     .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
                     .and_then(|handle| tables.write_filter(handle))
-                    .and_then(|row| row.plain())
-                    .map(|way| way.params)
+                    .and_then(|row| row.plain().map(|_| row.filter_facts().levels()))
             })
         };
-        assert_eq!(kept(stated.filter), Some(params), "the stated way");
+        assert_eq!(
+            kept(stated.filter),
+            Some(wz_session_core::publish_options::QosLevels::of_plain(
+                &params
+            )),
+            "the stated way"
+        );
         assert_eq!(kept(general.filter), None, "CONTROL: none stated");
     });
 }
@@ -1741,7 +1748,9 @@ fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
         let subscriber = subscriber.expect("declared").id;
         let (publishing, publisher) = takes_of(&engine, || {
             engine.declare_filtered(FilteredRequest {
-                plain: Some(params),
+                plain: Some(wz_session_core::publish_options::QosLevels::of_plain(
+                    &params,
+                )),
                 ..publisher_request("demo/take/p", None)
             })
         });
@@ -1750,10 +1759,15 @@ fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
             core::num::NonZeroU32::new(publisher.filter)
                 .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
                 .and_then(|handle| tables.write_filter(handle))
-                .and_then(|row| row.plain())
-                .map(|way| way.params)
+                .and_then(|row| row.plain().map(|_| row.filter_facts().levels()))
         });
-        assert_eq!(kept, Some(params), "CONTROL: the way kept");
+        assert_eq!(
+            kept,
+            Some(wz_session_core::publish_options::QosLevels::of_plain(
+                &params
+            )),
+            "CONTROL: the way kept"
+        );
         assert_eq!(publishing, subscribing, "no take of its own for the row");
         engine.undeclare_write_filter(publisher.filter);
         engine.undeclare_entity(subscriber);

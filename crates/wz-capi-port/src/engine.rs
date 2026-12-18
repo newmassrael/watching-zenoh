@@ -526,14 +526,14 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn undeclare_write_filter(&self, id: FilterId);
 
     /// State how a write of the entity holding write filter `filter` that brings nothing of its
-    /// own goes the plain way: the facts it is sent from and the declaration naming its whole key,
-    /// or `None` for the general way. Stated once, when the entity is declared; the filter's row
-    /// keeps it, so no caller keeps a plain form of its own. Every engine states what it does
+    /// own goes the plain way: the levels it is sent with and the declaration naming its whole
+    /// key, or `None` for the general way. Stated once, when the entity is declared; the filter's
+    /// row keeps it, so no caller keeps a plain form of its own. Every engine states what it does
     /// with it, so none sends a bare write the general way by omission.
     fn keep_write_filter_plain(
         &self,
         filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
+        plain: Option<(wz_session_core::publish_options::QosLevels, KeyexprRef)>,
     );
 
     /// State that write filter `filter` holds none of its entity's writes back, once, when the
