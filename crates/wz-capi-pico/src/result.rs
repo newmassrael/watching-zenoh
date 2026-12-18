@@ -193,7 +193,8 @@ pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = code(ResultKind::Locato
 
 /// A `z_open` whose config states more than one locator to listen on, which pico's open refuses
 /// (`vendor/zenoh-pico/src/net/session.c` @
-/// `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`), or whose every
+/// `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`), or in a build with
+/// `listen-set` more than the session's `MAX_LISTENS`, or whose every
 /// connect locator is one pico's reading of a locator refuses
 /// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). Matches
 /// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`

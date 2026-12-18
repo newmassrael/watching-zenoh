@@ -41,6 +41,7 @@ mod lease_door;
 mod link_facts_doors;
 mod link_settings;
 mod listen_and_connect;
+mod listen_set_peers;
 mod listener_hears_its_dialler;
 mod listener_multipeer;
 mod liveliness_face_death;

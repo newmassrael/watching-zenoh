@@ -363,6 +363,17 @@ mod entries {
             }
         }
 
+        /// The values held under `key` alone, in [`Self::walk`]'s order: no value of another
+        /// key of its bucket is read as one of them, as none is an address of the listen list.
+        #[cfg(feature = "listen-set")]
+        pub(super) fn own_values(&self, key: u8) -> impl Iterator<Item = &str> + Clone + '_ {
+            self.held_rows()
+                .iter()
+                .rev()
+                .filter(move |row| row.key == key)
+                .filter_map(|row| self.row_value(row))
+        }
+
         /// The value of `key` as the C string [`super::zp_config_get`] lends.
         pub(super) fn c_str(&self, key: u8) -> Option<*const c_char> {
             self.stored(key)
@@ -900,6 +911,14 @@ impl<'a> KeyValues<'a> {
     /// Whether the key holds no value.
     pub(crate) fn is_empty(self) -> bool {
         self.first().is_none()
+    }
+
+    /// The values held under the key alone, in [`Self::iter`]'s order: the list of a key whose
+    /// values are a list of its own, the listen list of a build with `listen-set`, which reads
+    /// no value of another key of the bucket as one of its addresses.
+    #[cfg(feature = "listen-set")]
+    pub(crate) fn own(self) -> impl Iterator<Item = &'a str> + Clone + 'a {
+        self.entries.own_values(self.key)
     }
 }
 

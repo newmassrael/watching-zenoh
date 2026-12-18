@@ -611,8 +611,8 @@ pub unsafe extern "C" fn zext_internal_transport_check(
 }
 
 /// Why an open over the transport `config` names would be refused before any link is opened, or
-/// `None` when every locator it names, each of its connect locators among them, is one the
-/// transport carries on this engine.
+/// `None` when every locator it names, each of its connect locators and each of its listen
+/// locators among them, is one the transport carries on this engine.
 ///
 /// A config with neither a connect nor a listen locator would scout on the system's sockets, which
 /// the transport replaces, and is refused as a capability the engine lacks. A locator no kind
@@ -621,11 +621,12 @@ pub unsafe extern "C" fn zext_internal_transport_check(
 /// listen without pico's unicast UDP link (`link-udp`), a group without the multicast transport.
 pub(crate) fn refused_open<'a>(
     connect: impl IntoIterator<Item = &'a str>,
-    listen: Option<&'a str>,
+    listen: impl IntoIterator<Item = &'a str>,
 ) -> Option<ZResult> {
     use wz_session_core::app_link_table::kind_for_locator;
     let mut connect = connect.into_iter().peekable();
-    if connect.peek().is_none() && listen.is_none() {
+    let mut listen = listen.into_iter().peekable();
+    if connect.peek().is_none() && listen.peek().is_none() {
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     let dialled = connect.map(|locator| (locator, false));
@@ -951,6 +952,15 @@ mod tests {
         );
         assert_eq!(
             refused_open(["tcp/192.0.2.8:7447", "tls/192.0.2.9:7447"], None),
+            Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        // Each listen locator is judged, as a listen list of several hands them.
+        assert_eq!(
+            refused_open(None, ["tcp/192.0.2.8:7447", "tcp/192.0.2.9:7447"]),
+            None
+        );
+        assert_eq!(
+            refused_open(None, ["tcp/192.0.2.8:7447", "tls/192.0.2.9:7447"]),
             Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
         );
         let refused_unless =

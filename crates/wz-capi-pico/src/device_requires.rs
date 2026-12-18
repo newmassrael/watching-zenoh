@@ -119,7 +119,13 @@ fn refused(why: OpenRefused) -> Refused {
             "pico's reading of an endpoint refuses it, and the open \
              has no other endpoint to go on with"
         }
-        OpenRefused::Listens => "it states more than one locator to listen on",
+        OpenRefused::Listens => {
+            if cfg!(feature = "listen-set") {
+                "it states more locators to listen on than the session's MAX_LISTENS"
+            } else {
+                "it states more than one locator to listen on"
+            }
+        }
         OpenRefused::Persistence(_) => {
             "a value of its connect or listen timeout or of whether \
              it fails on a locator it cannot open is not one pico's reading takes"
@@ -199,7 +205,13 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let (listened, dials) = match group {
         Some(_) => (None, None),
         None => {
+            #[cfg(not(feature = "listen-set"))]
             let listened = crate::session::listened_endpoint(listen, port_zero);
+            // The first address of a listen list the open binds stands for the list here.
+            #[cfg(feature = "listen-set")]
+            let listened = crate::session::listened_endpoints(&reading.open, port_zero)
+                .next()
+                .map(|(_, endpoint)| endpoint);
             (
                 listened,
                 Some(crate::session::dialled_endpoints(
@@ -228,7 +240,15 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     if let Some(group) = group {
         requirement.joined(read(group, Role::Group)?);
     }
+    #[cfg(not(feature = "listen-set"))]
     if let Some(listen) = listened {
+        requirement.bound(read(listen, Role::Listen)?);
+    }
+    // Each address of a listen list the open binds, in its order.
+    #[cfg(feature = "listen-set")]
+    for (_, listen) in
+        crate::session::listened_endpoints(&reading.open, port_zero).filter(|_| listened.is_some())
+    {
         requirement.bound(read(listen, Role::Listen)?);
     }
     for endpoint in dials {
@@ -436,6 +456,34 @@ mod tests {
         } else {
             assert_eq!(got.unwrap_err().0, crate::result::Z_ERR_SCOUT_NO_RESULTS);
         }
+    }
+
+    /// Each address of a listen list asks for what its socket needs, the second as the first; a
+    /// build whose `MAX_LISTENS` admits one address refuses the list as the open does. Turned red
+    /// by the list read as its first address alone.
+    #[cfg(all(feature = "listen-set", feature = "udp-listen"))]
+    #[test]
+    fn each_address_of_a_listen_list_requires_its_socket() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        let listening = |listens: &[&str]| {
+            let mut cfg = config(&[]);
+            let values = listens.iter().map(|listen| (Z_CONFIG_LISTEN_KEY, *listen));
+            assert_eq!(cfg.entries.insert_each(values), crate::result::Z_OK);
+            requirement_of(&cfg)
+        };
+        let alone = listening(&["tcp/192.0.2.1:7447"]).expect("one address");
+        let both = listening(&["tcp/192.0.2.1:7447", "udp/192.0.2.1:7448"]);
+        if wz_session_core::caps::MAX_LISTENS < 2 {
+            assert_eq!(
+                both.map_err(|(code, _)| code),
+                Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID)
+            );
+            return;
+        }
+        let both = both.expect("two addresses");
+        assert!(both.contains("\"sockets-udp\""), "{both}");
+        assert!(both.contains("\"sockets-tcp\""), "{both}");
+        assert_ne!(alone, both, "CONTROL: the first address alone");
     }
 
     /// Either engine joins the group a listen endpoint with an interface names.

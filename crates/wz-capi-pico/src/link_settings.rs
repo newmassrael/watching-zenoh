@@ -722,7 +722,13 @@ pub(crate) fn session_stacks(
     if let Some(group) = crate::session::opened_group(open.listen, open.connect, policy) {
         read(group);
     } else {
+        #[cfg(not(feature = "listen-set"))]
         open.connect.iter().chain(open.listen).for_each(&mut read);
+        #[cfg(feature = "listen-set")]
+        open.connect
+            .iter()
+            .chain(open.listen_each())
+            .for_each(&mut read);
     }
     #[cfg(feature = "session-groups")]
     crate::session_groups::row_endpoints(cfg).for_each(&mut read);
@@ -755,9 +761,13 @@ pub(crate) fn admit_at_open(
     };
     #[cfg(not(feature = "session-groups"))]
     let joined = |_: &str| false;
+    #[cfg(not(feature = "listen-set"))]
+    let listened = |locator: &str| Some(locator) == open.listen;
+    #[cfg(feature = "listen-set")]
+    let listened = |locator: &str| open.listen_each().any(|listen| listen == locator);
     let named = |locator: &str| {
         open.connect.iter().any(|connect| connect == locator)
-            || Some(locator) == open.listen
+            || listened(locator)
             || joined(locator)
     };
     if statements.first_unnamed(named).is_some() {
@@ -1136,6 +1146,35 @@ mod tests {
             OpenRefused::LinkSettings(Z_ERR_CONFIG_INVALID_VALUE).code(),
             Z_ERR_CONFIG_INVALID_VALUE
         );
+    }
+
+    /// A statement for any address of a listen list names an endpoint of the session, the second
+    /// as the first; one for an address the list does not hold is refused. Turned red by the
+    /// list read as its first address alone (`admit_at_open`).
+    #[cfg(feature = "listen-set")]
+    #[test]
+    fn a_statement_for_each_address_of_a_listen_list_is_admitted() {
+        let second = c"tcp/192.0.2.3:7447";
+        let listening = || {
+            let mut cfg = config(false);
+            let listens = [LISTEN, second]
+                .map(|listen| (Z_CONFIG_LISTEN_KEY, listen.to_str().expect("UTF-8")));
+            assert_eq!(cfg.entries.insert_each(listens.into_iter()), Z_OK);
+            cfg
+        };
+        let raw = statement(ZEXT_SN_RESOLUTION_BITS_16, None, ZEXT_LINK_CARRIER_CONFIG);
+        for named in [LISTEN, second] {
+            let mut cfg = listening();
+            assert_eq!(state(&mut cfg, named, &raw), Z_OK);
+            assert_eq!(
+                admitted(&cfg).map(|held| held.is_empty()),
+                Ok(false),
+                "{named:?}"
+            );
+        }
+        let mut cfg = listening();
+        assert_eq!(state(&mut cfg, c"tcp/192.0.2.9:7447", &raw), Z_OK);
+        assert_eq!(admitted(&cfg).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
     /// The batch, lease, keep-alive, beacon interval and member cap are read as stated, 0 as the

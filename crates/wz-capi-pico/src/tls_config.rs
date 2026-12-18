@@ -551,11 +551,25 @@ fn own_endpoints<'a>(
     open: &crate::session::OpenConfig<'a>,
     port_zero: bool,
 ) -> impl Iterator<Item = (TlsRole, usize, LocatorTls<'a>)> + 'a {
-    let listen = open.listen;
+    #[cfg(not(feature = "listen-set"))]
+    let (listen, listens) = (
+        open.listen,
+        open.listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)),
+    );
+    // Each address the open binds, in the row the engine binds it in.
+    #[cfg(feature = "listen-set")]
+    let listened = crate::session::listened_endpoints(open, port_zero);
+    #[cfg(feature = "listen-set")]
+    let (listen, listens) = (
+        listened.clone().next().map(|(_, endpoint)| endpoint),
+        listened
+            .enumerate()
+            .map(|(row, (_, endpoint))| (TlsRole::Listen, row, endpoint)),
+    );
     dial_rows(open.connect, listen, port_zero)
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
-        .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
+        .chain(listens)
         .filter(|(_, _, endpoint)| reads_tls_keys(read_endpoint(endpoint).scheme))
         .map(|(role, row, endpoint)| (role, row, LocatorTls::read(endpoint)))
         .filter(|(_, _, own)| own.states_any() || own.is_dtls())
@@ -973,6 +987,32 @@ mod tests {
         let own = material_of(&tls, TlsRole::Listen, written).expect("the listen locator's own");
         assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));
         assert_eq!(own.tls.listen_key_pem.as_deref(), Some(b"OWN".as_slice()));
+    }
+
+    /// Each address of a listen list whose locator states keys makes the material of its own
+    /// listener, in the row the engine binds it in, an address the open passes over taking no
+    /// row. Turned red by every address of the list read in row 0, or the list read as its first
+    /// address alone.
+    #[cfg(feature = "listen-set")]
+    #[test]
+    fn each_listen_address_of_keys_makes_its_listener_in_its_row() {
+        let first = "tcp/0.0.0.0:7447#tout";
+        let second =
+            "tls/0.0.0.0:7448#listen_certificate_base64=T1dO;listen_private_key_base64=T1dO";
+        let third =
+            "tls/0.0.0.0:7449#listen_certificate_base64=U0VTU0lPTg==;listen_private_key_base64=T1dO";
+        let mut cfg = config(&[]);
+        let listens = [first, second, third].map(|listen| (Z_CONFIG_LISTEN_KEY, listen));
+        assert_eq!(cfg.entries.insert_each(listens.into_iter()), Z_OK);
+        let tls = session_tls(&cfg).expect("each address's own keys");
+        let own = material_in_row(&tls, TlsRole::Listen, 0, second).expect("the second in row 0");
+        assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));
+        let own = material_in_row(&tls, TlsRole::Listen, 1, third).expect("the third in row 1");
+        assert_eq!(
+            own.tls.listen_cert_pem.as_deref(),
+            Some(b"SESSION".as_slice())
+        );
+        assert_eq!(tls.endpoints.len(), 2, "the address passed over has none");
     }
 
     /// The locator is read by the build's rule, under pico's as pico's link reads it: up to the

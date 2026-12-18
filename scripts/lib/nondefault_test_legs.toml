@@ -2591,11 +2591,12 @@
 # The handshakes of a listener entry counted against its own budget or the session's, its
 # ports held apart while it is full or, under `accept-pending-close`, a link past it closed
 # (`listen-set`, `tests::listen_entries`).
-"wz-capi-coop:tests::listen_entries:::1a841ef8" = "wz-capi-coop|hook|tests::listen_entries::|"
-"wz-capi-coop:tests::listen_entries:::1a841ef8 accept-pending-close" = ""
-"wz-capi-coop:tests::listen_entries:::1a841ef8 listen-set" = ""
-"wz-capi-coop:tests::listen_entries:::1a841ef8 query" = ""
-"wz-capi-coop:tests::listen_entries:::1a841ef8 queryable" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db" = "wz-capi-coop|hook|tests::listen_entries::|"
+"wz-capi-coop:tests::listen_entries:::97b1c6db accept-pending-close" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db host-locators" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db listen-set" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db query" = ""
+"wz-capi-coop:tests::listen_entries:::97b1c6db queryable" = ""
 
 # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
 # process's pool of owners holds the faces, so a round trip costs each side one wait of the
@@ -4691,6 +4692,13 @@
 "wz-capi-pico:device_requires:::ee3ced12 transport-link-tls" = ""
 "wz-capi-pico:device_requires:::ee3ced12 unstable-api" = ""
 
+# Each address of a listen list asks for what its socket needs (`listen-set`).
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:f853144f" = "wz-capi-pico|hook|device_requires::tests::each_address_of_a_listen_list_requires_its_socket|"
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:f853144f @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:f853144f device-requires" = ""
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:f853144f listen-set" = ""
+"wz-capi-pico:device_requires::tests::each_address_of_a_listen_list_requires_its_socket:f853144f udp-listen" = ""
+
 # A kind that writes its own handle, handed its door's node (`switch-doors`).
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03 switch-doors" = ""
@@ -5008,6 +5016,18 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b object-pool" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b session-step" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
+
+# A peer on each address of a listen list exchanges with the listener, in the simulated world
+# of `it` and over the host's sockets (`files::listen_set_peers::`, `listen-set`).
+"wz-capi-pico:files::listen_set_peers:::06535fb3" = "wz-capi-pico|hook|files::listen_set_peers::|"
+"wz-capi-pico:files::listen_set_peers:::06535fb3 @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 app-transport" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 config-drive" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 listen-set" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 object-pool" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 session-step" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 time-base" = ""
+"wz-capi-pico:files::listen_set_peers:::06535fb3 udp-listen" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7" = "wz-capi-pico|hook|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr|"
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 -default" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 app-transport" = ""
@@ -5490,6 +5510,12 @@
 "wz-capi-pico:link_settings:::faf7b601 app-transport" = ""
 "wz-capi-pico:link_settings:::faf7b601 link-tasks" = ""
 "wz-capi-pico:link_settings:::faf7b601 object-pool" = ""
+
+# A link statement for any address of a listen list is admitted (`listen-set`).
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:36f3af92" = "wz-capi-pico|hook|link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted|"
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:36f3af92 @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:36f3af92 link-settings" = ""
+"wz-capi-pico:link_settings::tests::a_statement_for_each_address_of_a_listen_list_is_admitted:36f3af92 listen-set" = ""
 "wz-capi-pico:link_table:::24185845" = "wz-capi-pico|hook|link_table::|"
 "wz-capi-pico:link_table:::24185845 entity-link-table" = ""
 "wz-capi-pico:link_table:::24185845 link-set-reads" = ""
@@ -5756,6 +5782,12 @@
 "wz-capi-pico:serde:::7a87c73a" = "wz-capi-pico|hook|serde::|"
 "wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
 
+# The open reads a listen list of several addresses (`listen-set`): the session's
+# `MAX_LISTENS`, the listen key's own values, each address judged on its own.
+"wz-capi-pico:session::listen_set_open_tests:::130fd7f2" = "wz-capi-pico|hook|session::listen_set_open_tests::|"
+"wz-capi-pico:session::listen_set_open_tests:::130fd7f2 @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:session::listen_set_open_tests:::130fd7f2 listen-set" = ""
+
 # An open over the program's transport reading its own regions on the cooperative engine
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
 "wz-capi-pico:session::preset_open_tests:::50997a15" = "wz-capi-pico|hook|session::preset_open_tests::|"
@@ -5896,6 +5928,12 @@
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887" = "wz-capi-pico|hook|tls_config::tests::dtls::|"
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887 device-requires" = ""
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887 link-dtls" = ""
+
+# Each address of a listen list makes its TLS listener in its own row (`listen-set`).
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:69a445bb" = "wz-capi-pico|hook|tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row|"
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:69a445bb @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:69a445bb listen-set" = ""
+"wz-capi-pico:tls_config::tests::each_listen_address_of_keys_makes_its_listener_in_its_row:69a445bb tls-mbedtls" = ""
 
 # A `tls/` endpoint's pre-shared key and identity (`link-tls-psk`): read from the locator alone,
 # at their bounds, and every combination no link is made of refused (`tls_config::tests::psk::`).

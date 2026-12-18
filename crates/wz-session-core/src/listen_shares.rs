@@ -87,6 +87,32 @@ impl ListenShares {
     pub fn states_any(&self) -> bool {
         self.rows.iter().any(|share| share.accept_pending != 0)
     }
+
+    /// The shares of the rows `kept` names of these, in its order, each named by its place there:
+    /// the rows an open binds of a list whose other addresses it passed over. An entry is named
+    /// by the first of its rows kept, and a row that states no budget takes from the session's.
+    /// `None` for a row past those a session listens on, or more rows than that.
+    pub fn kept(&self, kept: impl IntoIterator<Item = usize>) -> Option<Self> {
+        let mut shares = Self::default();
+        // The place each entry's first kept row takes, by the row of the entry's first address.
+        let mut first = [None::<u8>; MAX_ADMIN_LOCATORS];
+        for (at, row) in kept.into_iter().enumerate() {
+            let place = u8::try_from(at).ok()?;
+            let stated = *self.rows.get(row)?;
+            let entry = if stated.accept_pending == 0 {
+                place
+            } else {
+                *first
+                    .get_mut(usize::from(stated.entry))?
+                    .get_or_insert(place)
+            };
+            *shares.rows.get_mut(at)? = ListenShare {
+                entry,
+                accept_pending: stated.accept_pending,
+            };
+        }
+        Some(shares)
+    }
 }
 
 #[cfg(all(test, feature = "listen-set"))]
@@ -121,6 +147,51 @@ mod tests {
             ListenShare::default(),
             "a row that states no budget takes the session's"
         );
+    }
+
+    /// The rows an open keeps of a list keep their entries' budgets, each entry named by the first
+    /// of its rows kept, whichever of its addresses was passed over. Turned red by an entry still
+    /// named by a row passed over, or a budget read off another row.
+    #[test]
+    fn the_rows_kept_keep_their_entrys_budget_named_by_its_first_row_kept() {
+        let list = ListenShares::of(&[share(0, 2), share(0, 2), share(2, 0), share(3, 1)])
+            .expect("an entry of two rows, one of the session's and one of a budget");
+        let first_passed = list.kept([1, 2, 3]).expect("three rows kept");
+        assert_eq!(
+            first_passed.share(0),
+            share(0, 2),
+            "named by its second address"
+        );
+        assert_eq!(
+            first_passed.share(1),
+            ListenShare::default(),
+            "the session's"
+        );
+        assert_eq!(first_passed.share(2), share(2, 1));
+        assert_eq!(
+            first_passed.share(3),
+            ListenShare::default(),
+            "a row past them"
+        );
+        assert_eq!(
+            Some(first_passed),
+            ListenShares::of(&[share(0, 2), share(1, 0), share(2, 1)]),
+            "the shares are an entry each"
+        );
+        let middle_passed = list.kept([0, 1, 3]).expect("three rows kept");
+        assert_eq!(middle_passed.share(1), share(0, 2));
+        assert_eq!(middle_passed.share(2), share(2, 1));
+        assert_eq!(list.kept([]), Some(ListenShares::default()), "no row kept");
+    }
+
+    /// A row past those a session listens on, and more rows than that, are refused. CONTROL:
+    /// every row a session listens on kept.
+    #[test]
+    fn rows_kept_past_a_sessions_rows_are_refused() {
+        let list = ListenShares::default();
+        assert!(list.kept(0..MAX_ADMIN_LOCATORS).is_some(), "CONTROL");
+        assert_eq!(list.kept([MAX_ADMIN_LOCATORS]), None);
+        assert_eq!(list.kept((0..MAX_ADMIN_LOCATORS).chain([0])), None);
     }
 
     /// Rows that are no listener entry are refused: an entry named after its row, a row of an

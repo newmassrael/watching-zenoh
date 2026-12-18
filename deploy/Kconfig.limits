@@ -907,8 +907,8 @@ config WZ_LIMIT_MAX_LISTENS
 	  The local addresses a session listens on, counted over every listener entry
 	  of its config: the unicast locators of listen/endpoints and the binds of
 	  zext/listen-entries (the pico ABI's listen-set). A document naming more is
-	  refused at its door, and an open whose listen addresses are more is refused
-	  before anything is bound. At most MAX_ADMIN_LOCATORS, which a build asserts.
+	  refused by the function that applies it, and an open whose listen addresses
+	  are more is refused before anything is bound. At most MAX_ADMIN_LOCATORS, which a build asserts.
 
 config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	int "MAX_MEMBER_KEYEXPRS"

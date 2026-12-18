@@ -217,3 +217,32 @@ fn under_accept_pending_close_a_full_entry_closes_and_another_takes() {
         }
     });
 }
+
+/// Every address of an entry is listed where the session's ports are reached, the one reading
+/// the admin space and the Hello list them by (`crate::advertised`): an entry of two addresses
+/// lists both, each as bound, in its rows' order. Turned red by a list of an entry's first
+/// address alone.
+#[cfg(feature = "host-locators")]
+#[test]
+fn every_address_of_an_entry_is_listed_where_the_session_is_reached() {
+    use wz_capi_port::{SessionApi, SessionDrive};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip(crate::CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: super::config_zid(0x6d),
+            listen: vec![
+                format!("tcp/{SESSION_HOST}:0"),
+                format!("tcp/{SESSION_HOST}:0"),
+            ],
+            listen_shares: ListenShares::of(&[share(0, 1), share(0, 1)])
+                .expect("one entry of two rows"),
+            ..super::client_config()
+        });
+        let listed = SessionApi::listen_locators(&*engine);
+        assert_eq!(listed, engine.listening(), "each port as bound");
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_ne!(listed[0], listed[1], "two ports: {listed:?}");
+        SessionDrive::close(&*engine);
+    });
+}
