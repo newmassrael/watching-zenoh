@@ -1,0 +1,11 @@
+title = "one limit of payload memory, HELD_PAYLOAD_BYTES, in place of five"
+design = "docs/size/steps/payload-arena.md"
+section = "5.4"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 4 of 4, where it is judged: the limits, the program's statement and the
+# object-pool report in bytes (the ABI questions 4 and 5 of the design first).
+estimate = [-150, 100]
+after = ["PA-3"]

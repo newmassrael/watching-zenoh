@@ -1,0 +1,14 @@
+title = "the three payload pools become one arena: a value refused only when no free block holds it"
+design = "docs/size/steps/payload-arena.md"
+section = "5.2"
+status = "not-started"
+families = ["doors", "heap"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 2 of 4: the same bytes and the same five limits, one allocator; the
+# allocator linked (+1,000 to +1,500 est.), the pools' payload walk deleted (-200 to -300 est.).
+# RAM 0: the arena is the bytes the three pools had.
+estimate = [-1300, -700]
+deletes = ["Pools::take_payload", "process_pool::payload_pool", "Plan::with_payloads", "Pools::lies_in_payloads"]
+adds = ["FitArena::take", "FitArena::give"]
+after = ["PA-1"]

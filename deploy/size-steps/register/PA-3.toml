@@ -1,0 +1,13 @@
+title = "a payload, a writer and a table bounded by the memory alone, as zenoh-pico's slices are"
+design = "docs/size/steps/payload-arena.md"
+section = "5.3"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "capi-pico-arena-design-1218"
+# Replacement PA, step 3 of 4: the writer's cut unclamped, the table doubled with no bound, a
+# copy's fallback to a chain; PAYLOAD_CHAIN_PIECES, LARGEST_ROOM and LARGEST_BLOCK retired.
+estimate = [300, 1000]
+deletes = ["ChainWriter::make_room", "ChainWriter::gather", "ByteBuf::advance"]
+adds = ["FitArena::take_largest"]
+after = ["PA-2"]
