@@ -1369,28 +1369,20 @@
         "wz-session-core::session_tables::get_row::GetRow"
       ],
       "placement": [
-        "wz-capi-coop::engine::GetSend.answered",
-        "wz-capi-coop::engine::GetSend.ended",
-        "wz-capi-coop::engine::GetSend.left",
-        "wz-capi-coop::engine::GetSend.took",
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
-        "wz-session-core::session_tables::SessionRows.held"
+        "wz-capi-core::faces::Inner.tables"
       ],
       "lane": "ONE-query",
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-session-core::reply_hold::HeldReply",
         "wz-session-core::get_legs::OwedLegs",
-        "wz-capi-pico::get::QueryStated",
         "wz-capi-pico::get::KeptReply"
       ],
       "seeds_from": "entity-holders-1218, read from the query rows",
       "identity": [],
       "holders": [
         "wz-capi-pico::get::KeptReply",
-        "wz-capi-pico::get::QueryStated",
-        "wz-capi-pico::querier::QuerierHandle",
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::reply_hold::HeldReply",
         "wz-session-core::session_tables::SessionTables",
