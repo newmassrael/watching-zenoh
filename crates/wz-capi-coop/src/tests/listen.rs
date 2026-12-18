@@ -3272,8 +3272,10 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
                 }
             });
         }
+        let mut fills = 0;
         for n in 0..FILL_AT_MOST {
             let key = format!("demo/behind/fill/{n}");
+            fills += 1;
             let _ = listener.publish_on_wire_all(
                 &key,
                 &WireKey::literal(),
@@ -3293,7 +3295,11 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             "dropped on every face and told"
         );
         assert_eq!(heard_each(), [3; 4], "heard by no client");
-        assert_eq!(ways(), read, "its filter's word is not read");
+        assert_eq!(
+            ways() - read,
+            fills,
+            "the blocking puts' ways alone: the prepared put's word is not read"
+        );
         assert_eq!(
             prepared() - ready,
             usize::from(!cfg!(wz_in_place)),
