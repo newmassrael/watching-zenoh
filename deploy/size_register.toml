@@ -825,6 +825,10 @@ path = "docs/size/steps/one-owner.md"
 about = "One owner of each entity: the three layers collapsed, entity by entity (replacement ONE)"
 
 [[document]]
+path = "docs/size/steps/one-decl-entry.md"
+about = "One entry of every declaration: the old door layers folded into the one path (ONE-decl)"
+
+[[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"
 

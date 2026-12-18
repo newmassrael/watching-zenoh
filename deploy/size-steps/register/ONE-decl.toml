@@ -1,12 +1,18 @@
-title = "one owner of a declared entity: the relation's row, the door's block its handle"
-design = "docs/size/steps/one-owner.md"
-section = "6.2"
-status = "not-started"
+title = "one entry of every declaration: the old door layers folded into the one path"
+design = "docs/size/steps/one-decl-entry.md"
+section = "6"
+status = "branch"
+branch = "one-decl-d6-1218"
+change = "Ie1ac36e2afdd92336c5dbc888497398c5bd9c787"
 families = ["declare", "matching"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "one-owner-1218"
-# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
-# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
-# the owner's one body. The spike of note 6.3 measures the new body before the next step.
-estimate = [18162, 32205]
-deletes = ["SessionTables::declare", "Session::declare_row", "SessionTables::undeclare", "SlotObserverOf::dispatch_declare_record", "admit_to", "SessionTables::admit_listener", "DirectSink::declare", "Session::undeclare_row_as", "EntityHandle", "RowRecord"]
+owner = "decl-ult-1218"
+# The replacement after its first landing (ONE-decl-1), estimated nostd (note 6): D5 + D6, a
+# judgment of Copy values and a write nothing refuses, -3,700 to -4,600; D2, the matching
+# listener a kind of the one declaration, -500 to -800 (its Session::declare_matching is named
+# by OL-2a too); D3 one engine entry -400 to -700; D4 the key read once -150 to -300.
+# Complete when the four images (nostd, pdef, api, ship) are at most the merge-base's, none of
+# the old entries below is left beside the one path, and no row or holder grows (RAM 0).
+estimate = [4750, 6400]
+deletes = ["SessionTables::admit_listener", "Session::declare_entity", "Session::declare_filtered", "door::declare_entity", "wire_key_on"]
+after = ["ONE-decl-1"]

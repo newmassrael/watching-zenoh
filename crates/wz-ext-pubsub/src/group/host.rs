@@ -237,7 +237,7 @@ where
                 );
             },
         );
-        let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_entity_on_wire(
+        let Ok(wz_capi_port::Declared { id: queryable }) = engine.declare_entity_on_wire(
             &record_key,
             WireKey::literal(),
             None,

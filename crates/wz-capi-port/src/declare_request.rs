@@ -29,8 +29,8 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::{
-    Declared, EngineCallbacks, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, PortCallbacks,
-    Refusal, SessionApi, WireKey,
+    Declared, EngineCallbacks, EntityRow, FilterId, FilterPlane, KeyHold, PortCallbacks, Refusal,
+    SessionApi, WireKey,
 };
 
 pub use wz_session_core::session_tables::own_key::{non_wild_prefix, HeldDeclaration, OwnPrefix};
@@ -421,13 +421,11 @@ pub struct DeclaredFiltered {
     pub filter: FilterId,
     /// The entity's own id, taken after its key's declaration and before its filter's Interest.
     pub entity: EntityId,
-    /// The entity's key, where the filter's record keeps it ([`Declared::key`]).
-    pub key: KeyView,
     /// The declaration every write of the entity names its whole key by on the wire, with the row
     /// it lies at; the id `0` when nothing covers the key, which a write then names by its text.
     /// It holds nothing: the filter's record holds the declaration.
     pub own: KeyexprRef,
-    /// The words the door writes the loan of the entity's key in, where the filter's record keeps
+    /// The words the engine lent the entity's key in and the door writes its own word of, where the filter's record keeps
     /// them ([`crate::SessionApi::filter_key_loan`]); the entity's id is written in its facts
     /// ([`crate::SessionApi::filter_facts`]) and its plain way kept before the answer.
     pub loan: NonNull<[usize; KEY_LOAN_WORDS]>,
@@ -585,7 +583,8 @@ fn take<'k, E: SessionApi + ?Sized>(
         |prefix| -> Result<KeyexprRef, Refusal> {
             let hold = engine.acquire_keyexpr_on_links(prefix, links)?;
             let declaration = KeyexprRef {
-                id: hold.mapping_id(),
+                // SAFETY: the hold was taken of `engine`, which stands for the call.
+                id: unsafe { hold.mapping_id() },
                 row: hold.row(),
             };
             taken = Some(hold);
@@ -736,13 +735,13 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
                 )
             };
             declared
-                .map(|declared| (declared.id, entity, declared.key))
+                .map(|declared| (declared.id, entity))
                 .map_err(DeclareRefusal::Entity)
         }
         None => Err(DeclareRefusal::Id),
     };
     settle(engine, taken, declared.is_ok());
-    let (filter, entity, key) = declared?;
+    let (filter, entity) = declared?;
     // A set the engine keeps after the declaration and cannot honour refuses the entity, its
     // filter, which took over the key's hold, undeclared: nothing is left declared.
     if links.is_restricted() && !on_set {
@@ -759,19 +758,16 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
         }
     }
     let own = own.declaration();
-    // The words the door writes the loan of the key in, which an engine that lends no key or no
-    // words has none of: the entity is refused as one of a closed session, its filter undeclared.
-    let loan = (!key.is_absent())
-        .then(|| engine.filter_key_loan(filter))
-        .flatten();
-    let Some(loan) = loan else {
+    // The words the engine lent the key in, which an engine whose session closed has none of: the
+    // entity is refused as one of a closed session, its filter undeclared.
+    let Some(loan) = engine.filter_key_loan(filter) else {
         engine.undeclare_write_filter(filter);
         return Err(DeclareRefusal::Entity(Refusal::Closed));
     };
     if let Some(words) = engine.filter_facts(filter) {
         // SAFETY: the words lie in the filter's row, which stands, and no one reads them before
         // the entity's handle is handed out.
-        unsafe { words.as_ptr().write([entity as usize]) };
+        unsafe { words.as_ptr().write([entity]) };
     }
     // The plain way names the key by a declaration, which a key the entity declared none of has
     // not: such an entity writes the general way, which a fresh row keeps already.
@@ -781,7 +777,6 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
     Ok(DeclaredFiltered {
         filter,
         entity,
-        key,
         own,
         loan,
     })

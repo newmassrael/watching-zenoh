@@ -87,6 +87,15 @@ struct RowSink {
 /// tokens already alive, and its sink.
 type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>, Box<KeyLoan>);
 
+/// The loan of `key`, the text a record of the script keeps in a buffer of its own, named whole.
+fn lent_whole(key: &str) -> Box<KeyLoan> {
+    let loan = Box::new(KeyLoan::zero());
+    // SAFETY: the loan is new, lent to no one; the record keeps the text in a buffer of its own,
+    // which stays where it is when the records move and goes with it, beside the loan.
+    unsafe { loan.lend(key, None) };
+    loan
+}
+
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
 /// of the get's one callback, as an engine whose legs are queries of their own counts them; the
 /// owner it was asked for, which a cancellation of the owner's gets finds it by, and its callback,
@@ -398,7 +407,7 @@ impl wz_capi_port::SessionApi for Script {
                 // The script's record keeps the text in a buffer of its own, which stays where it
                 // is when the records move.
                 let key = keyexpr.to_owned();
-                let lent = wz_capi_port::KeyView::literal(&key);
+                let loan = lent_whole(&key);
                 self.subscriptions.lock().unwrap().push((
                     id,
                     key,
@@ -407,9 +416,9 @@ impl wz_capi_port::SessionApi for Script {
                         sink,
                         stands: core::sync::atomic::AtomicBool::new(true),
                     }),
-                    Box::new(KeyLoan::zero()),
+                    loan,
                 ));
-                Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+                Ok(wz_capi_port::Declared { id }.by_id())
             }
             OrderKind::Token => {
                 if self.tokens_refused.load(Ordering::SeqCst) {
@@ -420,22 +429,18 @@ impl wz_capi_port::SessionApi for Script {
                 self.tokens.lock().unwrap().push(id);
                 Ok(wz_capi_port::Declared {
                     id: EntityRow::by_id(id),
-                    key: wz_capi_port::KeyView::ABSENT,
                 })
             }
             OrderKind::LivelinessSubscriber { history, sink } => {
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
                 self.event(format!("declare liveliness {keyexpr}"));
                 let key = keyexpr.to_owned();
-                let lent = wz_capi_port::KeyView::literal(&key);
-                self.liveliness.lock().unwrap().push((
-                    id,
-                    key,
-                    history,
-                    Arc::new(sink),
-                    Box::new(KeyLoan::zero()),
-                ));
-                Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+                let loan = lent_whole(&key);
+                self.liveliness
+                    .lock()
+                    .unwrap()
+                    .push((id, key, history, Arc::new(sink), loan));
+                Ok(wz_capi_port::Declared { id }.by_id())
             }
             #[cfg(feature = "publisher-host")]
             OrderKind::Queryable {
@@ -455,7 +460,6 @@ impl wz_capi_port::SessionApi for Script {
                 self.query_sinks.lock().unwrap().push((id, Arc::new(sink)));
                 Ok(wz_capi_port::Declared {
                     id: EntityRow::by_id(id),
-                    key: wz_capi_port::KeyView::ABSENT,
                 })
             }
             // The script hosts no other kind, nor any kind another crate of the build adds.
@@ -508,10 +512,7 @@ impl wz_capi_port::SessionApi for Script {
         _schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // The script keeps no write filter's key.
-        Ok(wz_capi_port::Declared {
-            id: 0,
-            key: wz_capi_port::KeyView::ABSENT,
-        })
+        Ok(wz_capi_port::Declared { id: 0 })
     }
 
     // The script keeps no write filter's words nor its schema.
@@ -525,7 +526,7 @@ impl wz_capi_port::SessionApi for Script {
     fn filter_facts(
         &self,
         _id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         None
     }
@@ -618,29 +619,6 @@ impl wz_capi_port::SessionApi for Script {
         wz_capi_port::Retraction::Retracted
     }
 
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        let Some(id) = row.as_id() else {
-            return wz_capi_port::KeyView::ABSENT;
-        };
-        let found = self
-            .subscriptions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|s| s.0 == id)
-            .map(|s| wz_capi_port::KeyView::literal(&s.1));
-        found
-            .or_else(|| {
-                self.liveliness
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s.0 == id)
-                    .map(|s| wz_capi_port::KeyView::literal(&s.1))
-            })
-            .unwrap_or(wz_capi_port::KeyView::ABSENT)
-    }
-
     fn entity_key_loan(
         &self,
         row: EntityRow,
@@ -717,7 +695,7 @@ impl wz_capi_port::SessionApi for Script {
             return Err(Refusal::TableFull);
         }
         let keyexpr = order.keyexpr;
-        let owner = callback.owner();
+        let owner = query.owner;
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
         let callback = match self.column_at(callback.owned_context().map(|at| at as usize)) {
@@ -3001,7 +2979,6 @@ fn a_gets_callback_and_its_end_take_no_memory() {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<wz_capi_port::PortEngine>>,
             part,
-            wz_capi_port::GetsOwner::of_place(part),
             super::Finish::History.tag(),
             super::end_get::<Arc<wz_capi_port::PortEngine>>,
         )

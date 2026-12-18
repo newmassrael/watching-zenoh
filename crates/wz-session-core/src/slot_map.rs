@@ -277,6 +277,13 @@ impl Slots<'_> {
         let slot = self.meta.get(place)?;
         (slot.state == State::Live).then_some(slot.generation)
     }
+
+    /// The whole generation of the retired row in the slot at `place`, held there by a pin:
+    /// [`Self::live_generation`] of a row removed while pinned.
+    pub fn retired_generation(self, place: usize) -> Option<u32> {
+        let slot = self.meta.get(place)?;
+        (slot.state == State::Retired).then_some(slot.generation)
+    }
 }
 
 /// A row pinned by a call of what it owns: handed back to [`SlotsMut::unpin`] when the call has
@@ -2833,6 +2840,17 @@ impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsRef<'a, K, T, L> {
         Core::find(self.meta, handle.place(), handle.generation, true).is_some()
     }
 
+    /// The retired row `handle` names, held in its slot by a pin since it was removed: what a
+    /// holder of that pin reads of a row no lookup of the live rows finds.
+    pub fn retired(&self, handle: Handle<K>) -> Option<&'a T> {
+        let slot = self.meta.get(handle.place())?;
+        if slot.state != State::Retired || slot.named() != handle.generation {
+            return None;
+        }
+        // SAFETY: the place of a slot this table holds a row in.
+        unsafe { Self::row(self.rows.row(handle.place(), Self::STRIDE)) }
+    }
+
     /// The row `pinned` holds in its slot, live or retired.
     pub fn pinned(&self, pinned: &Pinned<K>) -> Option<&'a T> {
         let handle = pinned.handle;
@@ -3212,6 +3230,40 @@ impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsMut<'a, K, T, L> {
             Some(vacant) => Ok(vacant.insert(make(parts))),
             None => Err(parts),
         }
+    }
+
+    /// The retired row `handle` names, held in its slot by a pin since it was removed, to change
+    /// where it lies: [`SlotsRef::retired`] for the holder of that pin, which changes it once no
+    /// call reads it.
+    pub fn retired_mut(&mut self, handle: Handle<K>) -> Option<&mut T> {
+        let slot = self.meta.get(handle.place())?;
+        if slot.state != State::Retired || slot.named() != handle.generation {
+            return None;
+        }
+        // SAFETY: the place of a slot of the metadata column, whose rows' column is at least as
+        // long, reached through the table's mutable lend.
+        let row = unsafe {
+            self.rows
+                .row(handle.place(), Self::STRIDE)
+                .cast::<Option<T>>()
+                .as_mut()
+        };
+        row.as_mut()
+    }
+
+    /// The handle of the retired row over the address `at`, as [`SlotsRef::handle_over`] finds a
+    /// live one. `None` for an address no retired row covers; `at` is only compared with where
+    /// the rows lie, never read through.
+    pub fn retired_handle_over(&self, at: *const u8) -> Option<Handle<K>> {
+        // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
+        let place = unsafe {
+            self.rows
+                .place_over(self.meta.len(), at as usize, Self::STRIDE)?
+        };
+        let slot = self.meta.get(place)?;
+        (slot.state == State::Retired)
+            .then(|| Handle::at(place, slot.named()))
+            .flatten()
     }
 
     /// The live row at `place`, whatever its generation, with its handle, to change:

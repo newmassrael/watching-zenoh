@@ -1039,7 +1039,8 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// leg holds a count of the get's one callback.
 ///
 /// Shared with [`crate::querier`], which differs only in where the keyexpr and
-/// options come from.
+/// options come from, and in the owner its gets are asked for (`owner`), which the querier's
+/// undeclaration ends them by; a get of the session is asked for none.
 ///
 /// The token is the engine's to register, before any leg is asked, as upstream registers a
 /// query's cancellation before it sends it; a token whose cancel has started refuses the get,
@@ -1047,6 +1048,8 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// `bail!("Query was cancelled")`), `Z_EGENERIC` in zenoh-c. A refused get lets its callback go
 /// within the call, so the C `drop(context)` still reports it over; one that reached nobody is
 /// over the same way, with `Z_OK`.
+// The parts a door reads of one get, each its own: none of them travels with another.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn issue_get(
     engine: &crate::session::Engine,
     keyexpr: String,
@@ -1054,6 +1057,7 @@ pub(crate) fn issue_get(
     opts: QueryOptions,
     value: crate::bytes::ValueChunk,
     callback: ReplyCallback,
+    owner: Option<wz_capi_port::GetsOwner>,
     token: Option<CancelToken>,
 ) -> ZResult {
     let opts = match parameters {
@@ -1065,7 +1069,7 @@ pub(crate) fn issue_get(
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     if let Some(buffer) = value {
-        return issue_shm_get(engine, &keyexpr, opts, buffer, callback, token);
+        return issue_shm_get(engine, &keyexpr, opts, buffer, callback, owner, token);
     }
     #[cfg(not(all(
         feature = "zenoh-c-shared-memory",
@@ -1074,7 +1078,10 @@ pub(crate) fn issue_get(
     if let Some(never) = value {
         match never {}
     }
-    let query = opts.ask();
+    let query = wz_session_core::query_parts::QueryAsk {
+        owner,
+        ..opts.ask()
+    };
     let wire = wz_capi_port::WireKey::literal();
     let order = wz_capi_port::GetOrder::plain(&keyexpr, &wire, wz_capi_port::GetOf::Query(&query));
     // Named by the trait: the cooperative engine has an issue of its own beside the port's.
@@ -1123,12 +1130,16 @@ fn issue_shm_get(
     opts: QueryOptions,
     value: wz_session_core::extshm::ShmSendHandle,
     callback: ReplyCallback,
+    owner: Option<wz_capi_port::GetsOwner>,
     token: Option<CancelToken>,
 ) -> ZResult {
     let issued = engine.get_shm_on_wire(
         keyexpr,
         &wz_capi_port::WireKey::literal(),
-        &opts.ask(),
+        &wz_session_core::query_parts::QueryAsk {
+            owner,
+            ..opts.ask()
+        },
         value,
         token.map(TokenRef::shared),
         callback,
@@ -1450,7 +1461,16 @@ pub(crate) unsafe fn get_with_selector(
             )
         });
         let callback = reply_callback(closure);
-        issue_get(held.engine_ref(), ke, params, opts, value, callback, token)
+        issue_get(
+            held.engine_ref(),
+            ke,
+            params,
+            opts,
+            value,
+            callback,
+            None,
+            token,
+        )
     })
 }
 

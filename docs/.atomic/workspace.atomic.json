@@ -11741,6 +11741,96 @@
       "carry_forward_bullets": [
         "The first size verdict after this lands shows whether the ship image is measured again; the earlier landing copy had no vendor/sce, which is why the derive there did not see the read."
       ]
+    },
+    "Round 6443": {
+      "decision_summary": "Gate rule: the entity-holders gate counts a table that holds an owner's rows inside the place that keeps the owner by value, when every linked type that holds the table is the owner, an alias that holds it by value, or a layout the owner lends. Such a place is one place, and the line names the chain (AppHold.app > SessionTables > SessionRows lent > SlotRows). A table is counted in a form only when a type that holds its rows is linked there, so a crate's other forms no longer count it. An owner's parts are counted together: an entity is placed at most once, as zenoh-pico keeps a query's replies inside the query.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: a census table line for each type that holds an owner's rows and the types it is held within. tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs: fold a table into the place that keeps its owner by value (an alias or a lent layout counts), and count a table only in the forms that link a type that holds it; lines print the chain. Tests for a lent layout, an owner fold and a table of its own."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0. On the tip merged with the declaration lane's branch: the declaration entity is GREEN, three holders equal to its owners and one place in every form. Lane: the new corpus and gate tests pass and the gate's other tests pass; clippy of both crates rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The query entity keeps GetSend's fields that hold rows by value as a second place; that is the query lane's. The declaration branch lands next, as the first entity with one holder and one place."
+      ]
+    },
+    "Round 6444": {
+      "decision_summary": "Build fix: wz-session-core failed in the router forms of wz-capi-coop with a method never used. The trait's default forgets_first was gated on four features while its one caller and its impl also needed carries-interest-answer; the five-feature predicate had been copied by hand to twenty places in pubsub.rs and the trait method got a shorter copy. The predicate is now one build cfg, wz_owes_interest, set once in build.rs, and every place, the trait method included, reads that name.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs declares and sets wz_owes_interest; crates/wz-session-core/src/pubsub.rs reads it at the twenty sites and on forgets_first (one not() form). scripts/lib/feature_gate_diagnostic.py moves carries-interest-answer from the compound-cfg deferral to its own no-public-path row, as session-unicast-open moved when wz_held_answer named it."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0; feature_public_surface_census --check rc 0. Lane: wz-capi-coop check --tests in threads,router, threads,router,query and listen,threads,router rc 0; wz-session-core check default and carries-interest-answer rc 0; wz-session-core clippy --all-targets -D warnings rc 0; feature_gate_diagnostic --selftest and --check rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The red came in with 4c37a08e9e, landed by another session; its forms were not among those it checked."
+      ]
+    },
+    "Round 6445": {
+      "decision_summary": "Two clippy reds on main in the pico-ship-dll form. Dispatch::owe_link_interest_once took the owed answer by value and handed the 320-byte answer back in Err when no row could keep it owed; its owner is the caller, so it now borrows the answer, takes it only when it puts the answer off, and the Err type is gone. The canon get's helper get_key had no cfg while its one test did; both now sit in one module under that cfg, so the predicate is in one place.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs and engine/direct.rs (the owed answer borrowed); crates/wz-capi-pico/src/query/door_tests.rs (mod canon_get holds get_key and its test)."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy of wz-capi-pico in the pico-ship-dll form with --all-targets -D warnings rc 0, and in that form without outbound-key-canon rc 0; canon_get 1 passed; clippy of wz-capi-coop default rc 0; current_interest 5 passed; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reds came in with ff4d54a8e7 and 3f9a22d68f, landed by other sessions."
+      ]
+    },
+    "Round 6446": {
+      "decision_summary": "Defect in the entity-holders gate: a projection was answered by its associated type's name alone, so every impl that gave an associated type of that name answered it, whatever its trait. PeerRows.fixed, a G::Fixed<T, N> of the bound TableGrowth, was read as the Fixed of EngineCallbacks and reported as carrying the program's session part by value. A projection now carries the traits it can be answered by (the parameter's bounds, or the trait a qualified path names, with their supertraits), and an impl's associated type answers it only when its trait is among them; a path whose trait cannot be known is matched by name as before.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus: shapes reads a parameter's bounds, a trait's supertraits and a qualified segment's trait; type_graph records the trait of an impl's associated type and answers projections by it. tools/wz-verify/wz-verify/src/gates/ssot_second_form_gate.rs builds the segment with its new field."
+      ],
+      "verification_bullets": [
+        "On the tip 7ebc845e36: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Merged on the session lane's tip c6fc5e1871, fact_owner_gate --entities reports no PeerRows carried finding (it reported one before). Lane: wz-corpus tests 9 passed, wz-verify fact_owner_gate_ --include-ignored 16 passed, clippy of wz-corpus and wz-verify rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next defect of the same reader: a contains chain through a policy's associated type (<X as Presence>::Table<T>) is not followed, so the query entity's rows in the lent block read as a second place."
+      ]
+    },
+    "Round 6447": {
+      "decision_summary": "Structural replacement ONE-decl, its first landing: the declaration entity is held in one place. The entity-holders gate reads decl GREEN on the tip: three holders, which are the owner set, placed at one place per image form (AppHold.app > SessionTables > SlotRows in the capi-coop forms, Inner.tables > SessionTables in the zenoh-default form). The other holders and the translation bodies were deleted in the same branch: Session::order_of and SessionTables::declare_keyexpr_on among them, the door bodies folded into the one declare entry. The image grows on this landing; the 12-17 ruling lands the steps of a replacement and judges it complete: the four images at or below the merge-base, no old body beside the new, RAM unchanged. The remaining steps D2 to D6 are the register row ONE-decl, after ONE-decl-1.",
+      "changes_bullets": [
+        "Branch one-decl-fold-1218 (128 commits over main, merged with origin/main 6ed9837b50): the decl lane's D1 and the one declare entry in wz-session-core session_tables, the key lane's steps 6 to 9 and its empty-key fix, the query lane's 8b32323819 and the put lane's steps it carries; deploy/fact_owners.json for the entities whose holders moved; deploy/size-steps/register/ONE-decl-1.toml (this landing) and ONE-decl.toml (the remaining steps); deploy/size_register.toml names docs/size/steps/one-decl-entry.md."
+      ],
+      "verification_bullets": [
+        "On the tip e0b7472420 (the tree of d873895902, its four merges made again so each carries its conflict resolution alone, the adaptations as commits of their own): fact_owner_gate --entities shows decl GREEN (rc 1 by design while other entities are RED); fact_owner_gate --check rc 0; merge_keeps_parents_gate --range origin/main..HEAD rc 0; on the same tree prose_feature_gate --check, facade_forward_gate and size_register_gate --check rc 0. Lane: check --all-targets of wz-session-core and wz-capi-coop, check of wz-capi-c and wz-capi-pico rc 0; the 14 static gates rc 0. Size measured on 2d66e92e66 against its merge base: nostd +6688, pdef +6368, api +7176, ship +5952, RAM 0, recorded in the register row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Remaining steps of ONE-decl (D2 to D6) on one-decl-d6-1218, judged at completion. The entities other than decl stay RED on the holders gate; their lanes are open."
+      ]
+    },
+    "Round 6448": {
+      "decision_summary": "Defect in the entity-holders gate: a table held inside a transparent view of the owner was counted as a place of its own. OwnTokens, OwnMatching, OwnQueryables and LivelinessSubscribers are #[repr(transparent)] structs over SessionTables, and the nesting rule did not read them as the owner, so the query entity's SlotRows stood apart from AppHold.app in the coop forms. The nesting rule now reads a transparent view of the owner as the owner, the rule placements() already keeps.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: nesting reads a transparent view's one field as the owner it stands for; a new test with a viewed and a bare transparent type."
+      ],
+      "verification_bullets": [
+        "On the tip 6b20195eac: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Merged on the query lane's tip 4abe1465d5, fact_owner_gate --entities reads query GREEN (4 holders, one place in every form) and publisher GREEN. Lane: wz-corpus tests 9 passed, fact_owner_gate_ --include-ignored 16 passed, clippy of wz-corpus and wz-verify rc 0, 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next defect of the same reader: owners are read by definition, so PeerRow<FaceRec> and PeerRow<GroupRec> are not told apart."
+      ]
     }
   },
   "inventory_entries": {

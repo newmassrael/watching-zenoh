@@ -17,6 +17,45 @@ use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 
+/// Whom a get is asked for: what an end of one owner's gets finds them by, compared whole and
+/// never read through. An owner's place, by its address while the place stands
+/// ([`Self::of_place`]), or an entity, by the id of its write filter ([`Self::of_filter`]), as
+/// zenoh-pico ends a querier's pending queries by the querier's id
+/// (`vendor/zenoh-pico/src/session/query.c` @
+/// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`):
+/// a filter's id is not handed to a later filter while its gets can stand, as the address of a
+/// place given back can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetsOwner(Owner);
+
+/// What a [`GetsOwner`] names, each whole on every target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Place(usize),
+    Filter(u32),
+}
+
+impl GetsOwner {
+    /// The owner that is the place at `place`, named by its address: a reference or a pointer
+    /// to the place, which the name never reads.
+    pub fn of_place<T: ?Sized>(place: *const T) -> Self {
+        Self(Owner::Place(place.cast::<u8>() as usize))
+    }
+
+    /// The owner that is the entity whose write filter is `filter`, named by the filter's id.
+    pub const fn of_filter(filter: u32) -> Self {
+        Self(Owner::Filter(filter))
+    }
+}
+
+/// The columns a feature of this build adds to a get's row, a bit each (`liveliness-get`,
+/// `storage-profile`, `addressed-gets`, `pubsub-ts-stack`): a reading of the row's bytes taken in
+/// one form of the build is held against a build of that form alone.
+pub const GET_ROW_FEATURES: u8 = cfg!(feature = "liveliness-get") as u8
+    | (cfg!(feature = "storage-profile") as u8) << 1
+    | (cfg!(feature = "addressed-gets") as u8) << 2
+    | (cfg!(feature = "pubsub-ts-stack") as u8) << 3;
+
 /// How a get stands: still taking replies, or how it ended. One column read by every call of the
 /// get's callback, so a stop written with the session held is seen by a call made after it with
 /// no lock held.
@@ -101,7 +140,7 @@ impl FateCell {
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
 /// it ends unanswered, how it stands, how its caller is told of its deadline, whether a reply is
-/// handed with its timestamp, and the callback. The request id its legs carry is its handle's
+/// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry is its handle's
 /// ([`super::request_of`]), so the row keeps none.
 pub struct GetRow<Key, Cb, L> {
     /// `None` for a get that takes a reply on any key (zenoh-pico's `_anyke`).
@@ -130,6 +169,9 @@ pub struct GetRow<Key, Cb, L> {
     /// consolidation that may hold it, when the get's options state it.
     #[cfg(feature = "pubsub-ts-stack")]
     pub(super) arrival: Option<crate::reply_sink::ReplyArrival>,
+    /// Whom the get was asked for, which an end of that owner's gets picks it by
+    /// ([`super::GetsPicked::Owner`]); `None` for a get of no owner.
+    pub(super) owner: Option<GetsOwner>,
     pub(super) callback: Cb,
 }
 
@@ -143,6 +185,7 @@ impl<Key: fmt::Debug, Cb: fmt::Debug, L: fmt::Debug> fmt::Debug for GetRow<Key, 
             .field("fate", &self.fate.get())
             .field("told", &self.told)
             .field("expose", &self.expose)
+            .field("owner", &self.owner)
             .field("callback", &self.callback)
             .finish_non_exhaustive()
     }
@@ -178,6 +221,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
+            owner: None,
             callback,
         }
     }
@@ -198,6 +242,16 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     #[cfg(feature = "pubsub-ts-stack")]
     pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
         Self { arrival, ..self }
+    }
+
+    /// The row as a get asked for `owner`, which an end of that owner's gets picks it by.
+    pub fn asked_for(self, owner: Option<GetsOwner>) -> Self {
+        Self { owner, ..self }
+    }
+
+    /// Whom the get was asked for; `None` for a get of no owner.
+    pub fn owner(&self) -> Option<GetsOwner> {
+        self.owner
     }
 
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by

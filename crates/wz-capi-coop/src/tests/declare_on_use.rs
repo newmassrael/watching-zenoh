@@ -80,8 +80,11 @@ fn wire_under(
     let used = engine
         .acquire_keyexpr("lab/used")
         .expect("a session with ids left declares");
-    let (unused_id, used_id) = (u64::from(unused.mapping_id()), u64::from(used.mapping_id()));
-    let wire = WireKey::aliased(used.mapping_id(), None).at_row(used.row());
+    let (unused_id, used_id) = (
+        u64::from(crate::tests::held_mapping(&unused)),
+        u64::from(crate::tests::held_mapping(&used)),
+    );
+    let wire = WireKey::aliased(crate::tests::held_mapping(&used), None).at_row(used.row());
     for value in [b"one", b"two"] {
         engine
             .publish_on_wire_all("lab/used", &wire, value, &remote())
@@ -198,11 +201,11 @@ fn an_on_use_session_tells_a_subscribers_key_before_it() {
         let key = engine
             .acquire_keyexpr("lab/sub")
             .expect("a session with ids left declares");
-        let id = u64::from(key.mapping_id());
+        let id = u64::from(crate::tests::held_mapping(&key));
         engine
             .declare_entity_on_wire(
                 "lab/sub",
-                WireKey::aliased(key.mapping_id(), None).at_row(key.row()),
+                WireKey::aliased(crate::tests::held_mapping(&key), None).at_row(key.row()),
                 None,
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::Any,
@@ -218,7 +221,7 @@ fn an_on_use_session_tells_a_subscribers_key_before_it() {
             engine
                 .declare_entity_on_wire(
                     "lab/alive",
-                    WireKey::aliased(alive.mapping_id(), None).at_row(alive.row()),
+                    WireKey::aliased(crate::tests::held_mapping(&alive), None).at_row(alive.row()),
                     None,
                     wz_capi_port::EntityOrder::token(),
                 )

@@ -523,6 +523,17 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "`EgressVerdict` and statements of the sends that apply it, which the census "
             "re-derives every run"
         ),
+        # What a link's read keeps owed of its peer's Interests while an answer is under way.
+        # Its condition is stated once in the build script, as the build cfg `wz_owes_interest`
+        # (`build.rs`), so the public methods the engine keeps them through
+        # (`TableViewMut::owe_link_interest` and those beside it, `pubsub.rs`) name no feature;
+        # the generated domain of its policy reads the feature itself.
+        "carries-interest-answer": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; its "
+            "condition is the build cfg `wz_owes_interest` (`build.rs`), which gates the methods "
+            "that keep a link's owed Interests, and the generated domain of its policy reads it, "
+            "which the census re-derives every run"
+        ),
     } | {
         # The carriers of a capability a policy turns on (`carries-<capability>`): each is read
         # only as `cfg!(feature = ..)` in the generated domain of its policy
@@ -551,11 +562,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-dial-address-reader",
             "carries-interest-future",
             "carries-switch-doors",
-            # `carries-interest-answer` LEFT this list for `DEFERRED` as `compound-cfg`: what a
-            # link's read keeps owed of its peer's Interests while an answer is under way exists
-            # only where the policy can turn a link's answer on, and the methods the engine keeps
-            # them through (`TableViewMut::owe_link_interest` and those beside it, `pubsub.rs`)
-            # are behind an `all(..)` with it.
+            # `carries-interest-answer` is not in this list: it has a row of its own above.
             "carries-query-replies-with-final",
             "carries-multicast-send-hold",
             "carries-multicast-loopback",
@@ -575,7 +582,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-connect-joins-group",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
-            "carries-zenoh-session-rules",
             "carries-congestion-control-check",
             "carries-declaration-sync-lose-link",
             "carries-keyexpr-declare-on-interest",
@@ -1033,12 +1039,9 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # at the transport profile under a bare `#[cfg(feature = ..)]`, so
                 # both features now gate public items a probe reads.
                 "codec-scout",
-                # MOVED HERE from `NO_PUBLIC_PATH` (see the note there): its public sites, the
-                # methods of the peer's side that keep a link's owed Interests
-                # (`TableViewMut::owe_link_interest`, `answer_owed_link_interest`,
-                # `link_interests_full`, `pubsub.rs`), are all behind an `all(..)`. They are
-                # public only where the policy domain this feature carries holds a link's answer.
-                "carries-interest-answer",
+                # `carries-interest-answer` LEFT this list for `NO_PUBLIC_PATH` (see its row
+                # there) once the methods that keep a link's owed Interests moved behind the
+                # build cfg `wz_owes_interest`, which names no feature.
                 # MOVED HERE from `NO_PUBLIC_PATH`: the word a link's promises of room are
                 # counted in, owned by the row that holds the link, is `pub mod promise_word`
                 # (`lib.rs`), and the link is lent it by `BoxedLinkDriver::lend_promises`
@@ -1326,6 +1329,12 @@ DEFERRED: dict[str, dict[str, str]] = {
         # `LinkRegistry::taking_over`, and beside them a private field: the admission's types are
         # in every build that has the admission, so every path stays.
         "carries-link-takeover": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import"
+        ),
+        # `carries-zenoh-session-rules` gates the rows the session's close keeps for their keys
+        # (`closed-entity-key`): the tables' methods that read and let go of them, and variants.
+        "carries-zenoh-session-rules": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
         ),

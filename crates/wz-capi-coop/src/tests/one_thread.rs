@@ -940,7 +940,7 @@ mod group {
                 .acquire_keyexpr("demo/mapped/b")
                 .expect("a session with ids left declares a keyexpr")
         });
-        let id = held.mapping_id();
+        let id = crate::tests::held_mapping(&held);
         let second = mapped(2);
         eventually("each member to list the other", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]

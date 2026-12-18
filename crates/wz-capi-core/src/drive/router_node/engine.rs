@@ -233,7 +233,10 @@ impl EngineState {
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
+        let words = Box::new(wz_capi_port::FilterWords::new());
+        // SAFETY: the words are new, lent to no one; the text is the record's own buffer, which
+        // stays where it is when the map moves the record and goes with it.
+        unsafe { words.key_loan().lend(&key, None) };
         let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
         // The next id no record holds, `0` passed over: the 32 bits come round only after as many
         // filters, and the records held are fewer than the ids.
@@ -251,11 +254,11 @@ impl EngineState {
                 plane,
                 counted,
                 listeners: Vec::new(),
-                words: Box::new(wz_capi_port::FilterWords::new()),
+                words,
                 schema: schema.map(Box::from),
             },
         );
-        wz_capi_port::Declared { id, key: lent }
+        wz_capi_port::Declared { id }
     }
 
     /// The key a write of filter `id`'s entity is published on and how the wire names it, as the
@@ -564,7 +567,7 @@ impl wz_capi_port::SessionApi for RouterState {
     fn filter_facts(
         &self,
         id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         self.engine.filter_record(id, |record| record.words.facts())
     }
@@ -611,31 +614,6 @@ impl wz_capi_port::SessionApi for RouterState {
 
     fn next_entity_id(&self) -> Option<EntityId> {
         self.engine.entity_id()
-    }
-
-    // A subscription's and a queryable's key is the text their entry keeps, which the node lends
-    // whole; no door lends a token's key.
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        let Some(id) = row.as_id() else {
-            return wz_capi_port::KeyView::ABSENT;
-        };
-        if let Some(found) = self
-            .engine
-            .subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-        {
-            return wz_capi_port::KeyView::literal(&found.key);
-        }
-        self.engine
-            .queryables
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-            .map_or(wz_capi_port::KeyView::ABSENT, |found| {
-                wz_capi_port::KeyView::literal(&found.key)
-            })
     }
 
     // A subscription's and a queryable's words lie in their entries' boxes; no door lends a
@@ -821,7 +799,7 @@ impl wz_capi_port::SessionApi for RouterState {
             wz_capi_port::GetOf::Query(query) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.
-                let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+                let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
                 let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
                 self.query_get(order.keyexpr, query, own.as_deref().or(fan), callback)
             }
@@ -860,7 +838,7 @@ impl wz_capi_port::SessionApi for RouterState {
         // `get` is.
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let (own, callback) = crate::fan_undo::owned_get(fan, query.owner, callback);
         let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
         let fan = own.as_deref().or(fan);
         // The node keeps the query past the call, as options: the slots the caller lent are copied.
@@ -1270,7 +1248,7 @@ impl RouterState {
         // Named whole, as the node names every key: the text its record keeps, a buffer of its own
         // that stays where it is when the map moves the entry.
         let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
+        let loan = lent_whole(&key);
         self.engine
             .subscriptions
             .lock()
@@ -1280,10 +1258,10 @@ impl RouterState {
                 Subscribed {
                     held: Held::Plain(release),
                     key,
-                    loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
+                    loan,
                 },
             );
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+        Ok(wz_capi_port::Declared { id }.by_id())
     }
 
     /// A queryable of the program's, hosted on the node's one data plane.
@@ -1306,19 +1284,13 @@ impl RouterState {
         // Named whole, as the node names every key: the text its record keeps, a buffer of its own
         // that stays where it is when the map moves the entry.
         let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
+        let loan = lent_whole(&key);
         self.engine
             .queryables
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id,
-                Hosted {
-                    key,
-                    loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
-                },
-            );
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+            .insert(id, Hosted { key, loan });
+        Ok(wz_capi_port::Declared { id }.by_id())
     }
 
     /// A liveliness token of the program's, declared by the node's own face. No door lends a
@@ -1337,7 +1309,6 @@ impl RouterState {
             .insert(id);
         Ok(wz_capi_port::Declared {
             id: EntityRow::by_id(id),
-            key: wz_capi_port::KeyView::ABSENT,
         })
     }
 
@@ -1416,7 +1387,7 @@ impl RouterState {
         // Named whole, as the node names every key: the text its record keeps, a buffer of its own
         // that stays where it is when the map moves the entry.
         let key: Box<str> = keyexpr.into();
-        let lent = wz_capi_port::KeyView::literal(&key);
+        let loan = lent_whole(&key);
         self.engine
             .subscriptions
             .lock()
@@ -1426,11 +1397,21 @@ impl RouterState {
                 Subscribed {
                     held: Held::Liveliness(face, release),
                     key,
-                    loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
+                    loan,
                 },
             );
-        Ok(wz_capi_port::Declared { id, key: lent }.by_id())
+        Ok(wz_capi_port::Declared { id }.by_id())
     }
+}
+
+/// The loan of `key`, the text a record of the node keeps in a buffer of its own, named whole as
+/// the node names every key.
+fn lent_whole(key: &str) -> Box<wz_session_core::session_tables::KeyLoan> {
+    let loan = Box::new(wz_session_core::session_tables::KeyLoan::zero());
+    // SAFETY: the loan is new, lent to no one; the record keeps the text in a buffer of its own,
+    // which stays where it is when the map moves the record and goes with it, beside the loan.
+    unsafe { loan.lend(key, None) };
+    loan
 }
 
 #[cfg(test)]
@@ -1468,13 +1449,26 @@ mod tests {
     fn a_write_filters_record_lends_its_key_until_it_is_undeclared() {
         let state = EngineState::new();
         let key = "demo/node/pub";
-        let wz_capi_port::Declared {
-            id: filter,
-            key: lent,
-        } = state.filter_declared(key, 0, FilterPlane::Subscribers, Locality::Remote, None);
-        assert_eq!(lent.own, None, "a node names every key whole");
+        let wz_capi_port::Declared { id: filter } =
+            state.filter_declared(key, 0, FilterPlane::Subscribers, Locality::Remote, None);
+        let at = state
+            .filters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&filter)
+            .map(|kept| kept.words.loan())
+            .expect("the record's words");
+        // SAFETY: the record stands until the filter is undeclared below, after the last read of
+        // the text, and nothing else reads its words.
+        let (lent, declared) = unsafe {
+            (
+                wz_session_core::session_tables::KeyLoan::lent_text(at),
+                (*at.as_ptr())[2],
+            )
+        };
+        assert_eq!(declared, 0, "a node names every key whole");
         assert_ne!(
-            lent.start,
+            lent.as_ptr(),
             key.as_ptr(),
             "the record's own text, not the caller's"
         );
@@ -1501,12 +1495,10 @@ mod tests {
         };
         assert_eq!(
             record(filter),
-            Some((lent.start, lent.len)),
+            Some((lent.as_ptr(), lent.len())),
             "the text stays where it was lent while the records move"
         );
-        // SAFETY: the record keeps the text where it lent it until the filter is undeclared below.
-        let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
-        assert_eq!(text, key.as_bytes());
+        assert_eq!(lent, key);
         assert!(state.filter_retracted(filter).is_some());
         assert_eq!(record(filter), None, "gone with the filter");
         assert!(
