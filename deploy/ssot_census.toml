@@ -6356,7 +6356,7 @@ why = "6 members, the same set, in 2 crates"
 
 [totals.second_form]
 items = 255
-bytes = 350557
+bytes = 350797
 
 [[second_form]]
 key = "form:wz-capi-pico::pubsub::SendFacts~wz-capi-pico::pubsub::SendParts"
@@ -7329,7 +7329,7 @@ why = "3 field(s) copied by event"
 [[second_form]]
 key = "form:wz-capi-coop::engine::direct::PassReading~wz-capi-coop::engine::direct::QuietPass"
 count = 2
-bytes = 848
+bytes = 1088
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
