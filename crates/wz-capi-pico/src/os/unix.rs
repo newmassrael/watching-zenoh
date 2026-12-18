@@ -120,7 +120,7 @@ pub fn clock_now() -> Clock {
 /// and a negative result is clamped to 0 (`system.c:235-238`). Reproducing the clamp
 /// rather than the obvious `Duration` subtraction matters because the C side may hand
 /// back a clock it advanced past now, and a `Duration` subtraction would panic where
-/// pico returns zero. The seconds unit uses only `tv_sec`, so a 0.9 s gap is 0.
+/// pico returns zero. The seconds unit counts the interval's whole seconds (`interval`).
 ///
 /// An interval past what the host's `unsigned long` holds is that type's largest value. On a
 /// 32-bit host that is about 71 minutes of microseconds, which pico computes in a 32-bit `long`
@@ -151,20 +151,30 @@ fn clamped(elapsed: i64) -> c_ulong {
 
 /// `secs` whole seconds and `parts` more, of which `parts_per_second` make a second, as a count
 /// of `unit`: the one arithmetic of the monotonic and the wall clock's intervals, which differ only
-/// in the part a reading carries (nanoseconds and microseconds) and in what they make of a negative
-/// count. Saturating, the parts truncated toward zero; the seconds unit reads the seconds alone, as
-/// pico's reads only `tv_sec`.
+/// in the part a reading carries (nanoseconds and microseconds). The two are a difference of two
+/// readings, each part below a second; where they have opposite signs the part borrows a second, so
+/// the count is the interval's own truncated toward zero: 1.9 s to 2.1 s is no whole second, where
+/// pico's difference of the seconds alone reads one. Saturating.
 #[inline(never)]
 fn interval(secs: i64, parts: i64, parts_per_second: i64, unit: Unit) -> i64 {
     // At most a million, which an `i64` holds.
     let per_second = units_per_second(unit) as i64;
-    let part = match unit {
-        Unit::Second => 0,
-        // Both are a power of ten and `per_second` the smaller, so the divisor is one or more.
-        Unit::Micro | Unit::Milli => parts
-            .checked_div(parts_per_second.checked_div(per_second).unwrap_or(1))
-            .unwrap_or(0),
+    let (secs, parts) = if secs > 0 && parts < 0 {
+        (
+            secs.saturating_sub(1),
+            parts.saturating_add(parts_per_second),
+        )
+    } else if secs < 0 && parts > 0 {
+        (
+            secs.saturating_add(1),
+            parts.saturating_sub(parts_per_second),
+        )
+    } else {
+        (secs, parts)
     };
+    // Both are a power of ten and `per_second` the smaller, so the divisor is one or more.
+    let scale = parts_per_second.checked_div(per_second).unwrap_or(1);
+    let part = parts.checked_div(scale).unwrap_or(0);
     secs.saturating_mul(per_second).saturating_add(part)
 }
 
@@ -858,9 +868,9 @@ mod tests {
         assert_eq!(split_seconds(0, Unit::Micro), (0, 0));
     }
 
-    /// The one interval body reads nanoseconds and microseconds at each unit, borrows a negative
-    /// part from the seconds, and the seconds unit reads the seconds alone. Turned red by a part
-    /// divided at another unit's scale or one the seconds unit adds.
+    /// The one interval body reads nanoseconds and microseconds at each unit, and a part of the
+    /// other sign than the seconds borrows a second, in every unit. Turned red by a part divided at
+    /// another unit's scale, or a seconds unit that reads the seconds alone.
     #[test]
     fn an_interval_reads_its_parts_at_each_unit() {
         let nanos = NANOS_PER_SECOND as i64;
@@ -870,7 +880,15 @@ mod tests {
         assert_eq!(interval(1, -1_000, nanos, Unit::Micro), 999_999);
         assert_eq!(interval(3, 250_000, 1_000_000, Unit::Micro), 3_250_000);
         assert_eq!(interval(3, 250_000, 1_000_000, Unit::Milli), 3_250);
-        assert_eq!(interval(3, -999_999, 1_000_000, Unit::Second), 3);
+        assert_eq!(interval(3, -999_999, 1_000_000, Unit::Second), 2);
+        assert_eq!(
+            interval(1, -800_000_000, nanos, Unit::Second),
+            0,
+            "1.9 s to 2.1 s"
+        );
+        assert_eq!(interval(1, -1_500, nanos, Unit::Micro), 999_998);
+        assert_eq!(interval(-1, 800_000_000, nanos, Unit::Second), 0);
+        assert_eq!(interval(-2, 500_000_000, nanos, Unit::Milli), -1_500);
         assert_eq!(interval(i64::MAX, 0, nanos, Unit::Micro), i64::MAX);
     }
 
@@ -931,6 +949,10 @@ mod tests {
         // Backwards: clamped, not wrapped.
         assert_eq!(clock_elapsed_between(&early, &late, Unit::Milli), 0);
         assert_eq!(clock_elapsed_between(&early, &late, Unit::Second), 0);
+        // 1.9 s to 2.1 s holds no whole second.
+        let (before, after) = (at(1, 900_000_000), at(2, 100_000_000));
+        assert_eq!(clock_elapsed_between(&after, &before, Unit::Second), 0);
+        assert_eq!(clock_elapsed_between(&after, &before, Unit::Milli), 200);
     }
 
     /// An interval past what this host's `unsigned long` holds reads as that type's largest

@@ -22,16 +22,25 @@ pub fn units_per_second(unit: Unit) -> i64 {
     }
 }
 
-/// The signed time from `then` to `now` in `unit`, saturating, with the sub-second difference
-/// truncated toward zero as pico's division of a `long` is.
+/// The signed time from `then` to `now` in `unit`, saturating, truncated toward zero: a
+/// sub-second difference of the other sign than the seconds borrows a second, so 1.9 s to 2.1 s is
+/// no whole second, where pico's difference of the seconds alone reads one.
 pub fn elapsed(now: (i64, i64), then: (i64, i64), sub_per_second: i64, unit: Unit) -> i64 {
     let per_second = units_per_second(unit);
-    let whole = now.0.saturating_sub(then.0).saturating_mul(per_second);
+    let secs = now.0.saturating_sub(then.0);
+    let sub = now.1.saturating_sub(then.1);
+    let (secs, sub) = if secs > 0 && sub < 0 {
+        (secs.saturating_sub(1), sub.saturating_add(sub_per_second))
+    } else if secs < 0 && sub > 0 {
+        (secs.saturating_add(1), sub.saturating_sub(sub_per_second))
+    } else {
+        (secs, sub)
+    };
     // A unit is never finer than the reading's parts, so the scale is one or more; a scale of
     // none would be a reading of no parts, which says nothing below a second.
     let scale = sub_per_second.checked_div(per_second).unwrap_or(0);
-    let part = now.1.saturating_sub(then.1).checked_div(scale).unwrap_or(0);
-    whole.saturating_add(part)
+    let part = sub.checked_div(scale).unwrap_or(0);
+    secs.saturating_mul(per_second).saturating_add(part)
 }
 
 /// A negative time as none, as pico's monotonic `zp_clock_elapsed_*_since` clamp it.
@@ -97,6 +106,12 @@ mod tests {
             elapsed((2, 100_000), (1, 900_000), US, Unit::Micro),
             200_000
         );
+        assert_eq!(
+            elapsed((2, 100_000_000), (1, 900_000_000), NS, Unit::Second),
+            0,
+            "1.9 s to 2.1 s"
+        );
+        assert_eq!(elapsed((1, 900_000), (2, 100_000), US, Unit::Second), 0);
     }
 
     #[test]

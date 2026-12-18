@@ -177,8 +177,9 @@ pub unsafe extern "C" fn zp_clock_elapsed_ms_since(
 
 /// Elapsed whole seconds between two readings (pico `zp_clock_elapsed_s_since`).
 ///
-/// Sub-second parts are DROPPED rather than rounded — upstream's body reads
-/// only `tv_sec` on a Unix (`system.c:245-248`), so a 0.9 s gap is 0.
+/// The interval's whole seconds, its sub-second part truncated: 1.9 s to 2.1 s is
+/// 0, where upstream's body reads only `tv_sec` on a Unix (`system.c:245-248`)
+/// and so reads 1.
 ///
 /// # Safety
 /// As [`zp_clock_elapsed_us_since`].

@@ -135,9 +135,10 @@ pub fn wall_elapsed_us(now: Stamp, then: Stamp) -> u32 {
     clamped_u32(wall_millis(now, then).saturating_mul(1000))
 }
 
-/// Whole seconds elapsed on the wall clock (`system.c:385-391`), clamped.
+/// Whole seconds elapsed on the wall clock (`system.c:385-391`), clamped: the interval's own,
+/// so 1.9 s to 2.1 s is none, where pico's difference of the seconds alone reads one.
 pub fn wall_elapsed_s(now: Stamp, then: Stamp) -> u32 {
-    clamped_u32(now.0.saturating_sub(then.0))
+    clamped_u32(wall_millis(now, then).checked_div(1000).unwrap_or(0))
 }
 
 /// How many bytes `%Y-%m-%dT%H:%M:%SZ` takes, terminator included: twenty characters
@@ -280,7 +281,8 @@ mod tests {
         let (now, then) = ((100, 250), (98, 900));
         assert_eq!(wall_elapsed_ms(now, then), 1_350);
         assert_eq!(wall_elapsed_us(now, then), 1_350_000);
-        assert_eq!(wall_elapsed_s(now, then), 2, "whole seconds of the stamps");
+        assert_eq!(wall_elapsed_s(now, then), 1, "the interval's whole seconds");
+        assert_eq!(wall_elapsed_s((2, 100), (1, 900)), 0, "1.9 s to 2.1 s");
     }
 
     /// A stamp in the future reads as no time elapsed in every unit, and an interval past a
