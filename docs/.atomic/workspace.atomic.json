@@ -9351,6 +9351,81 @@
       "carry_forward_bullets": [
         "pdef reading of RXD-R1 after bx debt 644; RXD-P1 103705c7e4 queued for measurement."
       ]
+    },
+    "Round 6285": {
+      "decision_summary": "Defect fix (gate): the landing preflight asked size_register_gate --unfiled only of steps, so an item adding a docs/size file with no [[document]] row landed and turned main red twice on 12-18 (link-set-life.md, peer-as-pico.md). --unfiled now also refuses a file the item adds under docs/size that HEAD's register names as no document.",
+      "changes_bullets": [
+        "scripts/lib/size_register_gate.py: Git.added (diff-filter A of the range), stray_documents shared by unfiled() and the on-disk check, three selftest cases."
+      ],
+      "verification_bullets": [
+        "size_register_gate --selftest rc 0; 14 static gates rc 0. The preflight range is merge-base(main, head)..head, so a file main added and the item merged is in the base and is not blamed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6286": {
+      "decision_summary": "Structural replacement codec-tx, steps S4 to S7c on one branch: the session core sends every transport message by hand-written writers off its fields (S4 push writer, S5..S6, S7a Init/Open/Close, S7b Join and link-state OAM, S7c Frame and Fragment heads); the generated writer's extension list (ExtEntryParts) is no longer on any send path.",
+      "changes_bullets": [
+        "wz-session-core: byte_run, lent_layout, frame_encode, handshake encode, join and OAM writers; deleted bodies: TransportFrameHeaderWire and TransportFragmentHeaderWire write_printed_in on send, ExtEntryWire::write_printed_in<ExtEntryParts> through them, frame_encode qos_value and the Parts-shaped qos_entry, HANDSHAKE_CHAIN_MAX and the chain refusal; oracle tests (Init 144, Open 108, Frame head 108, Fragment head 864 combinations) against the generated writer bytes; register rows S7a, S7b, S7c."
+      ],
+      "verification_bullets": [
+        "Size of S4..S6 against its merge-base: api -7664, pdef -7584, nostd -6480, RAM 0. S7a..c measured after landing into their rows (structural steps land as ready). Lane on tip 86d54afac6: clippy -D warnings --all-targets session-core 5 forms rc 0; handshake_encode 16, multicast_join 30, frame_encode 34, lent_ 91, bundle_tests 98 passed; 14 static gates rc 0; stack_bound --contract OK."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S7a..S7c size reading into the register rows; stack depth reading of S7a (two chain arrays left the stack)."
+      ]
+    },
+    "Round 6287": {
+      "decision_summary": "Defect fix: runtime-coop built with dtls read a tls/ endpoint carrying psk keys with the pico rule unaware of them, stopped before transport=dtls, and dtls_address_of_tls gave None (a_tls_endpoint_of_the_dtls_transport red on main). Same root as a7b6a19009 in capi-coop link-tls-psk, left in the runtime-coop form.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/Cargo.toml: dtls turns on wz-session-core/carries-tls-psk-at-link, with its reason."
+      ],
+      "verification_bullets": [
+        "On main e88ed57b72: the test red before, 1 passed after (features dtls,fragment-pacing,udp-listen); clippy wz-runtime-coop that form --all-targets -D warnings rc 0; feature_public_surface_census, nondefault_feature_legs_gate, wz_config --check rc 0. Feature graph only: images without dtls unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6288": {
+      "decision_summary": "Docs: map the peer unicast job (+13,604 over pico) by work, body and owner (unicast-map.md); the large works are held by live lanes, the empty owners are the stopped WP-2 and the steps PR-2 and PF that have no branch.",
+      "changes_bullets": [
+        "docs/size/steps/unicast-map.md; deploy/size_register.toml [[document]] row."
+      ],
+      "verification_bullets": [
+        "Docs only. 14 static gates rc 0, pre-commit passed (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WP-2 listen reassigned by the coordinator."
+      ]
+    },
+    "Round 6289": {
+      "decision_summary": "Defect fix: since 201c460e53 a face that read Close no longer stands while its link stays Up draining the Close; replay counted that face as owing (told_every_link) and lent its link to new declarations, which failed whole with ExceedsCapacity. Two coop tests::replay red on main.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs: told_every_link counts a face that does not stand as owing nothing (the next link replays from the start); owes_changes requires face.facts(row) so no change is written to a face whose session is over."
+      ],
+      "verification_bullets": [
+        "Both tests red before, green after: tests/replay.rs a_replay_cut_short_by_a_lost_link_begins_again_on_the_next, changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands. coop tests::replay 18/18; listen,transport-multilink form 34; interest-answer..transport-multilink form 37; default form 125; clippy wz-capi-coop default and c-library-form rc 0; 16 static gates rc 0. Not run: router, group, told-at-once forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "router, group and told-at-once forms of the two replay conditions."
+      ]
     }
   },
   "inventory_entries": {
