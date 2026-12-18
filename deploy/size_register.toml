@@ -523,6 +523,10 @@ path = "docs/size/steps/sessions-map.md"
 about = "the sessions area of the api image by job, wz body against zenoh-pico body, each job's owning steps: a reading, not a cell"
 
 [[document]]
+path = "docs/size/steps/links-map.md"
+about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
+
+[[document]]
 path = "docs/size/steps/size-steps.md"
 about = "Size steps: the client cases' areas broken into body-level steps, and every cell above 1 after them"
 
