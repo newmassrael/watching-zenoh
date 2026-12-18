@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the wz facade feature scouting-autoconnect forwarded nothing to the cooperative engine, so a build naming it on runtime-coop-host had no autoconnect. It now forwards wz-capi-coop?/scout-autoconnect.
+'''
+changes = '''
+crates/wz/Cargo.toml feature forward; lib.rs coop_autoconnect_tests (type-level: names Connecting::has_reached, a missing forward fails to compile).
+'''
+verification = '''
+Lane: test wz(runtime-coop-host,scouting-autoconnect) 1 passed; clippy wz(runtime-coop-host,scouting-autoconnect,scouting-responder) rc 0; 14 static gates rc 0. Behaviour over sockets is covered by capi-coop tests::scout_autoconnect.
+'''
+carry = '''
+none
+'''
