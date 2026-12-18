@@ -2377,9 +2377,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Marked as a send's holder of the send lock between its faces' sends.
         let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         let mut outcome = Ok(0);
-        let mut next = reached.next_from(0);
-        while let Some(at) = next {
-            next = reached.next_from(at + 1);
+        let mut from = 0;
+        while let Some(at) = reached.next_from(from) {
+            from = at.saturating_add(1);
             let step = |actions: &LinkHandle<C, SinkOf<L>>| {
                 let _sending =
                     SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
