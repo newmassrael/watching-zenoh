@@ -11080,6 +11080,21 @@
       "carry_forward_bullets": [
         "Spike measured in size and per-put instructions before LG-1."
       ]
+    },
+    "Round 6400": {
+      "decision_summary": "Structural replacement WW-E design: the peer lease row read with the lease family found as a word.",
+      "changes_bullets": [
+        "docs ww-e-chart.md section 7.6 numbers and targets; WW-E register comment."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "E1 after the spike and the SCE answer."
+      ]
     }
   },
   "inventory_entries": {
