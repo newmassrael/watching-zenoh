@@ -5,10 +5,11 @@ status = "not-started"
 families = ["transport", "peers", "lease", "platform", "multicast"]
 # The client placed on use links the client's lease and link bodies (its reading of 2026-12-15
 # holds the client's lease rows byte for byte), so the chart reaches it as it does the client.
-cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "link-slots"
 # Read by body against 45543c07c9 (note 7.5): deleted 4,325 to 5,025 api, new 1,750 to 2,650;
 # client deleted 3,186 to 3,786, new 1,350 to 2,150. The new path's row is an estimate until the
-# spike of note 7.4 reads the generated chart by symbol.
+# spike of note 7.4 reads the generated chart by symbol. The peer (note 7.6): deleted 3,762 to
+# 4,362, new 1,650 to 2,550; its lease row sessions 918 to 472-586, transport 1,668 to 673-897.
 estimate = [1675, 3275]
 deletes = ["SessionFsmUnicastCompiled", "SessionFsmUnicastPolicy", "UnicastLinkCompiled", "SessionFsmMulticastCompiled", "MulticastPeerCompiled", "UnicastLink::input", "UnicastLink::walk_on", "FaceLife::input", "LinkSupervisor::answer_dial", "LinkSupervisor::end_dial", "LinkSupervisor::put_dial", "TransportTimers", "TransportTimers::read_due", "HandshakeDeadlineTracker", "drive::lease_deadlines", "drive::keepalive_deadlines", "drive::judge_lease", "drive::judge_keepalive", "LinkState::end_keepalive_tick", "LinkStamps::keepalive_tick_at", "LinkState::set_keepalive_armed", "MulticastDispatcher::sweep_with", "SessionFsmUnicastActions::set_close_reason_generic", "SessionFsmUnicastActions::set_close_reason_invalid", "SessionFsmUnicastActions::set_close_reason_expired", "unicast_link.scxml", "session_fsm_unicast.scxml", "session_fsm_multicast.scxml", "multicast_peer.scxml"]
