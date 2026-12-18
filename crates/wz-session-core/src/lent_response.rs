@@ -438,7 +438,7 @@ impl ReplyBody<'_> {
                 (encoding.packed_id & !1) | u32::from(encoding.schema.is_some()),
             ));
             if let Some(schema) = &encoding.schema {
-                out.zbuf_run(schema);
+                out.zbuf_run(&schema.as_put());
             }
         }
         if let Some(info) = self.source_info {
@@ -453,10 +453,10 @@ impl ReplyBody<'_> {
             } else {
                 crate::ext_header::body_eid::DEL_ATTACHMENT
             });
-            out.zbuf_run(attachment);
+            out.zbuf_run(&attachment.as_put());
         }
         if let Some(payload) = &self.payload {
-            out.zbuf_run(payload);
+            out.zbuf_run(&payload.as_put());
         }
     }
 }

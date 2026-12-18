@@ -3701,6 +3701,7 @@ mod frame_qos_identity_tests {
 ))]
 mod init_mandatory_identity_tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// An InitSyn with one extension chain entry: header, then the body the
     /// header's encoding needs (nothing, a zint 0, a ZBuf of length 0).

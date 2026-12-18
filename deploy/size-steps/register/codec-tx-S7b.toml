@@ -1,0 +1,12 @@
+title = "the Join and the link-state OAM written from their fields"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "branch"
+branch = "codec-tx-s7-1218"
+change = "I1750272a52dcaeafc41b685282b8f65c99af4a7d"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+estimate = [200, 800]
+deletes = ["TransportJoinWire::write_printed_in", "JoinWire::write_printed", "OamWire::write_printed", "multicast_join::join_chain over ExtEntryParts", "multicast_join::NO_ENTRY", "multicast_join::JOIN_EXT_ENTRIES", "LinkstateOamOf::with_parts"]
+after = ["codec-tx-S7a"]

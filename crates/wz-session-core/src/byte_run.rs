@@ -311,25 +311,6 @@ impl<'a, const R: usize> Run<'a, R> {
     }
 }
 
-/// A byte string as the codec's run within its bound `MAX`: a run in one slice lent through the
-/// bytes `held` keeps for it, and one past its first slice walked where it lies, slice by slice,
-/// with nothing copied together (`FrameRun::walked`). `LengthOutOfRange` past the bound, in either
-/// form. The one body a put's byte strings are made the codec's fields through.
-#[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
-pub(crate) fn frame_run<'r, const MAX: usize>(
-    run: &'r RunRef<'r>,
-    held: &'r mut Option<sce_forge_runtime::codec::Bytes<'r, MAX>>,
-) -> Result<
-    sce_forge_runtime::codec::Bounded<sce_forge_runtime::codec::FrameRun<'r>, MAX>,
-    sce_forge_runtime::codec::CodecError,
-> {
-    use sce_forge_runtime::codec::{Bounded, CodecError, FrameRun};
-    match run.flat() {
-        Some(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
-        None => Bounded::new(FrameRun::walked(run)).ok_or(CodecError::LengthOutOfRange),
-    }
-}
-
 impl<'a> ReplyRun<'a> {
     /// The same bytes as a put's run, which holds a rest wherever a reply's can.
     #[inline]
