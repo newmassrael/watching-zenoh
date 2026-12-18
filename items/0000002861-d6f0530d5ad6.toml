@@ -6,3 +6,9 @@ commit = "fc886272f55eff4ec816ea27cde29e909eac3849"
 base = "3789e20e73314fe2463254d5fc09c828cb28b3d4"
 machine = "mf977c53d872e"
 at = 1797578797
+
+[return]
+reason = "violated"
+detail = "no prefix of the queue that holds it passed (1 judged)"
+report = "m4ebcafa55b94:0000002861-d6f0530d5ad6/attempt-1.log"
+at = 1797579187
