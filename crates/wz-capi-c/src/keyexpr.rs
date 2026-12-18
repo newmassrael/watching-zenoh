@@ -73,14 +73,30 @@ impl KeyexprState {
         }
     }
 
-    /// The id a put on the key names it by: its declaration's, `None` for a key of its own.
-    pub(crate) fn mapping(&self) -> Option<wz_session_core::wire_id::ExprId> {
+    /// The hold of the key's declaration where `engine`'s session made it: `None` for a key of
+    /// its own and for one another session declared, whose id names nothing on `engine`'s, as
+    /// upstream names a key by its declaration only on the session that declared it
+    /// (`zenoh/src/api/key_expr.rs` @ `Some(d) if d.session == *session => WireExpr {`).
+    fn hold_on(&self, engine: &crate::session::Engine) -> Option<&wz_capi_port::KeyHold> {
         match self {
-            Self::Own(_) => None,
             #[cfg(feature = "os-host")]
-            // SAFETY: the hold was taken of `engine`'s session, which the key keeps standing.
-            Self::Declared { hold, .. } => Some(unsafe { hold.mapping_id() }),
+            Self::Declared {
+                engine: declared_on,
+                hold,
+            } if std::ptr::eq::<crate::session::Engine>(&**declared_on, engine) => Some(hold),
+            _ => None,
         }
+    }
+
+    /// The id a write of `engine`'s session names the key by: its declaration's where that session
+    /// made it, `None` for any other key, which the write names by its text.
+    pub(crate) fn mapping(
+        &self,
+        engine: &crate::session::Engine,
+    ) -> Option<wz_session_core::wire_id::ExprId> {
+        // SAFETY: the hold was taken of `engine`'s session, which the key keeps standing.
+        self.hold_on(engine)
+            .map(|hold| unsafe { hold.mapping_id() })
     }
 }
 
@@ -992,13 +1008,15 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_unchecked(
     unsafe { *this_ = z_view_keyexpr_t::alias(text) };
 }
 
-/// The wire alias a `z_declare_keyexpr` bound to this keyexpr, or `None` for
-/// an undeclared view.
+/// The id a write of `engine`'s session names the key `ke` lends by: the one
+/// `z_declare_keyexpr` bound on that session, `None` for a view, a key no one declared and one
+/// declared on another session ([`KeyexprState::mapping`]).
 ///
 /// # Safety
 /// `ke` must be null or a valid loaned keyexpr whose handle is live.
 pub(crate) unsafe fn keyexpr_mapping(
     ke: *const z_loaned_keyexpr_t,
+    engine: &crate::session::Engine,
 ) -> Option<wz_session_core::wire_id::ExprId> {
     if ke.is_null() {
         return None;
@@ -1010,7 +1028,7 @@ pub(crate) unsafe fn keyexpr_mapping(
         return None;
     }
     // SAFETY: a live `KeyexprState` this crate leaked.
-    unsafe { &*(handle as *const KeyexprState) }.mapping()
+    unsafe { &*(handle as *const KeyexprState) }.mapping(engine)
 }
 
 /// The declaration `z_declare_keyexpr` bound the key `ke` lends, as a request that declares an
@@ -1036,16 +1054,7 @@ pub(crate) unsafe fn held_declaration(
     }
     // SAFETY: a live `KeyexprState` this crate leaked.
     let state = unsafe { &*(handle as *const KeyexprState) };
-    let KeyexprState::Declared {
-        engine: declared_on,
-        hold,
-    } = state
-    else {
-        return None;
-    };
-    if !std::ptr::eq::<crate::session::Engine>(&**declared_on, engine) {
-        return None;
-    }
+    let hold = state.hold_on(engine)?;
     Some(wz_capi_port::HeldDeclaration {
         declaration: wz_session_core::session_tables::KeyexprRef {
             // SAFETY: the hold was taken of `engine`'s session, which the caller holds.
@@ -1235,7 +1244,6 @@ mod tests {
                 "a view's handle is the mark, not a heap block"
             );
             assert_eq!(keyexpr_str(z_view_keyexpr_loan(&view)), Some("demo/a/b"));
-            assert_eq!(keyexpr_mapping(z_view_keyexpr_loan(&view)), None);
             assert!(!z_view_keyexpr_is_empty(&view));
 
             *bytes.add(5) = b'x';
@@ -1388,9 +1396,14 @@ mod tests {
             let id = engine.declared_prefix(row, KEY).map(|(id, _)| id);
             assert!(id.is_some(), "the session declares the key in the row");
             assert_eq!(
-                keyexpr_mapping(z_keyexpr_loan(&declared)),
+                keyexpr_mapping(z_keyexpr_loan(&declared), &engine),
                 id,
                 "the key names the row's id"
+            );
+            assert_eq!(
+                keyexpr_mapping(z_view_keyexpr_loan(&view), &engine),
+                None,
+                "a view names no id"
             );
             assert_eq!(keyexpr_str(z_keyexpr_loan(&declared)), Some(KEY));
 
@@ -1405,7 +1418,7 @@ mod tests {
             );
             assert_eq!(keyexpr_str(z_keyexpr_loan(&own)), Some(KEY));
             assert_eq!(
-                keyexpr_mapping(z_keyexpr_loan(&own)),
+                keyexpr_mapping(z_keyexpr_loan(&own), &engine),
                 None,
                 "and names no id"
             );
