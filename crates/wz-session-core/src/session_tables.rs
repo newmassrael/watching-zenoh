@@ -1579,8 +1579,7 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// ([`SessionTables::declare`]), zero for a filter declared apart from an entity; and beside them
 /// the ABI's one word of what every write of the entity is sent with ([`Self::word`]). The core
 /// never reads them; they hold nothing to let go of.
-// `C`, the words first: the address of the words is the address of the facts, so a holder of
-// the words reaches the word beside them ([`Self::word_beside`]).
+// `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
     words: core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>,
@@ -1615,17 +1614,39 @@ impl FilterFacts {
         &self.word
     }
 
-    /// The word ([`Self::word`]) of the facts whose words lie at `words`.
+    /// The id of the entity the facts are of, written as the row was put and never after; zero
+    /// for a filter declared apart from an entity.
+    pub fn entity(&self) -> EntityId {
+        // SAFETY: the id word is written only as the row is put, before any handle to the row is
+        // answered, and read whole here.
+        let [entity] = unsafe { self.words.get().read() };
+        // Written from an `EntityId`: the cast gives it back whole.
+        entity as EntityId
+    }
+
+    /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
+    /// beside it in the row's words: what the ABI that holds the loan of a publisher's or a
+    /// querier's key reads the entity's facts by, with no lookup of the row.
     ///
     /// # Safety
-    /// `words` is the address [`Self::words`] answered of facts that stand for `'a`: the
-    /// row's, while the row does.
-    pub unsafe fn word_beside<'a>(
-        words: core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]>,
-    ) -> &'a AtomicU32 {
-        // SAFETY: the caller's: the words are the first field of standing facts, laid out as `C`.
-        unsafe { &(*words.cast::<Self>().as_ptr()).word }
+    /// `loan` is the address [`WriteFilterRow::key_loan`] answered of a row that stands for
+    /// `'a`.
+    pub unsafe fn beside_loan<'a>(loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>) -> &'a Self {
+        // SAFETY: the caller's: the loan is the first field of a standing row's `FilterWords`,
+        // laid out as `C`.
+        unsafe { &(*loan.cast::<FilterWords>().as_ptr()).facts }
     }
+}
+
+/// The words a write filter's row keeps for the ABI that declared its entity, the loan of the
+/// entity's key first and its facts beside it: the address the ABI keeps of the loan reaches the
+/// facts ([`FilterFacts::beside_loan`]), so the ABI keeps one address of the row and no copy of
+/// what the row holds.
+#[repr(C)]
+#[derive(Debug)]
+struct FilterWords {
+    loan: KeyLoan,
+    facts: FilterFacts,
 }
 
 impl core::fmt::Debug for FilterFacts {
@@ -2053,11 +2074,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     owner: FilterOwner,
     /// How many matching listeners are declared on it: its status is read for them alone.
     listeners: u16,
-    /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]): zero until
-    /// that ABI writes them, and at one address while the row stands.
-    loan: KeyLoan,
-    /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).
-    facts: FilterFacts,
+    /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), zero until
+    /// that ABI writes them, and the facts it keeps of the entity ([`FilterFacts`]) beside them:
+    /// at one address while the row stands.
+    words: FilterWords,
     /// The schema of the encoding its entity was declared with, kept as given where the session
     /// keeps its keys, with the row and let go of with it: bytes no one reads as text. `None`
     /// for an entity declared with none; an empty schema is kept as no bytes.
@@ -2358,12 +2378,17 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
     /// they lie: zero until that ABI writes them, and at this address while the row stands.
     pub fn key_loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+        self.words.loan.words()
     }
 
     /// The words its entity's ABI keeps the entity's facts in ([`FilterFacts`]), where they lie.
     pub fn facts(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
-        self.facts.words()
+        self.words.facts.words()
+    }
+
+    /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).
+    pub fn filter_facts(&self) -> &FilterFacts {
+        &self.words.facts
     }
 
     /// The schema of the encoding its entity was declared with, its bytes as given; `None` for
@@ -4284,7 +4309,7 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
     }
 
     fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+        self.key_loan()
     }
 }
 
@@ -6041,7 +6066,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let filters = self.kept_write_filters()?;
         let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
         let found = filters.get(handle)?;
-        (found.loan.words() == words).then_some((handle, found))
+        (found.key_loan() == words).then_some((handle, found))
     }
 
     /// The write filter whose row's own words ([`KeyLoan`]) lie at `words`, read back from their
@@ -6493,8 +6518,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_peers: Cell::new(count_peers),
             owner,
             listeners: 0,
-            loan: KeyLoan::zero(),
-            facts: FilterFacts::of(entity),
+            words: FilterWords {
+                loan: KeyLoan::zero(),
+                facts: FilterFacts::of(entity),
+            },
             schema,
             #[cfg(feature = "filter-room")]
             room: FilterRoom::none(),

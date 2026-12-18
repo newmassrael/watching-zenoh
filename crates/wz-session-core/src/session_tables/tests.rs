@@ -12081,13 +12081,15 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
 }
 
-/// A write filter's row keeps its ABI's word beside the facts, zero at the put, reached from the
-/// facts' address the row answers, each row's its own.
+/// A write filter's row keeps its ABI's word and its entity's id in the facts beside the loan of
+/// its key, the word zero at the put, both reached from the loan's address the row answers, each
+/// row's its own.
 ///
 /// # Control
 ///
-/// A word not zeroed at the put reds `zero`; a word reached from the facts' address that is not
-/// the row's reds `beside`; one row's word moved by another's store reds `apart`.
+/// A word not zeroed at the put reds `zero`; facts reached from the loan's address that are not
+/// the row's (`FilterFacts::beside_loan` off the row's words) red `beside` and `entity`; one
+/// row's word moved by another's store reds `apart`.
 #[test]
 fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     use core::sync::atomic::Ordering;
@@ -12105,27 +12107,34 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     let two = tables
         .declare_entity("demo/two", KeyForm::default(), filter())
         .unwrap();
+    let ids = (one.id, two.id);
     let (one, two): (WriteFilterHandle, WriteFilterHandle) =
         (one.row.handle().unwrap(), two.row.handle().unwrap());
     let rows = tables.write_filters();
     let (one, two) = (rows.get(one).unwrap(), rows.get(two).unwrap());
-    // SAFETY: the facts' address is the rows', which stand for this test.
+    // SAFETY: the loans' addresses are the rows', which stand for this test.
     let (at_one, at_two) = unsafe {
         (
-            FilterFacts::word_beside(one.facts()),
-            FilterFacts::word_beside(two.facts()),
+            FilterFacts::beside_loan(one.key_loan()),
+            FilterFacts::beside_loan(two.key_loan()),
         )
     };
-    assert_eq!(at_one.load(Ordering::Relaxed), 0, "zero");
-    assert_eq!(at_two.load(Ordering::Relaxed), 0, "zero");
-    at_one.store(0x5150_a0a0, Ordering::Relaxed);
+    assert_eq!((at_one.entity(), at_two.entity()), ids, "entity");
+    assert_ne!(ids.0, ids.1, "CONTROL: two entities");
+    assert_eq!(at_one.word().load(Ordering::Relaxed), 0, "zero");
+    assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "zero");
+    at_one.word().store(0x5150_a0a0, Ordering::Relaxed);
     assert_eq!(
-        one.facts.word().load(Ordering::Relaxed),
+        one.filter_facts().word().load(Ordering::Relaxed),
         0x5150_a0a0,
         "beside"
     );
-    assert_eq!(at_two.load(Ordering::Relaxed), 0, "apart");
-    assert_eq!(two.facts.word().load(Ordering::Relaxed), 0, "apart");
+    assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "apart");
+    assert_eq!(
+        two.filter_facts().word().load(Ordering::Relaxed),
+        0,
+        "apart"
+    );
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address

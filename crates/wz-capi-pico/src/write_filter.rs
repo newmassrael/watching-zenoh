@@ -418,7 +418,7 @@ impl WriteFilter {
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
     /// keeps them; `None` once the filter is gone or its session closed.
-    #[cfg(any(test, feature = "advanced", feature = "unstable-api"))]
+    #[cfg(any(test, feature = "unstable-api"))]
     pub(crate) fn facts(
         &self,
         engine: &EngineHold,
