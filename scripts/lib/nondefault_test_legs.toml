@@ -2588,6 +2588,15 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
 
+# The handshakes of a listener entry counted against its own budget or the session's, its
+# ports held apart while it is full or, under `accept-pending-close`, a link past it closed
+# (`listen-set`, `tests::listen_entries`).
+"wz-capi-coop:tests::listen_entries:::1a841ef8" = "wz-capi-coop|hook|tests::listen_entries::|"
+"wz-capi-coop:tests::listen_entries:::1a841ef8 accept-pending-close" = ""
+"wz-capi-coop:tests::listen_entries:::1a841ef8 listen-set" = ""
+"wz-capi-coop:tests::listen_entries:::1a841ef8 query" = ""
+"wz-capi-coop:tests::listen_entries:::1a841ef8 queryable" = ""
+
 # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
 # process's pool of owners holds the faces, so a round trip costs each side one wait of the
 # face's owner, an owned face keeps its KeepAlives' due, the stop and the close give every face
@@ -6655,6 +6664,12 @@
 "wz-runtime-coop:faces:::83785510 link-times" = ""
 "wz-runtime-coop:faces:::83785510 session-unicast" = ""
 
+# The readings of the ports with one held apart (`listen-set`, `faces::ports::tests`).
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5" = "wz-runtime-coop|hook|faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is|"
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5 alloc" = ""
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5 listen-set" = ""
+"wz-runtime-coop:faces::ports::tests::a_port_held_apart_is_asked_nothing_and_the_other_is:8a48d3d5 session-unicast" = ""
+
 # A port the open could not listen on, kept apart and listened on again at its pace
 # (`listen-in-background`): its time, its place and its end with the links (`faces::tests`).
 "wz-runtime-coop:faces::tests:::233372a0" = "wz-runtime-coop|hook|faces::tests::|"
@@ -6715,6 +6730,13 @@
 "wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b ws" = ""
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0" = "wz-runtime-coop|hook|faces::tests::a_link_s_own_timer_bounds_the_read_s_wait|"
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 quic" = ""
+
+# A port held apart from the others while its listener entry is full (`listen-set`): asked
+# nothing while the other port is asked (`faces::tests`).
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5" = "wz-runtime-coop|hook|faces::tests::a_port_held_apart_is_not_asked_while_the_other_is|"
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5 alloc" = ""
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5 listen-set" = ""
+"wz-runtime-coop:faces::tests::a_port_held_apart_is_not_asked_while_the_other_is:8a48d3d5 session-unicast" = ""
 
 # A listening QUIC port's own timer bounds the read's wait (`listen`, `quic`).
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24" = "wz-runtime-coop|hook|faces::tests::a_port_s_own_timer_bounds_the_read_s_wait|"
@@ -8310,6 +8332,11 @@
 "wz-session-core:link_settings:::9102cf10 link-settings" = ""
 "wz-session-core:link_settings:::9102cf10 link-times" = ""
 "wz-session-core:link_settings:::9102cf10 session-unicast" = ""
+
+# The shares of a listen list's port rows, a listener entry's budget of handshakes or the
+# session's (`listen-set`, `listen_shares`).
+"wz-session-core:listen_shares::tests:::cb16041a" = "wz-session-core|hook|listen_shares::tests::|"
+"wz-session-core:listen_shares::tests:::cb16041a listen-set" = ""
 
 # The set of a program's listeners on one entity of a C ABI (`listener-sets`, which the
 # zenoh-c ABI's engine names): listeners that stand side by side and leave one at a time

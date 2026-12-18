@@ -659,6 +659,10 @@ listen = ["session-unicast-accept"]
 # The engine's feature of the same name keeps such a port; without it the open retries a port in
 # the call, as zenoh-pico's open does.
 listen-in-background = ["listen"]
+# `listen-set`: a port is held apart from the others while the handshakes of its listener entry
+# are as many as the entry admits (`LinkSupervisor::hold_rows`); the engine's feature of the same
+# name counts them. Without it the ports are held all together or none.
+listen-set = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
 # `link-takeover`: a link taken off a port may take the place of a link held to the same node that
 # the session's package answers it takes, the held link's session ended with nothing more written on it

@@ -89,7 +89,9 @@ impl<T, S: Storage> Ports<T, S> {
                 }
             };
             asked |= match listening.state {
-                PortState::Listening => !self.held && listening.on.is_none() && !listening.asleep(),
+                PortState::Listening => {
+                    !listening.held_by(self.held) && listening.on.is_none() && !listening.asleep()
+                }
                 PortState::UnderWay | PortState::Refused => true,
                 #[cfg(feature = "listen-in-background")]
                 PortState::Again(at_us) => {
@@ -150,6 +152,8 @@ mod tests {
             state,
             #[cfg(feature = "listen-in-background")]
             pace: None,
+            #[cfg(feature = "listen-set")]
+            held_apart: false,
         })
     }
 
@@ -252,6 +256,31 @@ mod tests {
             listening.listener = None;
         }
         assert_eq!(ask(bare, false), Ask::Not, "no listener");
+    }
+
+    /// A port held apart is asked nothing and counted to ask by neither reading, while the other
+    /// port is; one whose open is under way is asked held apart or not. Turned red by a reading or
+    /// an ask that does not read the hold apart (`Listening::held_by`).
+    #[cfg(feature = "listen-set")]
+    #[test]
+    fn a_port_held_apart_is_asked_nothing_and_the_other_is() {
+        fn apart(state: PortState) -> PortRow<()> {
+            let mut row = port(state);
+            if let PortRow::Held(listening) = &mut row {
+                listening.held_apart = true;
+            }
+            row
+        }
+        let mut table = ports([apart(PortState::Listening), port(PortState::Listening)]);
+        assert!(table.asked(), "the other port is asked");
+        table.edit().rows()[1] = apart(PortState::Listening);
+        assert!(!table.asked(), "both held apart, none is");
+        table.edit().rows()[1] = apart(PortState::UnderWay);
+        assert!(table.asked(), "one under way is asked held apart");
+        match apart(PortState::Listening) {
+            PortRow::Held(listening) => assert_eq!(listening.ask_for(false), Ask::Not),
+            _ => panic!("a held port"),
+        }
     }
 
     /// A port held while its open is under way, or refused and not judged yet, is asked all the

@@ -398,6 +398,8 @@ pub mod open_plan;
 pub mod endpoint_tails;
 // What a session's `tls/` and `quic/` links are made of, read where each is made.
 pub mod open_source;
+// What the ports of a session's listen list share their budget of handshakes with.
+pub use wz_session_core::listen_shares::{ListenShare, ListenShares};
 #[cfg(feature = "quic")]
 pub mod quic;
 #[cfg(feature = "scout")]

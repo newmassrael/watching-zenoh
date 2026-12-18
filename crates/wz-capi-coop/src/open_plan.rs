@@ -443,6 +443,7 @@ impl PlannedOpen {
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
             accept_pending,
+            listen_shares: crate::ListenShares::default(),
             max_faces,
             groups: plan.groups,
             clock_moves: choices.clock_moves,

@@ -889,7 +889,7 @@ impl<
                 };
                 // A held port that listens gives no wait either; one whose open is under way is
                 // still waited on, as its open takes no connection.
-                if held && matches!(listening.state, PortState::Listening) {
+                if listening.held_by(held) && matches!(listening.state, PortState::Listening) {
                     continue;
                 }
                 // A port whose stack has a timer of its own is asked when it falls due, whatever its

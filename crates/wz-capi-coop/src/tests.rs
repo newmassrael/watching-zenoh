@@ -2669,6 +2669,7 @@ fn client_config() -> CoopConfig {
             &wz_session_core::limits::SessionLimits::defaults(),
         )
         .expect("the build admits its own value"),
+        listen_shares: crate::ListenShares::default(),
         max_faces:
             crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
                 .expect("the build admits its own value"),
@@ -8525,6 +8526,15 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// The listener entries of a session's listen list, each counting its handshakes against its own
+// budget or the session's.
+#[cfg(all(
+    feature = "listen-set",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod listen_entries;
 // What a session does with a message its link's step does not take, read on the wire of its
 // streams.
 #[cfg(all(

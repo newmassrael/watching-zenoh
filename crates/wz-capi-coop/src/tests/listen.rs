@@ -191,7 +191,7 @@ pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
 
 /// Whether the other end has closed `stream`: a read past what waits finds the end of the stream.
 /// A stream still open reads nothing, which is the answer of a peer that holds it.
-fn closed_by_peer(stream: &SimStream) -> bool {
+pub(super) fn closed_by_peer(stream: &SimStream) -> bool {
     let mut buf = [0u8; 256];
     loop {
         match stream.try_read(&mut buf) {

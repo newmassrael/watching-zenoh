@@ -5724,6 +5724,7 @@ unsafe fn place_session(
                 // the pico preset pico's own, ten peers and one handshake at a time.
                 listen: listen_list,
                 accept_pending,
+                listen_shares: Default::default(),
                 max_faces,
                 // The group the listen endpoint names, when it names one.
                 groups,

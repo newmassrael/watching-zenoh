@@ -81,6 +81,7 @@ fn config() -> CoopConfig {
         idle_wait_ms: 10,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
+        listen_shares: wz_capi_coop::ListenShares::default(),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
         groups: Vec::new(),
         clock_moves: None,

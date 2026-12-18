@@ -880,6 +880,11 @@ pub struct CoopConfig<E = Vec<String>> {
     /// the open of a session that listens refuses more (`listen`). How long a handshake may take
     /// is `timeouts.accepting_inactivity_ms`.
     pub accept_pending: usize,
+    /// What each port of `listen` shares its budget of handshakes with: in a build with
+    /// `listen-set`, a listener entry of several ports, and a budget the entry states in place of
+    /// `accept_pending`; the default, and every build without it, has every port take from
+    /// `accept_pending`. No byte in a build without `listen-set`.
+    pub listen_shares: crate::ListenShares,
     /// How many faces the session holds besides the dial role's, one still in its handshake among
     /// them; an inbound link that arrives past it is closed unread. At most the session's
     /// `MAX_FACES` (zenoh's `transport/unicast/max_sessions`), which
@@ -1211,6 +1216,7 @@ impl CoopConfig {
             idle_wait_ms,
             listen,
             accept_pending,
+            listen_shares,
             max_faces,
             groups,
             clock_moves,
@@ -1260,6 +1266,7 @@ impl CoopConfig {
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
             accept_pending,
+            listen_shares,
             max_faces,
             groups,
             clock_moves,
@@ -8498,6 +8505,10 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     /// (`link-facts`).
     #[cfg(feature = "link-facts")]
     lost_earlier: u64,
+    /// The row of the port the face's link was taken on, by which the handshakes of its listener
+    /// entry are counted (`listen-set`, `AddedFaces::take_face`); none for a face that dials.
+    #[cfg(feature = "listen-set")]
+    taken_on: Option<u8>,
 }
 
 /// A face row's place for its link's body (`direct::DirectFace::body`), as a dial or an accept
@@ -8579,6 +8590,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 opened: _,
                 #[cfg(feature = "link-facts")]
                     lost_earlier: _,
+                #[cfg(feature = "listen-set")]
+                    taken_on: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -8591,6 +8604,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).opened).write(None);
             #[cfg(feature = "link-facts")]
             core::ptr::addr_of_mut!((*at).lost_earlier).write(0);
+            #[cfg(feature = "listen-set")]
+            core::ptr::addr_of_mut!((*at).taken_on).write(None);
             &mut *at
         }
     }
@@ -13835,6 +13850,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         if links.hold_owed(self.ports_held_wanted()) {
             return true;
+        }
+        #[cfg(feature = "listen-set")]
+        if let Some(apart) = self.rows_held_apart() {
+            if links.rows_hold_owed(|row| apart.held(row)) {
+                return true;
+            }
         }
         at != links.entries_moves()
     }

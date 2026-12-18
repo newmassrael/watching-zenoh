@@ -254,6 +254,23 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// reader's seat still holds them as they are (`Timing::seat_moved`).
     fn ports_held_wanted(&self) -> bool;
 
+    /// The handshakes under way, counted apart for each entry that states a budget of its own by
+    /// the port row each face taken on a port keeps (`Face::taken_on`); every other one is the
+    /// session's. A walk of the faces only where an entry states a budget; otherwise the census.
+    #[cfg(feature = "listen-set")]
+    fn entry_handshakes(&self) -> EntryHandshakes;
+
+    /// Whether the port in `row` has no room left for a handshake: its entry's own budget full,
+    /// or, for an entry that states none, the session's `accept_pending`.
+    #[cfg(feature = "listen-set")]
+    fn row_full(&self, counted: &EntryHandshakes, row: usize) -> bool;
+
+    /// The ports to hold apart as the handshakes under way stand: `None` where no entry states a
+    /// budget of its own, as every port is then held with the others or none, and under
+    /// `accept-pending-close`, which holds no port and closes a link past its entry's budget.
+    #[cfg(feature = "listen-set")]
+    fn rows_held_apart(&self) -> Option<HeldApart>;
+
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
     /// the face is refused, and counted apart when the departures untold alone fill the table
@@ -480,6 +497,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn take_face(&mut self, held: HeldFace, port: usize) -> Result<usize, Untaken> {
         self.engine.transport.links.advance_face_id();
+        // A port whose entry has no room left is held apart, or under `accept-pending-close` has
+        // its link taken and closed unread here, as the session's one budget closes it.
+        #[cfg(feature = "listen-set")]
+        if self.engine.config.listen_shares.states_any()
+            && self.row_full(&self.entry_handshakes(), port)
+        {
+            return Err(Untaken::Handshaking);
+        }
         let at = held.at();
         let times = self.link_times();
         // A link taken on a port whose endpoint states its own handshake bound is held to it.
@@ -496,6 +521,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let life = (times, LinkRole::Taken, 0);
         if self.push_face(held, life, super::link_sets::taken(port)) {
+            // The face keeps the row of its port, by which its entry's handshakes are counted.
+            #[cfg(feature = "listen-set")]
+            if let Some(face) = self
+                .faces
+                .get_mut(at)
+                .and_then(|place| place.record.get_mut())
+            {
+                face.taken_on = u8::try_from(port).ok();
+            }
             Ok(at)
         } else {
             Err(Untaken::Full)
@@ -516,6 +550,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .count(),
             "the census counts each handshake of a face beside the dial role's"
         );
+        // Where a listener entry states a budget of its own, the session takes no link while no
+        // port of its list has room left in its entry's budget or the session's.
+        #[cfg(feature = "listen-set")]
+        if self.engine.config.listen_shares.states_any() {
+            let counted = self.entry_handshakes();
+            return (0..self.engine.transport.endpoints.listens())
+                .all(|row| self.row_full(&counted, row));
+        }
         pending >= self.engine.config.accept_pending
     }
 
@@ -523,11 +565,80 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn hold_ports_while_handshaking(&mut self) {
         let held = self.ports_held_wanted();
         self.engine.transport.links.hold_ports(held);
+        #[cfg(feature = "listen-set")]
+        if let Some(apart) = self.rows_held_apart() {
+            self.engine.transport.links.hold_rows(|row| apart.held(row));
+        }
     }
 
     fn ports_held_wanted(&self) -> bool {
         self.engine.config.whatami == WhatAmI::Client
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close())
+    }
+
+    #[cfg(feature = "listen-set")]
+    fn entry_handshakes(&self) -> EntryHandshakes {
+        let shares = &self.engine.config.listen_shares;
+        let mut counted = EntryHandshakes {
+            own: [0; wz_session_core::caps::MAX_ADMIN_LOCATORS],
+            shared: self.engine.lives.handshakes(),
+        };
+        if !shares.states_any() {
+            return counted;
+        }
+        for (_, place) in self.faces.placed() {
+            let Some(port) = place.face.taken_on else {
+                continue;
+            };
+            if place.row.id == DIAL_FACE
+                || !matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
+            {
+                continue;
+            }
+            let share = shares.share(usize::from(port));
+            if share.accept_pending == 0 {
+                continue;
+            }
+            if let Some(own) = counted.own.get_mut(usize::from(share.entry)) {
+                *own = own.saturating_add(1);
+                counted.shared = counted.shared.saturating_sub(1);
+            }
+        }
+        counted
+    }
+
+    #[cfg(feature = "listen-set")]
+    fn row_full(&self, counted: &EntryHandshakes, row: usize) -> bool {
+        let share = self.engine.config.listen_shares.share(row);
+        match share.accept_pending {
+            0 => counted.shared >= self.engine.config.accept_pending,
+            own => {
+                counted
+                    .own
+                    .get(usize::from(share.entry))
+                    .copied()
+                    .unwrap_or(0)
+                    >= usize::from(own)
+            }
+        }
+    }
+
+    #[cfg(feature = "listen-set")]
+    fn rows_held_apart(&self) -> Option<HeldApart> {
+        if !self.engine.config.listen_shares.states_any()
+            || self.engine.policy.accept_pending_close()
+        {
+            return None;
+        }
+        let counted = self.entry_handshakes();
+        let mut apart = HeldApart {
+            rows: [false; wz_session_core::caps::MAX_ADMIN_LOCATORS],
+            past: counted.shared >= self.engine.config.accept_pending,
+        };
+        for (row, held) in apart.rows.iter_mut().enumerate() {
+            *held = self.row_full(&counted, row);
+        }
+        Some(apart)
     }
 
     // A place whose face went keeps it, its departure untold, until the watchers are told: no
@@ -760,6 +871,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn besides_were_dialled(&self) -> bool {
         self.live()
             .is_some_and(|core| matches!(core.0.engine.besides, Besides::Dialled { .. }))
+    }
+}
+
+/// The handshakes under way of the links taken on the ports of each listener entry that states a
+/// budget of its own, by the row of the entry's first address, and those of every other face
+/// beside the dial role's, which take from the session's `accept_pending` (`listen-set`).
+#[cfg(feature = "listen-set")]
+pub(super) struct EntryHandshakes {
+    own: [usize; wz_session_core::caps::MAX_ADMIN_LOCATORS],
+    shared: usize,
+}
+
+/// Which ports are held apart while their entry, or the session, has no room left for a
+/// handshake (`listen-set`): each row a share is stated for, and every row past them as the
+/// session's.
+#[cfg(feature = "listen-set")]
+pub(super) struct HeldApart {
+    rows: [bool; wz_session_core::caps::MAX_ADMIN_LOCATORS],
+    past: bool,
+}
+
+#[cfg(feature = "listen-set")]
+impl HeldApart {
+    /// Whether the port in `row` is held apart.
+    pub(super) fn held(&self, row: usize) -> bool {
+        self.rows.get(row).copied().unwrap_or(self.past)
     }
 }
 

@@ -862,6 +862,12 @@ listen-in-background = [
 # handshake ends, as zenoh-pico's accept task leaves it queued. The feature puts `on` in the
 # policy's domain.
 accept-pending-close = ["listen", "wz-session-core/carries-accept-pending-close"]
+# `listen-set`: a listener entry of a session's listen list may state a budget of handshakes of its
+# own (`ListenShares`), counted against the links taken on its addresses alone, its ports held
+# apart while it is full (the runtime's feature of the same name). An entry that states none shares
+# the session's `accept_pending`, as zenoh's listeners share its manager's. Without it every port
+# takes from the session's.
+listen-set = ["listen", "wz-runtime-coop/listen-set", "wz-session-core/listen-set"]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
 # takes that link's place once its handshake is done where the package's crate answers so, for a
 # session whose policy of the same name is `package`; the held link's session ends with nothing

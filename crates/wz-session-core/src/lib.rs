@@ -3177,6 +3177,11 @@ pub mod unicast_link {
 #[cfg(feature = "session-unicast")]
 pub mod link_life;
 
+// What the port rows of a session's listen list share their budget of handshakes with: a row of
+// the session's own, or of its listener entry under `listen-set`, which a build without it
+// keeps no byte of.
+pub mod listen_shares;
+
 // The sending side of a session's faces as a value with no I/O: what a droppable publish behind
 // a held session does, what each face is sent and what a probe of a face's room answers. Gated as
 // the link's life is, the transport's other value a driver carries out.

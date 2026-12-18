@@ -89,6 +89,7 @@ fn base_config() -> CoopConfig {
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&wz_session_core::limits::SessionLimits::defaults())
             .expect("the build admits its own value"),
+        listen_shares: wz_capi_coop::ListenShares::default(),
         max_faces: admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
             .expect("the build admits its own value"),
         groups: Vec::new(),

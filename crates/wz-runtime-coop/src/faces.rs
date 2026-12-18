@@ -2981,6 +2981,10 @@ struct Listening<T> {
     /// build without it lets such a port go, as zenoh-pico's accept task ends with its socket.
     #[cfg(feature = "listen-in-background")]
     pace: Option<RetryPace>,
+    /// Whether the port is held apart from the others while the handshakes of its listener entry
+    /// are as many as the entry admits (`listen-set`, [`LinkSupervisor::hold_rows`]).
+    #[cfg(feature = "listen-set")]
+    held_apart: bool,
 }
 
 /// What an ask of a port does at the next step ([`Listening::ask_for`]).
@@ -3015,7 +3019,20 @@ impl<T> Listening<T> {
     /// finds it awake. One a wait names is asked where the read's wait found it ready
     /// (`LinkSupervisor::accept_at`).
     fn asked_now(&self, held: bool) -> bool {
-        !held && self.listener.is_some() && !self.asleep()
+        !self.held_by(held) && self.listener.is_some() && !self.asleep()
+    }
+
+    /// Whether the port is held, the ports held as `held` says: with all of them, or apart from
+    /// them while its listener entry is full (`listen-set`).
+    fn held_by(&self, held: bool) -> bool {
+        #[cfg(feature = "listen-set")]
+        {
+            held || self.held_apart
+        }
+        #[cfg(not(feature = "listen-set"))]
+        {
+            held
+        }
     }
 
     /// What an ask of the port does at the next step, the ports held as `held` says.
@@ -4292,6 +4309,8 @@ impl<
             state,
             #[cfg(feature = "listen-in-background")]
             pace,
+            #[cfg(feature = "listen-set")]
+            held_apart: false,
         });
         Ok(())
     }
@@ -4488,6 +4507,42 @@ impl<
     #[cfg(feature = "listen")]
     pub fn hold_owed(&self, held: bool) -> bool {
         self.holds_ports() && self.ports.held() != held
+    }
+
+    /// Hold apart each port whose row `held` answers `true` for, and let go of the others held
+    /// apart: a port held apart is asked for nothing and named by no wait, as every port is while
+    /// the ports are held ([`Self::hold_ports`]), so a connection to it waits on it while the
+    /// other ports take theirs. What a session states of the ports of a listener entry whose
+    /// handshakes are as many as the entry admits (`listen-set`). A change is a move of the ports.
+    #[cfg(feature = "listen-set")]
+    pub fn hold_rows(&mut self, held: impl Fn(usize) -> bool) {
+        if !self.rows_hold_owed(&held) {
+            return;
+        }
+        {
+            let mut ports = self.ports.edit();
+            for (row, port) in ports.rows().iter_mut().enumerate() {
+                if let PortRow::Held(listening) = port {
+                    listening.held_apart = held(row);
+                }
+            }
+        }
+        self.port_moved();
+    }
+
+    /// Whether a hold of the ports apart as `held` asks would change them ([`Self::hold_rows`]).
+    #[cfg(feature = "listen-set")]
+    pub fn rows_hold_owed(&self, held: impl Fn(usize) -> bool) -> bool {
+        self.holds_ports()
+            && self
+                .ports
+                .rows()
+                .iter()
+                .enumerate()
+                .any(|(row, port)| match port {
+                    PortRow::Held(listening) => listening.held_apart != held(row),
+                    _ => false,
+                })
     }
 
     /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready
@@ -14654,6 +14709,65 @@ mod tests {
         assert_eq!(asked.get(), 2, "let go, the port is asked");
         assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
         assert!(seat_of(&mut faces), "and named by the seat written then");
+    }
+
+    /// A port held apart is asked for no connection while the other port is asked, and is asked
+    /// again once let go; a hold apart is a move of the ports, and one that changes nothing is
+    /// none (`LinkSupervisor::hold_rows`, `rows_hold_owed`). CONTROL: both ports are asked before
+    /// the hold. Turned red by a hold apart that `Listening::held_by` does not read, or one that
+    /// holds every port.
+    #[cfg(feature = "listen-set")]
+    #[test]
+    fn a_port_held_apart_is_not_asked_while_the_other_is() {
+        let asked = Rc::new(Cell::new(0));
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(asked.clone(), false),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        let at = |port: u16| Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], port)));
+        faces
+            .links
+            .listen(at(7447), "", 0, None)
+            .expect("the first port is bound");
+        faces
+            .links
+            .listen(at(7448), "", 1, None)
+            .expect("the second port is bound");
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert!(matches!(faces.accept_at(1), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 2, "CONTROL: both ports are asked");
+
+        let first = |row: usize| row == 0;
+        assert!(
+            faces.links.rows_hold_owed(first),
+            "a hold apart the ports do not have is owed"
+        );
+        let moves = faces.moves();
+        faces.links.hold_rows(first);
+        assert_ne!(faces.moves(), moves, "a hold apart is a move of the ports");
+        assert!(
+            !faces.links.rows_hold_owed(first),
+            "held apart, it is owed no more"
+        );
+        let moves = faces.moves();
+        faces.links.hold_rows(first);
+        assert_eq!(faces.moves(), moves, "held apart again, nothing moves");
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 2, "the port held apart is asked for nothing");
+        assert!(matches!(faces.accept_at(1), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 3, "the other port is asked");
+        assert!(faces.ports_to_ask(), "and counted to ask");
+
+        faces.links.hold_rows(|_| false);
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 4, "let go, the port is asked again");
     }
 
     /// A wait written anew for one read puts the session's half in that wait's own buffer, after
