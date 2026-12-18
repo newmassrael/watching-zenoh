@@ -505,6 +505,10 @@ path = "docs/size/steps/pass-wait.md"
 about = "the read's pass and its wait read against zenoh-pico's read task, and the steps PW-1 to PW-3"
 
 [[document]]
+path = "docs/size/steps/wp1-one-face-table.md"
+about = "the peer's second table of faces and its dials besides, against zenoh-pico's list and add-peers"
+
+[[document]]
 path = "docs/size/steps/remote-one-relation.md"
 about = "Lane RXD, its REMOTE part: what a peer declares, held and read, against zenoh-pico's one list of declarations"
 
