@@ -688,7 +688,9 @@ zenoh-pico `_z_executor_get_next_fut|_z_executor_spawn|_zp_unicast_lease_task_fn
 it replaces the **R** of the target by the lines' bytes. (2) The spike, the table and its arms in
 the api and the peer, measured against its merge base in the four images (**M4**): it is the
 completion proof of 8.5 for P4, and no step lands before it reads at most 0 in every image with no
-RAM grown. (3) `walk_dues` folded into the pass's walk, with `PF-2`'s pass.
+RAM grown. (3) `walk_dues` folded into the pass's walk, with `PF-2`'s pass. The order with
+l3-readturn (c9, 2026-12-18): its PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
+lines and lands first; the code of (2) that moves `session_turn` is written on it.
 
 ### 8.5 The proof
 

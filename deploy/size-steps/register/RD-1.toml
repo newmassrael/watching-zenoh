@@ -11,4 +11,4 @@ owner = "unit-receive"
 estimate = [1700, 11000]
 # P4 first (8.4.3): the session's duties as armed entries, its due written by the arms.
 deletes = ["Session::session_turn", "Session::walk_dues", "Timing::left_dues", "Session::serve_session", "Timing::quiet_dues", "Timing::quiet_due_us", "Timing::due_inputs", "Timing::due_unmoved", "Timing::seat_moved", "DueInputs"]
-after = ["l3-W1"]
+after = ["l3-W1", "l3-W2-PW3"]
