@@ -1961,6 +1961,22 @@ impl PublisherQos {
         self.levels.destination
     }
 
+    /// The plain way a put of the publisher that brings nothing of its own is sent, its QoS laid
+    /// over a bare put, which its write filter's row keeps from the declaration; none for a
+    /// publisher `addressed` to one node, as the plain way writes to every face.
+    #[inline(always)]
+    fn plain_way(
+        &self,
+        addressed: bool,
+    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
+        if addressed {
+            return None;
+        }
+        let mut bare = put_options();
+        self.apply(&mut bare);
+        bare.plain_put_params()
+    }
+
     /// These, of a publisher addressed to one node: its writes reach none of the session's own
     /// subscribers, so its destination is `Remote`, which its settings read back and its write
     /// filter counts by. `Z_EINVAL` for a publisher declared for the session's own subscribers
@@ -2251,11 +2267,10 @@ impl PlainPublisher {
     /// Declare a publisher on `keyexpr` (`existing` when the caller's key is that declaration
     /// already) that sends with `declared`, on the links of `links`, addressed to `node` alone
     /// (`None` for every node): its write filter, which counts subscribers, keeps the schema of the
-    /// encoding it is declared with, the loan of its key and its id — pico's order in
-    /// `z_declare_publisher`, the key's declaration then the filter — and is told here the plain way
-    /// a put that brings nothing of its own is sent; the QoS and the encoding's packed id are the
-    /// publisher's own ([`PublisherBits`]). A publisher addressed to a node keeps no plain way, as
-    /// the plain way writes to every face.
+    /// encoding it is declared with, the loan of its key and its id, and the plain way a put that
+    /// brings nothing of its own is sent ([`PublisherQos::plain_way`]), all kept by the one request
+    /// that declares it — pico's order in `z_declare_publisher`, the key's declaration then the
+    /// filter; the QoS and the encoding's packed id are the publisher's own ([`PublisherBits`]).
     // Out of line: the publisher's door, and an advanced publisher for its own publisher and for
     // its heartbeat's, declare through this one body.
     #[inline(never)]
@@ -2270,7 +2285,6 @@ impl PlainPublisher {
         let bits = PublisherBits::declared(declared)?;
         let crate::write_filter::Filtered {
             filter,
-            loan,
             declared: entity,
         } = crate::write_filter::declare_filtered(
             session,
@@ -2281,24 +2295,12 @@ impl PlainPublisher {
             declared.schema(),
             links,
             node,
+            declared.plain_way(node.is_some()),
         )?;
-        // How a put that brings nothing of its own is sent plain, worked out once from the QoS it
-        // was declared with, when a declaration names the whole key: the filter's row keeps it.
-        filter.keep_plain(
-            session.engine,
-            (node.is_none() && entity.own.id != 0)
-                .then(|| {
-                    let mut bare = put_options();
-                    declared.apply(&mut bare);
-                    bare.plain_put_params()
-                })
-                .flatten()
-                .map(|params| (params, entity.own)),
-        );
         Ok(Self {
             filter,
             bits: AtomicU32::new(bits.0),
-            loan,
+            loan: entity.loan,
         })
     }
 
@@ -4214,6 +4216,33 @@ mod put_options_tests {
                 "the delete's own priority is read"
             );
         }
+    }
+
+    /// A publisher states the plain way of its declared QoS, which its write filter's row keeps,
+    /// unless it is addressed to one node, where it states none. CONTROL: a build that sends no put
+    /// plain states none either. Turned red by `PublisherQos::plain_way` answering a way for an
+    /// addressed publisher, or laying the default QoS over the put rather than the declared one.
+    #[test]
+    fn a_publisher_states_its_plain_way_unless_addressed_to_a_node() {
+        use super::{put_options, PublisherQos, QosLevels};
+        use wz_session_core::reliability::Reliability;
+        let reliable = PublisherQos::pico_default();
+        let best_effort = PublisherQos {
+            encoding: None,
+            levels: QosLevels {
+                reliability: Reliability::BestEffort,
+                ..PublisherQos::pico_default().levels
+            },
+        };
+        assert_eq!(reliable.plain_way(true), None, "addressed: no plain way");
+        assert_eq!(best_effort.plain_way(true), None, "addressed: no plain way");
+        if put_options().plain_put_params().is_none() {
+            assert_eq!(reliable.plain_way(false), None, "CONTROL: no put is plain");
+            return;
+        }
+        let way = |qos: &PublisherQos| qos.plain_way(false).map(|way| way.reliable);
+        assert_eq!(way(&reliable), Some(true), "the declared reliability");
+        assert_eq!(way(&best_effort), Some(false), "the declared reliability");
     }
 
     /// A publisher's QoS is laid over what the call carries; the call's attachment and encoding are

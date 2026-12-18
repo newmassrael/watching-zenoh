@@ -530,7 +530,7 @@ unsafe fn declare_querier_into(
     // no declaration of the caller's, and refused where it has none
     // (`crate::keyexpr::with_sent_key`).
     // SAFETY: the caller's: `keyexpr` is a live loan, whose text `entity.key` is.
-    let crate::write_filter::Filtered { filter, loan, .. } = unsafe {
+    let crate::write_filter::Filtered { filter, declared } = unsafe {
         crate::keyexpr::with_sent_key(keyexpr, entity.key, |key, rewritten| {
             crate::write_filter::declare_filtered(
                 entity.session,
@@ -542,6 +542,7 @@ unsafe fn declare_querier_into(
                 shape.qos.destination,
                 None,
                 entity.links,
+                None,
                 None,
             )
         })
@@ -555,7 +556,7 @@ unsafe fn declare_querier_into(
         out.cast::<QuerierHandle>().write(QuerierHandle {
             engine: EngineHold::weak(engine),
             filter,
-            loan,
+            loan: declared.loan,
             shape: Unaligned(shape),
             encoding,
             #[cfg(feature = "switch-doors")]
