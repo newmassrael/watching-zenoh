@@ -122,6 +122,8 @@ pub struct Def {
     /// Whether it is `Copy`: derived in some build that is not a test build, or an
     /// `impl Copy` of its file.
     pub copy: bool,
+    /// Whether it is `#[repr(transparent)]`: its one field under another name, a view of it.
+    pub transparent: bool,
     /// What an alias stands for.
     pub alias: Option<Shape>,
     /// Every field, of every variant of an enum; an alias has none.
@@ -487,6 +489,7 @@ impl TypeGraph {
                     kind: def.kind,
                     params: def.params.clone(),
                     copy,
+                    transparent: def.transparent,
                     alias: def.alias.clone(),
                     fields: fields
                         .get(&(def.inline.clone(), def.name.clone()))
@@ -513,6 +516,7 @@ impl TypeGraph {
                     kind: DefKind::Alias,
                     params: assoc.params.clone(),
                     copy: false,
+                    transparent: false,
                     alias: Some(assoc.shape.clone()),
                     fields: Vec::new(),
                     of_impl: true,
@@ -900,14 +904,40 @@ impl TypeGraph {
             .collect()
     }
 
-    /// The owner's outermost types: those no other type of the owner holds.
+    /// The owner's outermost types: those no other type of the owner holds and none holds in a
+    /// collection (a row is kept in a table, not placed: one held by value elsewhere is a record
+    /// kept twice).
     fn tops(&self, holdings: &[Vec<Holding>], owner: &BTreeSet<DefId>) -> BTreeSet<DefId> {
-        let inner: BTreeSet<DefId> = owner
+        let inner: BTreeSet<DefId> = holdings
             .iter()
-            .flat_map(|&o| holdings[o].iter().map(|h| h.held))
+            .enumerate()
+            .flat_map(|(id, held)| {
+                held.iter()
+                    .filter(move |h| owner.contains(&id) || h.mode == Mode::Collection)
+                    .map(|h| h.held)
+            })
             .filter(|h| owner.contains(h))
             .collect();
-        owner.difference(&inner).copied().collect()
+        let mut tops: BTreeSet<DefId> = owner.difference(&inner).copied().collect();
+        // An alias that stands for an outermost type is that type under its name.
+        loop {
+            let named: Vec<DefId> = holdings
+                .iter()
+                .enumerate()
+                .filter(|(id, held)| {
+                    self.defs[*id].kind == DefKind::Alias
+                        && !tops.contains(id)
+                        && held
+                            .iter()
+                            .any(|h| h.mode == Mode::Value && tops.contains(&h.held))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            if named.is_empty() {
+                break tops;
+            }
+            tops.extend(named);
+        }
     }
 
     /// Where the owner of an entity is placed: each field, of a type that is none of `owner`'s,
@@ -921,7 +951,11 @@ impl TypeGraph {
         let tops = self.tops(holdings, owner);
         let mut out: Vec<(DefId, usize)> = Vec::new();
         for (id, held) in holdings.iter().enumerate() {
-            if owner.contains(&id) || self.defs[id].kind == DefKind::Alias {
+            // A transparent type is the owner under another name, read through its place.
+            if owner.contains(&id)
+                || self.defs[id].kind == DefKind::Alias
+                || self.defs[id].transparent
+            {
                 continue;
             }
             for h in held {
@@ -1739,6 +1773,9 @@ mod tests {
              pub struct Engine { peers: Peers, n: u8 }\n\
              pub struct Session { engine: Engine }\n\
              pub struct Spare { peers: Peers }\n\
+             pub type Named = Peers;\n\
+             pub struct Aliased { peers: Named }\n\
+             #[repr(transparent)]\npub struct View(Peers);\n\
              pub struct Lend<'a> { peer: &'a mut Peer, flow: &'a Flow, raw: *mut Flow }\n\
              pub struct Twin { flow: Flow }\n\
              pub struct Bytes { b: Vec<u8> }\n\
@@ -1747,7 +1784,7 @@ mod tests {
         )]);
         let holdings = g.holdings(&BTreeSet::new());
         let set = |keys: &[&str]| -> BTreeSet<usize> { keys.iter().map(|k| id(&g, k)).collect() };
-        let names = |found: BTreeMap<usize, String>| -> Vec<String> {
+        let names = |found: std::collections::BTreeMap<usize, String>| -> Vec<String> {
             found.keys().map(|&h| g.defs[h].key()).collect()
         };
         let owner = set(&["a::Flow", "a::Peer", "a::Peers"]);
@@ -1762,7 +1799,10 @@ mod tests {
             .iter()
             .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
             .collect();
-        assert_eq!(placed, ["a::Engine.peers", "a::Spare.peers"]);
+        assert_eq!(
+            placed,
+            ["a::Engine.peers", "a::Spare.peers", "a::Aliased.peers"]
+        );
         // A type of one field that holds the value is the value again; one of more contains it.
         let value = set(&["a::Bytes"]);
         assert_eq!(

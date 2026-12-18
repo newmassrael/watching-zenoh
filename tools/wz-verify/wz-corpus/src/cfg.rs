@@ -54,6 +54,18 @@ pub(crate) fn derives_default(attrs: &[Attribute]) -> bool {
     derives(attrs, "Default")
 }
 
+/// Whether `attrs` mark the type `#[repr(transparent)]`: its one field under another name.
+pub(crate) fn repr_transparent(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| match &attr.meta {
+        Meta::List(list) if attr.path().is_ident("repr") => list
+            .tokens
+            .clone()
+            .into_iter()
+            .any(|t| matches!(t, TokenTree::Ident(ident) if ident == "transparent")),
+        _ => false,
+    })
+}
+
 /// Whether `attrs` derive the trait `name` in some build that is not a test build, read as
 /// [`derives_default`] reads `Default`.
 pub(crate) fn derives(attrs: &[Attribute], name: &str) -> bool {

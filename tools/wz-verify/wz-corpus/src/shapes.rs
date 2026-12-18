@@ -158,6 +158,8 @@ pub struct TypeDef {
     pub end: usize,
     /// Whether some build that is not a test build derives `Copy` for it.
     pub derives_copy: bool,
+    /// Whether it is `#[repr(transparent)]`: its one field under another name.
+    pub transparent: bool,
     /// What an alias stands for.
     pub alias: Option<Shape>,
 }
@@ -419,6 +421,7 @@ impl Reader {
             item_start: span.start,
             end: span.end,
             derives_copy: cfg::derives(attrs, "Copy"),
+            transparent: cfg::repr_transparent(attrs),
             alias,
         });
     }
