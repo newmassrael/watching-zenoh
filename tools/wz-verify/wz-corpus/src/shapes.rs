@@ -51,6 +51,10 @@ pub enum Shape {
     Opaque,
 }
 
+/// The first segment of a qualified path `<Q as Trait>::Name`: its one argument is `Q`, and the
+/// segments after it are the associated types read of `Q` (`Name`), the trait's left out.
+pub const QUALIFIED: &str = "<qualified>";
+
 /// One segment of a path type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -265,36 +269,43 @@ pub fn shape_of(ty: &Type) -> Shape {
     match ty {
         Type::Path(path) => {
             let mut segments: Vec<Segment> = Vec::new();
+            let mut trait_segments = 0;
             if let Some(qself) = &path.qself {
                 segments.push(Segment {
-                    ident: "<qualified>".to_string(),
+                    ident: QUALIFIED.to_string(),
                     args: vec![shape_of(&qself.ty)],
                 });
+                trait_segments = qself.position;
             }
-            segments.extend(path.path.segments.iter().map(|segment| {
-                Segment {
-                    ident: segment.ident.unraw().to_string(),
-                    args: match &segment.arguments {
-                        PathArguments::AngleBracketed(angle) => angle
-                            .args
-                            .iter()
-                            .filter_map(|arg| match arg {
-                                GenericArgument::Type(ty) => Some(shape_of(ty)),
-                                GenericArgument::AssocType(assoc) => Some(shape_of(&assoc.ty)),
-                                _ => None,
-                            })
-                            .collect(),
-                        PathArguments::Parenthesized(paren) => {
-                            let mut args: Vec<Shape> = paren.inputs.iter().map(shape_of).collect();
-                            if let ReturnType::Type(_, ty) = &paren.output {
-                                args.push(shape_of(ty));
+            segments.extend(
+                path.path
+                    .segments
+                    .iter()
+                    .skip(trait_segments)
+                    .map(|segment| Segment {
+                        ident: segment.ident.unraw().to_string(),
+                        args: match &segment.arguments {
+                            PathArguments::AngleBracketed(angle) => angle
+                                .args
+                                .iter()
+                                .filter_map(|arg| match arg {
+                                    GenericArgument::Type(ty) => Some(shape_of(ty)),
+                                    GenericArgument::AssocType(assoc) => Some(shape_of(&assoc.ty)),
+                                    _ => None,
+                                })
+                                .collect(),
+                            PathArguments::Parenthesized(paren) => {
+                                let mut args: Vec<Shape> =
+                                    paren.inputs.iter().map(shape_of).collect();
+                                if let ReturnType::Type(_, ty) = &paren.output {
+                                    args.push(shape_of(ty));
+                                }
+                                args
                             }
-                            args
-                        }
-                        PathArguments::None => Vec::new(),
-                    },
-                }
-            }));
+                            PathArguments::None => Vec::new(),
+                        },
+                    }),
+            );
             Shape::Path(segments)
         }
         Type::Array(array) => Shape::Array(Box::new(shape_of(&array.elem))),
@@ -922,6 +933,25 @@ mod tests {
         assert_eq!(names(&shapes), ["SEEN."]);
         assert_eq!(shapes.aliases.len(), 1);
         assert_eq!(shapes.aliases[0].name, "Rows");
+    }
+
+    #[test]
+    fn a_qualified_path_keeps_its_type_and_the_associated_types_read_of_it() {
+        let shapes = parse("struct A<P> { a: <P as crate::Storage>::Column<Row, 4> }\n");
+        let segment = |ident: &str, args: Vec<Shape>| super::Segment {
+            ident: ident.to_string(),
+            args,
+        };
+        assert_eq!(
+            shapes.sites[0].shape,
+            Shape::Path(vec![
+                segment(
+                    super::QUALIFIED,
+                    vec![Shape::Path(vec![segment("P", vec![])])]
+                ),
+                segment("Column", vec![Shape::Path(vec![segment("Row", vec![])])]),
+            ])
+        );
     }
 
     #[test]

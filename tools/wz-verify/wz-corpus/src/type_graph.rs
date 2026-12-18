@@ -31,9 +31,11 @@
 //!
 //! A field holds each workspace type its type names, BY VALUE or IN A COLLECTION ([`Mode`]): an
 //! array, a slice, or a collection of the standard library and its kin (`COLLECTIONS`) makes
-//! what is inside it held in a collection; a shared reference and a shared or weak pointer
-//! (`BORROWS`) hold nothing, they are views of what another keeps; `&mut`, a raw pointer and
-//! every other wrapper pass what they wrap on, as fact_owner_gate reads rows.
+//! what is inside it held in a collection; a borrow (`&`, `&mut`), a raw pointer and a shared or
+//! weak pointer (`BORROWS`) hold nothing, they are views of what another keeps; every other
+//! wrapper passes what it wraps on. A qualified path (`<P as Storage>::VecColumn<Row, N>`) is read
+//! as `P::VecColumn<Row, N>` is, so a column a storage policy names keeps its rows as the impl
+//! for the policy keeps them.
 //!
 //! A generic type of the workspace passes what each user's argument gives a parameter on as its
 //! own fields use the parameter (a fixpoint over every type), and so does a parameter used through
@@ -49,7 +51,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::modules;
-use crate::shapes::{DefKind, Param, ParamKind, Shape};
+use crate::shapes::{DefKind, Param, ParamKind, Shape, QUALIFIED};
 use crate::tree::Corpus;
 
 /// A type of the graph, by its place in [`TypeGraph::defs`].
@@ -587,7 +589,7 @@ impl TypeGraph {
         let Some((last, init)) = segments.split_last() else {
             return Vec::new();
         };
-        if segments.first().is_some_and(|s| s == "<qualified>") {
+        if segments.first().is_some_and(|s| s == QUALIFIED) {
             return Vec::new();
         }
         let mut asked = Asked::new();
@@ -827,33 +829,41 @@ impl TypeGraph {
     }
 
     /// The types that hold the state of an entity, by the rule of `fact_owner_gate`'s entities,
-    /// `seeds` being its state. A RECORD is a seed, or a type a field of which holds a record by
-    /// value; a TABLE is a type a field of which holds a record or a table in a collection. The
-    /// holders are the records and the tables, the seeds among them: a type that is the state is a
-    /// place it is kept. An id that names one of it, alone or in a collection, is a handle and
-    /// holds nothing; a type that holds a table by value only keeps it, as a session keeps its
-    /// tables, and is neither. Each holder is given with why: the field and what it holds. An
-    /// alias is none: it is a name of what it stands for, read through.
+    /// `seeds` being its state and `owner` the types of the one place that is to keep it. A
+    /// RECORD is a seed, or a type a field of which holds a record by value; a TABLE is a type a
+    /// field of which holds a record, a table or an owner's type in a collection. The holders are
+    /// the records, the tables and the owner's types. An id that names one of it, alone or in a
+    /// collection, is a handle and holds nothing, and so is a borrow (`&`, `&mut`, a pointer); a
+    /// type that holds a table by value only keeps it, as a session keeps its tables, and is
+    /// neither. The owner's own types are no record by what they hold, and the owner's outermost
+    /// type, held by value, is placed, not held ([`TypeGraph::placements`]): the type that places it
+    /// and the types around that are holders only by a record of their own. Each holder is given
+    /// with why: the field and what it holds. An alias is none: it is a name of what it stands
+    /// for, read through.
     pub fn holders(
         &self,
         holdings: &[Vec<Holding>],
         seeds: &BTreeSet<DefId>,
+        owner: &BTreeSet<DefId>,
     ) -> BTreeMap<DefId, String> {
+        let tops = self.tops(holdings, owner);
         let mut why: BTreeMap<DefId, String> = seeds
             .iter()
             .map(|&s| (s, "its state".to_string()))
             .collect();
+        for &o in owner {
+            why.entry(o).or_insert_with(|| "its owner".to_string());
+        }
         let mut records: BTreeSet<DefId> = seeds.clone();
         loop {
             let mut changed = false;
             for (id, held) in holdings.iter().enumerate() {
-                if records.contains(&id) {
+                if records.contains(&id) || owner.contains(&id) {
                     continue;
                 }
-                if let Some(h) = held
-                    .iter()
-                    .find(|h| h.mode == Mode::Value && records.contains(&h.held))
-                {
+                if let Some(h) = held.iter().find(|h| {
+                    h.mode == Mode::Value && records.contains(&h.held) && !tops.contains(&h.held)
+                }) {
                     records.insert(id);
                     why.insert(id, self.because(id, h, "by value"));
                     changed = true;
@@ -867,15 +877,95 @@ impl TypeGraph {
         loop {
             let mut changed = false;
             for (id, held) in holdings.iter().enumerate() {
-                if records.contains(&id) || tables.contains(&id) {
+                if records.contains(&id) || tables.contains(&id) || owner.contains(&id) {
                     continue;
                 }
                 if let Some(h) = held.iter().find(|h| {
                     h.mode == Mode::Collection
-                        && (records.contains(&h.held) || tables.contains(&h.held))
+                        && (records.contains(&h.held)
+                            || tables.contains(&h.held)
+                            || owner.contains(&h.held))
                 }) {
                     tables.insert(id);
                     why.insert(id, self.because(id, h, "in a collection"));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        why.into_iter()
+            .filter(|(id, _)| self.defs[*id].kind != DefKind::Alias)
+            .collect()
+    }
+
+    /// The owner's outermost types: those no other type of the owner holds.
+    fn tops(&self, holdings: &[Vec<Holding>], owner: &BTreeSet<DefId>) -> BTreeSet<DefId> {
+        let inner: BTreeSet<DefId> = owner
+            .iter()
+            .flat_map(|&o| holdings[o].iter().map(|h| h.held))
+            .filter(|h| owner.contains(h))
+            .collect();
+        owner.difference(&inner).copied().collect()
+    }
+
+    /// Where the owner of an entity is placed: each field, of a type that is none of `owner`'s,
+    /// that holds one of its outermost types by value, by the type and the field's index. One
+    /// place is the entity's; a second is its state kept twice.
+    pub fn placements(
+        &self,
+        holdings: &[Vec<Holding>],
+        owner: &BTreeSet<DefId>,
+    ) -> Vec<(DefId, usize)> {
+        let tops = self.tops(holdings, owner);
+        let mut out: Vec<(DefId, usize)> = Vec::new();
+        for (id, held) in holdings.iter().enumerate() {
+            if owner.contains(&id) || self.defs[id].kind == DefKind::Alias {
+                continue;
+            }
+            for h in held {
+                match h.field {
+                    Some(field)
+                        if h.mode == Mode::Value
+                            && tops.contains(&h.held)
+                            && !out.contains(&(id, field)) =>
+                    {
+                        out.push((id, field));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The forms of a value (`seeds`, its forms as they are now, and `owner`, the one it is to
+    /// have): each seed and owner's type, and each type of one field that holds a form by value,
+    /// the same value under another name. A type of more fields that holds a form contains the
+    /// value, as a sample contains its payload, and is no form of it.
+    pub fn forms(
+        &self,
+        holdings: &[Vec<Holding>],
+        seeds: &BTreeSet<DefId>,
+        owner: &BTreeSet<DefId>,
+    ) -> BTreeMap<DefId, String> {
+        let mut why: BTreeMap<DefId, String> =
+            seeds.iter().map(|&s| (s, "its form".to_string())).collect();
+        for &o in owner {
+            why.entry(o).or_insert_with(|| "its owner".to_string());
+        }
+        loop {
+            let mut changed = false;
+            for (id, held) in holdings.iter().enumerate() {
+                if why.contains_key(&id) || self.defs[id].fields.len() != 1 {
+                    continue;
+                }
+                if let Some(h) = held.iter().find(|h| {
+                    h.mode == Mode::Value && h.field == Some(0) && why.contains_key(&h.held)
+                }) {
+                    let reason = self.because(id, h, "as its one field");
+                    why.insert(id, reason);
                     changed = true;
                 }
             }
@@ -1168,6 +1258,18 @@ impl Walker<'_> {
                 let Some(last) = segments.last() else {
                     return;
                 };
+                if segments[0].ident == QUALIFIED {
+                    // `<Q as Trait>::Name` is read as `Q::Name` is: a column a storage policy
+                    // names (`<P as Storage>::VecColumn<Row, N>`) keeps rows as its impl keeps them.
+                    if let Some(q) = segments[0].args.first().filter(|_| segments.len() > 1) {
+                        let projection = Projection {
+                            names: chain(segments, &[]),
+                            at,
+                        };
+                        self.project(at, q, &projection, mode, to);
+                    }
+                    return;
+                }
                 if let Some((shape, written)) = self.bound(at, &segments[0].ident) {
                     // A parameter of an impl whose associated type is read stands for what the
                     // type the impl is for was given there.
@@ -1259,8 +1361,8 @@ impl Walker<'_> {
                 }
             }
             Shape::Array(elem) | Shape::Slice(elem) => self.walk(at, elem, Mode::Collection, to),
-            Shape::Ref { mutable: false, .. } | Shape::FnPtr | Shape::Opaque => {}
-            Shape::Ref { elem, .. } | Shape::Ptr(elem) => self.walk(at, elem, mode, to),
+            // A borrow, shared or not, and a pointer are views of what another keeps.
+            Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
             Shape::Tuple(elems) => {
                 for elem in elems {
                     self.walk(at, elem, mode, to);
@@ -1288,6 +1390,18 @@ impl Walker<'_> {
             return;
         };
         if self.depth >= WALK_DEPTH {
+            return;
+        }
+        if segments[0].ident == QUALIFIED {
+            if let Some(q) = segments[0].args.first() {
+                let through = Projection {
+                    names: chain(segments, &projection.names),
+                    at: projection.at,
+                };
+                self.depth += 1;
+                self.project(at, q, &through, mode, to);
+                self.depth -= 1;
+            }
             return;
         }
         if let Some((shape, written)) = self.bound(at, &segments[0].ident) {
@@ -1504,7 +1618,6 @@ mod tests {
                 "e a::Peer Collection",
                 "f a::Kept Value",
                 "f a::Peer Value",
-                "g a::Peer Value",
             ]
         );
         assert_eq!(held(&g, "a::Room"), Vec::<String>::new());
@@ -1540,7 +1653,7 @@ mod tests {
         let holdings = g.holdings(&BTreeSet::new());
         let seeds: BTreeSet<usize> = [id(&g, "a::Flow")].into_iter().collect();
         let found: Vec<String> = g
-            .holders(&holdings, &seeds)
+            .holders(&holdings, &seeds, &BTreeSet::new())
             .keys()
             .map(|&h| g.defs[h].key())
             .collect();
@@ -1578,7 +1691,7 @@ mod tests {
         let holdings = g.holdings(&BTreeSet::new());
         let seeds: BTreeSet<usize> = [id(&g, "a::Peer")].into_iter().collect();
         let found: Vec<String> = g
-            .holders(&holdings, &seeds)
+            .holders(&holdings, &seeds, &BTreeSet::new())
             .keys()
             .map(|&h| g.defs[h].key())
             .collect();
@@ -1609,11 +1722,87 @@ mod tests {
         let holdings = g.holdings(&BTreeSet::new());
         let seeds: BTreeSet<usize> = [id(&g, "a::Flow")].into_iter().collect();
         let found: Vec<String> = g
-            .holders(&holdings, &seeds)
+            .holders(&holdings, &seeds, &BTreeSet::new())
             .keys()
             .map(|&h| g.defs[h].key())
             .collect();
         assert_eq!(found, ["a::Flow", "a::Supervisor"]);
+    }
+
+    #[test]
+    fn an_owner_is_placed_once_a_borrow_holds_nothing_and_a_value_has_forms() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Flow { sn: u32 }\n\
+             pub struct Peer { flow: Flow }\n\
+             pub struct Peers { rows: Vec<Peer> }\n\
+             pub struct Engine { peers: Peers, n: u8 }\n\
+             pub struct Session { engine: Engine }\n\
+             pub struct Spare { peers: Peers }\n\
+             pub struct Lend<'a> { peer: &'a mut Peer, flow: &'a Flow, raw: *mut Flow }\n\
+             pub struct Twin { flow: Flow }\n\
+             pub struct Bytes { b: Vec<u8> }\n\
+             pub struct Buf(Bytes);\n\
+             pub struct Sample { payload: Bytes, n: u8 }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let set = |keys: &[&str]| -> BTreeSet<usize> { keys.iter().map(|k| id(&g, k)).collect() };
+        let names = |found: BTreeMap<usize, String>| -> Vec<String> {
+            found.keys().map(|&h| g.defs[h].key()).collect()
+        };
+        let owner = set(&["a::Flow", "a::Peer", "a::Peers"]);
+        // The owner's types hold the state; the type that places the table and the session around
+        // it keep it, a borrow views it, and a second copy of the record outside is a holder.
+        assert_eq!(
+            names(g.holders(&holdings, &set(&["a::Flow"]), &owner)),
+            ["a::Flow", "a::Peer", "a::Peers", "a::Twin"]
+        );
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
+            .collect();
+        assert_eq!(placed, ["a::Engine.peers", "a::Spare.peers"]);
+        // A type of one field that holds the value is the value again; one of more contains it.
+        let value = set(&["a::Bytes"]);
+        assert_eq!(
+            names(g.forms(&holdings, &value, &value)),
+            ["a::Bytes", "a::Buf"]
+        );
+    }
+
+    #[test]
+    fn a_column_a_storage_policy_names_keeps_its_rows_in_a_collection() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub trait Storage { type Seq<T, const N: usize>; type Column<T, const N: usize>; }\n\
+             pub struct Heap;\n\
+             impl Storage for Heap {\n\
+                 type Seq<T, const N: usize> = Vec<T>;\n\
+                 type Column<T, const N: usize> = Bounded<T, N, Heap>;\n\
+             }\n\
+             pub type Profile = Heap;\n\
+             pub struct Bounded<T, const N: usize, P: Storage = Profile> { inner: P::Seq<T, N> }\n\
+             pub struct Reply { sn: u32 }\n\
+             type Column<P> = <P as Storage>::Column<Reply, 4>;\n\
+             pub struct Replies<P: Storage = Profile> { rows: Column<P>, free: u16 }\n\
+             pub struct Tables { held: Replies }\n\
+             pub struct Own(Tables);\n",
+        )]);
+        let seeds: BTreeSet<usize> = [id(&g, "a::Reply")].into_iter().collect();
+        let found = |stores: &[&str]| -> Vec<String> {
+            let stores: BTreeSet<usize> = stores.iter().map(|s| id(&g, s)).collect();
+            let holdings = g.holdings(&stores);
+            g.holders(&holdings, &seeds, &BTreeSet::new())
+                .keys()
+                .map(|&h| g.defs[h].key())
+                .collect()
+        };
+        // The column keeps the replies in its own collection: it is the table, and the types
+        // that hold the table by value (the replies, the tables, a wrapper of them) keep it.
+        assert_eq!(found(&[]), ["a::Bounded", "a::Reply"]);
+        // A row store's rows are its user's: the replies are the table, and no more.
+        assert_eq!(found(&["a::Bounded"]), ["a::Replies", "a::Reply"]);
     }
 
     #[test]
