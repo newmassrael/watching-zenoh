@@ -279,8 +279,18 @@ pub struct IpLinks<
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// The kind the composer holds, the place the links' sockets are held in, and the entropy
     /// source the sessions over these links draw from ([`LinksEntropy`]).
-    added: core::marker::PhantomData<fn() -> (X, P, E)>,
+    added: Added<X, P, E>,
 }
+
+/// What a stack of [`IpLinks`] states by type alone: the kind its composer holds, the place its
+/// links' sockets are held in, and its entropy source.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+type Added<X, P, E> = core::marker::PhantomData<fn() -> (X, P, E)>;
+
+/// [`IpLinks`] whose sockets are held in the place of the sockets they hold ([`IpSockets`]), as
+/// a builder that changes those sockets makes them.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+type OwnSockets<U, D, L, G, N, X, E> = IpLinks<U, D, L, G, N, X, IpSockets<U, D, L, N>, E>;
 
 /// What every link of a stack is given besides its socket: the buffers its frames are encoded
 /// into, and where the link is placed once made ([`LinkPlace`]). Held by the stack and copied to
@@ -611,7 +621,7 @@ where
     /// ([`SessionLinks`]'s `N`): asked before a session is opened over them, which is when it
     /// lends them its cells. Their sockets are held in the place of the sockets they count so
     /// ([`IpSockets`]), which a composer that states a wider one states after this.
-    pub fn counted_by<M: CountKind>(self) -> IpLinks<U, D, L, G, M, X, IpSockets<U, D, L, M>, E> {
+    pub fn counted_by<M: CountKind>(self) -> OwnSockets<U, D, L, G, M, X, E> {
         #[cfg(feature = "udp-listen")]
         debug_assert!(
             self.ports.is_none(),
@@ -639,10 +649,7 @@ where
     /// The same links, whose `tls/` links run over the secure channels `tls` opens, held in the
     /// place of the sockets they then hold ([`IpSockets`]), which a composer that states a wider
     /// one states after this.
-    pub fn with_tls<S: StreamDial>(
-        self,
-        tls: S,
-    ) -> IpLinks<U, D, S, G, N, X, IpSockets<U, D, S, N>, E> {
+    pub fn with_tls<S: StreamDial>(self, tls: S) -> OwnSockets<U, D, S, G, N, X, E> {
         IpLinks {
             net: self.net,
             local: self.local,
