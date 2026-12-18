@@ -383,6 +383,18 @@ path = "docs/size/steps/remote-one-relation.md"
 about = "Lane RXD, its REMOTE part: what a peer declares, held and read, against zenoh-pico's one list of declarations"
 
 [[document]]
+path = "docs/size/steps/deliver-one-hand-out.md"
+about = "Lane RXD, its DELIVER part: a received sample handed to the subscribers, against zenoh-pico's one trigger of its subscriptions"
+
+[[document]]
+path = "docs/size/steps/replay-one-walk.md"
+about = "Lane RXD, its REPLAY part: the rows a peer is told, against zenoh-pico's push to a new peer and its answer to an Interest"
+
+[[document]]
+path = "docs/size/steps/row-view-by-job.md"
+about = "Lane RXD, its CONN part: the engine's row view of OL-2d read by the job of each body, against zenoh-pico's peers, filters and session holders"
+
+[[document]]
 path = "docs/size/steps/core-inline.md"
 about = "the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell"
 
@@ -431,6 +443,10 @@ path = "docs/size/steps/lease-two-tasks.md"
 about = "lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each"
 
 [[document]]
+path = "docs/size/steps/link-set-life.md"
+about = "the transport area by owner, and the life of the link set read for a structural cell"
+
+[[document]]
 path = "docs/size/steps/link-slots-area.md"
 about = "the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy"
 
@@ -461,6 +477,10 @@ about = "WW-H: one free list of chunks taken under a lock and with none, the byt
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
+
+[[document]]
+path = "docs/size/steps/peer-as-pico.md"
+about = "the peer step rebuilt as zenoh-pico's bodies: the 24 bodies against wz's 207"
 
 [[document]]
 path = "docs/size/steps/peer-one-form.md"
@@ -517,6 +537,14 @@ about = "Migration lane session-row: one session, one row"
 [[document]]
 path = "docs/size/steps/sessions-map.md"
 about = "the sessions area of the api image by job, wz body against zenoh-pico body, each job's owning steps: a reading, not a cell"
+
+[[document]]
+path = "docs/size/steps/links-map.md"
+about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
+
+[[document]]
+path = "docs/size/steps/unicast-map.md"
+about = "the unicast job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
 
 [[document]]
 path = "docs/size/steps/size-steps.md"

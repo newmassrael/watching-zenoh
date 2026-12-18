@@ -3202,7 +3202,7 @@ mod tests {
             String::from(r#"{ zext: { groups: [], groups: [] } }"#),
             String::from(
                 r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
-                                           "udp/239.10.0.9:7459?rel=1#iface=lo"] } }"#,
+                                           "udp/239.10.0.9:7459#iface=lo;join=192.0.2.1"] } }"#,
             ),
             String::from(
                 r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "udp/239.10.0.1:7450#iface=lo",
@@ -4843,7 +4843,7 @@ mod build_default_tests {
     /// Whether a session opened through the C ABI, its config as `state` leaves it, has one reader.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn opened_has_one_reader(
-        state: impl FnOnce(*mut crate::abi::z_loaned_config_t),
+        state: impl FnMut(*mut crate::abi::z_loaned_config_t),
     ) -> Option<bool> {
         use crate::session::{
             listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,

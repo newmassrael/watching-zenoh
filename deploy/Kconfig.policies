@@ -385,6 +385,38 @@ config WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_LISTEN_PORT_ZERO
+	bool "listen-port-zero"
+	default n
+	help
+	  Whether a session listens on a locator whose port is 0. Off, as zenoh-pico,
+	  such a locator names no link the session has: the open fails on it, or passes
+	  over it, as it does a locator whose scheme it has no link for. On, the listener
+	  is bound on a port the system chooses, as zenoh binds one. A port written
+	  otherwise than as digits alone is refused either way, and a connect locator is
+	  not read by this policy. The pico library reads it when it reads the locators
+	  of a config.
+	  Upstream: Binds a listener whose locator names port 0 on a port the system
+	  chooses (`io/zenoh-link-commons/src/tcp.rs` @
+	  `pub fn new_listener(&self, addr: &SocketAddr)`), and zenoh-c listens through
+	  it. zenoh-pico's listen has no link for a locator whose port is 0: `off`.
+
+config WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_OFF
+	bool "listen-port-zero allows off" if WZ_POLICY_LISTEN_PORT_ZERO
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LISTEN_PORT_ZERO_ALLOWS_ON
+	bool "listen-port-zero allows on" if !WZ_POLICY_LISTEN_PORT_ZERO
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	prompt "reliable-gap-reconnect"
 	default WZ_POLICY_RELIABLE_GAP_RECONNECT_OFF
@@ -2486,6 +2518,39 @@ config WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_SCOUT_MULTICAST_INTERFACES
+	bool "scout-multicast-interfaces"
+	default n
+	help
+	  Which interfaces a scouting window asks on when its locator or its config names
+	  none. Off, as zenoh-pico's scout, it asks on every interface that is up and
+	  holds an address of the group's family, a loopback and an interface with no
+	  carrier among them, so a host whose loopback is its only interface finds the
+	  nodes on it. On, as zenoh's and zenoh-c's scout, it asks only on the interfaces
+	  that are up, running and can carry multicast. A named interface is asked on
+	  either way.
+	  Upstream: zenoh-pico's scout opens a link on every interface its iterator
+	  walks, which takes an interface of the group's family that is up and asks
+	  nothing of its carrier or its multicast flag
+	  (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+	  `((iter->_current->ifa_flags & IFF_UP) == 0U) ||`), a loopback among them.
+
+config WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_OFF
+	bool "scout-multicast-interfaces allows off" if WZ_POLICY_SCOUT_MULTICAST_INTERFACES
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_SCOUT_MULTICAST_INTERFACES_ALLOWS_ON
+	bool "scout-multicast-interfaces allows on" if !WZ_POLICY_SCOUT_MULTICAST_INTERFACES
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_SCOUT_RX_VERDICTS
 	bool "scout-rx-verdicts"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -2845,8 +2910,9 @@ choice WZ_POLICY_RECONNECT
 	  has no schedule and waits reconnect-interval-ms each round.
 	  as-mode: a client as at-once-then-interval and a peer or a router as none, as
 	  zenoh-pico's client and peer behave.
-	  Values other than as-mode apply to a session of any mode. The cooperative engine
-	  reads it; the tokio engine dials again as zenoh does. A build without the
+	  Values other than as-mode apply to a session of any mode. The cooperative engine,
+	  which every C library runs its sessions on, reads it, and a session of the zenoh
+	  or zenoh-c ABI opens at immediate-backoff, its original's. A build without the
 	  reconnect-pace capability has only as-mode.
 	  Upstream: zenoh's sessions dial a lost session's endpoints again at once and
 	  then at the connect/retry periods, the first doubled up to the longest
@@ -2931,6 +2997,45 @@ config WZ_POLICY_RECONNECT_ALLOWS_IMMEDIATE_BACKOFF
 	depends on WZ_CAP_RECONNECT_PACE
 	help
 	  Whether `immediate-backoff` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT
+	bool "client-connect-holds-endpoint"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONNECT_HOLDS_ENDPOINT
+	help
+	  How a client's open goes on past an endpoint that does not answer while the
+	  open's connect retry lasts. Off, as zenoh-pico's open, each round of the retry
+	  dials every endpoint in turn, so any of them may open the session. On, as
+	  zenoh's and zenoh-c's client, the open walks the endpoints in order and dials
+	  the first one it retries again, alone, until the retry is over, and fails then
+	  without dialling the ones after it; an endpoint whose retry states no wait is
+	  dialled once and the walk goes on past it. A peer or a router dials every
+	  endpoint either way, and an open with no retry dials each endpoint once. A build
+	  without the connect-holds-endpoint capability has only off.
+	  Upstream: zenoh's client connect walks its endpoints in order, each its own
+	  group, and an endpoint it retries is retried alone until the connect's timeout
+	  ends the open (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`),
+	  while zenoh-pico's open dials each pending connect locator in every round of
+	  its retry (`vendor/zenoh-pico/src/net/session.c` @
+	  `for (size_t i = 0; i < connect_len; i++) {`).
+
+config WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_OFF
+	bool "client-connect-holds-endpoint allows off" if WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT_ALLOWS_ON
+	bool "client-connect-holds-endpoint allows on" if !WZ_POLICY_CLIENT_CONNECT_HOLDS_ENDPOINT
+	default y
+	depends on WZ_CAP_CONNECT_HOLDS_ENDPOINT
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -4678,6 +4783,47 @@ config WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE
 	help
 	  Whether `once-a-lease` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_ENDPOINT_PAIR_RULE
+	prompt "endpoint-pair-rule"
+	default WZ_POLICY_ENDPOINT_PAIR_RULE_PICO
+	help
+	  How the pairs of an endpoint's `#config` span are read, by the dial's reader of
+	  the text, the open's judgement of it and a group's or a scout's endpoint alike.
+	  `pico` is zenoh-pico's: a key written twice keeps its last value, a key the
+	  link does not read ends the reading and nothing after it is read, each key is
+	  the text up to the next `=` over the rest of the span, so a pair with no `=`
+	  joins the next pair's key, and a rest with no `=` at all refuses the endpoint.
+	  `zenoh` is zenoh's: a key written twice keeps its first value, the span is cut
+	  at each `;` and a key the link does not read is passed over.
+	  Upstream: Takes the first value of a key an endpoint's config states twice and
+	  passes over every key its link does not read
+	  (`commons/zenoh-protocol/src/core/parameters.rs` @
+	  `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`).
+
+config WZ_POLICY_ENDPOINT_PAIR_RULE_PICO
+	bool "pico"
+
+config WZ_POLICY_ENDPOINT_PAIR_RULE_ZENOH
+	bool "zenoh"
+
+endchoice
+
+config WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_PICO
+	bool "endpoint-pair-rule allows pico" if !WZ_POLICY_ENDPOINT_PAIR_RULE_PICO
+	default y
+	help
+	  Whether `pico` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_ENDPOINT_PAIR_RULE_ALLOWS_ZENOH
+	bool "endpoint-pair-rule allows zenoh" if !WZ_POLICY_ENDPOINT_PAIR_RULE_ZENOH
+	default y
+	help
+	  Whether `zenoh` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 choice WZ_POLICY_KNOWN_PEER_MISMATCH
 	prompt "known-peer-mismatch"

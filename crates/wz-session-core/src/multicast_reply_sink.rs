@@ -938,7 +938,7 @@ mod tests {
                 None,
                 crate::sample::QosLevel::DEFAULT,
                 PartsKind::Reply {
-                    body: PartsBody::Put(crate::byte_run::RunRef::of(b"v")),
+                    body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"v")),
                     encoding: None,
                     timestamp: None,
                     attachment: None,
@@ -1340,7 +1340,7 @@ mod tests {
                 None,
                 crate::sample::QosLevel::DEFAULT,
                 crate::reply_stage::PartsKind::Reply {
-                    body: crate::reply_stage::PartsBody::Put(crate::byte_run::RunRef::of(b"v")),
+                    body: crate::reply_stage::PartsBody::Put(crate::byte_run::ReplyRun::of(b"v")),
                     encoding: None,
                     timestamp: None,
                     attachment: None,

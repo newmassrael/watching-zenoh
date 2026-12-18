@@ -24,7 +24,9 @@ back, with the state of each.
                                                     its change, or what its step file states (below,
                                                     "Measurement")
     size_register_gate.py --unfiled BASE..HEAD      the steps whose change the commits of the range
-                                                    carry and HEAD files nowhere: what the landing's
+                                                    carry and HEAD files nowhere, and the files the
+                                                    range adds under docs/size that no document of
+                                                    HEAD's register names: what the landing's
                                                     preflight asks of an item before it is submitted
     size_register_gate.py --selftest                every rule on fixtures, the git checks and two
                                                     lanes' merge on temporary repositories, and
@@ -300,6 +302,13 @@ class Git:
         """The file 'path' of the commit 'rev'; None when it holds none."""
         done = self._run("show", f"{rev}:{path.as_posix()}")
         return done.stdout if done.returncode == 0 else None
+
+    def added(self, span: str, directory: pathlib.Path) -> list[str] | None:
+        """The files under 'directory' that the tree of the range 'span' (BASE..HEAD) holds and its
+        BASE does not, a renamed file at its new name; None when the clone holds no 'span'."""
+        done = self._run("diff", "--name-only", "--no-renames", "--diff-filter=A", span, "--",
+                         f"{directory.as_posix()}/")
+        return done.stdout.splitlines() if done.returncode == 0 else None
 
     def files_at(self, rev: str, directory: pathlib.Path) -> list[pathlib.Path]:
         done = self._run("ls-tree", "--name-only", rev, "--", f"{directory.as_posix()}/")
@@ -877,6 +886,13 @@ def unfiled_problems(steps: list[dict], filed: set[str], held: dict[str, str],
     return found
 
 
+def stray_documents(documents: list[str], files: list[str]) -> list[str]:
+    """The files of 'files' that no document of 'documents' names, the view aside: what a tree or
+    an item may not hold under `docs/size/`."""
+    return [f"{path} is under {DOCS.as_posix()}/ and no document of the register"
+            for path in files if path != VIEW.as_posix() and path not in documents]
+
+
 def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]], step_ids: list[str],
                      git: Git, shallow: bool, notes: list[str]) -> list[str]:
     """What the landed rows and the pending records break ("Landing" of the module doc): each names a
@@ -1112,9 +1128,7 @@ def check(text: str, root: pathlib.Path, git: Git,
                 found.append(f"document {document['path']} replaces {old}, which is still there")
     on_disk = sorted(p.relative_to(root).as_posix() for p in (root / DOCS).rglob("*")
                      if p.is_file()) if (root / DOCS).is_dir() else []
-    for path in on_disk:
-        if path != VIEW.as_posix() and path not in paths:
-            found.append(f"{path} is under {DOCS.as_posix()}/ and no document of the register")
+    found += stray_documents(paths, on_disk)
 
     if reports is not None:
         for case, report in sorted(reports.items()):
@@ -1138,11 +1152,14 @@ def check(text: str, root: pathlib.Path, git: Git,
 
 def unfiled(root: pathlib.Path, span: str) -> list[str] | None:
     """What an item's own commits, the range 'span' (BASE..HEAD), carry and HEAD files nowhere
-    (`unfiled_problems`), read off HEAD's objects and not the checkout; None where git cannot answer."""
+    (`unfiled_problems`), and the files under `docs/size/` the range adds that no document of
+    HEAD's register names (`stray_documents`), read off HEAD's objects and not the checkout; None
+    where git cannot answer. A file the range does not add is BASE's and judged where it landed."""
     git = Git(root)
     base, dots, head = span.partition("..")
     held = git.changes(span) if base and dots and head else None
-    if held is None or git.text_at(head, REGISTER) is None:
+    added = git.added(span, DOCS) if held is not None else None
+    if held is None or added is None or git.text_at(head, REGISTER) is None:
         return None
     text, found = compose(at_commit(git, head))
     register, problems = parse(text) if text is not None else (None, [])
@@ -1155,7 +1172,8 @@ def unfiled(root: pathlib.Path, span: str) -> list[str] | None:
         filed |= {read_decl_toml(record or "").get("step") for record in records}
     except ValueError as err:
         return [f"the records of {head} do not read: {err}"]
-    return unfiled_problems(register.all("step"), filed, held, git.changes(base))
+    return unfiled_problems(register.all("step"), filed, held, git.changes(base)) + stray_documents(
+        [document["path"] for document in register.all("document")], added)
 
 
 def read_records(records: str, kind: str) -> list[dict]:
@@ -1926,6 +1944,23 @@ def selftest() -> int:
         run("commit", "-q", "-m", "the record")
         expect("an item that files the step it carries passes", unfiled(repo, f"{before_item}..HEAD") == [],
                unfiled(repo, f"{before_item}..HEAD"))
+        (repo / DOCS / "steps").mkdir(parents=True)
+        (repo / DOCS / "steps" / "s1.md").write_text("the declare\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-q", "-m", "the document")
+        expect("an item that adds a document of the register passes",
+               unfiled(repo, f"{before_item}..HEAD") == [], unfiled(repo, f"{before_item}..HEAD"))
+        (repo / DOCS / "steps" / "stray.md").write_text("no row\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-q", "-m", "a stray")
+        stray = run("rev-parse", "HEAD").stdout.strip()
+        told = unfiled(repo, f"{before_item}..HEAD")
+        expect("an item that adds a file under docs/size that is no document is refused",
+               told == [f"{DOCS.as_posix()}/steps/stray.md is under {DOCS.as_posix()}/ and no document "
+                        "of the register"], told)
+        run("commit", "-q", "--allow-empty", "-m", "after")
+        expect("a stray file its base holds is not the item's",
+               unfiled(repo, f"{stray}..HEAD") == [], unfiled(repo, f"{stray}..HEAD"))
         expect("a range git cannot read is not answered",
                unfiled(repo, "HEAD") is None and unfiled(repo, f"{'0' * 40}..HEAD") is None)
 

@@ -117,6 +117,9 @@ default = [
     "scouting-ext-read-past",
     "outbound-key-canon",
     "unheld-token-retraction",
+    "declaration-repeats-once",
+    "sourced-tokens",
+    "unknown-retraction-count",
     "key-matching-listener",
     "shared-application-half",
     "link-end-names",
@@ -194,6 +197,9 @@ carries-handshake-sieve = []
 carries-reconnect-pace = []
 # A peer's Close taken as the end of the dials of its endpoint (`link_life::Reconnect`).
 carries-peer-close-final = []
+# A client's open that dials the endpoint it retries again, alone, until its retry is over
+# (`link_life::LinkTimes::holds_retried_endpoint`).
+carries-connect-holds-endpoint = []
 # A link's keep-alive an interval after its last send (`keep-alive-pace`'s `after-last-send`): the
 # stamp every send writes of the clock, and the judge that reads it (`drive::keepalive_deadlines`).
 carries-keep-alive-after-send = ["transport-keepalive"]
@@ -223,6 +229,7 @@ carries-congestion-control-check = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
+carries-tls-psk-at-link = []
 carries-tls-empty-roots-refused = []
 carries-switch-doors = []
 
@@ -303,6 +310,34 @@ outbound-key-canon = []
 # default; the pico ABI's capability of the same name (deploy/wz-config.toml) turns it on there.
 # Gate-only.
 unheld-token-retraction = []
+
+# `declaration-repeats-once`: a peer that declares one subscriber or queryable entity under a
+# second id (an announcement and its answer to an interest) is told to the application once, and
+# told gone when its last declaration goes, under the id it was told by, as zenoh's hat holds one
+# registration per face and resource (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+# `fn register_subscriber`). Each declaration and retraction then walks the kind's rows for the
+# same keyexpr. Without it each id is an entity, told and retracted under its own id, as
+# zenoh-pico's session holds a declaration by its id and kind
+# (`vendor/zenoh-pico/src/session/interest.c` @ `prev_decl->_complete = msg.is_complete;`). On
+# by default; the pico ABI's capability of the same name turns it on there.
+declaration-repeats-once = ["alloc"]
+
+# `sourced-tokens`: a token a peer declares by its keyexpr (id `0`, as a node that brokers tokens
+# sends them) is held under an id of the table's own for each keyexpr, and a retraction by keyexpr
+# finds it again. Without it such a token is held under `0`, as zenoh-pico keeps a token by the id
+# it came by (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`): a second
+# one is a repeat of the first. On by default; the pico ABI's capability of the same name turns it
+# on there.
+sourced-tokens = ["alloc"]
+
+# `unknown-retraction-count`: a peer's retraction of a subscriber or queryable id its table does
+# not hold is counted (`RemoteSubscribers::unknown_undeclares`). Without it nothing is counted, as
+# zenoh-pico's session answers such a retraction with an error alone
+# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`);
+# either way it is told to no one. On by default; the pico ABI's capability of the same name turns
+# it on there.
+unknown-retraction-count = []
 
 # `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
 # filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of
@@ -1026,6 +1061,11 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
+# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
+# `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
+# its stream sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
+# the two are keys no link of the build reads, and no byte of the image names them.
+stream-socket-buffers = []
 # SHA-256 compiled small: `sha2`'s rolled software compression (`force-soft-compact`) in place of
 # its unrolled one and of the SHA-NI form it picks at run time. What hashes here is the acceptor's
 # cookie MAC (`signing_key`), a few compressions a handshake and none on a frame after it, so the

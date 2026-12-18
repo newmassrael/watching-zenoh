@@ -112,6 +112,7 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
         chains: ScoutingExtRule::Refuse,
         chain_rules: ChainRules::PICO,
         wildcard: false,
+        multicast_interfaces: false,
     };
     let sockets = AskSockets {
         interface: Some("127.0.0.1"),

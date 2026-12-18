@@ -79,7 +79,11 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     let mut held = Vec::new();
     tables.held.lend(lend).each_of(&chain, |row| {
         let reply = row.record();
-        held.push((reply.keyexpr.into(), reply.payload.to_vec()));
+        let mut payload = Vec::new();
+        reply
+            .payload
+            .each(&mut |slice| payload.extend_from_slice(slice));
+        held.push((reply.keyexpr.into(), payload));
     });
     held
 }

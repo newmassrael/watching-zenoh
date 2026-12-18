@@ -204,6 +204,13 @@ pub struct EndpointTls {
     pub role: TlsRole,
     /// The material a link of the endpoint is made of.
     pub tls: CapiTlsConfig,
+    /// Whether a dial of the endpoint may be made of that material: `false` where the edge read the
+    /// material where the link is made and a file of the dial's half could not be read, so the
+    /// endpoint's dial is refused as it is made, never made of other material in its place.
+    pub dials: bool,
+    /// How long a listener of the endpoint gives a peer to finish the handshake, where its locator
+    /// states it; `None` keeps the session's.
+    pub handshake_timeout_ms: Option<u64>,
 }
 
 /// The TLS material of a session's links: the session's own, and that of each endpoint whose
@@ -348,6 +355,8 @@ mod tests {
                     root_ca_pem: Some(b"own".to_vec()),
                     ..CapiTlsConfig::default()
                 },
+                dials: true,
+                handshake_timeout_ms: None,
             }],
         };
         let roots = |role, endpoint| tls.for_link(role, endpoint).root_ca_pem.as_deref().unwrap();
@@ -377,6 +386,8 @@ mod tests {
                     root_ca_pem: Some(b"own".to_vec()),
                     ..CapiTlsConfig::default()
                 },
+                dials: true,
+                handshake_timeout_ms: None,
             }],
         };
         let refused = |tls: &SessionTls| {

@@ -493,6 +493,17 @@ impl<V, const N: usize> crate::pool_gauge::PoolGauge for PooledIdMap<V, N> {
     }
 }
 
+/// What [`PeerIds::bind_lent_row`] answers: the row `id` is bound to, where the table finds it (one
+/// whose rows lie apart from it always does: its bind walked to it), and whether `id` was held
+/// before the bind.
+pub struct Bound<'a, V> {
+    /// The value bound to the id.
+    pub row: Option<&'a V>,
+    /// Whether the id was held before: its value then replaced, or kept where the bind was asked
+    /// to keep it.
+    pub held: bool,
+}
+
 /// A table of values by a peer's ids as its owner holds it ([`Storage::Ids`]), lent the owner's
 /// handle `H` (the policy's [`Storage::Keys`]) for each operation: the table itself on the
 /// policies that keep their own rows, which need no handle, and on the lent one a [`PooledIdMap`]
@@ -614,6 +625,39 @@ pub trait PeerIds<V, H>: Default {
     ) -> Result<Option<V>, CapacityFull<V>> {
         // SAFETY: the caller's.
         unsafe { self.lend(keys, slot) }.bind_within(id, value, admits)
+    }
+
+    /// [`Self::bind_lent`], or, where `keep` asks and `id` is held, keep what it holds and drop
+    /// `value`, answering the row `id` is then bound to and whether it was held ([`Bound`]), so
+    /// no caller finds it again: a table whose rows lie apart from it answers the row its walk
+    /// reached, and one that keeps its own rows finds it.
+    ///
+    /// # Safety
+    /// As [`Self::lend`]'s.
+    unsafe fn bind_lent_row<'a, F: FnOnce(usize) -> bool>(
+        &'a mut self,
+        keys: &'a H,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        value: V,
+        keep: bool,
+        admits: F,
+    ) -> Result<Bound<'a, V>, CapacityFull<V>>
+    where
+        V: 'a,
+    {
+        // SAFETY: the caller's.
+        let held = if keep && unsafe { self.find_lent(keys, slot, id) }.is_some() {
+            true
+        } else {
+            // SAFETY: the caller's.
+            unsafe { self.bind_lent(keys, slot, id, value, admits) }?.is_some()
+        };
+        Ok(Bound {
+            // SAFETY: the caller's.
+            row: unsafe { self.find_lent(keys, slot, id) },
+            held,
+        })
     }
 
     /// Unbind `id` from the table lent `keys` for its slot `slot` for this unbind alone, as
@@ -823,10 +867,50 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
         value: V,
         admits: F,
     ) -> Result<Option<V>, CapacityFull<V>> {
-        let bound = admitted_bound::<N>(self.rows.len(), admits);
+        let held = self.rows.len();
+        let bound = admitted_bound::<N>(held, admits);
         // SAFETY: as `lend`'s.
-        let bound = unsafe { self.rows.bind_lent_id(keys, slot, id, value, bound) };
-        tallied(bound, self.rows.len(), &mut self.refused, &mut self.high)
+        let bound = unsafe { self.rows.bind_lent_id(keys, slot, id, value, bound, false) };
+        let new = |(left, _): &(Option<V>, &V)| left.is_none();
+        tallied(
+            bound,
+            new,
+            held.saturating_add(1),
+            &mut self.refused,
+            &mut self.high,
+        )
+        .map(|(left, _)| left)
+    }
+
+    #[inline]
+    unsafe fn bind_lent_row<'a, F: FnOnce(usize) -> bool>(
+        &'a mut self,
+        keys: &'a crate::key_arena::LentKeys,
+        slot: crate::row_pool::PeerSlot,
+        id: u64,
+        value: V,
+        keep: bool,
+        admits: F,
+    ) -> Result<Bound<'a, V>, CapacityFull<V>>
+    where
+        V: 'a,
+    {
+        let held = self.rows.len();
+        let bound = admitted_bound::<N>(held, admits);
+        // SAFETY: as `lend`'s.
+        let bound = unsafe { self.rows.bind_lent_id(keys, slot, id, value, bound, keep) };
+        let new = |(left, _): &(Option<V>, &V)| left.is_none();
+        let (left, row) = tallied(
+            bound,
+            new,
+            held.saturating_add(1),
+            &mut self.refused,
+            &mut self.high,
+        )?;
+        Ok(Bound {
+            row: Some(row),
+            held: left.is_some(),
+        })
     }
 
     #[inline]
@@ -1241,21 +1325,23 @@ fn admitted_bound<const N: usize>(held: usize, admits: impl FnOnce(usize) -> boo
     }
 }
 
-/// What a bind of a pooled table answers, its marks kept: a NEW id raises the mark of the most
-/// ids held to the `held` after it, and a refusal is counted.
+/// What a bind of a pooled table answers, its marks kept: a NEW id (`new` of the answer) raises
+/// the mark of the most ids held to the `held` after it, and a refusal is counted.
 #[inline]
-fn tallied<V>(
-    bound: Result<Option<V>, CapacityFull<V>>,
+fn tallied<T, V>(
+    bound: Result<T, CapacityFull<V>>,
+    new: impl FnOnce(&T) -> bool,
     held: usize,
     refused: &mut u32,
     high: &mut crate::pool_gauge::HighWater,
-) -> Result<Option<V>, CapacityFull<V>> {
+) -> Result<T, CapacityFull<V>> {
     match bound {
-        Ok(None) => {
-            high.note(held);
-            Ok(None)
+        Ok(bound) => {
+            if new(&bound) {
+                high.note(held);
+            }
+            Ok(bound)
         }
-        Ok(held) => Ok(held),
         Err(back) => {
             *refused = refused.saturating_add(1);
             Err(back)
@@ -1292,7 +1378,13 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
     ) -> Result<Option<V>, CapacityFull<V>> {
         let bound = admitted_bound::<N>(self.rows.len(), admits);
         let bound = self.rows.bind_within(id, value, bound);
-        tallied(bound, self.rows.len(), self.refused, self.high)
+        tallied(
+            bound,
+            Option::is_none,
+            self.rows.len(),
+            self.refused,
+            self.high,
+        )
     }
 
     fn bind_reserved<F: FnOnce(usize) -> bool>(
@@ -1312,7 +1404,13 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
             0
         };
         let bound = self.rows.bind_up_to(id, value, bound);
-        tallied(bound, self.rows.len(), self.refused, self.high)
+        tallied(
+            bound,
+            Option::is_none,
+            self.rows.len(),
+            self.refused,
+            self.high,
+        )
     }
 
     fn unbind(&mut self, id: u64) -> Option<V> {
@@ -2323,6 +2421,35 @@ mod tests {
         assert_eq!(said::<InlineKeys, FixedIdMap<u32, 2>>(), as_held);
         assert_eq!(said::<InlineKeys, GrowableIdMap<u32>>(), as_held);
         assert_eq!(said::<BudgetKeys, CountedIdMap<u32, 2>>(), as_held);
+    }
+
+    /// A table that keeps its own rows answers the row a bind wrote by finding it, as the lent one
+    /// answers the row its walk reached: a new id's and not held, a held id's with its new value
+    /// and held, and, where the bind is asked to keep a held id, its value as it was. Turned red
+    /// by a provided `bind_lent_row` that binds a held id it was asked to keep, or answers no row.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_table_answers_the_row_it_binds_and_keeps_a_held_one_where_asked() {
+        use crate::bounded::InlineKeys;
+        use crate::on_use::BudgetKeys;
+        use crate::row_pool::PeerSlot;
+
+        fn answered<H: Default, T: PeerIds<u32, H>>() -> [(Option<u32>, bool); 3] {
+            let keys = H::default();
+            let slot = PeerSlot::Subscribers;
+            let mut table = T::default();
+            let mut bind = |value: u32, keep: bool| {
+                // SAFETY: the table keeps its own rows, and the handle names no space.
+                let bound = unsafe { table.bind_lent_row(&keys, slot, 1, value, keep, |_| true) };
+                let bound = bound.expect("a table of one row has room for it");
+                (bound.row.copied(), bound.held)
+            };
+            [bind(10, false), bind(20, false), bind(30, true)]
+        }
+        let as_bound = [(Some(10), false), (Some(20), true), (Some(20), true)];
+        assert_eq!(answered::<InlineKeys, FixedIdMap<u32, 2>>(), as_bound);
+        assert_eq!(answered::<InlineKeys, GrowableIdMap<u32>>(), as_bound);
+        assert_eq!(answered::<BudgetKeys, CountedIdMap<u32, 2>>(), as_bound);
     }
 
     /// The on-use table of a peer's ids is counted anew while it holds no id, giving back the

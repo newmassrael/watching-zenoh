@@ -544,7 +544,7 @@ mod tests {
             Refusal::GroupEndpoint(GroupLocatorError::TooLong),
             Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),
             Refusal::GroupEndpoint(GroupLocatorError::BadValue("ttl")),
-            Refusal::GroupEndpoint(GroupLocatorError::MetadataNotKept),
+            Refusal::GroupEndpoint(GroupLocatorError::Malformed),
         ];
         #[cfg(not(feature = "multicast-locator-keys"))]
         causes.push(Refusal::GroupEndpoint(GroupLocatorError::KeyNotCarried(

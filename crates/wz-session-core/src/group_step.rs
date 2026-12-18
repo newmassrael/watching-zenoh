@@ -105,20 +105,23 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn drain<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, full: bool, stats: &R) {
         let _ = (link, full, stats);
     }
-    /// Send the session's Close, `close`, after what the holder held back: onto `link`, as the
-    /// provided form does, or through the holder's own send path where the link's sends are not
-    /// the step's to make.
-    fn write_close<R: MulticastStatsRecorder + ?Sized>(
+    /// End the session's link after what the holder held back: its Close, `close` where the
+    /// session tells its group, onto `link`, as the provided form does, or through the holder's
+    /// own send path where the link's sends are not the step's to make, which then lets its link
+    /// go whether or not a Close was written.
+    fn end_link<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut L,
-        close: &[u8],
+        close: Option<&[u8]>,
         stats: &R,
     ) {
-        link.send_to_group(close);
-        stats.datagram_sent(close.len(), 1);
+        if let Some(close) = close {
+            link.send_to_group(close);
+            stats.datagram_sent(close.len(), 1);
+        }
     }
     /// Write what the holder holds back (a batch window's open frames) ahead of the session's
-    /// Close. Nothing for a holder whose [`Self::write_close`] sends that first itself, as a send
+    /// Close. Nothing for a holder whose [`Self::end_link`] sends that first itself, as a send
     /// place does.
     fn flush_before_close<R: MulticastStatsRecorder + ?Sized>(&mut self, link: &mut L, stats: &R) {
         let _ = (link, stats);
@@ -906,15 +909,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             host.flush_before_close(link, stats);
             // zenoh tells the group it leaves (`io/zenoh-transport/src/multicast/transport.rs` @
             // `pipeline.push_transport_message(msg, Priority::Background);`); zenoh-pico's close of
-            // a group writes nothing, as nothing calls its `_z_multicast_send_close`.
+            // a group writes nothing, as nothing calls its `_z_multicast_send_close`. The link goes
+            // either way.
             let mut dgram = [0u8; 2];
-            if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
+            let close = encode_multicast_close_into_slice(&mut dgram)
                 .ok()
                 .and_then(|len| dgram.get(..len))
-                .filter(|_| params.tx_queue.tells_its_end)
-            {
-                host.write_close(link, close, stats);
-            }
+                .filter(|_| params.tx_queue.tells_its_end);
+            host.end_link(link, close, stats);
         } else if let Some(ended) = self.own_sends(params, table, link, host, stats, held) {
             return Some(ended);
         }
@@ -2493,8 +2495,10 @@ mod tests {
 
     /// A stop's Close leaves through the holder, after what it held back and before it is told
     /// its sends are made, so a holder whose link's sends are not the step's sends it through its
-    /// own path. The CONTROL is a holder of the provided form, whose Close leaves on the link.
-    /// Turned red by a step that writes the Close onto the link itself (`GroupStep::step`).
+    /// own path, and a holder whose session tells its peers nothing is told to end its link all the
+    /// same. The CONTROL is a holder of the provided form, whose Close leaves on the link. Turned
+    /// red by a step that writes the Close onto the link itself, or that ends a silent holder's
+    /// link not at all (`GroupStep::step`, `GroupHost::end_link`).
     #[test]
     fn a_stops_close_leaves_through_its_holder() {
         use core::cell::RefCell;
@@ -2525,16 +2529,21 @@ mod tests {
             ) {
                 self.0.borrow_mut().push("flush");
             }
-            fn write_close<R: MulticastStatsRecorder + ?Sized>(
+            fn end_link<R: MulticastStatsRecorder + ?Sized>(
                 &mut self,
                 _: &mut Wire,
-                close: &[u8],
+                close: Option<&[u8]>,
                 _: &R,
             ) {
-                assert!(close
-                    .first()
-                    .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE));
-                self.0.borrow_mut().push("close");
+                match close {
+                    Some(close) => {
+                        assert!(close
+                            .first()
+                            .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE));
+                        self.0.borrow_mut().push("close");
+                    }
+                    None => self.0.borrow_mut().push("end"),
+                }
             }
             fn sent(&mut self) {
                 self.0.borrow_mut().push("sent");
@@ -2574,7 +2583,7 @@ mod tests {
         let told: &[&str] = if tells_peers {
             &["flush", "close", "sent"]
         } else {
-            &["flush", "sent"]
+            &["flush", "end", "sent"]
         };
         assert_eq!(*log.borrow(), told);
         assert!(wire.sent.is_empty(), "nothing written onto the link");

@@ -539,7 +539,7 @@ WP-4). What is left with no owner, the largest first, and the structure that wou
 | WP-2 | 5.2 | session-open-1215 | open-close, peers, links | 1,900 to 3,500 | `LinkPlan::open_ports`, `LinkPlan::port_refused`, `TransportState::listen_row`, `Session::open_besides`, `Ports::settle` |
 | WP-3 | 5.3 | pp-wait | declare, rest | 1,500 to 4,000 | |
 | WP-4 | 5.4 | perf-tx-struct-1215 | publish-tx, rest | 1,500 to 2,900 | `Session::put_on_links`, `Session::wait_links_room`, `Session::send_by_passes` |
-| WP-5 | 5.5 | l3-sessions-1215 | declare, interest-replay | 400 to 900 | `at_once::tell_rows` |
+| WP-5 | 5.5 | rx-deliver-1218 (withdrawn 2026-12-18, `docs/size/steps/replay-one-walk.md`) | declare, interest-replay | - | `at_once::tell_rows` |
 | WP-6 | 5.7 | link-words | text | 400 to 900 | `address_text::read_socket_addr`, `Session::dialled_text` |
 | WP-7 | 6 | pp-wait | read-turn | 0 to 500 | `net::poll_on`, after WP-1 |
 | WP-8 | 5.8 | win-peer | scouting, rest | 300 to 700 | `lookup_place`, `cell_holding`, `PlaceHolder::over`, `LookPlace::placed`, `ArenaPlan::lay_lookup`, after WP-1 |

@@ -1506,7 +1506,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let replay = &place.face.up.replay;
+        // A face whose session is over, its link draining its Close, is owed nothing: it is told
+        // nothing more, and a change made now is the next link's to tell.
         place.row.life.phase() == LinkPhase::Up
+            && place.face.facts(place.row).is_some()
             && place.face.link.wire().is_some()
             && replay.admits_changes()
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
@@ -1594,7 +1597,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline]
     fn told_every_link(&self) -> bool {
-        self.faces.faces().all(|face| face.up.replay.finished())
+        // A face that no longer stands, its session over while its link drains, is owed nothing:
+        // no change is told to it, and a replay its Close cut short begins again on the next link.
+        self.faces
+            .faces()
+            .all(|face| face.up.facts.standing().is_none() || face.up.replay.finished())
     }
 
     #[cfg(all(wz_told_at_once, feature = "query"))]

@@ -54,16 +54,19 @@
 //!    `UdpDriver::bind_multicast` socket both sends and receives and sets
 //!    `IP_MULTICAST_LOOP`, and a co-located wz scouter additionally joins the
 //!    same group on its own `SO_REUSEPORT` socket, so the responder sees its own
-//!    process's Scout either way. The gate is therefore the ZID, which wz's
-//!    `scout_emit` always sets (`scouting_glue.rs:317-323`).
+//!    process's Scout either way. The gate here is therefore the ZID, for a Scout
+//!    that names one ([`ResponderIdentity::try_new`] refuses an empty zid, so
+//!    there is always one to compare).
 //!
-//!    Upstream's address gate is deliberately NOT ported as a companion, and the
-//!    reason is worth stating because the obvious cheap version is WRONG: a
-//!    "refuse a datagram whose source port is the group port" rule would refuse
-//!    a second wz NODE scouting from its own group socket on another host, which
-//!    is exactly the wz-to-wz discovery this exists to enable. What makes the
-//!    ZID gate sufficient instead is [`ResponderIdentity::try_new`] refusing an
-//!    empty zid: the echo case with nothing to compare cannot be built.
+//!    A Scout that names NO zid, as zenoh's autoconnect sends
+//!    (`zenoh/src/net/runtime/orchestrator.rs` @ `zid: None,`), is told apart
+//!    by the socket that holds the answering: it is passed the exact addresses
+//!    its own session's scouting asks by and passes over a datagram from one of
+//!    them, which is upstream's address gate. The cheap version of that gate is
+//!    WRONG and is not used: a "refuse a datagram whose source port is the group
+//!    port" rule would refuse a second wz NODE scouting from its own group socket
+//!    on another host, which is exactly the wz-to-wz discovery this exists to
+//!    enable.
 //!
 //! # The reply is UNICAST
 //!
@@ -778,7 +781,7 @@ mod tests {
     #[test]
     fn a_matching_scout_is_answered_with_this_nodes_hello() {
         let id = peer_identity();
-        // ROUTER|PEER, the mask zenoh's peer mode scouts with.
+        // ROUTER|PEER, the mask of a peer whose autoconnect names routers and peers.
         let reply = answered(answer_scout(&id, &scout_wire(0b011, None)));
         match parse_scouting(&reply).expect("our own Hello must decode") {
             ScoutingFrame::Hello { body, .. } => {

@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * mcu-freertos-demo FreeRTOSConfig.h — the DEPLOY config (supplied to
+ * mcu-freertos-demo FreeRTOSConfig.h -- the DEPLOY config (supplied to
  * freertos-sys via WZ_FREERTOS_CONFIG). Based on
  * crates/freertos-sys/port/cross-test/FreeRTOSConfig.h (mps2-an385 Cortex-M3),
  * with the boot-specific additions the -sys reference config deliberately
@@ -11,7 +11,7 @@
  *     FreeRTOS ARM_CM3 handler names to the cortex-m-rt vector-table symbol
  *     names, so port.c defines `SVCall`/`PendSV`/`SysTick` directly. The
  *     linker then overrides cortex-m-rt's weak defaults with these strong C
- *     symbols (PendSV/SVCall are `naked` context-switch asm — they MUST be the
+ *     symbols (PendSV/SVCall are `naked` context-switch asm -- they MUST be the
  *     vector entries, not Rust-wrapped). This is why configCHECK_HANDLER_
  *     INSTALLATION stays 0 (we route via cortex-m-rt, not FreeRTOS's own
  *     vector install).
@@ -21,7 +21,7 @@
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
 
-/* (1) cortex-m-rt direct routing — must precede any use of the handler names. */
+/* (1) cortex-m-rt direct routing -- must precede any use of the handler names. */
 #define vPortSVCHandler      SVCall
 #define xPortPendSVHandler   PendSV
 #define xPortSysTickHandler  SysTick
@@ -47,7 +47,7 @@
 #define configENABLE_BACKWARD_COMPATIBILITY      0
 #define configSTACK_DEPTH_TYPE                   uint16_t
 
-/* ---- Memory (heap_4) — generous for the lwIP socket + executor ---- */
+/* ---- Memory (heap_4) -- generous for the lwIP socket + executor ---- */
 #define configSUPPORT_STATIC_ALLOCATION          0
 #define configSUPPORT_DYNAMIC_ALLOCATION         1
 #define configTOTAL_HEAP_SIZE                    ( ( size_t ) ( 256 * 1024 ) )
@@ -80,7 +80,7 @@
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY \
     ( configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY << ( 8 - configPRIO_BITS ) )
 
-/* Indirect-vs-direct: see (1) above — we direct-route via the #defines, so the
+/* Indirect-vs-direct: see (1) above -- we direct-route via the #defines, so the
  * FreeRTOS-side install assert is disabled. */
 #define configCHECK_HANDLER_INSTALLATION         0
 

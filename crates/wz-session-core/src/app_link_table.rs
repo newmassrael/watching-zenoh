@@ -2031,7 +2031,10 @@ impl AppLinkTable {
         if link.kind != AppLinkKind::Group {
             return;
         }
-        let Ok(read) = crate::group_locator::parse_group_locator(locator) else {
+        let Ok(read) = crate::group_locator::parse_group_locator(
+            locator,
+            crate::locator_grammar::PairRule::OF_THE_BUILD,
+        ) else {
             return;
         };
         let Some(udp) = read.udp() else {

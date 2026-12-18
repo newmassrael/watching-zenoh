@@ -479,7 +479,7 @@ impl<P: Storage> RemoteQueryables<P> {
 
     /// How many `UndeclQueryable` named an id this peer's table does not hold. Each changed
     /// nothing and was told to no observer. Kept when the table is forgotten.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "storage-profile", feature = "unknown-retraction-count"))]
     pub fn unknown_undeclares(&self) -> u32 {
         self.0.unknown_undeclares(KIND)
     }
@@ -1425,6 +1425,7 @@ mod tests {
     /// The queryable twin of the subscriber's: an undeclaration of an id the table does not
     /// hold is counted and told to no one; once the id is held it is told (the CONTROL). Turned
     /// red by an `apply_undeclared` that dispatches whatever `unbind` returned.
+    #[cfg(feature = "unknown-retraction-count")]
     #[test]
     fn a_queryable_undeclaration_of_an_id_not_held_is_counted_and_told_to_no_one() {
         let mut reg = RemoteQueryableRegistry::new();
@@ -1732,6 +1733,7 @@ mod tests {
     /// peer declares again with the completeness the application knows is told once, a change
     /// of completeness is announced, and the keyexpr is told gone when its last declaration
     /// goes, under the id it was told by.
+    #[cfg(feature = "declaration-repeats-once")]
     #[test]
     fn a_queryable_declared_twice_is_told_once_and_a_completeness_change_is_news() {
         let mut reg = RemoteQueryableRegistry::new();

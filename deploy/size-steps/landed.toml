@@ -842,3 +842,40 @@ change = "I8f7046e71e755ebf0c21b53ddd793e3737033ba1"
 [[landed]]
 step = "edge-PX1"
 change = "I3523b91c8a89b7757c7c0301035fb737258d48ba"
+
+[[landed]]
+step = "WS-2a"
+change = "Ic0ec6fcc8884b9f87edcc2c0275ac214bf4f5165"
+
+[[landed]]
+step = "RXD-R1"
+change = "I431c8195cdf7cba375d5484ed13437ec5f516601"
+
+[[landed]]
+step = "codec-tx-S4"
+change = "I8596e51a68a327826660b3d91eec4ff6d6bc5fbf"
+
+[[landed]]
+step = "codec-tx-S5"
+change = "I09cff7b291f409d36b6ce61119fc7effd8657351"
+
+[[landed]]
+step = "codec-tx-S6"
+change = "I950e8f600182fdc8c8394cda444f7713d86c9a93"
+
+[[landed]]
+step = "codec-tx-S7a"
+change = "Idbfbfa9a80f7c94d57edcbc56689e58611e9097d"
+
+[[landed]]
+step = "codec-tx-S7b"
+change = "I1750272a52dcaeafc41b685282b8f65c99af4a7d"
+
+[[landed]]
+step = "codec-tx-S7c"
+change = "I15dd4b2e17f71cf2429c23e4f89f52a3290a1f0a"
+
+[[landed]]
+step = "WS-2c"
+change = "I032b7f9780c6c3428bad4c7143faa1509f3f0b40"
+commit = "f58b3b3619"

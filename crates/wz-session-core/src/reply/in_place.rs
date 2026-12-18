@@ -456,8 +456,8 @@ fn lent_reply<'r, 'f, PS: Storage, OS: Storage>(
         held,
         encoding: body
             .encoding
-            .map(|(id, schema)| (id, schema.map(crate::byte_run::RunRef::of))),
-        attachment: body.attachment.map(crate::byte_run::RunRef::of),
+            .map(|(id, schema)| (id, schema.map(crate::byte_run::ReplyRun::of))),
+        attachment: body.attachment.map(crate::byte_run::ReplyRun::of),
         source_info: source_info.as_ref(),
         timestamp: body.timestamp.map(|ts| crate::reply_stage::TimestampParts {
             time: ts.time,

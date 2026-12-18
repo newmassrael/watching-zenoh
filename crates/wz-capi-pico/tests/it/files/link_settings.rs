@@ -411,9 +411,25 @@ mod cooperative {
         listener: impl FnOnce(&mut z_owned_config_t, &CStr),
         hold: Duration,
     ) -> (Read3, Read3, Vec<u8>) {
+        exchange_tailed(("", dialler), ("", listener), hold)
+    }
+
+    /// [`exchange_configured`] of a dialler and a listener whose endpoints are written with the
+    /// config parts `dialler.0` and `listener.0` after their addresses (`#key=value;...`).
+    #[cfg(feature = "link-tcp")]
+    fn exchange_tailed(
+        dialler: (&str, impl FnOnce(&mut z_owned_config_t, &CStr)),
+        listener: (&str, impl FnOnce(&mut z_owned_config_t, &CStr)),
+        hold: Duration,
+    ) -> (Read3, Read3, Vec<u8>) {
+        let ((dial_tail, dialler), (listen_tail, listener)) = (dialler, listener);
+        let tailed = |endpoint: &CStr, tail: &str| {
+            CString::new(format!("{}{tail}", endpoint.to_str().unwrap())).unwrap()
+        };
         let port = free_port();
-        let listen = loopback(port);
+        let listen = tailed(loopback(port).as_c_str(), listen_tail);
         let relay = Relay::to(port);
+        let dial = tailed(relay.at.as_c_str(), dial_tail);
         unsafe {
             let mut cfg = config_of(&[(Z_CONFIG_LISTEN_KEY, &listen)]);
             listener(&mut cfg, &listen);
@@ -424,8 +440,8 @@ mod cooperative {
                 "the listener opens"
             );
             let heard_by_listener = subscribe(&listening);
-            let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &relay.at)]);
-            dialler(&mut cfg, &relay.at);
+            let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &dial)]);
+            dialler(&mut cfg, &dial);
             let mut dialling: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut dialling, z_config_move(&mut cfg), std::ptr::null()),
@@ -649,6 +665,153 @@ mod cooperative {
             "CONTROL: another node's statement leaves the session's batch"
         );
         assert_ne!(open_lease_ms(&control.open), 4_500);
+    }
+
+    /// What the dialler and the listener sent in their handshakes, their endpoints written with
+    /// the config parts `dial_tail` and `listen_tail`, nothing stated through the door.
+    #[cfg(feature = "link-tcp")]
+    fn exchange_written(dial_tail: &str, listen_tail: &str) -> (Read3, Read3) {
+        let unstated = |_: &mut z_owned_config_t, _: &CStr| {};
+        let (up, down, _) = exchange_tailed(
+            (dial_tail, unstated),
+            (listen_tail, unstated),
+            Duration::ZERO,
+        );
+        (up, down)
+    }
+
+    /// The batch both sessions offer where no endpoint states one: the session's, which each
+    /// side offers and the listener answers.
+    #[cfg(feature = "link-tcp")]
+    fn session_batch() -> u16 {
+        let (up, down) = exchange_written("", "");
+        assert_eq!(
+            batch_size(&up.init),
+            batch_size(&down.init),
+            "both sessions offer the session's batch"
+        );
+        let batch = batch_size(&up.init);
+        assert!(
+            batch > 1024,
+            "CONTROL: the session's batch is past the stated: {batch}"
+        );
+        batch
+    }
+
+    /// A dialled endpoint written with `#batch_size=1024` offers 1024 in its InitSyn, read off the
+    /// bytes the relay carried, where the session offers its own; the listener, which states none
+    /// and offers the session's, answers the smaller. Turned red by a dial that offers the
+    /// session's batch where its endpoint states its own, or a key the open does not read.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_dialled_endpoint_offers_the_batch_its_config_part_states() {
+        let _program = crate::programs::admit();
+        session_batch();
+        let (up, down) = exchange_written("#batch_size=1024", "");
+        assert_eq!(up.init[0] & FLAG_ACK, 0, "the dialler's INIT is an InitSyn");
+        assert_eq!(batch_size(&up.init), 1024, "the InitSyn offers the stated");
+        assert_eq!(
+            batch_size(&down.init),
+            1024,
+            "the InitAck answers the smaller"
+        );
+    }
+
+    /// A link taken on a listener whose endpoint is written with `#batch_size=1024` answers the
+    /// dialler's InitSyn with 1024, and the dialler, whose endpoint states none, offers the
+    /// session's batch. Turned red by an accepted link that answers with the session's batch, or
+    /// a listener endpoint whose batch is not read.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_link_taken_on_a_listener_answers_with_the_batch_its_config_part_states() {
+        let _program = crate::programs::admit();
+        let session = session_batch();
+        let (up, down) = exchange_written("", "#batch_size=1024");
+        assert_eq!(
+            batch_size(&up.init),
+            session,
+            "the dialler offers the session's"
+        );
+        assert_eq!(
+            down.init[0] & FLAG_ACK,
+            FLAG_ACK,
+            "the listener's INIT is an InitAck"
+        );
+        assert_eq!(batch_size(&down.init), 1024);
+    }
+
+    /// Two endpoints that each state a batch on their config part use the smaller, whichever
+    /// side states it: each offers its own, and the listener answers the smaller of the two.
+    /// Turned red by a negotiation that keeps the dialler's or the listener's whatever the other
+    /// offers.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn the_smaller_of_two_stated_batches_is_the_one_both_use() {
+        let _program = crate::programs::admit();
+        let (up, down) = exchange_written("#batch_size=1024", "#batch_size=512");
+        assert_eq!(batch_size(&up.init), 1024);
+        assert_eq!(batch_size(&down.init), 512, "the listener's is the smaller");
+        let (up, down) = exchange_written("#batch_size=512", "#batch_size=1024");
+        assert_eq!(batch_size(&up.init), 512);
+        assert_eq!(batch_size(&down.init), 512, "the dialler's is the smaller");
+    }
+
+    /// `z_open` refuses a batch an endpoint's config part states that it cannot honour, before
+    /// anything is dialled, as it refuses any value of an endpoint its reader refuses: one past the
+    /// session's batch, 0, and a value that is no `u16`. The endpoint the config dials sees no
+    /// connection. Turned red by a value cut to the bound, or a refusal that lets the open dial.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_endpoint_batch_the_open_cannot_honour_dials_nothing() {
+        let _program = crate::programs::admit();
+        let past = u32::from(session_batch()) + 1;
+        let peer = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        peer.set_nonblocking(true).unwrap();
+        let port = peer.local_addr().unwrap().port();
+        for tail in [
+            format!("#batch_size={past}"),
+            "#batch_size=70000".to_owned(),
+            "#batch_size=0".to_owned(),
+            "#batch_size=2k".to_owned(),
+        ] {
+            let dial = CString::new(format!("tcp/127.0.0.1:{port}{tail}")).unwrap();
+            // SAFETY: a config of one NUL-terminated endpoint.
+            let answer = unsafe { open_answer(config_of(&[(Z_CONFIG_CONNECT_KEY, &dial)])) };
+            assert_eq!(
+                answer,
+                wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+                "{tail}"
+            );
+            assert!(
+                matches!(peer.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "a refused open dials nothing: {tail}"
+            );
+        }
+    }
+
+    /// A statement made through the door for an endpoint whose config part states a batch is the
+    /// one its link offers: the door's 512 over the config's 1024. Turned red by the config's
+    /// batch read over the statement's.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_door_statement_keeps_its_batch_over_the_endpoints_config_part() {
+        let _program = crate::programs::admit();
+        let stated = zext_link_settings_t {
+            batch_size: 512,
+            ..session_statement()
+        };
+        let (up, _, _) = exchange_tailed(
+            (
+                "#batch_size=1024",
+                |cfg: &mut z_owned_config_t, endpoint: &CStr| {
+                    // SAFETY: a live config, its endpoint and a whole statement.
+                    assert_eq!(unsafe { state_whole(cfg, endpoint, &stated) }, Z_OK);
+                },
+            ),
+            ("", |_: &mut z_owned_config_t, _: &CStr| {}),
+            Duration::ZERO,
+        );
+        assert_eq!(batch_size(&up.init), 512);
     }
 
     /// A link whose endpoint states more keep-alives in a lease sends them more often on an idle

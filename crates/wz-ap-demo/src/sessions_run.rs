@@ -602,12 +602,12 @@ async fn run_group(
     access: Option<&crate::sessions_access::AccessSpec>,
     mut stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator};
+    use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator, PairRule};
     use wz::runtime_tokio::{McastGroupOptions, UdpDriver};
 
     // Read by the reader every engine opens a group from, so a document's group is refused or
     // joined as any other engine's is.
-    let read = match parse_group_locator(endpoint) {
+    let read = match parse_group_locator(endpoint, PairRule::OF_THE_BUILD) {
         Ok(GroupLocator::Udp(read)) => read,
         Ok(_) => {
             eprintln!("wz-ap-demo session {name}: failed: {endpoint} is not a udp group endpoint");
@@ -934,18 +934,22 @@ mod stop_order_tests {
 
 #[cfg(all(test, feature = "transport-multicast"))]
 mod group_endpoint_tests {
-    use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator};
+    use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator, PairRule};
 
     /// The group endpoints a sessions document admits are read by the one group reader into
     /// the address, the port and the interface a group session joins by.
     #[test]
     fn a_documents_group_endpoint_is_read_by_the_group_reader() {
-        let Ok(GroupLocator::Udp(v4)) = parse_group_locator("udp/224.0.0.224:7446") else {
+        let Ok(GroupLocator::Udp(v4)) =
+            parse_group_locator("udp/224.0.0.224:7446", PairRule::OF_THE_BUILD)
+        else {
             panic!("an IPv4 group endpoint");
         };
         assert_eq!(v4.group(), "224.0.0.224:7446".parse().unwrap());
         assert_eq!(v4.iface(), None);
-        let Ok(GroupLocator::Udp(v6)) = parse_group_locator("udp/[ff02::1]:7447#iface=lo") else {
+        let Ok(GroupLocator::Udp(v6)) =
+            parse_group_locator("udp/[ff02::1]:7447#iface=lo", PairRule::OF_THE_BUILD)
+        else {
             panic!("an IPv6 group endpoint");
         };
         assert_eq!(v6.group(), "[ff02::1]:7447".parse().unwrap());

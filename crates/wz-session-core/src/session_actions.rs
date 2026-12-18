@@ -1226,6 +1226,12 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-times")]
     pub(crate) stated_send_wait_us: Option<u64>,
+    /// How long, in microseconds, a message that may not be dropped waits on this link with
+    /// nothing of it going out, stated for the link's endpoint in place of the session's window
+    /// ([`SessionLinkActions::state_no_progress`]); `None` for the session's. An input of the
+    /// link, as `stated_send_wait_us` is.
+    #[cfg(feature = "link-times")]
+    pub(crate) stated_no_progress_us: Option<u64>,
     /// The statements made for nodes, by which this link, taken on a listener, answers the node
     /// its InitSyn names ([`SessionLinkActions::answer_nodes_with`]); empty for a link that answers
     /// every node alike. An input of the link, as `stated_initial_sn` is: a stateless acceptor
@@ -4359,6 +4365,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_crossing: None,
                         #[cfg(feature = "link-times")]
                         stated_send_wait_us: None,
+                        #[cfg(feature = "link-times")]
+                        stated_no_progress_us: None,
                         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                         node_answers: crate::link_settings::NodeAnswers::default(),
                         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
@@ -10685,6 +10693,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
     }
 
+    /// States that this link writes each message as a frame of its own, at once: no window opens on
+    /// it, neither the program's (`zp_batch_start`), the one the session's senders pace, the hold
+    /// of the replies nor a burst's. The engine that makes the link calls it before the link's
+    /// first send, for a link whose endpoint says `batching=off`. A build without
+    /// `transport-batching` opens no window on any link.
+    #[cfg(feature = "link-settings")]
+    pub fn state_unbatched(&self) {
+        #[cfg(feature = "transport-batching")]
+        self.tx.conduits.unbatch();
+    }
+
+    /// Whether [`Self::state_unbatched`] was stated for this link.
+    #[cfg(all(feature = "link-settings", feature = "transport-batching"))]
+    pub fn unbatched(&self) -> bool {
+        self.tx.conduits.unbatched()
+    }
+
     /// States how long, in microseconds, a message that may not be dropped waits for room on this
     /// link, in place of the session's `wait_before_close`: the engine that makes the link calls
     /// it before the handshake starts, for a link whose endpoint states one, and each sender that
@@ -10715,6 +10740,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Some(wait_us);
             }
             facts.handshake.stated_send_wait_us
+        })
+    }
+
+    /// States how long, in microseconds, a message that may not be dropped waits on this link
+    /// with nothing of it going out, in place of the session's window: the engine that makes the
+    /// link calls it before the handshake starts, for a link whose endpoint states one, and each
+    /// sender that waits apart from the link reads it back ([`Self::stated_no_progress_us`]), as
+    /// [`Self::state_send_wait`]'s wait.
+    #[cfg(feature = "link-times")]
+    pub fn state_no_progress(&self, window_us: u64) {
+        self.with_facts(|facts| facts.handshake.stated_no_progress_us = Some(window_us));
+    }
+
+    /// How long, in microseconds, a message that may not be dropped waits on this link with
+    /// nothing of it going out, where one is stated for it: by the statement of the node it
+    /// answers, else by its endpoint's ([`Self::state_no_progress`]); `None` for the session's.
+    #[cfg(feature = "link-times")]
+    pub fn stated_no_progress_us(&self) -> Option<u64> {
+        self.with_facts(|facts| {
+            #[cfg(feature = "session-unicast-accept")]
+            if let Some(window_us) = facts
+                .handshake
+                .answered_node
+                .as_ref()
+                .and_then(|node| node.no_progress_us())
+            {
+                return Some(window_us);
+            }
+            facts.handshake.stated_no_progress_us
         })
     }
 
@@ -13889,7 +13943,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// [`Self::dispatch_interest`] for an interest a lend-only session writes from its parts
+    /// [`Self::dispatch_interest`] for an interest a lend-only session writes in place
     /// ([`crate::lent_control`]), into the slot its link lends: the same routing, with `qos` the
     /// `ext_qos` the interest carries, which the owned dispatch reads off the owned message. Always
     /// reliable, as every interest sender passes it. One encoder for every interest the session
@@ -13901,7 +13955,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn dispatch_interest_lent(
         &self,
-        interest: &wz_codecs::interest::InterestParts<'_>,
+        interest: &crate::lent_control::LentInterest<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
         let encode = crate::lent_control::InterestOf(interest);
@@ -13910,7 +13964,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                crate::interest_build::asked_once(interest.header),
+                crate::interest_build::asked_once(interest.header()),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
                 &encode,
             ),
@@ -16249,12 +16303,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .unwrap_or(self.params.keep_alive.per_lease),
                 ..self.params.keep_alive
             };
-            return keep_alive
-                .interval_ms(node.lease(self.params.lease_ms), self.adopted_lease_ms());
+            return keep_alive.interval_ms(node.lease(self.params.lease_ms), self.paced_lease_ms());
         }
         self.params
             .keep_alive
-            .interval_ms(self.params.lease_ms, self.adopted_lease_ms())
+            .interval_ms(self.params.lease_ms, self.paced_lease_ms())
+    }
+
+    /// The lease a keepalive paced by the adopted lease divides: the smaller of the link's own and
+    /// the one it holds its peer for ([`Self::adopted_lease_ms`]). The peer lets this end go after
+    /// one of the two leases advertised, the one this end sent under `link-lease` = `peers` and
+    /// possibly its own under `dialler-adopts`, so a pace by the smaller keeps the link under
+    /// either, where the lease held under `peers` may be the longer.
+    fn paced_lease_ms(&self) -> u64 {
+        self.adopted_lease_ms().min(self.own_lease_ms())
     }
 
     /// R300 — reconstruct the full literal keyexpr that the peer
@@ -16797,7 +16859,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 self.send_owned_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
             }
-            // A lend-only session writes it from its parts.
+            // A lend-only session writes it in place.
             #[cfg(feature = "tx-lend-only")]
             {
                 // A namespace decorates the key, which is done to the owned interest.
@@ -16811,8 +16873,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     );
                 }
                 let form = self.interest_form();
-                // The interest's parts lend the suffix where it is held here.
-                let suffix = keyexpr_suffix.map(sce_forge_runtime::codec::FrameText::new);
+                // The interest lends the suffix where it is held here.
                 let mut interest = crate::lent_control::interest_or_final(
                     interest_id,
                     ask.wire_kinds(form.keyexprs),
@@ -16820,7 +16881,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ask.future,
                     ask.aggregate,
                     keyexpr_mapping_id,
-                    suffix.as_ref(),
+                    keyexpr_suffix,
                 )?;
                 let mut qos = crate::sample::QosLevel::DEFAULT;
                 if ask.carries_qos(form.qos) {

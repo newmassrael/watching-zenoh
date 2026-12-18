@@ -123,6 +123,22 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     assert_eq!(engine.faces_up(), 1);
 }
 
+/// The dial role's link of alternatives whose first refuses its dial is to the endpoint that
+/// answered, and that is the text the session lends as its dialled endpoint: what its admin space
+/// reports as its transport's link, as zenoh-pico's reports the connect locator its transport
+/// opened on. Turned red by the dialled text read from the first endpoint stated.
+#[test]
+fn the_dialled_endpoint_is_the_one_that_answered() {
+    let refused = refused_port();
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(CoopConfig {
+        endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
+        ..config(&router)
+    });
+    assert_eq!(engine.faces_up(), 1);
+    assert_eq!(engine.read_dialled(str::to_owned), Some(router.endpoint()));
+}
+
 /// A loopback port nothing listens on while it is held: a TCP dial to it is refused by the host at
 /// once. The number is the near end of a connection the guard holds open, the listener it was made
 /// to let go, so the host answers a dial of it with a reset and hands it to no `bind(:0)`. A number

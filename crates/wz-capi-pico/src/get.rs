@@ -137,7 +137,7 @@ use wz_capi_port::Refusal;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
 use wz_capi_port::SessionApi as _;
-use wz_session_core::byte_run::RunRef;
+use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::policy::HeldPayloadPieces;
 
 use crate::bytes::ByteBuf;
@@ -682,14 +682,14 @@ fn lend_parts(
     pieces: HeldPayloadPieces,
     then: &mut dyn FnMut(&ReplyParts<'_>),
 ) -> bool {
-    let attachment = view.attachment.unwrap_or(RunRef::EMPTY);
+    let attachment = view.attachment.unwrap_or(ReplyRun::EMPTY);
     let schema = view
         .encoding
         .and_then(|(_, schema)| schema)
-        .unwrap_or(RunRef::EMPTY);
+        .unwrap_or(ReplyRun::EMPTY);
     crate::bytes::lend_runs(
         &view.payload,
-        [&attachment, &schema, &RunRef::EMPTY],
+        [&attachment, &schema, &ReplyRun::EMPTY],
         pieces == HeldPayloadPieces::Whole,
         &mut |payload, [attachment, schema, _]| {
             then(&ReplyParts {
@@ -2456,7 +2456,7 @@ mod tests {
     #[test]
     fn a_kept_reply_reads_back_the_parts_it_was_lent() {
         let view = ReplyRef {
-            attachment: Some(wz_session_core::byte_run::RunRef::of(b"att")),
+            attachment: Some(wz_session_core::byte_run::ReplyRun::of(b"att")),
             ..stamped(Some(42))
         };
         lent_reply(&view, |marshal| kept_reply(marshal, kept_parts_read_back));
@@ -2696,7 +2696,7 @@ mod tests {
             }
         };
         let err = ReplyRef {
-            encoding: Some((0x0B, Some(wz_session_core::byte_run::RunRef::of(b"text")))),
+            encoding: Some((0x0B, Some(wz_session_core::byte_run::ReplyRun::of(b"text")))),
             ..ReplyRef::new(1, "demo/err", ReplyKind::Err, b"broken")
         };
         let lent_at = err.payload.flat().expect("one slice").as_ptr();

@@ -164,7 +164,9 @@ impl<'a> RelayPush<'a> {
         rewrite: Rewrite,
     ) -> Result<Self, CodecError> {
         let key = received.key();
-        let kept = key.id == 0 && rewrite.keeps_literal;
+        // A literal is kept only when it is the key the Push is relayed under: a router relays a
+        // key not in canon form under its form.
+        let kept = key.id == 0 && rewrite.keeps_literal && key.suffix == Some(keyexpr);
         let unflagged = received_header(received) & !(FLAG_PUSH_N | FLAG_PUSH_M | FLAG_PUSH_Z);
         let (header, suffix, keyexpr) = if kept {
             // The received key as it came: its suffix, and the mapping its header named.
@@ -295,8 +297,8 @@ impl<'a> RelayPush<'a> {
     /// encoding is the bytes [`Self::encode`] writes. Writing those bytes only to read them back
     /// would ask for a buffer, with the stamp's room, that the copy does not need.
     fn rewritten_copy(&self, push: &PushOwned) -> Result<PushOwned, CodecError> {
-        let mut made = if self.rewrite.keeps_literal {
-            crate::push_build::reliteralize_push(push, self.keyexpr)?
+        let mut made = if self.kept {
+            push.clone()
         } else {
             let mut made = push.clone();
             crate::push_build::set_push_keyexpr_literal(&mut made, self.keyexpr)?;
@@ -1362,6 +1364,28 @@ mod tests {
         let relay = RelayPush::of(RoutedPush::Held(&literal), KEY, None, Rewrite::LITERAL)
             .expect("its own key");
         assert!(relay.is_as_received());
+    }
+
+    /// A literal is relayed as it came only under its own text: one relayed under another key (its
+    /// canon form) is written under that key, lent and held alike, and is not the received Push.
+    /// Turned red by `kept` reading the received literal without the key it is relayed under.
+    #[test]
+    fn a_literal_relayed_under_another_key_is_written_under_it() {
+        let given = "demo/**/**/b";
+        let form = "demo/**/b";
+        let received = build_push_literal(given, PAYLOAD).expect("a literal push");
+        let want = build_push_literal(form, PAYLOAD).expect("a literal push");
+        let wire = received.encode_to_vec();
+        let (view, tail) = lent_of(&wire);
+        for (case, routed) in [
+            ("lent", RoutedPush::Lent(&view, tail)),
+            ("held", RoutedPush::Held(&received)),
+        ] {
+            let relay = RelayPush::of(routed, form, None, Rewrite::LEAF).expect("a literal key");
+            assert!(!relay.is_as_received(), "{case}");
+            assert_eq!(relay.encode().to_push().expect("read back"), want, "{case}");
+            assert_eq!(relay.to_push().expect("made"), want, "{case}");
+        }
     }
 
     /// A range is replaced by fewer, more or as many bytes, at the end or between two, in the buffer

@@ -56,21 +56,21 @@ fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
     (size > 0).then_some(size)
 }
 
-/// `f` handed `interest`, an interest written from its parts ([`crate::lent_control`]), as a
+/// `f` handed `interest`, an interest written in place ([`crate::lent_control`]), as a
 /// message lent for the call: framed as the owned `Interest` is. `None` when its encoder refuses
 /// it, with `f` not called.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_interest<R>(
-    interest: &wz_codecs::interest::InterestParts<'_>,
+    interest: &crate::lent_control::LentInterest<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let body = crate::lent_control::InterestOf(interest);
     let size = encoded_size(&body)?;
     Some(f(&crate::transport_tx::OutboundMessage::interest(
-        // An interest written from its parts carries no `ext_qos` (`lent_control::interest_exact`).
+        // An interest written in place carries no `ext_qos` (`lent_control::interest_exact`).
         crate::sample::QosLevel::DEFAULT,
         true,
-        crate::interest_build::asked_once(interest.header),
+        crate::interest_build::asked_once(interest.header()),
         crate::transport_tx::size_hint(|| size),
         &body,
     )))
@@ -2281,7 +2281,7 @@ mod reply_tallies {
                 body,
                 encoding: None,
                 timestamp: None,
-                attachment: attachment.map(crate::byte_run::RunRef::of),
+                attachment: attachment.map(crate::byte_run::ReplyRun::of),
                 source_info: None,
             },
         )
@@ -2296,7 +2296,7 @@ mod reply_tallies {
         let mut compared = 0usize;
         for keyexpr in ["demo/a", "@/a"] {
             for body in [
-                PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 PartsBody::Del,
             ] {
                 for attachment in [None, Some(&b"att"[..])] {
@@ -2326,7 +2326,7 @@ mod reply_tallies {
                 &multicast_tx_reply_parts(
                     parts(
                         "@/a",
-                        PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                        PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                         Some(&b"att"[..])
                     ),
                     |m| m.count

@@ -494,6 +494,9 @@
 #define ZEXT_FEATURE_DECLARATION_REFUSAL_EXCLUDES 0
 #define ZEXT_FEATURE_GET_LEGS_BY_FACE 0
 #define ZEXT_FEATURE_UNHELD_TOKEN_RETRACTION 0
+#define ZEXT_FEATURE_DECLARATION_REPEATS_ONCE 0
+#define ZEXT_FEATURE_SOURCED_TOKENS 0
+#define ZEXT_FEATURE_UNKNOWN_RETRACTION_COUNT 0
 
 /* The value of each limit in this build. A config can lower one a session reads when the
  * session opens and never raises it, and a limit no config states is this value. A program

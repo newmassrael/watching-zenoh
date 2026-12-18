@@ -133,7 +133,10 @@ use super::redial_heap::uncounted;
     wz_initial_final
 ))]
 use super::ROUTER_TX_SLOTS;
-use super::{client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_ZID};
+use super::{
+    client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_LEASE_MS,
+    ROUTER_ZID,
+};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Where the router stand-in accepts, which the session under test dials.
@@ -3626,6 +3629,26 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
+        self.stand_in_of(at, stand_in_node(zid, whatami, catch_all))
+    }
+
+    /// [`Self::stand_in`] whose session advertises `lease_ms`: an acceptor that keeps its own lease
+    /// under `link-lease` = `dialler-adopts` paces its keep-alives by it, so a session of a shorter
+    /// lease hears a silent router in time only from a router of a lease no longer than its own.
+    #[cfg(all(feature = "push", feature = "query"))]
+    pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
+        self.stand_in_of(
+            STAND_IN_AT,
+            StandInNode {
+                lease_ms,
+                ..stand_in_node(ROUTER_ZID, WhatAmI::Router, catch_all)
+            },
+        )
+    }
+
+    /// The stand-in `node`, accepting at `at`.
+    fn stand_in_of(&self, at: SocketAddr, node: StandInNode) -> StandIn {
+        let zid = node.zid;
         let opened = self
             .net
             .bind_open::<OneTask>(Claim::At(at), None, false)
@@ -3635,7 +3658,7 @@ impl Sim {
         let link = unsafe { opened.pump().reference() };
         let session = StandInSession::start(
             opened,
-            stand_in_node(zid, whatami, catch_all),
+            node,
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
             self.clock(),
@@ -3749,6 +3772,7 @@ impl Sim {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all,
+                lease_ms: ROUTER_LEASE_MS,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -3795,6 +3819,7 @@ impl Sim {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
+                lease_ms: ROUTER_LEASE_MS,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -5053,6 +5078,7 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         whatami,
         role: SessionRole::Acceptor,
         catch_all,
+        lease_ms: ROUTER_LEASE_MS,
     }
 }
 

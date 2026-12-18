@@ -44,6 +44,13 @@
 //! by the public calls that mean the same, each one listed where they are stated
 //! (`CLIENT_TEST_PUBLIC_API`), and the rest of its text is upstream's.
 //!
+//! `z_open_test`, upstream's test of its own open (an `add_test` of its `CMakeLists.txt`), runs
+//! alone the same way: the connect timeouts, `exit_on_failure` both ways, a connect list that
+//! falls through to the endpoint that answers, partial connectivity and a listener that comes up
+//! late. It counts a session's peers off its private transport and states two listen locators
+//! by a private call; the count is replaced by the public one, and the case no public call can
+//! state is left out (`OPEN_TEST_PUBLIC_API`).
+//!
 //! `encoding` runs as upstream wrote it. Its `test_encoding_with_id` checks `e2` after it
 //! dropped it, and the check holds because a dropped encoding keeps its id and lets go of its
 //! schema, on wz as on zenoh-pico (`_z_encoding_clear`), and `e2`'s id is `zenoh/string`'s.
@@ -293,6 +300,77 @@ size_t qles2_len = 0;"#,
             r#"        printf("Undeclared resource on session 2: %.*s\n", (int)z_string_len(&z_loan(rids2[i])->_inner._keyexpr),
                z_string_data(&z_loan(rids2[i])->_inner._keyexpr));"#,
             r#"        printf("Undeclared resource on session 2: %.*s\n", ke_len(z_loan(rids2[i])), ke_data(z_loan(rids2[i])));"#,
+        ),
+    ],
+};
+
+/// `z_open_test` reads zenoh-pico's private layer in two places, each replaced, one exact text at a
+/// time, and nothing else is touched: every open, timeout, `exit_on_failure`, partial
+/// connectivity and late listener case runs as upstream wrote it. What is replaced (lines of the
+/// pinned `tests/z_open_test.c`):
+///
+/// * `open_test_peer_count` (155-166) reads the session's unicast transport and the length of its
+///   peer list under the transport's lock; it becomes a count of the ids `z_info_peers_zid` hands
+///   back, which names the same peers for the peer sessions the program counts on;
+/// * `test_open_multiple_listen_locators_are_rejected` (320-332) and its call in `main` (634) are
+///   dropped: it states two listen locators by `_z_str_intmap_insert_push`, which no public call
+///   can (`zp_config_insert` replaces a listen locator, `vendor/zenoh-pico/src/protocol/config.c` @
+///   `if (key == Z_CONFIG_CONNECT_KEY) {`), so a program of the public API never opens such a
+///   config.
+///
+/// `scripts/lib/pico_upstream_programs.py` reads this list from this file for its run of the same
+/// program on the release library, so each pair stays two raw strings.
+const OPEN_TEST_PUBLIC_API: Build = Build {
+    extra_sources: &[],
+    defines: &[],
+    corrections: &[
+        (
+            r#"static size_t open_test_peer_count(z_owned_session_t *session) {
+    _z_session_t *zs = _Z_RC_IN_VAL(&session->_rc);
+    if (zs->_tp._type != _Z_TRANSPORT_UNICAST_TYPE) {
+        return 0;
+    }
+
+    _z_transport_unicast_t *ztu = &zs->_tp._transport._unicast;
+    _z_transport_peer_mutex_lock(&ztu->_common);
+    size_t len = _z_transport_peer_unicast_slist_len(ztu->_peers);
+    _z_transport_peer_mutex_unlock(&ztu->_common);
+    return len;
+}"#,
+            r#"// wz: the session's peers counted through the public API, where upstream reads its transport.
+static void open_test_count_peer(const z_id_t *id, void *arg) {
+    (void)id;
+    (*(size_t *)arg)++;
+}
+
+static size_t open_test_peer_count(z_owned_session_t *session) {
+    size_t len = 0;
+    z_owned_closure_zid_t counter;
+    z_closure_zid(&counter, open_test_count_peer, NULL, &len);
+    z_info_peers_zid(z_session_loan(session), z_move(counter));
+    return len;
+}"#,
+        ),
+        (
+            r#"static void test_open_multiple_listen_locators_are_rejected(void) {
+    printf("Running test_open_multiple_listen_locators_are_rejected() ...\n");
+
+    z_owned_config_t c;
+    z_config_default(&c);
+
+    zp_config_insert(z_loan_mut(c), Z_CONFIG_MODE_KEY, "peer");
+    _z_str_intmap_insert_push(z_loan_mut(c), Z_CONFIG_LISTEN_KEY, _z_str_clone(OPEN_TEST_UNUSED_LOCATOR_1));
+    _z_str_intmap_insert_push(z_loan_mut(c), Z_CONFIG_LISTEN_KEY, _z_str_clone(OPEN_TEST_UNUSED_LOCATOR_2));
+
+    z_owned_session_t s;
+    ASSERT_ERR(z_open(&s, z_move(c), NULL), _Z_ERR_CONFIG_LOCATOR_INVALID);
+}"#,
+            r#""#,
+        ),
+        (
+            r#"    test_open_multiple_listen_locators_are_rejected();
+"#,
+            r#""#,
         ),
     ],
 };
@@ -677,6 +755,15 @@ fn upstreams_client_test_passes_on_wz_beside_a_zenohd() {
         return;
     }
     run_upstream_test("z_client_test", &CLIENT_TEST_PUBLIC_API, true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz, which needs no router
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_open_test_passes_on_wz_in_the_zenohd_lane() {
+    // Its sessions listen on and dial the loopback ports its text fixes, and none needs a router,
+    // as upstream's `add_test` runs it.
+    run_upstream_test("z_open_test", &OPEN_TEST_PUBLIC_API, false);
 }
 
 // wz-proves: none -- pins the set of pico-private symbols a program needs that wz does not export

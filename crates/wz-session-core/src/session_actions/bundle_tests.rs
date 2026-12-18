@@ -1765,6 +1765,59 @@ fn a_queue_that_holds_no_replies_raises_no_hold() {
     }
 }
 
+/// A link stated unbatched opens no window, whoever asks: the program's window, a burst's and the
+/// hold of the replies each answer that they opened nothing, so a put sent inside the program's
+/// window leaves as its own frame at once. The CONTROL is the same link before the statement,
+/// whose window holds the put. Turned red by a `TxConduits::set_window` that opens a window on an
+/// unbatched link, or a `state_unbatched` that raises nothing.
+#[cfg(all(
+    feature = "link-settings",
+    feature = "transport-batching",
+    feature = "codec-push"
+))]
+#[test]
+fn an_unbatched_link_opens_no_window_whoever_asks() {
+    let put = |actions: &SessionLinkActions<PlainRuntime, StillClock>, n: u8| {
+        assert_eq!(
+            actions.send_push_literal("home/unbatched", &[0xD0 | n; 4], true),
+            Ok(())
+        );
+    };
+    let (control, control_link) = bundle();
+    control.enter_established();
+    assert!(!control.unbatched());
+    assert_eq!(control.batch_start(), Ok(()));
+    let before = control_link.written.load(Ordering::SeqCst);
+    put(&control, 0);
+    assert_eq!(
+        control_link.written.load(Ordering::SeqCst),
+        before,
+        "CONTROL: the window holds the put"
+    );
+    assert_eq!(control.batch_stop(), Ok(()));
+
+    let (actions, link) = bundle();
+    actions.state_unbatched();
+    assert!(actions.unbatched());
+    actions.enter_established();
+    assert_eq!(actions.batch_start(), Ok(()), "asked, as the program asks");
+    let before = link.written.load(Ordering::SeqCst);
+    put(&actions, 1);
+    put(&actions, 2);
+    assert_eq!(
+        link.written.load(Ordering::SeqCst) - before,
+        2,
+        "each put its own frame, at once"
+    );
+    assert!(!actions.hold_replies(), "no hold of the replies opens");
+    assert_eq!(actions.batch_stop(), Ok(()));
+    assert_eq!(
+        link.written.load(Ordering::SeqCst) - before,
+        2,
+        "nothing was held"
+    );
+}
+
 /// A query's `Final` written with the default QoS, the one zenoh-pico's carries, beside another
 /// sender on the same conduit, under a queue that drops a message that may be dropped at once
 /// behind a sender (`HeldDrop::DropAtOnce`), in every schedule of the two senders: a queue that
@@ -6630,7 +6683,7 @@ mod staged_replies {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -6684,7 +6737,7 @@ mod staged_replies {
     fn past_its_schema(schema: &[u8]) -> ReplyParts<'_> {
         ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 encoding: Some(crate::reply_stage::ReplyEncoding::of(
                     crate::reply_stage::EncodingParts {
                         packed_id: (5 << 1) | 1,
@@ -7703,6 +7756,28 @@ mod facts_lock {
         }
     }
 
+    /// A window with no progress stated for the link is the one its senders read, none read as
+    /// the session's, and a reopen keeps it. Turned red by a window not kept with the link's
+    /// facts, or a reopen that clears it.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
+    #[test]
+    fn a_stated_no_progress_window_is_the_links_and_kept_by_a_reopen() {
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_no_progress_us(), None, "the session's");
+        actions.state_no_progress(900);
+        assert_eq!(actions.stated_no_progress_us(), Some(900));
+        assert_eq!(
+            actions.stated_send_wait_us(),
+            None,
+            "apart from the send wait"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_no_progress_us(), Some(900));
+        }
+    }
+
     /// A link taken on a listener answers the node its InitSyn names by the statement made for
     /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
     /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
@@ -7848,6 +7923,43 @@ mod facts_lock {
                     "{value:?}: the lease the OpenSyn advertised, {advertised}"
                 );
                 assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
+    }
+
+    /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
+    /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
+    /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
+    /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
+    /// Turned red by a keepalive that divides the lease held for the peer
+    /// (`SessionLinkActions::paced_lease_ms` reading `adopted_lease_ms` alone).
+    #[cfg(feature = "codec-open-body")]
+    #[test]
+    fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
+        use crate::policy::LinkLease;
+        let session = super::params();
+        let own = session.lease_ms;
+        let mut read = 0;
+        for advertised in [own / 2, own * 2] {
+            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
+                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                assert!(actions.admit_open_ack(advertised, 0, Ok(None)));
+                if value == LinkLease::Peers {
+                    assert_eq!(
+                        actions.adopted_lease_ms(),
+                        advertised,
+                        "CONTROL: the peer held for its own"
+                    );
+                }
+                assert_eq!(
+                    actions.keepalive_interval_ms(),
+                    session.keep_alive.interval_ms(own, advertised.min(own)),
+                    "{value:?}: {advertised}"
+                );
             }
         }
         assert!(read > 0, "the build's domain holds a value of link-lease");
@@ -15792,6 +15904,45 @@ mod paced_window {
         link.frames.lock().expect("no write panicked")[at]
             .windows(want.len())
             .any(|bytes| bytes == want.as_slice())
+    }
+
+    /// An unbatched link takes no paced window: the wake it is handed is never called, and a
+    /// stream's put at the quiet floor, which a paced window holds, leaves at once. Turned red by
+    /// a `TxConduits::pace` that paces an unbatched link.
+    #[cfg(all(feature = "codec-push", feature = "link-settings"))]
+    #[test]
+    fn an_unbatched_link_takes_no_paced_window() {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params.tx_queue.batching = true;
+        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
+            sink_of(&link),
+            params,
+            HandClock,
+        )
+        .expect("the heap has room");
+        actions.state_unbatched();
+        actions.enter_established();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        actions.pace_link_window(wake);
+        let writes = || link.written.load(Ordering::SeqCst);
+        let before = writes();
+        for n in 0..3 {
+            assert_eq!(
+                actions.send_push_literal("home/paced", &payload(n), true),
+                Ok(())
+            );
+            advance_us(crate::link::SENDER_QUIET_FLOOR_US);
+        }
+        assert_eq!(writes() - before, 3, "each put at once");
+        assert_eq!(woken.load(Ordering::SeqCst), 0, "nothing owed to a wake");
+        assert!(!actions.flush_paced());
     }
 
     /// A sender past the quiet floor writes the paced window itself only where the link received
