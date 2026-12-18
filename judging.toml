@@ -1,5 +1,10 @@
 value = "e7d97362daed3f0149c4341f700c185de318f5e5"
-at = 1797573231
+at = 1797573445
+
+[[prefixes]]
+items = [2824]
+verdict = "derive-failed"
+said = "the derive actions wz-config-write abi-file file-round size-file size-view regen-codegen: abi-file failed (exit 1)"
 
 [[prefixes]]
 items = [2824, 2825]
