@@ -11350,6 +11350,21 @@
       "carry_forward_bullets": [
         "Write the cell rows of the ten functions from the first run: the NULL cells where pico faults are stronger rows (owner ruling 2); the zero-length copies where pico answers -78 are pico-defect rows; z_string_copy_from_str of a 65536-byte string is OK on pico and -78 on wz, a wz defect to fix; the empty contiguous view gives data NULL on pico and non-null on wz. Then take those functions off the not-compared list."
       ]
+    },
+    "Round 6418": {
+      "decision_summary": "Defect fix in the gate tools: the entity-image gate judges each entity against zenoh-pico's layer shape (wz layers held <= pico parts held, each part's bytes <= pico's part plus named wz-only allowances), judges an inlined deletion by the bytes attributed to the deleted definition's lines, identifies a reading's tree by a code-tree hash shared with the size ledger, shows bytes that moved between entities in their own column, and no longer reads a crate name as an entity.",
+      "changes_bullets": [
+        "scripts/lib/entity_image_gate.py (new, with a selftest leg in scripts/run-ci.sh); deploy/entity_image.toml (59 entities, 15 axis rows); scripts/lib/size_ledger_gate.py code_tree() and measured_source.code_tree; scripts/lib/size_register_gate.py adds key; docs/size/steps/one-owner.md."
+      ],
+      "verification_bullets": [
+        "entity_image_gate --selftest rc 0 (44 checks); size_ledger_gate --selftest rc 0 (258); size_register_gate --selftest and --check rc 0; 16 static gates rc 0. Unclassified residue on the main 2075c50226 line reading: api 493 B (0.10%), client 0.20%, peer 0.17%. Step 1a re-judged by line attribution: seat_wait, pump_wait, turn_rows, direct::walk_rows, IdleWait::wait, FacesWaited gone; link -807, session +313 of which 395 B moved from link."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate reads a line reading of the exact tree it judges; steps record their deletes in the size register to be judged by it."
+      ]
     }
   },
   "inventory_entries": {
