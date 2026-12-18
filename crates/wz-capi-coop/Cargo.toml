@@ -1168,7 +1168,6 @@ group = [
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
-    "wz-session-core/group-role",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of

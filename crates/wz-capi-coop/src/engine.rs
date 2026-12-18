@@ -784,7 +784,7 @@ impl OpenPersistence {
     /// open returned, at the pace of [`Self::listen`]: the pace as the port's last refusal left it
     /// (`kept`), or counted from now for its first, moved on, and when the try is made; `None`
     /// once the retry is over, at once where the open tries nothing again. A group's joins are
-    /// paced by its row's life, given the same pace (`group_link_times`).
+    /// paced by its life, given the same pace (`group_join_times`).
     // Out of line: a port refused as it is listened on again and one refused while it listens
     // read the one pace.
     #[cfg(feature = "listen-in-background")]
@@ -8974,22 +8974,41 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
     }
 }
 
-/// The times the life of a group's row is counted in: a join and its first step by the open's
-/// timeout, a group lost once joined joined again at its own wait `redial_ms`, the session's
-/// `multicast-reopen-interval-ms`, apart from the unicast redial, and a join refused before any
-/// was joined tried again at the pace of the open's listen persistence, as a port is
-/// (`OpenPersistence::listen`). A group's stack tells its answer to a join, so a join under way
-/// is looked at at its deadline alone, not at the pace a dial under way is asked at.
+/// The times a group's life is counted in (`group::JoinTimes`): a join and its first step by the
+/// open's timeout, a join again after the group was up by the reconnect attempt's bound, a group
+/// lost once joined joined again at its own wait `redial_ms`, the session's
+/// `multicast-reopen-interval-ms`, apart from the unicast redial and whatever the session's own
+/// reconnect, and a join refused before any was joined tried again at the pace of the open's
+/// listen persistence, as a port is (`OpenPersistence::listen`). Where the group's endpoint, read
+/// off its `plan`, states a bound of a join, a bound of a join again or the waits between its
+/// tries, those are its own. A group's stack tells its answer to a join, so a join under way is
+/// looked at at its deadline alone.
 #[cfg(feature = "group")]
-fn group_link_times<E>(config: &CoopConfig<E>, redial_ms: Option<NonZeroU64>) -> LinkTimes {
-    LinkTimes {
-        redial_ms,
-        // Every join again waits the same interval, whatever the session's own reconnect.
-        reconnect: Reconnect::AT_ONCE,
-        dial_look_ms: u64::MAX,
-        open_retry: config.persistence.listen,
-        pace: config.persistence.listen_pace,
-        ..link_times(config)
+fn group_join_times<E>(
+    config: &CoopConfig<E>,
+    redial_ms: Option<NonZeroU64>,
+    #[cfg(feature = "link-settings")] plan: Option<&wz_runtime_coop::transport::GroupPlan>,
+) -> group::JoinTimes {
+    #[cfg(feature = "link-settings")]
+    let stated = plan
+        .map(|plan| plan.stated().life_times())
+        .unwrap_or_default();
+    let attempt_ms = Reconnect::AT_ONCE.attempt_timeout.get() as u64;
+    #[cfg(feature = "link-times")]
+    let attempt_ms = stated.attempt_ms.unwrap_or(attempt_ms);
+    let pace = config.persistence.listen_pace;
+    group::JoinTimes {
+        open_us: config.open_timeout_ms.saturating_mul(1000),
+        attempt_us: attempt_ms.saturating_mul(1000),
+        #[cfg(feature = "link-settings")]
+        bound_us: stated.handshake_ms.map(|ms| ms.saturating_mul(1000)),
+        redial_us: redial_ms.map(|ms| ms.get().saturating_mul(1000)),
+        retry: config.persistence.listen,
+        pace,
+        #[cfg(feature = "link-times")]
+        stated: plan
+            .filter(|_| stated.retry.states())
+            .map(|plan| pace.of_endpoint(plan.stated())),
     }
 }
 
@@ -11700,8 +11719,9 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 
     /// Have the life of the face at `at` rest where no endpoint answers it, its retry over,
     /// exactly while the session goes on without what `without` names
-    /// (`Self::goes_on_without`, nothing counted ahead), and end the session otherwise: the one
-    /// rule the dial role's face and a group's row are judged by.
+    /// (`Self::goes_on_without`, nothing counted ahead), and end the session otherwise: the
+    /// rule the dial role's face is judged by, and a group's life by the same reading
+    /// (`Groups::judge_group`).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn rest_unreached(&mut self, at: usize, without: Without);
 
@@ -12254,15 +12274,6 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
-    /// Pass over the group whose row lies at place `at` where a look left the row's life at rest
-    /// (`GroupFace::pass_over`), its join refused past the retry or its loss worth no join again:
-    /// it is joined again no more, and the dial role's face is judged again on what is left
-    /// (`Self::rest_dial`).
-    #[cfg(feature = "group")]
-    fn group_rested(&mut self, at: usize)
-    where
-        C: Clone;
-
     /// Whether a group took a datagram its next step reads: the input the session holds beside
     /// what each face's read told its row (`Session::faces_hold_input`), which makes a read's
     /// wait none (`Session::seat_wait`).
@@ -12471,12 +12482,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        let times = group_link_times(&self.engine.config, self.engine.group_redial_ms);
-        // The life walks the group's one join, its endpoint the plan the open read.
+        // The row's life of a face is never told anything: the group's joins have their own
+        // (`group::JoinLife`), which the group's row keeps.
         if !self.take_row(
             face,
             FaceKind::Group,
-            (times, LinkRole::Group, 1),
+            (link_times(&self.engine.config), LinkRole::Taken, 1),
             link_sets::group(at),
         ) {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
@@ -12603,12 +12614,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if outcome.warrants_rejoin() {
             return;
         }
-        // Only a joined group's end is its life's loss: a join the life walked on from already
-        // ended as a refusal.
-        if let Some(place) = self.faces.get_mut(at) {
-            if place.row.life.phase() == wz_session_core::link_life::LinkPhase::Up {
-                place.row.life.rest_when_lost();
-            }
+        if let Some(group) = group_at(&self.faces, &self.engine.groups, at) {
+            group.rest_when_lost();
         }
     }
 
@@ -12625,8 +12632,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return false;
         };
         let face = HeldFace::new(group.at(), group.id());
-        let (row, joined) = (group.row(), group.was_joined());
-        self.join_group(face, row, column, group::JoinOf::Again(joined))
+        let row = group.row();
+        self.join_group(face, row, column, group::JoinOf::Again)
             .is_ok()
     }
 
@@ -12636,25 +12643,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         if group_at(&self.faces, &self.engine.groups, at).is_some_and(|group| !group.was_joined()) {
-            self.rest_unreached(at, Without::Listen(Some(at)));
-        }
-    }
-
-    #[cfg(feature = "group")]
-    fn group_rested(&mut self, at: usize)
-    where
-        C: Clone,
-    {
-        if !self.faces.get(at).is_some_and(|place| {
-            place.row.life.phase() == wz_session_core::link_life::LinkPhase::Closed
-        }) {
-            return;
-        }
-        let Some(group) = group_at_mut(&self.faces, &mut self.engine.groups, at) else {
-            return;
-        };
-        if group.pass_over() {
-            self.rest_dial();
+            let rests = self.goes_on_without(Without::Listen(Some(at)), false);
+            if let Some(group) = group_at(&self.faces, &self.engine.groups, at) {
+                group.rest_when_unreached(rests);
+            }
         }
     }
 
@@ -17082,8 +17074,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Each place of the session's face table whose kind is a group's, with the group its place
     /// names: its place, the place its group's tables name, whether the place holds no face
-    /// record, and the phase of its row's life. Compiled where its readers are, the tests of
-    /// members stepped by their read tasks (`tests::group`).
+    /// record, and whether its join is up. Compiled where its readers are, the tests of members
+    /// stepped by their read tasks (`tests::group`).
     #[cfg(all(
         test,
         feature = "std",
@@ -17091,17 +17083,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "app-transport",
         feature = "threads"
     ))]
-    pub(crate) fn group_face_rows(
-        &self,
-    ) -> Vec<(usize, usize, bool, wz_session_core::link_life::LinkPhase)> {
+    pub(crate) fn group_face_rows(&self) -> Vec<(usize, usize, bool, bool)> {
         self.live().map_or_else(Vec::new, |core| {
             let faces = &core.0.faces;
             (0..faces.places())
                 .filter(|at| faces.kind(*at) == Some(FaceKind::Group))
                 .filter_map(|at| {
                     let group = group_at(faces, &core.0.engine.groups, at)?;
-                    let life = faces.get(at)?.row.life.phase();
-                    Some((at, group.at(), faces.face(at).is_none(), life))
+                    let up = group.join_phase() == group::JoinPhase::Up;
+                    Some((at, group.at(), faces.face(at).is_none(), up))
                 })
                 .collect()
         })
@@ -17385,9 +17375,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
                     LinkRole::Taken => false,
-                    // A group's row dials no endpoint of the session's own.
-                    #[cfg(feature = "group")]
-                    LinkRole::Group => false,
                 };
                 dialled && place.face.facts(place.row).is_some()
             })

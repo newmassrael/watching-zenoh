@@ -1192,6 +1192,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("member table", 9_088),
             ("member buffers", 88),
             ("plan", 352),
+            ("join life", 0),
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();

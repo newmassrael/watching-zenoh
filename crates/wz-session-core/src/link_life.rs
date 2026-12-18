@@ -413,6 +413,16 @@ impl PaceRule {
         wait_ms
     }
 
+    /// The wait, in microseconds, after a round of dials that ended with `rounds` rounds before
+    /// it, of an endpoint whose stated waits this rule paces ([`Self::of_endpoint`]). A first wait
+    /// of 0, upstream's dial again at once, waits the smallest wait the engine counts, as a
+    /// session's re-dial of no first wait does: a dial refused at once would otherwise be dialled
+    /// again in the same turn, round after round.
+    #[cfg(feature = "link-times")]
+    pub fn round_wait_us(self, rounds: u32) -> u64 {
+        wait_us_of(self.wait_after(rounds)).max(1000)
+    }
+
     /// The rule of the schedule `policy` states.
     #[cfg(feature = "retry-schedule")]
     pub fn of(policy: crate::retry_period::RetryPolicy) -> Self {
@@ -575,8 +585,9 @@ impl RetryPace {
         self.next_wait_as(now_us, |wait_us| wait_us)
     }
 
-    /// [`Self::next_wait_us`], `of` the rule's wait taken for it, in microseconds.
-    fn next_wait_as(&mut self, now_us: u64, of: impl FnOnce(u64) -> u64) -> Option<u64> {
+    /// [`Self::next_wait_us`], `of` the rule's wait taken for it, in microseconds: what a wait an
+    /// endpoint states in place of the rule's is paced by, the bound still the retry's.
+    pub fn next_wait_as(&mut self, now_us: u64, of: impl FnOnce(u64) -> u64) -> Option<u64> {
         let wait_us = of(wait_us_of(self.wait_ms));
         let wait_us = if self.until_us == u64::MAX {
             wait_us
@@ -1074,10 +1085,7 @@ impl LinkData {
     fn leave_row(&mut self) {
         match self.dial_retry.take() {
             Some(pace) => {
-                // A first wait of 0, upstream's dial again at once, waits the smallest wait the
-                // engine counts, as a session's re-dial of no first wait does: a dial refused at
-                // once would otherwise be dialled again in the same turn, round after round.
-                let wait_us = wait_us_of(pace.wait_after(self.rounds)).max(1000);
+                let wait_us = pace.round_wait_us(self.rounds);
                 self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,

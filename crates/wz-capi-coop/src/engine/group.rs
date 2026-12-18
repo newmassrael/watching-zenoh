@@ -49,7 +49,7 @@ use wz_session_core::group_hold::Hold;
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final};
-use wz_session_core::link_life::{LinkInput, LinkPhase};
+use wz_session_core::link_life::{OpenRetry, PaceRule, RetryPace};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
@@ -241,6 +241,9 @@ pub(super) struct GroupSlot<
     /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
     /// group whose endpoint was refused.
     plan: core::cell::UnsafeCell<Option<GroupPlan>>,
+    /// The life of the group's joins, kept across them, which the read's look at the group's row
+    /// moves under the session's lock.
+    life: Cell<JoinLife>,
 }
 
 impl<
@@ -269,6 +272,7 @@ impl<
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
+            core::ptr::addr_of_mut!((*at).life).write(Cell::new(JoinLife::NEW));
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -475,7 +479,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         target_pointer_width = "64",
         not(feature = "threads")
     ))]
-    pub(crate) const GROUP_HELD_BYTES: [(&'static str, usize); 13] = [
+    pub(crate) const GROUP_HELD_BYTES: [(&'static str, usize); 14] = [
         (
             "group row",
             core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
@@ -513,6 +517,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         ("member table", core::mem::size_of::<MemberPlace>()),
         ("member buffers", core::mem::size_of::<MemberRejoin>()),
         ("plan", core::mem::size_of::<Option<GroupPlan>>()),
+        ("join life", core::mem::size_of::<Cell<JoinLife>>()),
     ];
 
     /// Where the session in the place of the group in row `row` of the config's groups holds its
@@ -1400,41 +1405,304 @@ impl<C: ClockSource, W: LinkWaits> Pace for ClockPace<C, W> {
     }
 }
 
-/// What a group brings its row's life at a look (`UnicastLink::input`), read off where the life
-/// stands (`life`), whether the session of the join the group is at ended (`end`, as
-/// `GroupFace::finished` reads it), where the stack's answer stands for the join the row's column
-/// holds unbuilt (`waiting`), and whether the look follows a step of the group's session that ran
-/// on (`ran_on`). The row's first look opens the life, the open's join read as its dial's answer
-/// ([`join_answer`]); an end to read is the end of the link; an answer the stack gave after the
-/// call that asked for the join is the dial's answer; and a session that went past its first step
-/// joined the group, as zenoh-pico's open of a group is over once its JOIN left
-/// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
-/// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`).
-pub(super) fn life_input(
-    life: LinkPhase,
-    end: Option<bool>,
-    waiting: Option<GroupOpen>,
-    ran_on: bool,
-) -> LinkInput {
-    match (life, end, waiting) {
-        (LinkPhase::Idle, ..) => LinkInput::Open,
-        (_, Some(true), _) => LinkInput::Ended,
-        (_, _, Some(GroupOpen::Joined)) => LinkInput::DialMade,
-        (_, _, Some(GroupOpen::Refused)) => LinkInput::DialRefused,
-        (LinkPhase::Handshaking { .. }, Some(false), None) if ran_on => LinkInput::Established,
-        _ => LinkInput::Tick,
-    }
+/// Where a join of a group stands in the group's life ([`JoinLife`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinPhase {
+    /// Not opened: the open's turn of the group's row opens it.
+    Idle,
+    /// A join asked of the engine at this look, the stack's answer to it not read yet.
+    Asking,
+    /// A join the stack has not answered, given up at `deadline_us`.
+    Asked { deadline_us: u64 },
+    /// A join the stack made, whose session is not past its first step: stopped at `deadline_us`.
+    Joined { deadline_us: u64 },
+    /// Joined: the join's session went past its first step.
+    Up,
+    /// Joined again at `until_us`.
+    Waiting { until_us: u64 },
+    /// Joined again no more: the session goes on without the group.
+    Rested,
+    /// The session ended with the group.
+    Ended,
 }
 
-/// What a join of the group came to at once, as the row's life asks of its dial, by where the
-/// stack's answer to it stands (`waiting`): under way while the stack has not said whether it
-/// joined (a program that answers after the call that asked returned), made where it said it
-/// joined, refused where it said it did not.
-pub(super) fn join_answer(waiting: GroupOpen) -> LinkInput {
-    match waiting {
-        GroupOpen::UnderWay => LinkInput::DialPending,
-        GroupOpen::Joined => LinkInput::DialMade,
-        GroupOpen::Refused => LinkInput::DialRefused,
+/// What a look at a group's row reads of the group for its life ([`GroupFace::join_read`]): where
+/// the stack's answer stands for the join the row's column holds unbuilt (`waiting`), whether the
+/// session of the join is past its end with that end unread (`finished`, `Some(false)` while it
+/// runs, as `GroupFace::finished` reads it), and what the look brought before it read that end:
+/// the end (`ended`), or a step that ran on past the join's first (`ran_on`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct JoinRead {
+    pub(super) waiting: Option<GroupOpen>,
+    pub(super) finished: Option<bool>,
+    pub(super) ended: bool,
+    pub(super) ran_on: bool,
+}
+
+/// The times a group's life is counted in, as the session's config and the group's endpoint state
+/// them (`Session::group_join_times`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct JoinTimes {
+    /// How long a join and its session's first step may take, in microseconds.
+    pub(super) open_us: u64,
+    /// How long a join again after the group was up may take, in microseconds; `0` for
+    /// `open_us`.
+    pub(super) attempt_us: u64,
+    /// The bound the group's endpoint states for a join and its first step, over both.
+    #[cfg(feature = "link-settings")]
+    pub(super) bound_us: Option<u64>,
+    /// How long a group lost once joined waits to be joined again, in microseconds; `None` for a
+    /// session that joins no group again.
+    pub(super) redial_us: Option<u64>,
+    /// How long a join refused before any join was up is tried again, counted from the open.
+    pub(super) retry: OpenRetry,
+    /// How the waits between those tries grow.
+    pub(super) pace: PaceRule,
+    /// How the waits after a round grow where the group's endpoint states its own.
+    #[cfg(feature = "link-times")]
+    pub(super) stated: Option<PaceRule>,
+}
+
+/// What a look at a group's life ([`JoinLife::look`]) asks of the engine next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinStep {
+    /// Join the group again, then look again: the life asks for a join and the row holds none.
+    Join,
+    /// Nothing more: look again at this time, or on an input alone where `None`.
+    Wake(Option<u64>),
+    /// The session goes on without the group.
+    Rest,
+    /// The session ends with the group.
+    End,
+}
+
+/// What a look at a group's life ([`JoinLife::look`]) came to: its next step, and what the
+/// engine does to the join the row holds on the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct JoinMove {
+    pub(super) step: JoinStep,
+    /// Let go of the join the stack did not answer in time (`GroupPump::give_up`).
+    pub(super) give_up: bool,
+    /// Stop the join whose session did not go past its first step in time.
+    pub(super) stop: bool,
+    /// The join's session went past its first step: the group is joined.
+    pub(super) up: bool,
+}
+
+/// The life of a group's joins, kept in the group's row across them: zenoh-pico's multicast
+/// transport in shape. The open joins the group; the join is up once its session went past its
+/// first step, as zenoh-pico's open of a group is over once its JOIN left
+/// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+/// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); a join that fails once up is joined again once
+/// the reopen wait is over, as zenoh-pico's failed transport is reopened by its reopen task
+/// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+/// `_z_fut_fn_result_t _zp_multicast_failed_result(`), or the session goes on without it where
+/// the end warrants no join again. A join refused, unanswered by the open's timeout, or whose session
+/// did not go past its first step by then, is tried again at the pace of the open's listen retry
+/// until one is up, and the session then goes on without the group or ends with it as a listen
+/// locator is judged.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct JoinLife {
+    phase: JoinPhase,
+    /// Whether a join of the group was up.
+    joined_once: bool,
+    /// Whether the session goes on without the group where no join of it came up by the end of
+    /// the retry (`Groups::judge_group`).
+    rests_unreached: bool,
+    /// Whether the end of the join that is up warrants no join again (`Groups::read_group_end`).
+    rests_lost: bool,
+    /// The pace of the retry of a join refused before any was up, counted from the open.
+    pace: RetryPace,
+    /// How many rounds of joins ended with no join up since the open or since a join was last up.
+    #[cfg(feature = "link-times")]
+    rounds: u32,
+}
+
+impl JoinLife {
+    /// A group's life before its open.
+    const NEW: Self = Self {
+        phase: JoinPhase::Idle,
+        joined_once: false,
+        rests_unreached: false,
+        rests_lost: false,
+        pace: RetryPace::from(OpenRetry::Once, PaceRule::PICO, 0),
+        #[cfg(feature = "link-times")]
+        rounds: 0,
+    };
+
+    /// Where the group's join stands.
+    pub(super) const fn phase(&self) -> JoinPhase {
+        self.phase
+    }
+
+    /// Whether `read` brings the life something to move it apart from its time: its open, an end
+    /// to read, a late answer of the stack's, or a first step the join's session went past.
+    fn brings(&self, read: &JoinRead) -> bool {
+        match self.phase {
+            JoinPhase::Idle => true,
+            _ if read.ended => true,
+            JoinPhase::Joined { .. } if read.ran_on && read.waiting.is_none() => true,
+            _ => matches!(read.waiting, Some(GroupOpen::Joined | GroupOpen::Refused)),
+        }
+    }
+
+    /// Move the life on `read` at `now_us`, its times `times`: what the engine does next.
+    pub(super) fn look(&mut self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinMove {
+        let mut moved = JoinMove {
+            step: JoinStep::Wake(None),
+            give_up: false,
+            stop: false,
+            up: false,
+        };
+        moved.step = match self.phase {
+            JoinPhase::Idle => {
+                self.pace = RetryPace::from(times.retry, times.pace, now_us);
+                self.ask(read, times, now_us)
+            }
+            JoinPhase::Asking => self.ask(read, times, now_us),
+            // An end read at this look is no answer: the join is held to its deadline.
+            JoinPhase::Asked { deadline_us } => match read.waiting.filter(|_| !read.ended) {
+                Some(GroupOpen::Joined) => self.joined(deadline_us),
+                Some(GroupOpen::Refused) => self.walk_on(times, now_us),
+                _ if now_us >= deadline_us => {
+                    moved.give_up = true;
+                    self.walk_on(times, now_us)
+                }
+                _ => JoinStep::Wake(Some(deadline_us)),
+            },
+            JoinPhase::Joined { deadline_us } => {
+                if read.ended {
+                    self.walk_on(times, now_us)
+                } else if read.ran_on && read.waiting.is_none() {
+                    self.phase = JoinPhase::Up;
+                    self.joined_once = true;
+                    #[cfg(feature = "link-times")]
+                    {
+                        self.rounds = 0;
+                    }
+                    moved.up = true;
+                    JoinStep::Wake(None)
+                } else if now_us >= deadline_us {
+                    moved.stop = true;
+                    self.walk_on(times, now_us)
+                } else {
+                    JoinStep::Wake(Some(deadline_us))
+                }
+            }
+            JoinPhase::Up if read.ended => self.lost(times, now_us),
+            JoinPhase::Waiting { until_us } if now_us >= until_us => self.ask(read, times, now_us),
+            JoinPhase::Waiting { until_us } => JoinStep::Wake(Some(until_us)),
+            JoinPhase::Up | JoinPhase::Rested | JoinPhase::Ended => JoinStep::Wake(None),
+        };
+        moved
+    }
+
+    /// The join the life asks for, read off where the stack's answer stands for the join the row
+    /// holds unbuilt: made, under way or refused. Where the row holds none, it is refused while
+    /// the session of the join before runs or its end is unread, which holds the group's place,
+    /// and otherwise asked of the engine once, and refused where the row holds none after it.
+    fn ask(&mut self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinStep {
+        match read.waiting.or(read.finished.map(|_| GroupOpen::Refused)) {
+            Some(GroupOpen::Joined) => {
+                let deadline_us = self.deadline_from(times, now_us);
+                self.joined(deadline_us)
+            }
+            Some(GroupOpen::UnderWay) => {
+                let deadline_us = self.deadline_from(times, now_us);
+                self.phase = JoinPhase::Asked { deadline_us };
+                JoinStep::Wake(Some(deadline_us))
+            }
+            Some(GroupOpen::Refused) => self.walk_on(times, now_us),
+            None if self.phase == JoinPhase::Asking => self.walk_on(times, now_us),
+            None => {
+                self.phase = JoinPhase::Asking;
+                JoinStep::Join
+            }
+        }
+    }
+
+    /// The join is made: its session's first step is waited for until `deadline_us`.
+    fn joined(&mut self, deadline_us: u64) -> JoinStep {
+        self.phase = JoinPhase::Joined { deadline_us };
+        JoinStep::Wake(Some(deadline_us))
+    }
+
+    /// When a join asked at `now_us` and its session's first step are given up: by the reconnect
+    /// attempt's bound for a join again after the group was up, where the session states one,
+    /// else by the open's timeout, and by the bound the group's endpoint states over both.
+    fn deadline_from(&self, times: &JoinTimes, now_us: u64) -> u64 {
+        let bound_us = if self.joined_once && times.attempt_us != 0 {
+            times.attempt_us
+        } else {
+            times.open_us
+        };
+        #[cfg(feature = "link-settings")]
+        let bound_us = times.bound_us.unwrap_or(bound_us);
+        now_us.saturating_add(bound_us)
+    }
+
+    /// The join came to nothing at `now_us`: before any join was up, joined again past the next
+    /// wait of the retry while it lasts, else the session goes on without the group where it
+    /// rests unreached; a group that was up is joined again past the reopen wait; and the session
+    /// ends where it joins nothing again.
+    fn walk_on(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
+        let round = self.end_round(times);
+        if !self.joined_once {
+            if let Some(wait_us) = self
+                .pace
+                .next_wait_as(now_us, |wait_us| round.unwrap_or(wait_us))
+            {
+                return self.wait(now_us, wait_us);
+            }
+            if self.rests_unreached {
+                self.phase = JoinPhase::Rested;
+                return JoinStep::Rest;
+            }
+        }
+        match times.redial_us {
+            Some(us) if self.joined_once => self.wait(now_us, round.unwrap_or(us)),
+            _ => {
+                self.phase = JoinPhase::Ended;
+                JoinStep::End
+            }
+        }
+    }
+
+    /// The join that was up ended at `now_us`: joined again past the reopen wait, or the session
+    /// goes on without the group where it joins nothing again or the end warrants no join again.
+    fn lost(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
+        match times.redial_us {
+            Some(us) if !self.rests_lost => {
+                let round = self.end_round(times);
+                self.wait(now_us, round.unwrap_or(us))
+            }
+            _ => {
+                self.phase = JoinPhase::Rested;
+                JoinStep::Rest
+            }
+        }
+    }
+
+    /// Joined again `wait_us` after `now_us`.
+    fn wait(&mut self, now_us: u64, wait_us: u64) -> JoinStep {
+        let until_us = now_us.saturating_add(wait_us);
+        self.phase = JoinPhase::Waiting { until_us };
+        JoinStep::Wake(Some(until_us))
+    }
+
+    /// A round of joins ended with no join up: the wait after it the group's endpoint states, in
+    /// microseconds, `None` where it states none and the session's own is waited.
+    #[cfg(feature = "link-times")]
+    fn end_round(&mut self, times: &JoinTimes) -> Option<u64> {
+        let wait_us = times.stated.map(|rule| rule.round_wait_us(self.rounds));
+        self.rounds = self.rounds.saturating_add(1);
+        wait_us
+    }
+
+    /// A round of joins ended with no join up: the session's own wait follows it.
+    #[cfg(not(feature = "link-times"))]
+    fn end_round(&mut self, _times: &JoinTimes) -> Option<u64> {
+        None
     }
 }
 
@@ -1457,12 +1725,6 @@ pub(super) struct GroupFace<
     /// ([`Self::take_outcome`]), or the join was given up before the stack answered it
     /// ([`Self::give_up`]).
     end_read: bool,
-    /// Whether a join of the group was joined, its session past its first step (the row's life up
-    /// once), carried from each join to the join again that takes its place.
-    joined_once: bool,
-    /// Whether the session passed the group over, its first join refused with nothing to try
-    /// again: it is joined again no more, and holds no transport.
-    passed_over: bool,
     /// Whether the look at the group's row being made follows a step of the join's session that
     /// ran on, as the look noted it ([`Self::note_look`]) before its life was brought anything.
     ran_on: bool,
@@ -1483,13 +1745,12 @@ pub(super) struct GroupFace<
 
 /// What a join of a group runs on, as its caller has it (`GroupFaces::join_group`): the open's join
 /// the parameters the open read beside the group's plan (`GroupFaces::group_params`), and a join
-/// again whether a join of the group was joined before it, the parameters it runs on being that
-/// join's, which the group's row keeps.
+/// again the parameters the join before it ran on, which the group's row keeps.
 pub(super) enum JoinOf<'p> {
     /// The open's join, on the parameters it read.
     Open(&'p MulticastParams),
-    /// A join again, whether one before it was joined.
-    Again(bool),
+    /// A join again.
+    Again,
 }
 
 /// A group's face: made over the column of its join, and each of its members' rows.
@@ -1611,14 +1872,17 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // they are read once, at the open, as the group's plan is.
         let kept;
         let (params, again) = match of {
-            JoinOf::Open(params) => (params, None),
-            JoinOf::Again(joined) => {
+            JoinOf::Open(params) => (params, false),
+            JoinOf::Again => {
                 kept = slot.row().params().cloned().ok_or(OpenError::NoTask(
                     wz_runtime_core::error::SpawnRefusal::NoTaskCell,
                 ))?;
-                (&kept, Some(joined))
+                (&kept, true)
             }
         };
+        // A join again owes the group the tokens of the liveliness subscribers alone.
+        #[cfg(not(feature = "liveliness"))]
+        let _ = again;
         // The origin the group's conduits start at, where its endpoint states it (`link-settings`).
         #[cfg(feature = "link-settings")]
         let initial_sn = plan.stated().initial_sn();
@@ -1802,13 +2066,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             GroupFace {
                 slot,
                 end_read: false,
-                joined_once: again.unwrap_or(false),
-                passed_over: false,
                 ran_on: false,
                 waiting: None,
                 keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
                 #[cfg(feature = "liveliness")]
-                liveliness_ask_owed: Cell::new(again.is_some()),
+                liveliness_ask_owed: Cell::new(again),
             },
         );
         Ok(())
@@ -2319,52 +2581,79 @@ impl<
         self.ran_on = ran_on;
     }
 
-    /// What the group brings its row's life at a look, the life standing at `life`, after a step
-    /// of its session that ran on where the look noted one ([`Self::note_look`],
-    /// [`life_input`]).
-    pub(super) fn life_input(&self, life: LinkPhase) -> LinkInput {
-        life_input(life, self.finished(), self.waiting, self.ran_on)
+    /// The life of the group's joins, kept in the group's row across them.
+    fn life(&self) -> &Cell<JoinLife> {
+        &self.slot.slot().life
     }
 
-    /// What the join the row's pump column holds unbuilt came to at once, as the row's life asks of
-    /// its dial ([`join_answer`]): refused while the session of the join before runs or its end
-    /// is unread, which holds the group's place, so the join is tried again at the life's pace;
-    /// `None` where neither holds, a join to be made.
-    pub(super) fn join_answer(&self) -> Option<LinkInput> {
-        match self.waiting {
-            Some(waiting) => Some(join_answer(waiting)),
-            None if self.finished().is_some() => Some(LinkInput::DialRefused),
-            None => None,
+    /// What a look at the group's row reads of the group for its life: as the look noted it
+    /// ([`Self::note_look`]) and as the join stands now. The end and the step that ran on are read
+    /// by a look before it reads the end; a life not opened reads neither.
+    pub(super) fn join_read(&self) -> JoinRead {
+        let finished = self.finished();
+        let opened = self.life().get().phase() != JoinPhase::Idle;
+        JoinRead {
+            waiting: self.waiting,
+            finished,
+            ended: opened && finished == Some(true),
+            ran_on: self.ran_on && finished == Some(false),
         }
     }
 
-    /// Give up the join the stack did not answer by the deadline of the row's life
+    /// Whether `read`, what the look read of the group ([`Self::join_read`]), brings its life
+    /// something to move it apart from its time.
+    pub(super) fn brings(&self, read: &JoinRead) -> bool {
+        self.life().get().brings(read)
+    }
+
+    /// Move the group's life on `read` at `now_us`, its times `times` ([`JoinLife::look`]).
+    pub(super) fn look_life(&self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinMove {
+        let mut life = self.life().get();
+        let moved = life.look(read, times, now_us);
+        self.life().set(life);
+        moved
+    }
+
+    /// Where the group's join stands in the group's life.
+    pub(super) fn join_phase(&self) -> JoinPhase {
+        self.life().get().phase()
+    }
+
+    /// Have the session go on without the group where `rests`, or end with it otherwise, should
+    /// no join of it come up by the end of the retry.
+    pub(super) fn rest_when_unreached(&self, rests: bool) {
+        let mut life = self.life().get();
+        life.rests_unreached = rests;
+        self.life().set(life);
+    }
+
+    /// The end of the join that is up warrants no join again: the session goes on without the
+    /// group once the end is told to its life. Nothing for a join that was not up, which already
+    /// ended as a refusal.
+    pub(super) fn rest_when_lost(&self) {
+        let mut life = self.life().get();
+        if life.phase == JoinPhase::Up {
+            life.rests_lost = true;
+            self.life().set(life);
+        }
+    }
+
+    /// Give up the join the stack did not answer by the deadline of the group's life
     /// (`GroupPump::give_up`): no answer and no end of it is read.
     pub(super) fn give_up(&mut self) {
         self.waiting = None;
         self.end_read = true;
     }
 
-    /// The join's session went past its first step, the row's life up: the group is joined.
-    pub(super) fn went_up(&mut self) {
-        self.joined_once = true;
-    }
-
-    /// Whether a join of the group was joined: the row's life was up once.
+    /// Whether a join of the group was up.
     pub(super) fn was_joined(&self) -> bool {
-        self.joined_once
+        self.life().get().joined_once
     }
 
-    /// Whether the session passed the group over ([`Self::pass_over`]).
+    /// Whether the session passed the group over: its life at rest, it is joined again no more and
+    /// holds no transport.
     pub(super) fn passed_over(&self) -> bool {
-        self.passed_over
-    }
-
-    /// Pass the group over: the row's life at rest, it is joined again no more and holds no
-    /// transport. A session seated on a refused join all the same ends at its open. Whether it
-    /// was not passed over before.
-    pub(super) fn pass_over(&mut self) -> bool {
-        !core::mem::replace(&mut self.passed_over, true)
+        self.join_phase() == JoinPhase::Rested
     }
 
     /// The group's address and the port its socket was bound on, where its stack named them.
@@ -2380,17 +2669,16 @@ impl<
     /// session did not pass it over. A group whose session ended on its own counts until it is
     /// joined again, as the open holds its row from the open to the close.
     pub(super) fn joined(&self) -> bool {
-        if !self.joined_once || self.seat_opening() != GroupOpen::Joined {
+        if !self.was_joined() || self.seat_opening() != GroupOpen::Joined {
             return false;
         }
-        !self.passed_over
+        !self.passed_over()
     }
 
     /// Whether the group still stands for the session: joined, under way, or to be joined again,
-    /// as long as the session did not pass it over, which it does once the row's life rests
-    /// (`Groups::group_rested`).
+    /// as long as the session did not pass it over, which it does once the group's life rests.
     pub(super) fn stands(&self) -> bool {
-        !self.passed_over
+        !self.passed_over()
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -7079,82 +7367,275 @@ mod on_use_row_tests {
 }
 
 #[cfg(test)]
-mod life_input_tests {
-    use super::{join_answer, life_input, GroupOpen};
-    use wz_session_core::link_life::{LinkInput, LinkPhase};
+mod join_life_tests {
+    use super::{GroupOpen, JoinLife, JoinMove, JoinPhase, JoinRead, JoinStep, JoinTimes};
+    use wz_session_core::link_life::{OpenRetry, PaceRule};
 
-    const DIALING: LinkPhase = LinkPhase::Dialing { row: 0 };
-    const HANDSHAKING: LinkPhase = LinkPhase::Handshaking {
-        row: 0,
-        deadline_us: 9,
+    /// A join and its first step by 1 ms, a lost group joined again 5 ms after, a join refused
+    /// before any was up tried once.
+    const TIMES: JoinTimes = JoinTimes {
+        open_us: 1_000,
+        attempt_us: 0,
+        #[cfg(feature = "link-settings")]
+        bound_us: None,
+        redial_us: Some(5_000),
+        retry: OpenRetry::Once,
+        pace: PaceRule::PICO,
+        #[cfg(feature = "link-times")]
+        stated: None,
     };
 
-    /// What a group brings its row's life: the open at the row's first look whatever the join
-    /// stands at, the end of a session to read, the stack's late answer, and the join over once a
-    /// step ran on past it. The CONTROL is a step that ran on with the life up, which brings
-    /// nothing. Turned red by a first look read as anything but the open (`LinkPhase::Idle`), by
-    /// an end read as the life's time only, by a late answer not told, and by a join held over
-    /// past a step that ran on (`Established` not read for a life in its handshake).
-    #[test]
-    fn a_group_brings_its_life_the_open_its_end_its_answer_and_its_first_step() {
-        for waiting in [None, Some(GroupOpen::UnderWay), Some(GroupOpen::Joined)] {
-            assert_eq!(
-                life_input(LinkPhase::Idle, Some(false), waiting, false),
-                LinkInput::Open,
-                "{waiting:?}: the row's first look opens the life"
-            );
+    /// What a look reads where the stack answered `waiting` and the join's session runs.
+    fn answered(waiting: Option<GroupOpen>) -> JoinRead {
+        JoinRead {
+            waiting,
+            finished: Some(false),
+            ..JoinRead::default()
         }
+    }
+
+    /// What a look reads after a step that ran on past the join's first.
+    const RAN_ON: JoinRead = JoinRead {
+        waiting: None,
+        finished: Some(false),
+        ended: false,
+        ran_on: true,
+    };
+
+    /// What a look reads of a join whose session ended, before it reads the end.
+    const ENDED: JoinRead = JoinRead {
+        waiting: None,
+        finished: Some(true),
+        ended: true,
+        ran_on: false,
+    };
+
+    /// What a look reads where the row holds no join and no end is unread.
+    const NONE_HELD: JoinRead = JoinRead {
+        waiting: None,
+        finished: None,
+        ended: false,
+        ran_on: false,
+    };
+
+    fn step(step: JoinStep) -> JoinMove {
+        JoinMove {
+            step,
+            give_up: false,
+            stop: false,
+            up: false,
+        }
+    }
+
+    /// A life whose open's join the stack made at 0 and whose session went past its first step.
+    fn up() -> JoinLife {
+        let mut life = JoinLife::NEW;
+        let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0);
+        let _ = life.look(RAN_ON, &TIMES, 10);
+        life
+    }
+
+    /// The open's join made at once waits for its session's first step by the open's timeout and
+    /// is up once a step ran on past it; lost, it is joined again past the reopen wait, a join
+    /// asked of the engine where the row holds none, and that join waits by the open's timeout
+    /// again. Turned red by a join made read as up before its first step (`JoinPhase::Joined`
+    /// skipped), a lost group not joined again (`JoinLife::lost` resting with a redial), or a
+    /// join again asked before its wait is over.
+    #[test]
+    fn a_lost_group_is_joined_again_past_the_reopen_wait() {
+        let mut life = JoinLife::NEW;
         assert_eq!(
-            life_input(LinkPhase::Up, Some(true), None, false),
-            LinkInput::Ended,
-            "an end to read"
+            life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0),
+            step(JoinStep::Wake(Some(1_000))),
+            "the join made, its first step waited for by the open's timeout"
+        );
+        let mut moved = step(JoinStep::Wake(None));
+        moved.up = true;
+        assert_eq!(
+            life.look(RAN_ON, &TIMES, 10),
+            moved,
+            "up once a step ran on"
+        );
+        assert!(life.joined_once, "CONTROL: a join was up");
+        assert_eq!(
+            life.look(ENDED, &TIMES, 100),
+            step(JoinStep::Wake(Some(5_100))),
+            "lost: joined again past the reopen wait"
         );
         assert_eq!(
-            life_input(DIALING, Some(false), Some(GroupOpen::Joined), false),
-            LinkInput::DialMade,
-            "joined after the call returned"
+            life.look(NONE_HELD, &TIMES, 5_099),
+            step(JoinStep::Wake(Some(5_100))),
+            "nothing before the wait is over"
         );
         assert_eq!(
-            life_input(DIALING, Some(false), Some(GroupOpen::Refused), false),
-            LinkInput::DialRefused,
-            "refused after the call returned"
+            life.look(NONE_HELD, &TIMES, 5_100),
+            step(JoinStep::Join),
+            "the join again asked of the engine"
         );
         assert_eq!(
-            life_input(DIALING, Some(false), Some(GroupOpen::UnderWay), false),
-            LinkInput::Tick,
-            "still under way"
-        );
-        assert_eq!(
-            life_input(HANDSHAKING, Some(false), None, true),
-            LinkInput::Established,
-            "a step ran on past the join's first"
-        );
-        assert_eq!(
-            life_input(HANDSHAKING, Some(false), None, false),
-            LinkInput::Tick,
-            "a look with no step before it holds the join in its handshake"
-        );
-        assert_eq!(
-            life_input(HANDSHAKING, None, None, true),
-            LinkInput::Tick,
-            "a join whose end was read went past nothing"
-        );
-        assert_eq!(
-            life_input(LinkPhase::Up, Some(false), None, true),
-            LinkInput::Tick,
-            "CONTROL: a step that ran on with the life up"
+            life.look(answered(Some(GroupOpen::Joined)), &TIMES, 5_200),
+            step(JoinStep::Wake(Some(6_200))),
+            "the join again made, waited for by the open's timeout"
         );
     }
 
-    /// What a join came to at once, as the life's dial reads it: under way, made or refused.
-    /// Turned red by a join under way read as made, which builds a session on a group the stack
-    /// has not joined, and by a refusal read as under way, which waits out the deadline for an
-    /// answer given.
+    /// A join asked of the engine that leaves the row holding none is refused: the life walks on
+    /// past it rather than asking again in the same look. Turned red by a second ask
+    /// (`JoinPhase::Asking` read as `Waiting`).
     #[test]
-    fn a_groups_join_answers_its_lifes_dial_as_the_stack_stands() {
-        assert_eq!(join_answer(GroupOpen::UnderWay), LinkInput::DialPending);
-        assert_eq!(join_answer(GroupOpen::Joined), LinkInput::DialMade);
-        assert_eq!(join_answer(GroupOpen::Refused), LinkInput::DialRefused);
+    fn a_join_asked_once_and_not_held_is_refused() {
+        let mut life = up();
+        let _ = life.look(ENDED, &TIMES, 100);
+        assert_eq!(life.look(NONE_HELD, &TIMES, 5_100), step(JoinStep::Join));
+        assert_eq!(
+            life.look(NONE_HELD, &TIMES, 5_100),
+            step(JoinStep::Wake(Some(10_100))),
+            "refused: joined again past the next reopen wait"
+        );
+    }
+
+    /// A join refused where the session of the join before is still unread is refused at once,
+    /// with no join asked of the engine, which would find the group's place held. Turned red by
+    /// a join asked while the end is unread (`JoinLife::ask` reading the answer alone).
+    #[test]
+    fn a_join_is_refused_while_the_end_before_it_is_unread() {
+        let mut life = up();
+        let _ = life.look(ENDED, &TIMES, 100);
+        let unread = JoinRead {
+            finished: Some(true),
+            ..NONE_HELD
+        };
+        assert_eq!(
+            life.look(unread, &TIMES, 5_100),
+            step(JoinStep::Wake(Some(10_100))),
+            "refused, no join asked"
+        );
+    }
+
+    /// A join the stack has not answered by the open's timeout is given up, and one made whose
+    /// session did not go past its first step by then is stopped; before any join was up, with the
+    /// retry over, the session goes on without the group where it rests unreached, and ends
+    /// otherwise. Turned red by a deadline not kept (`JoinPhase::Asked` or `Joined` waiting on),
+    /// or a refusal before any join was up joined again past the reopen wait.
+    #[test]
+    fn a_join_not_up_by_the_open_timeout_rests_or_ends_the_session() {
+        for rests in [true, false] {
+            let end = if rests { JoinStep::Rest } else { JoinStep::End };
+            let mut life = JoinLife::NEW;
+            life.rests_unreached = rests;
+            assert_eq!(
+                life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0),
+                step(JoinStep::Wake(Some(1_000))),
+                "under way: given up at the open's timeout"
+            );
+            let mut moved = step(end);
+            moved.give_up = true;
+            assert_eq!(
+                life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 1_000),
+                moved,
+                "rests {rests}: the join given up"
+            );
+            let mut life = JoinLife::NEW;
+            life.rests_unreached = rests;
+            let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0);
+            let mut moved = step(end);
+            moved.stop = true;
+            assert_eq!(
+                life.look(answered(None), &TIMES, 1_000),
+                moved,
+                "rests {rests}: the join stopped"
+            );
+            assert_eq!(
+                life.phase(),
+                if rests {
+                    JoinPhase::Rested
+                } else {
+                    JoinPhase::Ended
+                }
+            );
+        }
+    }
+
+    /// A join refused before any was up is tried again at the pace of the open's retry while it
+    /// lasts. Turned red by a retry that waits the reopen wait, or none.
+    #[test]
+    fn a_join_refused_before_any_was_up_is_tried_again_at_the_retry_pace() {
+        let times = JoinTimes {
+            retry: OpenRetry::For { ms: 10_000 },
+            ..TIMES
+        };
+        let mut life = JoinLife::NEW;
+        assert_eq!(
+            life.look(answered(Some(GroupOpen::Refused)), &times, 0),
+            step(JoinStep::Wake(Some(100_000))),
+            "the retry's first wait"
+        );
+    }
+
+    /// A lost group whose end warrants no join again, or whose session joins nothing again, rests.
+    /// Turned red by a rest not read (`JoinLife::rests_lost`), or a loss with no redial that ends
+    /// the session.
+    #[test]
+    fn a_lost_group_rests_where_it_joins_nothing_again() {
+        let mut life = up();
+        let mut life_no_redial = life;
+        life.rests_lost = true;
+        assert_eq!(life.look(ENDED, &TIMES, 100), step(JoinStep::Rest));
+        let times = JoinTimes {
+            redial_us: None,
+            ..TIMES
+        };
+        assert_eq!(
+            life_no_redial.look(ENDED, &times, 100),
+            step(JoinStep::Rest)
+        );
+        assert_eq!(life_no_redial.phase(), JoinPhase::Rested);
+    }
+
+    /// What brings the life something apart from its time: its open, an end, a late answer, a
+    /// first step run past. The CONTROL is a step that ran on with the join up, which brings
+    /// nothing. Turned red by a first look not read as the open, or a step past the first read
+    /// as a move of a join that is up.
+    #[test]
+    fn a_group_brings_its_life_the_open_its_end_its_answer_and_its_first_step() {
+        assert!(JoinLife::NEW.brings(&NONE_HELD), "the open");
+        let mut life = JoinLife::NEW;
+        let _ = life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0);
+        assert!(
+            life.brings(&answered(Some(GroupOpen::Joined))),
+            "a late answer"
+        );
+        assert!(
+            life.brings(&answered(Some(GroupOpen::Refused))),
+            "a late refusal"
+        );
+        assert!(
+            !life.brings(&answered(Some(GroupOpen::UnderWay))),
+            "under way"
+        );
+        let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 10);
+        assert!(life.brings(&RAN_ON), "a step past the join's first");
+        let life = up();
+        assert!(life.brings(&ENDED), "an end");
+        assert!(!life.brings(&RAN_ON), "CONTROL: a step with the join up");
+    }
+
+    /// A group whose endpoint states the waits between its tries waits those after a round,
+    /// counted from its open again once a join was up. Turned red by the session's wait read where
+    /// the endpoint states one (`JoinLife::end_round`).
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_group_waits_what_its_endpoint_states_after_a_round() {
+        let stated = PaceRule::PICO;
+        let times = JoinTimes {
+            stated: Some(stated),
+            ..TIMES
+        };
+        let mut life = up();
+        assert_eq!(
+            life.look(ENDED, &times, 100),
+            step(JoinStep::Wake(Some(100 + stated.round_wait_us(0))))
+        );
     }
 }
 
