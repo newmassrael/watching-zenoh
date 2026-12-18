@@ -1020,7 +1020,8 @@ pub(crate) unsafe fn held_declaration(
     }
     Some(wz_capi_port::HeldDeclaration {
         declaration: wz_session_core::session_tables::KeyexprRef {
-            id: hold.mapping_id(),
+            // SAFETY: the hold was taken of `engine`'s session, which the caller holds.
+            id: unsafe { hold.mapping_id() },
             row: hold.row(),
         },
         prefix_len: state.keyexpr.len(),
