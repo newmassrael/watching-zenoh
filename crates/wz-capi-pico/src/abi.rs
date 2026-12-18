@@ -265,7 +265,7 @@ impl z_owned_slice_t {
 /// names the session that keeps the key's text, by which the session is known to stand before the
 /// row is read. An owned key's loan is the owned key itself, whose two words past the loan hold
 /// the rest of its declaration (`crate::keyexpr::DeclaredKeyexpr`); an entity's is the same six
-/// words, written in its row (`crate::keyexpr::write_row_loan`).
+/// words, lent in its row (`crate::keyexpr::write_row_owner`).
 ///
 /// Keeping `{ start, len }` at slots 0/1 for BOTH is what lets
 /// `crate::keyexpr::keyexpr_str` stay a single branchless read: the literal

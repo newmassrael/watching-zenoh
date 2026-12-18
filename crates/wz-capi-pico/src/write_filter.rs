@@ -189,7 +189,7 @@ pub(crate) fn declare_filtered(
     // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
     // it, and no one reads them before the entity's handle is handed out; that handle holds a
     // count of the engine the loan names while the loan is lent.
-    unsafe { crate::keyexpr::write_row_loan(declared.loan, declared.key, engine) };
+    unsafe { crate::keyexpr::write_row_owner(declared.loan, engine) };
     Ok(Filtered {
         filter: WriteFilter {
             id: declared.filter,
@@ -585,7 +585,7 @@ mod tests {
     /// the session's counter, the loan of its key and its id lie in its filter's row's own words,
     /// and the filter it gets holds back what it sends while nothing on a session with no peer
     /// matches. Turned red by a `declare_filtered` that answers the caller's key rather than the
-    /// record's, a loan or an id not written in the row (`write_row_loan` and the facts' write
+    /// record's, a loan or an id not written in the row (the session's loan and the facts' write
     /// there), or a filter declared matched.
     #[test]
     #[cfg(feature = "link-tcp")]

@@ -2557,7 +2557,7 @@ impl PlainPublisher {
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     fn key<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
-        // the declaration (`crate::keyexpr::write_row_loan`); null once the session closed.
+        // the declaration (`crate::keyexpr::write_row_owner`); null once the session closed.
         unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
     }
 

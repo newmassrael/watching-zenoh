@@ -10,9 +10,8 @@
 //! `z_declare_*` read the borrowed UTF-8 back via `keyexpr_str`.
 
 use core::ffi::{c_char, c_void};
-use core::mem::ManuallyDrop;
 
-use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, KeyView, SessionKeys, WireKey};
+use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, SessionKeys, WireKey};
 use wz_session_core::keyexpr_canon::{
     canonize_parts_as, CanonKey, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
@@ -299,46 +298,35 @@ fn judge_canon(text: &str, bounded: bool) -> Result<CanonKey<'_>, ZResult> {
     }
 }
 
-/// Write the loan of the key `key` of an entity of `engine`'s session into its row's own words,
-/// `words`, in the one form of a key this crate keeps ([`DeclaredKeyexpr`]): the key's text where
-/// the row keeps it, the declaration the row holds that the key begins with, and the bits of a
-/// holder of the engine, which name it by its address and hold no count of it: the loan is lent
-/// while the row stands, which its session does. A key made of the loan reads all of it where it lies, as it reads a key the
-/// program owns, so no door asks the engine for the row the words lie in. The words are never let
-/// go of as a key: the hold of the declaration and the text are the row's, which go with it.
+/// Write the owner of the loan of an entity's key into its row's own words, `words`: the engine of
+/// `engine`'s session, named by its address and holding no count of it, since the loan is lent
+/// while the row stands, which its session does. The session wrote the rest as it put the row
+/// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), in the one form of a key this crate keeps
+/// ([`DeclaredKeyexpr`]): the key's text where the row keeps it and the declaration the row holds
+/// that the key begins with, so a key made of the loan reads all of it where it lies, as it reads
+/// a key the program owns, and no door asks the engine for the row the words lie in. The words are
+/// never let go of as a key: the hold of the declaration and the text are the row's, which go with
+/// it.
 ///
 /// # Safety
-/// `words` are the row's own words, standing while the entity does, written by no one else; the
-/// engine stands while the loan is lent, which is no longer than the row it lies in; `key` is what
-/// the declaration lent, whose text lies in the row, a `str` there while the row stands, and whose
-/// declaration the row holds while it stands.
-pub(crate) unsafe fn write_row_loan(
+/// `words` are the row's own words, standing while the entity does, no loan of them handed out yet
+/// and written by no one else meanwhile; the engine stands while the loan is lent, which is no
+/// longer than the row it lies in.
+pub(crate) unsafe fn write_row_owner(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    key: KeyView,
     engine: &crate::session::EngineHold,
 ) {
-    let own = key.own;
-    // SAFETY: the caller's: the words are the row's, as many as a key's six (the assertion beside
-    // `DeclaredKeyexpr`), and the text is the row's, a `str` that stands while the words do.
+    // SAFETY: the caller's: the words are a key's six laid out as the session lends them (the
+    // assertion beside `DeclaredKeyexpr`), of which the engine's slot alone is written; the holder
+    // copied there counts nothing and is never dropped, the words never being let go of as a key.
     unsafe {
-        let text = HeldKey::at_row(core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-            key.start, key.len,
-        )));
-        words
-            .as_ptr()
-            .cast::<ManuallyDrop<DeclaredKeyexpr>>()
-            .write(ManuallyDrop::new(DeclaredKeyexpr {
-                text,
-                marks: own.map_or(0, |own| own.row_address()),
-                engine: Some(core::ptr::read(engine)),
-                covers: own.map_or(0, |own| own.prefix_len),
-                row: own.map(|own| own.row),
-            }));
+        core::ptr::addr_of_mut!((*words.as_ptr().cast::<DeclaredKeyexpr>()).engine)
+            .write(Some(core::ptr::read(engine)));
     }
 }
 
 /// The key `ke` lends, in the one form of a key this crate keeps ([`DeclaredKeyexpr`]): a key the
-/// program owns, or an entity's, written in its row's words ([`write_row_loan`]). `None` for a
+/// program owns, or an entity's, lent in its row's words ([`write_row_owner`]). `None` for a
 /// view, whose slot 3 is null, and for a key of no session, which is lent as one and holds no
 /// declaration.
 ///
@@ -498,7 +486,8 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
 ///
 /// A loan of it is the key itself ([`declared_of`]): slots 0 to 3 are the loan's, and slot 3, the
 /// engine, is what tells it from a view (null). An entity's key is lent in the same six words, in
-/// its row ([`write_row_loan`]), so every loan that names an engine is read as one form.
+/// its row, which the session writes but for the engine ([`write_row_owner`]), so every loan that
+/// names an engine is read as one form.
 #[repr(C)]
 pub(crate) struct DeclaredKeyexpr {
     text: HeldKey,
@@ -524,6 +513,12 @@ const _: () = assert!(
         && core::mem::size_of::<DeclaredKeyexpr>()
             <= core::mem::size_of::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>()
         && core::mem::align_of::<DeclaredKeyexpr>() <= core::mem::align_of::<usize>()
+        // Each slot where the session's loan of an entity's key puts it
+        // (`wz_session_core::session_tables::KeyLoan`).
+        && core::mem::offset_of!(DeclaredKeyexpr, marks) == core::mem::size_of::<[usize; 2]>()
+        && core::mem::offset_of!(DeclaredKeyexpr, engine) == core::mem::size_of::<[usize; 3]>()
+        && core::mem::offset_of!(DeclaredKeyexpr, covers) == core::mem::size_of::<[usize; 4]>()
+        && core::mem::offset_of!(DeclaredKeyexpr, row) == core::mem::size_of::<[usize; 5]>()
 );
 
 impl DeclaredKeyexpr {
@@ -887,7 +882,7 @@ impl DeclaredKeyexpr {
 /// key gives its hold and its text back to the engine it reaches as it goes.
 #[cfg(feature = "advanced")]
 pub(crate) struct PlacedKey {
-    key: ManuallyDrop<DeclaredKeyexpr>,
+    key: core::mem::ManuallyDrop<DeclaredKeyexpr>,
     engine: Option<crate::session::EngineUnder>,
 }
 
@@ -905,7 +900,7 @@ impl PlacedKey {
             .take()
             .map(|hold| unsafe { crate::session::under(&hold) });
         Self {
-            key: ManuallyDrop::new(key),
+            key: core::mem::ManuallyDrop::new(key),
             engine,
         }
     }
@@ -3927,17 +3922,16 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// An entity's loan is written in its row's words in the one form of a key: read back as a key
-    /// whose text is the row's and whose slot 2 is its declaration's count, named on the wire by
-    /// that declaration's id, and copied through the same body as a key the program owns, with one
-    /// more hold at that count; an entity lent no declaration is lent a key that names none, read
-    /// as a key and not as a view. Turned red by a row's loan whose slot 2 is not the count (the
-    /// copy takes no hold), whose cover or row are not the declaration's (the wire names no id),
-    /// or whose slot 3 is null (read as a view, a copy of its own).
+    /// An entity's loan as the session lends it in its row's words, its engine written here, is the
+    /// one form of a key: read back as a key whose text is the row's and whose slot 2 is its
+    /// declaration's count, named on the wire by that declaration's id, and copied through the
+    /// same body as a key the program owns, with one more hold at that count; an entity lent no
+    /// declaration is lent a key that names none, read as a key and not as a view. Turned red by
+    /// a loan whose slots are not where the key keeps them (the copy takes no hold, or the wire
+    /// names no id), or by an owner not written in slot 3 (read as a view, a copy of its own).
     #[test]
     fn a_rows_loan_is_read_as_a_key_and_copied_through_the_same_body() {
-        use core::ptr::NonNull;
-        use wz_session_core::session_tables::{KeyexprCount, KEY_LOAN_WORDS};
+        use wz_session_core::session_tables::{KeyLoan, KeyexprCount, LentDeclaration};
 
         let (session, engine) = listening();
         let shared = crate::session::EngineHold::as_ref(&engine);
@@ -3949,14 +3943,24 @@ mod arena_key_tests {
         // SAFETY: the count lies in the declaration's row, which `declared` holds to the end.
         let count = unsafe { &*(count_at as *const KeyexprCount) };
         let text = "demo/rowloan/**";
-        // SAFETY: as above: the count is the row's, standing while `declared` holds it.
-        let lent_key = unsafe { KeyView::holding(text, row, declared.literal(), id, count) };
-        let mut words = [0usize; KEY_LOAN_WORDS];
-        let at = NonNull::from(&mut words);
+        let loan = KeyLoan::zero();
+        let held = LentDeclaration {
+            handle: row,
+            count,
+            covers: declared.literal().len(),
+        };
         // SAFETY: the words stand to the end of the test and no one else writes them; the text is
-        // static, and the engine stands while `engine` holds it.
-        unsafe { write_row_loan(at, lent_key, &engine) };
-        let lent = at.as_ptr().cast::<z_loaned_keyexpr_t>().cast_const();
+        // static, the declaration's row stands while `declared` holds it, and the engine while
+        // `engine` holds it.
+        unsafe {
+            loan.lend(text, Some(held));
+            write_row_owner(loan.words(), &engine);
+        }
+        let lent = loan
+            .words()
+            .as_ptr()
+            .cast::<z_loaned_keyexpr_t>()
+            .cast_const();
         // SAFETY: the loan is the words written above, live to the end of the block.
         unsafe {
             assert_eq!(keyexpr_str(lent), Some(text), "the row's text");
@@ -3981,11 +3985,17 @@ mod arena_key_tests {
         }
 
         let bare = "demo/rowloan-bare";
-        let mut plain = [0usize; KEY_LOAN_WORDS];
-        let at = NonNull::from(&mut plain);
+        let plain = KeyLoan::zero();
         // SAFETY: as above.
-        unsafe { write_row_loan(at, KeyView::literal(bare), &engine) };
-        let lent = at.as_ptr().cast::<z_loaned_keyexpr_t>().cast_const();
+        unsafe {
+            plain.lend(bare, None);
+            write_row_owner(plain.words(), &engine);
+        }
+        let lent = plain
+            .words()
+            .as_ptr()
+            .cast::<z_loaned_keyexpr_t>()
+            .cast_const();
         // SAFETY: as above.
         unsafe {
             assert!(declared_of(lent).is_some(), "a key's form, not a view");

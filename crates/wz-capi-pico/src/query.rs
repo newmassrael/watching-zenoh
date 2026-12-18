@@ -658,7 +658,7 @@ impl QueryMarshal {
     /// Sibling shapes in this crate, for orientation: `SampleMarshal`
     /// (`pubsub.rs`) is built in the callback frame and never moved; a
     /// queryable's loan is written once in its row, which does not move
-    /// (`crate::keyexpr::write_row_loan`). Both reach the same invariant:
+    /// (`crate::keyexpr::write_row_owner`). Both reach the same invariant:
     /// bind at the final address.
     fn bind(&mut self) {
         let key = self.key_text();

@@ -2443,11 +2443,7 @@ unsafe fn detect_publishers_on(
             Ok(declared) => {
                 if let Some(handle) = out {
                     handle.cast::<crate::entity_handle::EntityHandle>().write(
-                        crate::entity_handle::EntityHandle::declared(
-                            &engine,
-                            declared.id,
-                            declared.key,
-                        ),
+                        crate::entity_handle::EntityHandle::declared(&engine, declared.id),
                     );
                 }
                 Z_OK
