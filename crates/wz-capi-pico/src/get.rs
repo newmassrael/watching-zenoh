@@ -151,11 +151,12 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::wire_key_of;
 use crate::option_defaults::{write_defaults, Defaults};
-use crate::pubsub::{z_loaned_sample_t, SampleMarshal, SampleParts};
+use crate::pubsub::{z_loaned_sample_t, SampleCell, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
+use core::cell::UnsafeCell;
 use wz_capi_port::WireKey;
 
 // The reply's closure, the owned error and the values a get states are in every build; a get's are
@@ -194,8 +195,16 @@ pub const Z_GET_TIMEOUT_DEFAULT: u64 = 10_000;
 /// meant to intercept.
 #[repr(C)]
 pub(crate) struct ReplyMarshal {
-    /// The sample the reply carries: the Put/Del body, or the error's payload and encoding.
+    /// The sample the reply carries: the Put/Del body, or the error's payload and encoding. First,
+    /// so a cell naming it names the reply too ([`reply_part_holding`]).
     sample: SampleMarshal,
+    /// The cell `z_reply_ok` lends, naming [`Self::sample`] with the reply's payload; and the
+    /// error's readers read through it. Written once the marshal lies where it is read
+    /// ([`Self::bind_cells`]); emptied by a take of the sample out of the reply.
+    sample_cell: UnsafeCell<SampleCell>,
+    /// The cell `z_reply_err` lends, naming this marshal; emptied by a take of the error out of
+    /// the reply.
+    err_cell: UnsafeCell<crate::abi::Cell<()>>,
     is_ok: bool,
     /// The node and entity the Response names in its responder extension, all zero for a
     /// Response that names none: what `z_reply_replier_id` answers. Not the sample's source,
@@ -285,13 +294,22 @@ impl Holders {
         }
     }
 
-    /// The owners now, for the tests.
-    #[cfg(test)]
+    /// The owners now.
     fn held(&self) -> u32 {
         #[cfg(not(feature = "single-thread"))]
         return self.0.load(core::sync::atomic::Ordering::Acquire);
         #[cfg(feature = "single-thread")]
         return self.0.get();
+    }
+
+    /// Whether an owned reply holds the marshal: a kept reply's, never a lent one's.
+    fn kept(&self) -> bool {
+        self.held() > 0
+    }
+
+    /// Whether more than one owned reply holds the marshal.
+    fn shared(&self) -> bool {
+        self.held() > 1
     }
 }
 
@@ -340,32 +358,68 @@ impl ReplyMarshal {
         sample
     }
 
-    /// The marshal a get's callback is lent for `view`: a view of its `sample`
+    /// Write at `at` the marshal a get's callback is lent for `view`: a view of its `sample`
     /// ([`Self::sample_of`]), with nothing copied, as a subscriber's sample is lent
-    /// ([`SampleMarshal::lent`]), its payload viewed as `payload`, a chain of pieces among them.
-    /// What is kept past the call is copied when it is kept ([`KeptReply::write_at`]).
+    /// ([`SampleMarshal::lent`]), its payload viewed as `payload`, a chain of pieces among them,
+    /// and its cells bound there. What is kept past the call is copied when it is kept
+    /// ([`KeptReply::write_at`]).
     ///
     /// # Safety
-    /// The marshal is let go before `sample`, `payload` and the borrows they hold end.
-    unsafe fn lent(
+    /// `at` is valid for writes of a marshal and aligned for one, and stays where it is while the
+    /// marshal is read; the marshal is let go before `sample`, `payload` and the borrows they
+    /// hold end.
+    unsafe fn write_lent(
+        at: *mut Self,
         view: &ReplyRef<'_>,
         sample: &SampleRef<'_>,
         payload: &ByteBuf,
         shows_timestamp: bool,
-    ) -> Self {
+    ) {
         // SAFETY: the caller's.
-        let mut lent = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
-        if payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del) {
-            // SAFETY: the caller's: `payload` outlives the marshal.
-            unsafe { lent.view_payload(payload) };
+        unsafe {
+            at.write(Self {
+                sample: SampleMarshal::lent(sample, shows_timestamp),
+                sample_cell: UnsafeCell::new(SampleCell::empty()),
+                err_cell: UnsafeCell::new(crate::abi::Cell::lending(core::ptr::null::<Self>())),
+                is_ok: !matches!(view.kind, ReplyKind::Err),
+                #[cfg(feature = "unstable-api")]
+                replier: replier_of(view.responder),
+                holders: Holders::of(0),
+            });
+            let lends = payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del);
+            Self::bind_cells(at, lends.then_some(payload));
         }
-        Self {
-            sample: lent,
-            is_ok: !matches!(view.kind, ReplyKind::Err),
-            #[cfg(feature = "unstable-api")]
-            replier: replier_of(view.responder),
-            holders: Holders::of(0),
+    }
+
+    /// Write the cells of the marshal at `at`, which lies where it is read from now on: its
+    /// sample's, over `payload` or the sample's own payload, and its error's, each naming its part
+    /// of the marshal, which a reply's owners hold with it.
+    ///
+    /// # Safety
+    /// `at` holds a marshal that stays where it is while it is read, and `payload` outlives it.
+    unsafe fn bind_cells(at: *mut Self, payload: Option<&ByteBuf>) {
+        // SAFETY: the caller's; each field is written through a pointer to it.
+        unsafe {
+            (*at).sample.held = crate::pubsub::Held::OfReply;
+            let sample = &(*at).sample;
+            let cell = match payload {
+                Some(payload) => sample.cell_over(payload),
+                None => sample.cell(),
+            };
+            (*at).sample_cell.get().write(cell);
+            (*at)
+                .err_cell
+                .get()
+                .write(crate::abi::Cell::lending(at.cast_const()));
         }
+    }
+
+    /// The cell of the reply's sample, as `z_reply_ok` lends it and the error's readers read it.
+    pub(crate) fn sample_loan(&self) -> *const z_loaned_sample_t {
+        self.sample_cell
+            .get()
+            .cast_const()
+            .cast::<z_loaned_sample_t>()
     }
 
     /// The node at the far end of the link the reply came over, when its engine named one, on
@@ -386,17 +440,32 @@ impl KeptReply {
     /// nothing to drop.
     unsafe fn write_at(at: *mut Self, src: &ReplyMarshal) -> Result<(), crate::bytes::NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
+        let payload = crate::pubsub::cell_payload(src.sample_cell.get());
         // SAFETY: the caller's: the parts' place in a kept reply's, holding nothing.
-        unsafe { SampleParts::write_kept(parts, &src.sample)? };
+        unsafe { SampleParts::write_kept(parts, &src.sample, payload)? };
         let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the caller's: each field of the marshal is written once through a pointer to
-        // it, its sample over the parts written above, which are let go with it.
+        // it, its sample over the parts written above, which are let go with it, and its cells
+        // once it lies where it is read. A part a take emptied out of `src` is empty in the copy,
+        // as zenoh-pico's copy of a reply copies what the reply holds.
         unsafe {
             SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &mut *parts);
+            core::ptr::addr_of_mut!((*marshal).sample_cell)
+                .write(UnsafeCell::new(SampleCell::empty()));
+            core::ptr::addr_of_mut!((*marshal).err_cell).write(UnsafeCell::new(
+                crate::abi::Cell::lending(core::ptr::null::<ReplyMarshal>()),
+            ));
             core::ptr::addr_of_mut!((*marshal).is_ok).write(src.is_ok);
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*marshal).replier).write(src.replier);
             core::ptr::addr_of_mut!((*marshal).holders).write(Holders::of(1));
+            ReplyMarshal::bind_cells(marshal, None);
+            if (*src.sample_cell.get()).handle.is_null() {
+                (*marshal).sample_cell.get().write(SampleCell::empty());
+            }
+            if (*src.err_cell.get()).handle.is_null() {
+                (*(*marshal).err_cell.get()).handle = core::ptr::null_mut();
+            }
         }
         Ok(())
     }
@@ -446,21 +515,14 @@ unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
     true
 }
 
-/// The owned reply of the reply behind `src`: one owner more of a reply kept already, the same
+/// The kept reply of the reply `marshal`: one owner more of a reply kept already, the same
 /// object, and of a reply lent to a callback a copy in a place of its own from the pool of
 /// replies, bound at its final address. Every door that keeps a reply past its callback makes it,
-/// the reply's and the error's alike, which lend the one marshal under two types. `Z_ERR_GENERIC`
-/// for a `src` that is no reply, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is full or the copy's
-/// bytes find no room.
-///
-/// # Safety
-/// `src` must be null or a reply this crate lent to a callback or kept.
-unsafe fn clone_reply_marshal(src: *const z_loaned_reply_t) -> Result<*mut c_void, ZResult> {
-    let Some(marshal) = reply_marshal(src) else {
-        return Err(crate::result::Z_ERR_GENERIC);
-    };
+/// the reply's and the error's alike, whose cells name the one marshal.
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is full or the copy's bytes find no room.
+fn keep_reply_of(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
     if marshal.holders.hold_once_more()? {
-        return Ok(src.cast_mut().cast::<c_void>());
+        return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
     }
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -472,13 +534,82 @@ unsafe fn clone_reply_marshal(src: *const z_loaned_reply_t) -> Result<*mut c_voi
     Ok(owned.cast::<c_void>())
 }
 
+/// Write at `dst` the owned cell of the kept reply [`keep_reply_of`] makes of what the cell
+/// `marshal` names: the reply's and the error's alike, as both name a reply marshal.
+///
+/// # Safety
+/// `dst` is a nulled owned reply or error reply.
+pub(crate) unsafe fn keep_reply_into(dst: *mut u8, marshal: &ReplyMarshal) -> ZResult {
+    match keep_reply_of(marshal) {
+        Ok(kept) => {
+            dst.cast::<*mut c_void>().write(kept);
+            Z_OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// [`keep_reply_into`] of the reply the loaned cell `src` names.
+///
+/// # Safety
+/// `dst` is a nulled owned reply; `src` a reply's cell whose handle is not null.
+unsafe fn keep_reply(dst: *mut u8, src: *const c_void) -> ZResult {
+    match reply_marshal(src.cast()) {
+        Some(marshal) => keep_reply_into(dst, marshal),
+        None => crate::result::Z_ERR_GENERIC,
+    }
+}
+
+/// How the reply cell `cell` holds the reply it names: an owned reply's is one of the owners of
+/// its kept reply, and a callback's lends what the engine lends.
+///
+/// # Safety
+/// `cell` is a reply's cell whose handle is not null.
+unsafe fn reply_holding(cell: *const c_void) -> crate::abi::Holding {
+    match reply_marshal(cell.cast()) {
+        Some(marshal) if marshal.holders.kept() => crate::abi::Holding::Owns,
+        _ => crate::abi::Holding::Lends,
+    }
+}
+
+/// How a cell inside the reply marshal at `reply`, naming its sample or the marshal for its
+/// error, holds that part: it lends it for a reply one owner holds or none, and shares it for one
+/// several owned replies hold, which a take of the part must not empty for the others.
+///
+/// # Safety
+/// `reply` is a live reply marshal.
+pub(crate) unsafe fn reply_part_holding(reply: *const c_void) -> crate::abi::Holding {
+    if (*reply.cast::<ReplyMarshal>()).holders.shared() {
+        crate::abi::Holding::Shares
+    } else {
+        crate::abi::Holding::Lends
+    }
+}
+
+/// How the error reply cell `cell` holds the reply it names: the error cell inside the reply as
+/// [`reply_part_holding`] says, and an owned error reply's as one owner of its kept reply.
+///
+/// # Safety
+/// `cell` is an error reply's cell whose handle is not null.
+pub(crate) unsafe fn reply_err_holding(cell: *const c_void) -> crate::abi::Holding {
+    let Some(marshal) = crate::abi::handle_ref::<c_void, ReplyMarshal>(cell) else {
+        return crate::abi::Holding::Lends;
+    };
+    if core::ptr::eq(cell, marshal.err_cell.get().cast_const().cast()) {
+        return reply_part_holding(core::ptr::from_ref(marshal).cast());
+    }
+    reply_holding(cell)
+}
+
 crate::abi::impl_boxed_element!(
     z_owned_reply_t,
     z_moved_reply_t,
     z_loaned_reply_t,
+    (),
     248,
     free_reply_marshal,
-    clone_reply_marshal,
+    keep_reply,
+    reply_holding,
     z_internal_reply_null,
     z_internal_reply_check,
     z_reply_loan,
@@ -489,32 +620,24 @@ crate::abi::impl_boxed_element!(
     z_reply_take_from_loaned
 );
 
-/// Read the marshal behind a loaned reply, or `None` if the pointer is null.
+/// The marshal the loaned reply's cell names, or `None` on a null pointer or an empty cell.
 ///
 /// # Safety
-/// `reply` must be null or a pointer this crate handed to a reply callback.
+/// `reply` must be null or a reply's cell this crate wrote.
 pub(crate) unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
-    if reply.is_null() {
-        return None;
-    }
-    Some(&*(reply as *const ReplyMarshal))
+    crate::abi::handle_ref::<z_loaned_reply_t, ReplyMarshal>(reply)
 }
 
-/// The sample of the error behind a loaned reply error, which holds the error's payload and
-/// encoding as an Ok reply's sample holds its value; `None` for a null pointer. `z_reply_err`
-/// hands back the reply's marshal re-typed and an owned error's loan the marshal it holds, so this
-/// reads it as [`reply_marshal`] does.
+/// The sample of the error the loaned error reply's cell names, which holds the error's payload
+/// and encoding as an Ok reply's sample holds its value; `None` for a null pointer or an empty
+/// cell. The cell `z_reply_err` lends and an owned error's both name a reply marshal.
 ///
 /// # Safety
-/// `err` must be null or a pointer this crate handed back from `z_reply_err` or
-/// `z_reply_err_loan`.
+/// `err` must be null or an error reply's cell this crate wrote.
 pub(crate) unsafe fn reply_err_sample(
     err: *const z_loaned_reply_err_t,
 ) -> Option<*const z_loaned_sample_t> {
-    if err.is_null() {
-        return None;
-    }
-    Some((*(err as *const ReplyMarshal)).sample.as_loaned())
+    crate::abi::handle_ref::<z_loaned_reply_err_t, ReplyMarshal>(err).map(ReplyMarshal::sample_loan)
 }
 
 /// A C get's reply closure as its door adopts it — the querier plane's instantiation of the
@@ -657,14 +780,23 @@ unsafe fn hand_whole(
     shows_timestamp: bool,
 ) {
     let sample = ReplyMarshal::sample_of(view, parts);
-    // SAFETY: the marshal is dropped at the end of this call, before `sample` and inside the
-    // borrows of `view` and `parts`.
-    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload, shows_timestamp) };
-    // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), so the pointer
-    // is the marshal's mutable one, erased to the port's argument.
-    let reply = core::ptr::from_mut(&mut marshal)
-        .cast::<c_void>()
-        .cast_const();
+    // Never dropped: every part of a lent marshal is lent, so its drop would let go of nothing.
+    let mut marshal = core::mem::MaybeUninit::<ReplyMarshal>::uninit();
+    // SAFETY: the place is this frame's and stays where it is for the call; the marshal is read no
+    // later than this call's end, before `sample` and inside the borrows of `view` and `parts`.
+    unsafe {
+        ReplyMarshal::write_lent(
+            marshal.as_mut_ptr(),
+            view,
+            &sample,
+            parts.payload,
+            shows_timestamp,
+        )
+    };
+    let mut cell = crate::abi::Cell::lending(marshal.as_ptr());
+    // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), and a take
+    // empties the cell, so the pointer is the cell's mutable one, erased to the port's argument.
+    let reply = core::ptr::from_mut(&mut cell).cast::<c_void>().cast_const();
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed reply is valid only
     // for its length (pico's contract).
     unsafe { crate::ffi::InCallback::call(call, reply, context) };
@@ -1710,7 +1842,7 @@ pub unsafe extern "C" fn z_reply_is_ok(reply: *const z_loaned_reply_t) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_ok(reply: *const z_loaned_reply_t) -> *const z_loaned_sample_t {
     guard_val(|| match reply_marshal(reply) {
-        Some(marshal) if marshal.is_ok => marshal.sample.as_loaned(),
+        Some(marshal) if marshal.is_ok => marshal.sample_loan(),
         _ => core::ptr::null(),
     })
 }
@@ -1722,9 +1854,7 @@ pub unsafe extern "C" fn z_reply_err(
     reply: *const z_loaned_reply_t,
 ) -> *const z_loaned_reply_err_t {
     guard_val(|| match reply_marshal(reply) {
-        Some(marshal) if !marshal.is_ok => {
-            marshal as *const ReplyMarshal as *const z_loaned_reply_err_t
-        }
+        Some(marshal) if !marshal.is_ok => marshal.err_cell.get().cast_const().cast(),
         _ => core::ptr::null(),
     })
 }
@@ -1732,8 +1862,8 @@ pub unsafe extern "C" fn z_reply_err(
 /// An owned reply of a loaned one (pico `z_reply_clone`): a copy of one lent to a callback, one
 /// owner more of one kept already.
 ///
-/// Routed through the SAME `clone_reply_marshal` `z_reply_take_from_loaned` uses, so the two
-/// cannot diverge.
+/// Routed through the SAME `keep_reply` `z_reply_take_from_loaned` keeps a lent reply with, so the
+/// two cannot diverge.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
@@ -1821,9 +1951,12 @@ mod tests {
         then: impl FnOnce(&ReplyMarshal) -> R,
     ) -> R {
         let sample = ReplyMarshal::sample_of(view, parts);
-        // SAFETY: the marshal is let go before `sample`, `view` and `parts`.
-        let marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload, true) };
-        then(&marshal)
+        let mut at = core::mem::MaybeUninit::<ReplyMarshal>::uninit();
+        // SAFETY: the place is this frame's and stays where it is; the marshal is let go before
+        // `sample`, `view` and `parts`.
+        unsafe { ReplyMarshal::write_lent(at.as_mut_ptr(), view, &sample, parts.payload, true) };
+        // SAFETY: written just above.
+        then(unsafe { &*at.as_ptr() })
     }
 
     /// `then` of a reply kept of the lent `lent`, written where it lies and let go of after.
@@ -1849,7 +1982,8 @@ mod tests {
         use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let read = |marshal: &ReplyMarshal| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
-            let loaned = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+            let cell = crate::abi::Cell::lending(marshal);
+            let loaned = cell.as_loaned::<z_loaned_reply_t>();
             // SAFETY: a reply this crate marshalled, and an out of this frame.
             let code = unsafe { crate::link_peer::zext_reply_get_link_peer(loaned, &mut out) };
             (code, out.id)
@@ -1885,7 +2019,7 @@ mod tests {
         let read = |marshal: &ReplyMarshal| {
             // SAFETY: the marshal is bound and alive while it is read.
             unsafe {
-                crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(marshal.sample.as_loaned()))
+                crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(marshal.sample_loan()))
                     .expect("a payload")
                     .as_slice()
                     .as_ptr()
@@ -1979,7 +2113,7 @@ mod tests {
     /// A get's callback shows its C closure the reply's timestamp only when it is told to, the
     /// marshal hiding it rather than the reply being copied without it, as a subscriber's sample
     /// is: the get that shows timestamps reads the record's, the one that does not reads none.
-    /// Turned red by a hand-out that drops the flag (`ReplyMarshal::lent` lending with `true`)
+    /// Turned red by a hand-out that drops the flag (`ReplyMarshal::write_lent` lending with `true`)
     /// or reads the record's timestamp whatever it is told.
     #[test]
     fn a_gets_callback_shows_the_timestamp_only_when_told() {
@@ -2023,7 +2157,7 @@ mod tests {
         let mut read = None;
         let lent = lend_parts(&view, HeldPayloadPieces::Whole, &mut |parts| {
             lent_over(&view, parts, |marshal| {
-                let sample = marshal.sample.as_loaned();
+                let sample = marshal.sample_loan();
                 // SAFETY: the sample is the marshal's, alive and bound while it is read.
                 read = Some(unsafe {
                     let bytes = |bytes: *const crate::abi::z_loaned_bytes_t| {
@@ -2061,11 +2195,10 @@ mod tests {
         let mut error_read = None;
         lend_parts(&error, HeldPayloadPieces::Whole, &mut |parts| {
             lent_over(&error, parts, |marshal| {
+                let cell = crate::abi::Cell::lending(marshal);
                 // SAFETY: the error of a marshal alive while it is read.
                 error_read = unsafe {
-                    crate::bytes::bytes_ref(z_reply_err_payload(z_reply_err(
-                        core::ptr::from_ref(marshal).cast(),
-                    )))
+                    crate::bytes::bytes_ref(z_reply_err_payload(z_reply_err(cell.as_loaned())))
                 }
                 .map(|bytes| bytes.as_slice().to_vec());
             });
@@ -2109,7 +2242,7 @@ mod tests {
     /// view, while its attachment lent so is laid whole; a reply kept past the call lays its payload
     /// whole; and a payload too long for any block is lent all the same, as nothing copies it. A
     /// build whose domain leaves `fragments` out reads it as `whole`. Turned red by a payload laid whole under `fragments` (`lend_parts`), a marshal that views
-    /// its sample's slice in place of the chain (`ReplyMarshal::lent`), or a kept copy that reads
+    /// its sample's slice in place of the chain (`ReplyMarshal::write_lent`), or a kept copy that reads
     /// that slice (`SampleParts::write_kept`).
     #[test]
     fn a_reply_lent_walked_lends_its_payload_as_its_pieces_under_fragments() {
@@ -2129,7 +2262,7 @@ mod tests {
         let mut read = None;
         let lent = lend_parts(&view, HeldPayloadPieces::Fragments, &mut |parts| {
             lent_over(&view, parts, |marshal| {
-                let sample = marshal.sample.as_loaned();
+                let sample = marshal.sample_loan();
                 // SAFETY: the sample is the marshal's, alive and bound while it is read.
                 let (pieces, flat, bytes, attachment) = unsafe {
                     let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
@@ -2145,7 +2278,7 @@ mod tests {
                     )
                 };
                 let kept = kept_reply(marshal, |kept| {
-                    let sample = kept.sample.as_loaned();
+                    let sample = kept.sample_loan();
                     // SAFETY: the copy is bound and alive while it is read.
                     unsafe { crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample)) }
                         .and_then(crate::bytes::ByteBuf::flat)
@@ -2214,7 +2347,8 @@ mod tests {
 
     /// [`both_reply_clones_keep_a_copy_through_one_body`] of the reply `marshal` lent.
     fn both_clones_of(marshal: &ReplyMarshal) {
-        let at = core::ptr::from_ref(marshal);
+        let cell = crate::abi::Cell::lending(marshal);
+        let at = cell.as_loaned::<c_void>();
         // SAFETY: a bound marshal, as a callback is lent it; each clone is dropped once, and the
         // stale handle below is never read.
         unsafe {
@@ -2223,7 +2357,7 @@ mod tests {
             assert!(!reply.handle.is_null());
             assert_ne!(
                 reply.handle.cast_const(),
-                at.cast::<c_void>(),
+                core::ptr::from_ref(marshal).cast::<c_void>(),
                 "a copy of its own"
             );
             let mut err = z_owned_reply_err_t {
@@ -2261,7 +2395,7 @@ mod tests {
 
     /// [`a_kept_reply_reads_back_the_parts_it_was_lent`] of the kept reply `kept`.
     fn kept_parts_read_back(kept: &ReplyMarshal) {
-        let sample = kept.sample.as_loaned();
+        let sample = kept.sample_loan();
         // SAFETY: the copy is bound and alive while it is read.
         unsafe {
             let bytes = |at| {
@@ -2290,17 +2424,16 @@ mod tests {
         // SAFETY: a marshal as a callback is lent it; the first clone is a kept reply of its own,
         // each further owner holds it, and each owner lets it go once.
         unsafe {
-            let kept = lent_reply(&view, |lent| {
-                clone_reply_marshal(core::ptr::from_ref(lent).cast()).expect("a copy")
-            });
+            let kept = lent_reply(&view, |lent| keep_reply_of(lent).expect("a copy"));
             assert_eq!((*kept.cast::<ReplyMarshal>()).holders.held(), 1);
-            let again = clone_reply_marshal(kept.cast()).expect("one owner more");
+            let again = keep_reply_of(&*kept.cast::<ReplyMarshal>()).expect("one owner more");
             assert_eq!(again, kept, "the one object, no place of its own");
             let mut err = z_owned_reply_err_t {
                 handle: core::ptr::null_mut(),
                 _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
             };
-            assert_eq!(z_reply_err_clone(&mut err, kept.cast()), Z_OK);
+            let kept_cell = crate::abi::Cell::lending(kept.cast::<ReplyMarshal>());
+            assert_eq!(z_reply_err_clone(&mut err, kept_cell.as_loaned()), Z_OK);
             assert_eq!(
                 err.handle, kept,
                 "an owned error of it holds the same object"
@@ -2309,10 +2442,9 @@ mod tests {
             assert!(!let_go_of_reply(kept), "two owners still hold it");
             assert!(!let_go_of_reply(err.handle), "one owner still holds it");
             let marshal = &*again.cast::<ReplyMarshal>();
-            let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(
-                marshal.sample.as_loaned(),
-            ))
-            .expect("a payload");
+            let payload =
+                crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(marshal.sample_loan()))
+                    .expect("a payload");
             assert_eq!(
                 view.payload,
                 payload.as_slice(),
@@ -2331,12 +2463,215 @@ mod tests {
             assert_eq!(lent.holders.held(), 0, "no owner holds a lent reply");
             // SAFETY: a marshal as a callback is lent it; its one kept copy is let go of once.
             unsafe {
-                let kept = clone_reply_marshal(core::ptr::from_ref(lent).cast()).expect("a copy");
+                let kept = keep_reply_of(lent).expect("a copy");
                 assert_ne!(
                     kept.cast_const(),
                     core::ptr::from_ref(lent).cast::<c_void>()
                 );
                 assert!(let_go_of_reply(kept), "its one owner gives it back");
+            }
+        });
+    }
+
+    /// A take of an owned reply moves its cell whole, as zenoh-pico's `f_move` does: the
+    /// destination names the one kept reply, no owner more of it, and the owned reply taken from is
+    /// left null, so a program that never drops it leaves no count behind and one that drops it
+    /// lets go of nothing. Turned red by a take of an owned reply's cell that keeps one owner more
+    /// (`reply_holding`), or one that leaves the source naming the reply.
+    #[test]
+    fn a_take_of_an_owned_reply_moves_it_and_leaves_it_null() {
+        lent_reply(&stamped(Some(42)), |lent| {
+            let cell = crate::abi::Cell::lending(lent);
+            // SAFETY: owned replies of this frame, each dropped once; the lent cell is read while
+            // the reply is lent.
+            unsafe {
+                let mut first: z_owned_reply_t = core::mem::zeroed();
+                assert_eq!(z_reply_clone(&mut first, cell.as_loaned()), Z_OK);
+                let kept = first.handle.cast::<ReplyMarshal>();
+                let mut second: z_owned_reply_t = core::mem::zeroed();
+                assert_eq!(
+                    z_reply_take_from_loaned(&mut second, z_reply_loan_mut(&mut first)),
+                    Z_OK
+                );
+                assert_eq!(second.handle, kept.cast(), "the one kept reply, moved");
+                assert!(!z_internal_reply_check(&first), "the source is left null");
+                assert_eq!((*kept).holders.held(), 1, "no owner more");
+                z_reply_drop(z_reply_move(&mut first));
+                assert_eq!(
+                    (*kept).holders.held(),
+                    1,
+                    "the emptied source let go of nothing"
+                );
+                assert!(
+                    let_go_of_reply(second.handle),
+                    "its one owner gives it back"
+                );
+            }
+        });
+    }
+
+    /// A reply a callback takes is kept, one owner of it, and the cell it was lent is left empty,
+    /// as zenoh-pico's take moves the value out of the loan: the cell reads as no reply for the
+    /// rest of the call, and the kept reply reads what was delivered after it. Turned red by a take
+    /// that leaves the lent cell naming the call's marshal (`Holding::Lends` in
+    /// `crate::abi::element_take_into`).
+    #[test]
+    fn a_reply_taken_inside_its_callback_outlives_the_call() {
+        let view = stamped(Some(42));
+        // SAFETY: an owned element's null value is all zero bits.
+        let mut owned: z_owned_reply_t = unsafe { core::mem::zeroed() };
+        lent_reply(&view, |lent| {
+            let mut cell = crate::abi::Cell::lending(lent);
+            let at = core::ptr::from_mut(&mut cell).cast::<z_loaned_reply_t>();
+            // SAFETY: the reply's cell as a callback is lent it, and an owned reply of this frame.
+            unsafe {
+                assert_eq!(z_reply_take_from_loaned(&mut owned, at), Z_OK);
+                assert!(cell.handle.is_null(), "the lent cell is left empty");
+                assert!(z_reply_ok(at).is_null(), "and lends no sample");
+            }
+        });
+        // SAFETY: the owned reply the take wrote, let go of once.
+        unsafe {
+            let kept = &*owned.handle.cast::<ReplyMarshal>();
+            assert_eq!(kept.holders.held(), 1, "one owner of the copy");
+            let payload =
+                crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(kept.sample_loan()))
+                    .expect("a payload");
+            assert_eq!(payload.as_slice(), b"v");
+            z_reply_drop(z_reply_move(&mut owned));
+        }
+    }
+
+    /// A take of the sample of a kept reply several owners hold keeps a sample of its own and
+    /// leaves the reply's, as each of zenoh-pico's owned replies is its own copy; a take of the
+    /// sample of one held once moves it out, the reply left with an empty one. Turned red by a take
+    /// that empties a shared reply's sample for every owner (`reply_part_holding`).
+    #[test]
+    fn a_take_of_a_shared_replys_sample_leaves_it_to_the_other_owners() {
+        lent_reply(&stamped(Some(42)), |lent| {
+            let cell = crate::abi::Cell::lending(lent);
+            // SAFETY: owned replies and samples of this frame, each dropped once.
+            unsafe {
+                let mut first: z_owned_reply_t = core::mem::zeroed();
+                assert_eq!(z_reply_clone(&mut first, cell.as_loaned()), Z_OK);
+                let mut second: z_owned_reply_t = core::mem::zeroed();
+                assert_eq!(z_reply_clone(&mut second, z_reply_loan(&first)), Z_OK);
+                let mut taken: crate::pubsub::z_owned_sample_t = core::mem::zeroed();
+                let shared = z_reply_ok(z_reply_loan(&second)).cast_mut();
+                assert_eq!(
+                    crate::pubsub::z_sample_take_from_loaned(&mut taken, shared),
+                    Z_OK
+                );
+                assert!(crate::pubsub::z_internal_sample_check(&taken));
+                let read = |sample| {
+                    crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample))
+                        .map(|bytes| bytes.as_slice().to_vec())
+                };
+                assert_eq!(
+                    read(crate::pubsub::z_sample_loan(&taken)),
+                    Some(b"v".to_vec())
+                );
+                assert_eq!(
+                    read(z_reply_ok(z_reply_loan(&first))),
+                    Some(b"v".to_vec()),
+                    "the other owner still reads it"
+                );
+                crate::pubsub::z_sample_drop(crate::pubsub::z_sample_move(&mut taken));
+                z_reply_drop(z_reply_move(&mut second));
+
+                let alone = z_reply_ok(z_reply_loan(&first)).cast_mut();
+                assert_eq!(
+                    crate::pubsub::z_sample_take_from_loaned(&mut taken, alone),
+                    Z_OK
+                );
+                assert_eq!(
+                    read(crate::pubsub::z_sample_loan(&taken)),
+                    Some(b"v".to_vec())
+                );
+                assert_eq!(read(z_reply_ok(z_reply_loan(&first))), None, "moved out");
+                crate::pubsub::z_sample_drop(crate::pubsub::z_sample_move(&mut taken));
+                z_reply_drop(z_reply_move(&mut first));
+            }
+        });
+    }
+
+    /// A null owned reply lends an empty cell: it is no Ok reply and no error, as no reply is, and
+    /// a copy or a take of it is `Z_OK` with the destination left null. Turned red by a reader
+    /// that reads the empty cell's null handle as a marshal, or a copy that refuses it.
+    #[test]
+    fn a_null_reply_lends_an_empty_one() {
+        // SAFETY: owned replies of this frame, nulled before a door reads them.
+        unsafe {
+            let mut empty: z_owned_reply_t = core::mem::zeroed();
+            z_internal_reply_null(&mut empty);
+            let loaned = z_reply_loan(&empty);
+            assert!(!loaned.is_null(), "a null reply lends its cell");
+            assert!(z_reply_ok(loaned).is_null());
+            assert!(z_reply_err(loaned).is_null());
+            let mut copy: z_owned_reply_t = core::mem::zeroed();
+            assert_eq!(z_reply_clone(&mut copy, loaned), Z_OK);
+            assert!(!z_internal_reply_check(&copy));
+            assert_eq!(
+                z_reply_take_from_loaned(&mut copy, z_reply_loan_mut(&mut empty)),
+                Z_OK
+            );
+            assert!(!z_internal_reply_check(&copy));
+        }
+    }
+
+    /// An error taken out of a kept reply is one owner more of the reply, the reply's error cell
+    /// left empty as zenoh-pico's take leaves the loan, and a take of an owned error moves its
+    /// cell whole, no owner more, the owned error taken from left null. Turned red by an error
+    /// cell of a reply held once read as one several owners share (`reply_err_holding`), or by a
+    /// take of an owned error that holds the reply once more.
+    #[test]
+    fn an_error_taken_from_a_reply_or_an_owned_error_holds_the_reply_once() {
+        let null_err = || z_owned_reply_err_t {
+            handle: core::ptr::null_mut(),
+            _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
+        };
+        let err = ReplyRef::new(1, "demo/err", ReplyKind::Err, b"broken");
+        lent_reply(&err, |lent| {
+            let cell = crate::abi::Cell::lending(lent);
+            // SAFETY: an owned reply and owned errors of this frame, each dropped once.
+            unsafe {
+                let mut reply: z_owned_reply_t = core::mem::zeroed();
+                assert_eq!(z_reply_clone(&mut reply, cell.as_loaned()), Z_OK);
+                let kept = reply.handle.cast::<ReplyMarshal>();
+                let mut first = null_err();
+                let of_reply = z_reply_err(z_reply_loan(&reply)).cast_mut();
+                assert_eq!(z_reply_err_take_from_loaned(&mut first, of_reply), Z_OK);
+                assert_eq!(first.handle, kept.cast(), "the error holds the reply");
+                assert_eq!((*kept).holders.held(), 2);
+                assert_eq!(
+                    crate::bytes::z_bytes_len(z_reply_err_payload(of_reply)),
+                    0,
+                    "taken out of the reply"
+                );
+                let mut second = null_err();
+                assert_eq!(
+                    z_reply_err_take_from_loaned(&mut second, z_reply_err_loan_mut(&mut first)),
+                    Z_OK
+                );
+                assert_eq!(second.handle, kept.cast(), "moved");
+                assert!(
+                    !z_internal_reply_err_check(&first),
+                    "the source is left null"
+                );
+                assert_eq!((*kept).holders.held(), 2, "a move holds it no more");
+                let payload =
+                    crate::bytes::bytes_ref(z_reply_err_payload(z_reply_err_loan(&second)))
+                        .expect("the error's payload");
+                assert_eq!(payload.as_slice(), b"broken");
+                z_reply_err_drop(z_reply_err_move(&mut first));
+                assert_eq!(
+                    (*kept).holders.held(),
+                    2,
+                    "the emptied error let go of nothing"
+                );
+                z_reply_err_drop(z_reply_err_move(&mut second));
+                assert_eq!((*kept).holders.held(), 1);
+                z_reply_drop(z_reply_move(&mut reply));
             }
         });
     }
@@ -2370,7 +2705,8 @@ mod tests {
             zid: crate::zid::z_id_t { id: [0xa5; 16] },
             eid: 0xa5a5,
         };
-        let at = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+        let cell = crate::abi::Cell::lending(marshal);
+        let at = cell.as_loaned::<z_loaned_reply_t>();
         // SAFETY: a bound marshal, as a callback is lent it, and a writable id.
         let named = unsafe { z_reply_replier_id(at, &mut out) };
         (named, out.zid.id, out.eid)
@@ -2395,7 +2731,7 @@ mod tests {
     /// source of the reply's sample, for an Ok reply and an Err alike, and a reply kept past its
     /// callback names the same one. Turned red by a door that answers the sample's source info
     /// (`z_reply_replier_id`), by a marshal that does not read the view's responder
-    /// (`ReplyMarshal::lent`), or by a kept copy that does not carry it (`KeptReply::write_at`).
+    /// (`ReplyMarshal::write_lent`), or by a kept copy that does not carry it (`KeptReply::write_at`).
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_replier_is_the_responder_the_response_names_not_the_sample_source() {
@@ -2498,7 +2834,8 @@ mod tests {
         };
         let lent_at = err.payload.flat().expect("one slice").as_ptr();
         lent_reply(&err, |marshal| {
-            let at = core::ptr::from_ref(marshal).cast::<z_loaned_reply_t>();
+            let marshal_cell = crate::abi::Cell::lending(marshal);
+            let at = marshal_cell.as_loaned::<z_loaned_reply_t>();
             // SAFETY: a reply lent as a callback is lent it, alive while it is read.
             unsafe {
                 assert!(!z_reply_is_ok(at));
@@ -2508,7 +2845,7 @@ mod tests {
                 let payload = z_reply_err_payload(error);
                 assert_eq!(
                     payload,
-                    crate::pubsub::z_sample_payload(marshal.sample.as_loaned()),
+                    crate::pubsub::z_sample_payload(marshal.sample_loan()),
                     "the one view its sample lends"
                 );
                 assert_eq!(bytes(payload), b"broken");
@@ -2516,7 +2853,8 @@ mod tests {
                 assert_eq!(schema(z_reply_err_encoding(error)), Some(b"text".to_vec()));
             }
             kept_reply(marshal, |kept| {
-                let at = core::ptr::from_ref(kept).cast::<z_loaned_reply_t>();
+                let kept_cell = crate::abi::Cell::lending(kept);
+                let at = kept_cell.as_loaned::<z_loaned_reply_t>();
                 // SAFETY: a kept reply, alive while it is read.
                 unsafe {
                     assert!(!z_reply_is_ok(at));
@@ -2532,7 +2870,8 @@ mod tests {
         let put = stamped(Some(42));
         let lent_at = put.payload.flat().expect("one slice").as_ptr();
         lent_reply(&put, |marshal| {
-            let at = core::ptr::from_ref(marshal).cast::<z_loaned_reply_t>();
+            let marshal_cell = crate::abi::Cell::lending(marshal);
+            let at = marshal_cell.as_loaned::<z_loaned_reply_t>();
             // SAFETY: as above.
             unsafe {
                 assert!(z_reply_is_ok(at));
@@ -2542,7 +2881,8 @@ mod tests {
                 assert_eq!(bytes(payload).as_ptr(), lent_at);
             }
             kept_reply(marshal, |kept| {
-                let at = core::ptr::from_ref(kept).cast::<z_loaned_reply_t>();
+                let kept_cell = crate::abi::Cell::lending(kept);
+                let at = kept_cell.as_loaned::<z_loaned_reply_t>();
                 // SAFETY: as above.
                 unsafe {
                     let payload = crate::pubsub::z_sample_payload(z_reply_ok(at));
@@ -2554,7 +2894,8 @@ mod tests {
 
         let del = ReplyRef::new(1, "demo/del", ReplyKind::Del, b"ignored");
         lent_reply(&del, |marshal| {
-            let at = core::ptr::from_ref(marshal).cast::<z_loaned_reply_t>();
+            let marshal_cell = crate::abi::Cell::lending(marshal);
+            let at = marshal_cell.as_loaned::<z_loaned_reply_t>();
             // SAFETY: as above.
             unsafe {
                 assert!(z_reply_is_ok(at));
@@ -2573,7 +2914,7 @@ mod tests {
     fn sample_time(view: &ReplyRef<'_>) -> Option<u64> {
         lent_reply(view, |marshal| {
             // SAFETY: the sample is the marshal's, alive for the call.
-            let stamp = unsafe { crate::pubsub::z_sample_timestamp(marshal.sample.as_loaned()) };
+            let stamp = unsafe { crate::pubsub::z_sample_timestamp(marshal.sample_loan()) };
             // SAFETY: a non-null answer points at the marshal's timestamp, alive here.
             (!stamp.is_null()).then(|| unsafe { (*stamp).time })
         })

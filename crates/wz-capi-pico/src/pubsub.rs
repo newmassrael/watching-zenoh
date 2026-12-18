@@ -229,14 +229,13 @@ mod publish_code_tests {
 
 // --- opaque loaned sample --------------------------------------------------
 
-/// Opaque loaned sample (pico `z_loaned_sample_t`). Most C callbacks only ever
-/// hold a pointer to it and pass it back to `z_sample_keyexpr` /
-/// `z_sample_payload`, so this stays opaque rather than reproducing all ~224 B
-/// of pico's concrete `_z_sample_t`.
+/// Loaned sample (pico `z_loaned_sample_t`): a [`SampleCell`], the cell of an owned sample or the
+/// one a callback is lent. Most C callbacks only ever hold a pointer to it and pass it back to
+/// `z_sample_keyexpr` / `z_sample_payload`, so the cell does not reproduce all ~224 B of pico's
+/// concrete `_z_sample_t`.
 ///
-/// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a
-/// struct field. `SampleMarshal` therefore reproduces the layout PREFIX up to
-/// and including that member; see its docs.
+/// The exception is upstream's `z_pong.c`, which reads `sample->payload` as a struct field, so
+/// the cell holds pico's layout up to and including that member; see [`SampleShape`].
 #[repr(C)]
 pub struct z_loaned_sample_t {
     _opaque: [u8; 0],
@@ -257,18 +256,76 @@ pub struct z_loaned_sample_t {
 /// that fails if the two layouts disagree.
 const PICO_SAMPLE_PAYLOAD_OFFSET: usize = 6 * core::mem::size_of::<*const c_void>();
 
-/// The marshal's pico-layout prefix must land `pico_payload` exactly where
-/// upstream's header puts `_z_sample_t.payload`, or `z_pong.c` reads the wrong
-/// 32 bytes. A field reorder, a padding surprise, or a lost `#[repr(C)]` fails
-/// the BUILD here rather than producing a leg that mysteriously publishes
-/// garbage.
+/// What a sample's cell holds after its handle: zenoh-pico's `_z_sample_t` as a program reads it,
+/// up to and including its `payload`, and nothing past it. `#[repr(C)]` and the leading words are
+/// not decoration: they put `payload` where pico's header puts `_z_sample_t.payload`, so a C program
+/// that reads `sample->payload` as a STRUCT FIELD gets the sample's payload. Exactly one upstream
+/// program does that, `z_pong.c`'s callback, `z_owned_bytes_t payload = {._val = sample->payload}`
+/// followed by a `z_publisher_put` of the copy.
+///
+/// The payload is BORROWED, and that is what makes the copy sound. See
+/// [`crate::abi::HandleOwnership`]: the sample still owns its payload, the C side takes a bitwise
+/// copy of the field, and its last word carries the tag that stops `z_publisher_put` /
+/// `z_bytes_drop` from freeing memory the sample will free itself. pico solves the identical
+/// problem with the `_aliased` flag inside its arc-slice vector header; this is that flag, in the
+/// handle model. It is also the loaned payload `z_sample_payload` hands out, as pico's is
+/// `&sample->payload`.
+#[repr(C)]
+pub(crate) struct SampleShape {
+    /// The words of pico's `_z_sample_t.keyexpr` after the first, which the handle takes. INERT:
+    /// wz never reads them, and a program that does reads zeroes; the key a program is to use comes
+    /// from `z_sample_keyexpr`.
+    _pico_keyexpr:
+        [*const c_void; PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
+    /// pico `_z_sample_t.payload`: a borrowed view of the sample's payload, empty in an empty cell.
+    pub(crate) payload: z_owned_bytes_t,
+}
+
+/// The cell a loaned sample is: the handle of its marshal, then [`SampleShape`].
+pub(crate) type SampleCell = crate::abi::Cell<SampleShape>;
+
+/// The cell must land `payload` exactly where upstream's header puts `_z_sample_t.payload`, or
+/// `z_pong.c` reads the wrong 32 bytes. A field reorder, a padding surprise, or a lost `#[repr(C)]`
+/// fails the BUILD here rather than producing a leg that mysteriously publishes garbage.
 const _: () = assert!(
-    core::mem::offset_of!(SampleMarshal, pico_payload) == PICO_SAMPLE_PAYLOAD_OFFSET,
-    "SampleMarshal.pico_payload must sit at offsetof(_z_sample_t, payload)"
+    core::mem::offset_of!(SampleCell, shape) + core::mem::offset_of!(SampleShape, payload)
+        == PICO_SAMPLE_PAYLOAD_OFFSET,
+    "a sample's cell puts its payload at offsetof(_z_sample_t, payload)"
 );
 
-/// The marshal behind a borrowed `z_loaned_sample_t`: a VIEW of a sample. It holds pico's payload
-/// prefix, the key's loaned view and where the sample lies; every other part is read off the sample
+impl SampleCell {
+    /// This cell as the loaned sample the accessors read.
+    #[cfg(test)]
+    pub(crate) fn loan(&self) -> *const z_loaned_sample_t {
+        self.as_loaned()
+    }
+
+    /// An empty cell: no handle and an empty payload, what a take leaves.
+    pub(crate) fn empty() -> Self {
+        Self {
+            handle: core::ptr::null_mut(),
+            shape: SampleShape {
+                _pico_keyexpr: [core::ptr::null();
+                    PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
+                payload: z_owned_bytes_t::null_value(),
+            },
+        }
+    }
+}
+
+impl SampleShape {
+    /// The shape over `payload`, borrowed.
+    fn viewing(payload: &ByteBuf) -> Self {
+        Self {
+            _pico_keyexpr: [core::ptr::null();
+                PICO_SAMPLE_PAYLOAD_OFFSET / core::mem::size_of::<*const c_void>() - 1],
+            payload: z_owned_bytes_t::borrowed(payload),
+        }
+    }
+}
+
+/// The marshal a sample's cell names: a VIEW of a sample. It holds the key's loaned view and where
+/// the sample lies; every other part is read off the sample
 /// when its accessor is called, and the view that accessor hands out is written into the marshal
 /// then, once ([`SampleMarshal::view`]), so a callback that reads only its key and payload converts
 /// nothing else. The sample is the session's, for a subscriber's callback ([`Self::lent`]), or the
@@ -280,28 +337,8 @@ const _: () = assert!(
 /// what keeps `z_sample_keyexpr` / `z_sample_payload` / `z_sample_kind` a single
 /// definition instead of two that can drift.
 ///
-/// ## The pico-layout prefix
-///
-/// `#[repr(C)]` plus the two leading fields are not decoration: they make the
-/// first 80 bytes of this marshal agree with pico's concrete `_z_sample_t`
-/// through its `payload` member, so a C program that reads `sample->payload` as
-/// a STRUCT FIELD gets something meaningful instead of whatever happened to sit
-/// there. Exactly one upstream program does that — `z_pong.c`'s callback is
-/// `z_owned_bytes_t payload = {._val = sample->payload}` followed by a
-/// `z_publisher_put` of the copy — and without the prefix it was the one program
-/// of the 32 that linked, had a body, and still could not be driven.
-///
-/// The offsets are MEASURED from upstream's headers, not guessed:
-/// `offsetof(_z_sample_t, payload) == 48` and `sizeof(_z_bytes_t) == 32` on
-/// LP64, and the `const _` assertion below fails the build if this struct ever
-/// stops matching.
-///
-/// The copied value is BORROWED, and that is what makes the copy sound. See
-/// [`crate::abi::HandleOwnership`]: the sample still owns `payload`, the C side
-/// takes a bitwise copy of the slot, and its last word carries the tag that stops
-/// `z_publisher_put` / `z_bytes_drop` from freeing memory this marshal will free
-/// itself. pico solves the identical problem with the `_aliased` flag inside its
-/// arc-slice vector header; this is that flag, in the handle model.
+/// The payload is not the marshal's: it is the cell's ([`SampleShape`]), where a program reads it as
+/// a field, written by whoever writes the cell.
 ///
 /// ## The views written on call
 ///
@@ -311,16 +348,6 @@ const _: () = assert!(
 /// accessors of an owned sample, which a program may call from several threads, only read.
 #[repr(C)]
 pub(crate) struct SampleMarshal {
-    /// pico `_z_sample_t.keyexpr` (`_z_declared_keyexpr_t`, six words). INERT — wz
-    /// never reads or writes it, and a C program that dereferences it gets
-    /// zeroes. It exists so `pico_payload` lands at upstream's offset; the
-    /// keyexpr a C program is supposed to use comes from `z_sample_keyexpr`.
-    _pico_keyexpr: [u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-    /// pico `_z_sample_t.payload` — a BORROWED view of the sample's payload, written with the
-    /// marshal because a program may read it as a field. It is also the loaned payload
-    /// `z_sample_payload` hands out, as pico's is `&sample->payload`: one view, which a program that
-    /// copies it, as a field or through the accessor, holds as a borrow.
-    pico_payload: z_owned_bytes_t,
     /// The sample the accessors read. Lifetime-erased: it outlives the marshal, the session's for
     /// the one call the marshal is handed to, or the parts of the marshal's holder.
     sample: *const SampleRef<'static>,
@@ -328,6 +355,9 @@ pub(crate) struct SampleMarshal {
     /// Whether the timestamp is shown: a subscriber that does not see timestamps is handed none,
     /// from the sample every subscriber is lent.
     shows_timestamp: bool,
+    /// Who holds the marshal, which decides what a take of a cell naming it does
+    /// ([`sample_holding`]).
+    pub(crate) held: Held,
     /// Which of [`Self::views`] are being written and which are written, two bits each
     /// ([`View`]): read and claimed atomically, as two threads may ask a lent sample for a view at
     /// once.
@@ -346,6 +376,18 @@ struct Views {
     loaned_encoding: crate::encoding::z_loaned_encoding_t,
     timestamp: z_timestamp_t,
     source_info: z_source_info_t,
+}
+
+/// Who holds a sample's marshal ([`SampleMarshal::held`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// What the engine lends a callback for the call: a cell naming it lends it.
+    Lent,
+    /// An owned sample's ([`KeptSample`]), which the one cell naming it owns.
+    Kept,
+    /// A reply's sample, which the reply's owners hold with the reply (`crate::get`).
+    #[cfg(feature = "query")]
+    OfReply,
 }
 
 /// The bit of [`SampleMarshal::bound`] each of [`Views`] is written under once it is written.
@@ -397,61 +439,47 @@ impl SampleMarshal {
     unsafe fn viewing(sample: *const SampleRef<'static>, shows_timestamp: bool) -> Self {
         let parts = &*sample;
         Self {
-            _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent_in(
-                parts.payload,
-                parts.payload_cell,
-            )),
             sample,
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
                 parts.keyexpr.as_ptr(),
                 parts.keyexpr.len(),
             ),
             shows_timestamp,
+            held: Held::Lent,
             bound: AtomicU8::new(0),
             views: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
 
-    /// Write the payload's view again from the sample the marshal views, whose payload and the
-    /// buffer it lies in changed since; every other view stands, as the rest of the sample does.
+    /// The cell naming this marshal with `payload` as the sample's payload: a reply's lent as a
+    /// chain of the pieces it lies in ([`crate::get`]), which a kept copy lays whole
+    /// ([`SampleParts::write_kept`]), or the sample's own slice ([`Self::cell`]).
     ///
     /// # Safety
-    /// The sample stands, as [`Self::viewing`] asks, and no accessor of the marshal runs.
-    unsafe fn view_payload_again(&mut self) {
-        // SAFETY: the caller's.
-        let parts = unsafe { &*self.sample };
-        self.pico_payload =
-            z_owned_bytes_t::borrowed(&ByteBuf::lent_in(parts.payload, parts.payload_cell));
+    /// `payload` and what it lends outlive the cell, which the marshal outlives.
+    pub(crate) unsafe fn cell_over(&self, payload: &ByteBuf) -> SampleCell {
+        SampleCell {
+            handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
+            shape: SampleShape::viewing(payload),
+        }
     }
 
-    /// View `payload` as the sample's payload in place of the sample's own slice: a reply's payload
-    /// lent as a chain of the pieces it lies in ([`crate::get`]), which a kept copy lays whole
-    /// ([`SampleParts::write_kept`]).
-    ///
-    /// # Safety
-    /// `payload` and what it lends outlive the marshal, and no accessor of the marshal runs.
-    #[cfg(any(feature = "query", feature = "advanced"))]
-    pub(crate) unsafe fn view_payload(&mut self, payload: &ByteBuf) {
-        self.pico_payload = z_owned_bytes_t::borrowed(payload);
-    }
-
-    /// The payload the marshal lends, as `z_sample_payload` hands it.
-    fn payload(&self) -> &ByteBuf {
-        // SAFETY: a marshal is read only once it views a sample, and its payload's view, written
-        // with it, holds a payload in its first words (`z_owned_bytes_t::borrowed`).
-        unsafe { &*core::ptr::from_ref(&self.pico_payload).cast::<ByteBuf>() }
+    /// The cell naming this marshal with the sample's own payload, where it lies: a callback's, and
+    /// a kept sample's, whose parts hold their payload in one slice.
+    pub(crate) fn cell(&self) -> SampleCell {
+        let parts = self.parts();
+        // SAFETY: the sample outlives the marshal, and the cell the marshal (`Self::viewing`).
+        unsafe { self.cell_over(&ByteBuf::lent_in(parts.payload, parts.payload_cell)) }
     }
 
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
     #[cfg(test)]
     pub(crate) fn unbound() -> Self {
         Self {
-            _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::null_value(),
             sample: core::ptr::null(),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             shows_timestamp: true,
+            held: Held::Lent,
             bound: AtomicU8::new(0),
             views: UnsafeCell::new(MaybeUninit::uninit()),
         }
@@ -632,11 +660,6 @@ impl SampleMarshal {
             core::ptr::addr_of!((*views).source_info)
         }
     }
-
-    /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
-    pub(crate) fn as_loaned(&self) -> *const z_loaned_sample_t {
-        self as *const SampleMarshal as *const z_loaned_sample_t
-    }
 }
 
 /// The parts of a sample kept past its callback, copied ([`Self::write_kept`]): a kept sample's
@@ -660,15 +683,17 @@ impl SampleParts {
     #[cfg(test)]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
         let mut parts = MaybeUninit::<Self>::uninit();
+        let cell = marshal.cell();
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
         // `Ok` and leaves holding nothing when it does not.
         unsafe {
-            Self::write_kept(parts.as_mut_ptr(), marshal)?;
+            Self::write_kept(parts.as_mut_ptr(), marshal, cell_payload(&cell))?;
             Ok(parts.assume_init())
         }
     }
 
-    /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, its
+    /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, with
+    /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema and its timestamp's
     /// id. A payload that lies in a counted receive buffer is not copied: the parts hold a share
@@ -686,12 +711,12 @@ impl SampleParts {
     pub(crate) unsafe fn write_kept(
         parts_at: *mut Self,
         marshal: &SampleMarshal,
+        payload: &ByteBuf,
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
         let shared = sample.payload_cell.and_then(Block::share_of_cell);
-        // The payload as the marshal lends it, a lent chain among them, which is laid whole.
-        let payload = marshal.payload();
+        // The payload as the cell lends it, a lent chain among them, which is laid whole.
         let unlaid = ByteBuf::new();
         let schema = sample
             .encoding
@@ -760,8 +785,8 @@ impl SampleParts {
 
 // --- the OWNED sample family ------------------------------------------------
 
-/// A sample kept past its callback, behind a `z_owned_sample_t`: its marshal first, at the address
-/// its loan hands out, viewing the parts it holds.
+/// A sample kept past its callback, named by the cell of a `z_owned_sample_t`: its marshal, viewing
+/// the parts it holds.
 #[repr(C)]
 pub(crate) struct KeptSample {
     marshal: SampleMarshal,
@@ -769,19 +794,28 @@ pub(crate) struct KeptSample {
 }
 
 impl KeptSample {
-    /// Write at `at` the sample `src` views, kept: its parts copied where they lie
-    /// ([`SampleParts::write_kept`]) and its marshal written once, over them
-    /// ([`SampleMarshal::write_over`]). Refused room, nothing is written or held.
+    /// Write at `at` the sample `src` views with `payload` as its payload, kept: its parts copied
+    /// where they lie ([`SampleParts::write_kept`]) and its marshal written once, over them
+    /// ([`SampleMarshal::write_over`]), held by the one cell that will name it. Refused room,
+    /// nothing is written or held.
     ///
     /// # Safety
     /// `at` is the place of a kept sample, valid for writes of one and aligned for it, which holds
     /// nothing to drop.
-    unsafe fn write_at(at: *mut Self, src: &SampleMarshal) -> Result<(), NoRoom> {
+    unsafe fn write_at(
+        at: *mut Self,
+        src: &SampleMarshal,
+        payload: &ByteBuf,
+    ) -> Result<(), NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
         // SAFETY: the caller's: the parts' place in a kept sample's, holding nothing.
-        unsafe { SampleParts::write_kept(parts, src)? };
+        unsafe { SampleParts::write_kept(parts, src, payload)? };
+        let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the marshal's place beside the parts written above, which are let go with it.
-        unsafe { SampleMarshal::write_over(core::ptr::addr_of_mut!((*at).marshal), &mut *parts) };
+        unsafe {
+            SampleMarshal::write_over(marshal, &mut *parts);
+            (*marshal).held = Held::Kept;
+        }
         Ok(())
     }
 }
@@ -794,33 +828,66 @@ unsafe fn free_sample_marshal(handle: *mut c_void) {
     crate::object_slot::release(handle.cast::<KeptSample>());
 }
 
-/// Keep the sample behind a borrowed one in a place of its own, bound at its final address.
-/// `Z_ERR_GENERIC` for a null `src`, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when there is no room for its
-/// bytes or the pool of samples is full.
+/// The payload the sample cell at `cell` lends, as `z_sample_payload` hands it.
 ///
 /// # Safety
-/// `src` must be null or a pointer this crate handed out as a loaned sample.
-unsafe fn clone_sample_marshal(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
-    if src.is_null() {
-        return Err(crate::result::Z_ERR_GENERIC);
-    }
-    let src = &*(src as *const SampleMarshal);
+/// `cell` is a sample's cell, whose payload's view holds a payload in its first words
+/// (`z_owned_bytes_t::borrowed`), or the zeroes of an empty one.
+pub(crate) unsafe fn cell_payload<'a>(cell: *const SampleCell) -> &'a ByteBuf {
+    &*core::ptr::addr_of!((*cell).shape.payload).cast::<ByteBuf>()
+}
+
+/// Keep the sample the cell `src` names in a place of its own, bound at its final address, and
+/// write at `dst` the owned cell that names it. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when there is no room
+/// for its bytes or the pool of samples is full.
+///
+/// # Safety
+/// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null.
+unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
+    let cell = src.cast::<SampleCell>();
+    let Some(marshal) = sample_marshal(cell.cast()) else {
+        return crate::result::Z_ERR_GENERIC;
+    };
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     // Refused room for the bytes, the place goes back with nothing in it.
-    slot.try_fill_in_place(|at| KeptSample::write_at(at, src))
-        .map(|owned| owned.cast::<c_void>())
-        .map_err(NoRoom::code)
+    match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell))) {
+        Ok(kept) => {
+            dst.cast::<SampleCell>().write((*kept).marshal.cell());
+            crate::result::Z_OK
+        }
+        Err(no_room) => no_room.code(),
+    }
+}
+
+/// How the sample cell `cell` holds the marshal it names: an owned sample's owns its kept sample,
+/// a callback's lends what the engine lends, and a reply's is held as the reply's owners hold it.
+///
+/// # Safety
+/// `cell` is a sample's cell whose handle is not null.
+unsafe fn sample_holding(cell: *const c_void) -> crate::abi::Holding {
+    let Some(marshal) = sample_marshal(cell.cast()) else {
+        return crate::abi::Holding::Lends;
+    };
+    match marshal.held {
+        Held::Kept => crate::abi::Holding::Owns,
+        // A reply's sample marshal is the reply's first field (`crate::get::ReplyMarshal`).
+        #[cfg(feature = "query")]
+        Held::OfReply => crate::get::reply_part_holding(core::ptr::from_ref(marshal).cast()),
+        Held::Lent => crate::abi::Holding::Lends,
+    }
 }
 
 crate::abi::impl_boxed_element!(
     z_owned_sample_t,
     z_moved_sample_t,
     z_loaned_sample_t,
+    SampleShape,
     224,
     free_sample_marshal,
-    clone_sample_marshal,
+    keep_sample,
+    sample_holding,
     z_internal_sample_null,
     z_internal_sample_check,
     z_sample_loan,
@@ -963,8 +1030,9 @@ pub(crate) unsafe fn marshal_liveliness(
     );
     // SAFETY: the marshal is let go at the end of this call, before `sample` and the event's key.
     let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+    let mut cell = marshal.cell();
     // SAFETY: as `marshal_sample`'s.
-    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
+    unsafe { crate::ffi::InCallback::call(call, lent_cell(&mut cell), ctx) };
 }
 
 /// A C liveliness subscriber's closure as the engine's row holds it, as a subscriber's is
@@ -1036,20 +1104,28 @@ pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, paylo
     };
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` and
     // `payload` hold.
-    let mut marshal = unsafe { SampleMarshal::lent(sample, true) };
-    if payload.flat().is_none() {
-        // SAFETY: `payload` outlives the marshal, and no accessor of it has run.
-        unsafe { marshal.view_payload(payload) };
-    }
+    let marshal = unsafe { SampleMarshal::lent(sample, true) };
+    let mut cell = if payload.flat().is_none() {
+        // SAFETY: `payload` outlives the cell.
+        unsafe { marshal.cell_over(payload) }
+    } else {
+        marshal.cell()
+    };
     // SAFETY: the closure's own C function, with its own context; the marshal outlives the call,
     // and the borrowed sample is valid only for its length (pico's contract).
     unsafe {
         crate::ffi::InCallback::call(
             erase_sample_call(call),
-            marshal.as_loaned().cast::<c_void>(),
+            lent_cell(&mut cell),
             closure.context.0,
         )
     };
+}
+
+/// The cell a callback is lent, as the argument the port passes: made from a mutable place, as a
+/// take of it empties it.
+fn lent_cell(cell: &mut SampleCell) -> *const c_void {
+    core::ptr::from_mut(cell).cast_const().cast::<c_void>()
 }
 
 /// A C sample callback as the port holds it ([`wz_capi_port::CCall`]).
@@ -1079,14 +1155,15 @@ pub(crate) unsafe fn marshal_sample(
 ) {
     // SAFETY: the marshal is let go at the end of this call, inside the borrows `sample` holds.
     let marshal = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
+    let mut cell = marshal.cell();
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
     // for its length (pico's contract).
-    unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
+    unsafe { crate::ffi::InCallback::call(call, lent_cell(&mut cell), ctx) };
 }
 
 /// [`marshal_sample`] of a stretch of samples that differ in their payload and the buffer it lies
-/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, its payload's view written
-/// again for each sample `next` writes over it, and the thread marked inside a callback once for
+/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, a cell of its own lent for
+/// each sample `next` writes over it, and the thread marked inside a callback once for
 /// the stretch. A view an accessor wrote of the first sample is every sample's, as nothing it
 /// reads differs.
 ///
@@ -1103,19 +1180,18 @@ pub(crate) unsafe fn marshal_samples<'s>(
     // other's.
     let at: *mut SampleRef<'s> = sample;
     // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
-    let mut marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
+    let marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
     crate::ffi::InCallback::run(|| loop {
+        // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
+        // cell of the one before.
+        let mut cell = marshal.cell();
         // SAFETY: the caller's; the marshal outlives the call.
-        unsafe {
-            crate::ffi::InCallback::call_marked(call, marshal.as_loaned().cast::<c_void>(), ctx)
-        };
+        unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
         // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
         // through the marshal returned.
         if !next(unsafe { &mut *at }) {
             break;
         }
-        // SAFETY: the sample stands, its payload written anew, and no accessor runs.
-        unsafe { marshal.view_payload_again() };
     });
 }
 
@@ -1185,7 +1261,8 @@ pub unsafe extern "C" fn z_sample_attachment(
     if sample.is_null() {
         return core::ptr::null();
     }
-    (*(sample as *const SampleMarshal)).attachment_view()
+    // An empty sample's attachment is empty bytes, as zenoh-pico's empty sample holds them.
+    sample_marshal(sample).map_or(crate::abi::empty_bytes(), SampleMarshal::attachment_view)
 }
 
 /// The sample's ENCODING (pico `z_sample_encoding`).
@@ -1201,7 +1278,11 @@ pub unsafe extern "C" fn z_sample_encoding(
     if sample.is_null() {
         return core::ptr::null();
     }
-    (*(sample as *const SampleMarshal)).encoding_view()
+    // An empty sample's encoding is the default, as zenoh-pico's empty sample holds it.
+    sample_marshal(sample).map_or(
+        crate::encoding::z_encoding_loan_default(),
+        SampleMarshal::encoding_view,
+    )
 }
 
 /// The sample's TIMESTAMP, or NULL when it carried none (pico
@@ -1213,10 +1294,7 @@ pub unsafe extern "C" fn z_sample_encoding(
 pub unsafe extern "C" fn z_sample_timestamp(
     sample: *const z_loaned_sample_t,
 ) -> *const z_timestamp_t {
-    if sample.is_null() {
-        return core::ptr::null();
-    }
-    (*(sample as *const SampleMarshal)).timestamp_view()
+    sample_marshal(sample).map_or(core::ptr::null(), SampleMarshal::timestamp_view)
 }
 
 /// The NTP64 time word of a timestamp (pico `z_timestamp_ntp64_time`).
@@ -6092,11 +6170,9 @@ crate::abi::retire_doors! {
 pub unsafe extern "C" fn z_sample_keyexpr(
     sample: *const z_loaned_sample_t,
 ) -> *const z_loaned_keyexpr_t {
-    if sample.is_null() {
-        return core::ptr::null();
-    }
-    let marshal = &*(sample as *const SampleMarshal);
-    &marshal.loaned_keyexpr as *const z_loaned_keyexpr_t
+    sample_marshal(sample).map_or(core::ptr::null(), |marshal| {
+        &marshal.loaned_keyexpr as *const z_loaned_keyexpr_t
+    })
 }
 
 /// Borrow a delivered sample's payload (pico `z_sample_payload`).
@@ -6107,9 +6183,9 @@ pub unsafe extern "C" fn z_sample_payload(
     if sample.is_null() {
         return core::ptr::null();
     }
-    let marshal = &*(sample as *const SampleMarshal);
-    // The loaned bytes are the owned bytes' layout: the payload in their words (`bytes_ref`).
-    core::ptr::from_ref(&marshal.pico_payload).cast::<z_loaned_bytes_t>()
+    // The cell's own field, as pico's is `&sample->payload`: empty bytes in an empty cell. The
+    // loaned bytes are the owned bytes' layout: the payload in their words (`bytes_ref`).
+    core::ptr::addr_of!((*sample.cast::<SampleCell>()).shape.payload).cast::<z_loaned_bytes_t>()
 }
 
 /// How the sample was issued — Put or Delete (pico `z_sample_kind`).
@@ -6128,10 +6204,9 @@ pub unsafe extern "C" fn z_sample_payload(
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_kind(sample: *const z_loaned_sample_t) -> z_sample_kind_t {
     crate::ffi::guard_val(|| {
-        if sample.is_null() {
-            return Z_SAMPLE_KIND_PUT;
-        }
-        sample_kind_of((*(sample as *const SampleMarshal)).parts().kind)
+        sample_marshal(sample).map_or(Z_SAMPLE_KIND_PUT, |marshal| {
+            sample_kind_of(marshal.parts().kind)
+        })
     })
 }
 
@@ -6365,19 +6440,15 @@ pub unsafe extern "C" fn z_sample_priority(sample: *const z_loaned_sample_t) -> 
     })
 }
 
-/// The marshal behind a loaned sample, or `None` on a null / spent one.
+/// The marshal the loaned sample's cell names, or `None` on a null pointer or an empty cell: the
+/// one reader of every accessor, so the null checks are not each accessor's discipline.
 ///
-/// One reader for the accessors this round added, rather than the
-/// `&*(sample as *const SampleMarshal)` each older accessor spells out: the
-/// null check is the part that must not be forgotten, and a shared reader is
-/// how it stops being per-accessor discipline.
+/// # Safety
+/// `sample` is null or a sample's cell this crate wrote, whose handle is null or a live marshal.
 pub(crate) unsafe fn sample_marshal<'a>(
     sample: *const z_loaned_sample_t,
 ) -> Option<&'a SampleMarshal> {
-    if sample.is_null() {
-        return None;
-    }
-    Some(&*(sample as *const SampleMarshal))
+    crate::abi::handle_ref::<z_loaned_sample_t, SampleMarshal>(sample)
 }
 
 /// The QoS byte behind a loaned sample, or `None` when it carried no QoS ext.
@@ -6389,9 +6460,9 @@ unsafe fn sample_qos(
 
 /// Deep-copy a sample into an owned one (pico `z_sample_clone`).
 ///
-/// The same deep copy `z_sample_take_from_loaned` performs — routed through the
-/// identical `clone_sample_marshal` so the two cannot diverge — with the
-/// source left INTACT, which is the only difference between the two exports.
+/// The same keep `z_sample_take_from_loaned` makes of a callback's sample — routed through the
+/// identical `keep_sample` so the two cannot diverge — with the source left INTACT, which is
+/// the only difference between the two exports.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
@@ -6412,6 +6483,21 @@ pub unsafe extern "C" fn z_sample_clone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kept sample `keep_sample` makes of the sample the cell `src` lends, by the handle an
+    /// owned sample names it with, or the code of its refusal.
+    ///
+    /// # Safety
+    /// `src` is a sample's cell whose handle is not null.
+    unsafe fn kept_copy_of(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
+        let mut owned = MaybeUninit::<z_owned_sample_t>::zeroed();
+        let code = keep_sample(owned.as_mut_ptr().cast(), src.cast());
+        if code == crate::result::Z_OK {
+            Ok((*owned.as_ptr()).handle)
+        } else {
+            Err(code)
+        }
+    }
 
     /// A global id is built of the zid and the eid it is given, and a null zid or gid is refused
     /// with nothing written. The CONTROL is the id built of a zid. Turned red by a null zid read
@@ -6455,8 +6541,9 @@ mod tests {
     }
 
     /// A program reads `sample->payload` right after the declared key, which is that key's size
-    /// on the program's own target: 48 B on a 64-bit host and 24 B on a 32-bit one. The marshal
-    /// has to put its payload view there, or a 32-bit program reads the zeroes of the inert key.
+    /// on the program's own target: 48 B on a 64-bit host and 24 B on a 32-bit one. A sample's
+    /// cell has to put its payload view there, an owned sample's and a callback's alike, or a
+    /// 32-bit program reads the zeroes of the inert key.
     #[test]
     fn the_payload_view_sits_where_a_program_of_this_target_reads_it() {
         assert_eq!(
@@ -6464,7 +6551,12 @@ mod tests {
             core::mem::size_of::<PicoDeclaredKeyexpr>()
         );
         assert_eq!(
-            core::mem::offset_of!(SampleMarshal, pico_payload),
+            core::mem::offset_of!(SampleCell, shape) + core::mem::offset_of!(SampleShape, payload),
+            core::mem::size_of::<PicoDeclaredKeyexpr>()
+        );
+        assert_eq!(
+            core::mem::offset_of!(z_owned_sample_t, shape)
+                + core::mem::offset_of!(SampleShape, payload),
             core::mem::size_of::<PicoDeclaredKeyexpr>()
         );
     }
@@ -7782,9 +7874,10 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         let kept = SampleParts::kept(&marshal).expect("room for the copy");
         // SAFETY: the marshal's loaned payload, live with it.
-        let clone = unsafe { crate::bytes::bytes_ref(z_sample_payload(marshal.as_loaned())) }
+        let clone = unsafe { crate::bytes::bytes_ref(z_sample_payload(marshal_cell.loan())) }
             .expect("a payload")
             .try_clone()
             .expect("room for the copy");
@@ -7974,7 +8067,8 @@ mod tests {
         sample.timestamp = Some((5, &zid[..]));
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the views of the live marshal, read while it lives.
         unsafe {
             assert_eq!((*z_sample_keyexpr(loaned))._start, sample.keyexpr.as_ptr());
@@ -8002,18 +8096,19 @@ mod tests {
         sample.timestamp = Some((9, &zid[..]));
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let hidden = unsafe { SampleMarshal::lent(&sample, false) };
+        let hidden_cell = hidden.cell();
         // SAFETY: the views of the live marshal.
         unsafe {
             assert!(
-                z_sample_timestamp(hidden.as_loaned()).is_null(),
+                z_sample_timestamp(hidden_cell.loan()).is_null(),
                 "no timestamp handed"
             );
             assert_eq!(
-                keyexpr_str(z_sample_keyexpr(hidden.as_loaned())),
+                keyexpr_str(z_sample_keyexpr(hidden_cell.loan())),
                 Some("demo/hidden")
             );
             assert!(
-                !z_sample_attachment(hidden.as_loaned()).is_null(),
+                !z_sample_attachment(hidden_cell.loan()).is_null(),
                 "the attachment as it lies"
             );
         }
@@ -8023,8 +8118,9 @@ mod tests {
 
         // SAFETY: as above.
         let shown = unsafe { SampleMarshal::lent(&sample, true) };
+        let shown_cell = shown.cell();
         // SAFETY: the timestamp of the live marshal.
-        let stamp = unsafe { z_sample_timestamp(shown.as_loaned()) };
+        let stamp = unsafe { z_sample_timestamp(shown_cell.loan()) };
         assert!(!stamp.is_null(), "the timestamp it is told to show");
         // SAFETY: as above.
         assert_eq!(unsafe { z_timestamp_ntp64_time(stamp) }, 9);
@@ -8045,7 +8141,8 @@ mod tests {
         sample.source_info = Some(&info);
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         assert_eq!(marshal.written(), 0, "a delivery converts nothing");
         // SAFETY: the views of the live marshal.
         unsafe {
@@ -8162,7 +8259,8 @@ mod tests {
         );
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the marshal's payload view.
         let payload = unsafe { z_sample_payload(loaned) };
         assert_eq!(
@@ -8196,7 +8294,8 @@ mod tests {
         let sample = SampleRef::new("demo/bare", b"p", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the views of the live marshal, read while it lives.
         unsafe {
             let attachment = z_sample_attachment(loaned);
@@ -8224,6 +8323,147 @@ mod tests {
         }
     }
 
+    /// A sample a callback takes is kept, one owner of it, and the cell it was lent is left empty,
+    /// as zenoh-pico's take moves the value out of the loan
+    /// (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @ `return f_move((&obj->_val), src);`):
+    /// for the rest of the call the cell reads as an empty sample, and the kept sample reads what
+    /// was delivered once the call returned and the bytes the session lent are written over. Turned
+    /// red by a take that leaves the lent cell naming the call's marshal (`Holding::Lends` in
+    /// `crate::abi::element_take_into`), or one that keeps no copy of its own.
+    #[test]
+    fn a_sample_taken_inside_its_callback_outlives_the_call() {
+        struct Taken {
+            owned: z_owned_sample_t,
+            code: crate::result::ZResult,
+            left_named: bool,
+            left_payload: usize,
+        }
+        unsafe extern "C" fn take(sample: *const z_loaned_sample_t, context: *mut c_void) {
+            let taken = &mut *context.cast::<Taken>();
+            taken.code = z_sample_take_from_loaned(&mut taken.owned, sample.cast_mut());
+            taken.left_named = !(*sample.cast::<SampleCell>()).handle.is_null();
+            taken.left_payload = crate::bytes::z_bytes_len(z_sample_payload(sample));
+        }
+
+        let mut payload = *b"payload";
+        let mut taken = Taken {
+            // SAFETY: an owned element's null value is all zero bits.
+            owned: unsafe { core::mem::zeroed() },
+            code: crate::result::Z_ERR_GENERIC,
+            left_named: true,
+            left_payload: usize::MAX,
+        };
+        {
+            let sample = SampleRef::new(
+                "demo/taken",
+                &payload,
+                SampleKind::Put,
+                Reliability::Reliable,
+            );
+            // SAFETY: the callback is a sample callback and its context the `Taken` of this frame.
+            unsafe {
+                marshal_sample(
+                    erase_sample_call(take),
+                    core::ptr::from_mut(&mut taken).cast(),
+                    &sample,
+                    true,
+                );
+            }
+        }
+        payload.fill(0);
+        assert_eq!(taken.code, crate::result::Z_OK);
+        assert!(!taken.left_named, "the lent cell is left empty");
+        assert_eq!(taken.left_payload, 0, "and reads as an empty sample");
+        // SAFETY: the owned sample the take wrote, dropped once.
+        unsafe {
+            assert!(z_internal_sample_check(&taken.owned));
+            let kept = taken.owned.handle.cast::<KeptSample>();
+            assert_eq!((*kept).parts._block.holders(), 1, "one owner of the copy");
+            let loaned = z_sample_loan(&taken.owned);
+            assert_eq!(keyexpr_str(z_sample_keyexpr(loaned)), Some("demo/taken"));
+            assert_eq!(bytes_at(z_sample_payload(loaned)), Some(&b"payload"[..]));
+            z_sample_drop(z_sample_move(&mut taken.owned));
+        }
+    }
+
+    /// A take of an owned sample moves its cell whole, as zenoh-pico's `f_move` does: the
+    /// destination names the one kept sample, no owner more of it, and the owned sample taken from
+    /// is left null, so a program that never drops it leaves nothing held and one that drops it
+    /// lets go of nothing. Turned red by a take of an owned cell that keeps a copy
+    /// (`Holding::Owns` in `crate::abi::element_take_into`), or one that leaves the source naming
+    /// the sample, whose drop would let it go under the destination.
+    #[test]
+    fn a_take_of_an_owned_sample_moves_it_and_leaves_it_null() {
+        let sample = SampleRef::new(
+            "demo/moved",
+            b"payload",
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        // SAFETY: the marshal is let go before `sample`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let cell = marshal.cell();
+        // SAFETY: owned samples of this frame, each dropped once; the cell lives while it is read.
+        unsafe {
+            let mut first = core::mem::zeroed::<z_owned_sample_t>();
+            assert_eq!(z_sample_clone(&mut first, cell.loan()), crate::result::Z_OK);
+            let kept = first.handle;
+            let mut second = core::mem::zeroed::<z_owned_sample_t>();
+            assert_eq!(
+                z_sample_take_from_loaned(&mut second, z_sample_loan_mut(&mut first)),
+                crate::result::Z_OK
+            );
+            assert_eq!(second.handle, kept, "the one kept sample, moved");
+            assert!(!z_internal_sample_check(&first), "the source is left null");
+            assert_eq!(
+                (*kept.cast::<KeptSample>()).parts._block.holders(),
+                1,
+                "no owner more"
+            );
+            z_sample_drop(z_sample_move(&mut first));
+            assert_eq!(
+                bytes_at(z_sample_payload(z_sample_loan(&second))),
+                Some(&b"payload"[..]),
+                "the drop of the emptied source let go of nothing"
+            );
+            z_sample_drop(z_sample_move(&mut second));
+        }
+    }
+
+    /// A null owned sample lends an empty cell, as zenoh-pico lends its null value: its payload and
+    /// attachment are empty bytes, its encoding the default, its key and timestamp none, and a copy
+    /// or a take of it is `Z_OK` with the destination left null. Turned red by a reader that reads
+    /// the empty cell's null handle as a marshal, or a copy that refuses an empty sample.
+    #[test]
+    fn a_null_sample_lends_an_empty_one() {
+        // SAFETY: owned samples of this frame, nulled before a door reads them.
+        unsafe {
+            let mut empty = core::mem::zeroed::<z_owned_sample_t>();
+            z_internal_sample_null(&mut empty);
+            let loaned = z_sample_loan(&empty);
+            assert!(!loaned.is_null(), "a null sample lends its cell");
+            assert_eq!(crate::bytes::z_bytes_len(z_sample_payload(loaned)), 0);
+            let attachment = z_sample_attachment(loaned);
+            assert!(!attachment.is_null());
+            assert_eq!(crate::bytes::z_bytes_len(attachment), 0);
+            assert!(core::ptr::eq(
+                z_sample_encoding(loaned),
+                crate::encoding::z_encoding_loan_default()
+            ));
+            assert!(z_sample_keyexpr(loaned).is_null());
+            assert!(z_sample_timestamp(loaned).is_null());
+            let mut copy = core::mem::zeroed::<z_owned_sample_t>();
+            assert_eq!(z_sample_clone(&mut copy, loaned), crate::result::Z_OK);
+            assert!(!z_internal_sample_check(&copy));
+            assert_eq!(
+                z_sample_take_from_loaned(&mut copy, z_sample_loan_mut(&mut empty)),
+                crate::result::Z_OK
+            );
+            assert!(!z_internal_sample_check(&copy));
+            z_sample_drop(z_sample_move(&mut empty));
+        }
+    }
+
     /// A clone of a kept sample, whose original owns what it holds, is a copy of its own: its key
     /// is its own bytes, every view it hands out reads it and not the original, one it carries no
     /// attachment for reads empty bytes, and it reads the same once the original is let go. Turned red by
@@ -8234,23 +8474,27 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let first = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let first = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a first copy")
             .cast::<KeptSample>();
         // SAFETY: the place the first clone filled, live until it is let go of below.
-        let second = unsafe { clone_sample_marshal((*first).marshal.as_loaned()) }
+        let first_cell = unsafe { (*first).marshal.cell() };
+        // SAFETY: as above.
+        let second = unsafe { kept_copy_of(first_cell.loan()) }
             .expect("a second copy")
             .cast::<KeptSample>();
         // SAFETY: both places are live until they are let go of below.
         unsafe {
             let copy = &(*second).marshal;
+            let copy_cell = copy.cell();
             let key = (*second).parts.sample.keyexpr;
             assert_eq!(key, "demo/encoded");
             assert_ne!(key.as_ptr(), (*first).parts.sample.keyexpr.as_ptr());
             assert_eq!(copy.loaned_keyexpr._start, key.as_ptr());
             assert_eq!(
-                copy.pico_payload.handle as usize,
+                copy_cell.shape.payload.handle as usize,
                 (*second).parts.sample.payload.as_ptr() as usize
             );
             assert_eq!(
@@ -8258,18 +8502,18 @@ mod tests {
                 View::Attachment as u8 | View::Encoding as u8,
                 "bound, once each"
             );
-            let attachment = z_sample_attachment(copy.as_loaned());
+            let attachment = z_sample_attachment(copy_cell.loan());
             assert!(inside(copy, attachment as usize), "its own view");
             assert_eq!(bytes_at(attachment), Some(&b""[..]), "none carried, empty");
-            let encoding = z_sample_encoding(copy.as_loaned());
+            let encoding = z_sample_encoding(copy_cell.loan());
             assert!(inside(copy, (*encoding).handle as usize));
             assert_eq!(
-                z_sample_kind(copy.as_loaned()),
-                z_sample_kind((*first).marshal.as_loaned())
+                z_sample_kind(copy_cell.loan()),
+                z_sample_kind(first_cell.loan())
             );
             free_sample_marshal(first.cast::<c_void>());
             assert_eq!(
-                bytes_at(z_sample_payload(copy.as_loaned())),
+                bytes_at(z_sample_payload(copy_cell.loan())),
                 Some(&b"x"[..])
             );
             let hint = crate::encoding::encoding_view(encoding).expect("bound");
@@ -8297,8 +8541,9 @@ mod tests {
             sample.timestamp = Some((11, &zid[..]));
             // SAFETY: the marshal is let go at the end of this block, before `sample`.
             let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+            let marshal_cell = marshal.cell();
             // SAFETY: a marshal this crate made.
-            unsafe { clone_sample_marshal(marshal.as_loaned()) }.expect("a place and room")
+            unsafe { kept_copy_of(marshal_cell.loan()) }.expect("a place and room")
         };
         key.fill(b'x');
         payload.fill(0);
@@ -8308,7 +8553,8 @@ mod tests {
         let kept = owned.cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            let loaned = (*kept).marshal.as_loaned();
+            let kept_cell = (*kept).marshal.cell();
+            let loaned = kept_cell.loan();
             assert_eq!(keyexpr_str(z_sample_keyexpr(loaned)), Some("demo/over"));
             assert_eq!(bytes_at(z_sample_payload(loaned)), Some(&b"payload"[..]));
             assert_eq!(
@@ -8336,8 +8582,9 @@ mod tests {
         sample.source_info = Some(&info);
         // SAFETY: the marshal is let go before `sample` and `info`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let kept = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a place and room")
             .cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
@@ -8388,24 +8635,23 @@ mod tests {
         };
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        assert_eq!(read(marshal.as_loaned()), named);
+        let marshal_cell = marshal.cell();
+        assert_eq!(read(marshal_cell.loan()), named);
         // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let kept = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a place and room")
             .cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            assert_eq!(
-                read((*kept).marshal.as_loaned()),
-                named,
-                "the clone keeps it"
-            );
+            let kept_cell = (*kept).marshal.cell();
+            assert_eq!(read(kept_cell.loan()), named, "the clone keeps it");
             free_sample_marshal(kept.cast::<c_void>());
         }
         let unnamed = SampleRef::new("demo/own", b"p", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `unnamed`.
         let marshal = unsafe { SampleMarshal::lent(&unnamed, true) };
-        assert_eq!(read(marshal.as_loaned()).0, none, "a sample of no link");
+        let marshal_cell = marshal.cell();
+        assert_eq!(read(marshal_cell.loan()).0, none, "a sample of no link");
     }
 
     /// A clone refused room for its bytes gives back the place it took: refused more times than
@@ -8419,9 +8665,10 @@ mod tests {
         let large = SampleRef::new(&key, &past, SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `large`.
         let marshal = unsafe { SampleMarshal::lent(&large, true) };
+        let marshal_cell = marshal.cell();
         for _ in 0..64 {
             // SAFETY: a marshal this crate made.
-            let refused = unsafe { clone_sample_marshal(marshal.as_loaned()) };
+            let refused = unsafe { kept_copy_of(marshal_cell.loan()) };
             assert_eq!(
                 refused.err(),
                 Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
@@ -8430,9 +8677,10 @@ mod tests {
         let small = SampleRef::new("demo/small", b"p", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `small`.
         let lent = unsafe { SampleMarshal::lent(&small, true) };
+        let lent_cell = lent.cell();
         // SAFETY: a marshal this crate made; the clone is let go of once.
         unsafe {
-            let kept = clone_sample_marshal(lent.as_loaned()).expect("a place is left");
+            let kept = kept_copy_of(lent_cell.loan()).expect("a place is left");
             free_sample_marshal(kept);
         }
     }
@@ -8451,25 +8699,28 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let first = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let first = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("a place and room")
             .cast::<KeptSample>();
         // SAFETY: the places the clones filled, live until they are let go of below.
         unsafe {
             let holders = |kept: *mut KeptSample| (*kept).parts._block.holders();
             assert_eq!(holders(first), 1, "the parts alone hold it");
-            let loaned = (*first).marshal.as_loaned();
+            let first_cell = (*first).marshal.cell();
+            let loaned = first_cell.loan();
             let _ = (z_sample_attachment(loaned), z_sample_encoding(loaned));
             assert_eq!(holders(first), 1, "its views take no share");
-            let second = clone_sample_marshal(loaned)
+            let second = kept_copy_of(loaned)
                 .expect("a second copy")
                 .cast::<KeptSample>();
             assert_eq!(holders(first), 1, "a clone takes no share of it");
             assert_eq!(holders(second), 1, "a clone holds a block of its own");
             free_sample_marshal(first.cast::<c_void>());
+            let second_cell = (*second).marshal.cell();
             assert_eq!(
-                bytes_at(z_sample_payload((*second).marshal.as_loaned())),
+                bytes_at(z_sample_payload(second_cell.loan())),
                 Some(&b"payload"[..])
             );
             free_sample_marshal(second.cast::<c_void>());
@@ -8491,14 +8742,15 @@ mod tests {
         );
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let refused = unsafe { clone_sample_marshal(marshal.as_loaned()) };
+        let refused = unsafe { kept_copy_of(marshal_cell.loan()) };
         assert_eq!(
             refused.err(),
             Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
         // SAFETY: the payload view of the live marshal.
-        let read = unsafe { bytes_at(z_sample_payload(marshal.as_loaned())) };
+        let read = unsafe { bytes_at(z_sample_payload(marshal_cell.loan())) };
         assert_eq!(read.map(<[u8]>::len), Some(room + 1));
     }
 
@@ -8515,7 +8767,8 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let loaned = marshal.as_loaned();
+        let marshal_cell = marshal.cell();
+        let loaned = marshal_cell.loan();
         // SAFETY: the views of the live marshal.
         unsafe {
             assert_eq!((*z_sample_keyexpr(loaned))._start, view.key.as_ptr());
@@ -8533,9 +8786,10 @@ mod tests {
         let sample = encoded.record();
         // SAFETY: the marshal is let go before `sample` and `encoded`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: the encoding view of the live marshal.
         let hint =
-            unsafe { crate::encoding::encoding_view(z_sample_encoding(marshal.as_loaned())) }
+            unsafe { crate::encoding::encoding_view(z_sample_encoding(marshal_cell.loan())) }
                 .expect("the view carried one");
         assert_eq!(
             hint.schema.map(<[u8]>::as_ptr),
@@ -8556,13 +8810,15 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a marshal this crate made.
-        let owned = unsafe { clone_sample_marshal(marshal.as_loaned()) }
-            .expect("a place and room for the copy");
+        let owned =
+            unsafe { kept_copy_of(marshal_cell.loan()) }.expect("a place and room for the copy");
         let copy = owned.cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            let loaned = (*copy).marshal.as_loaned();
+            let copy_cell = (*copy).marshal.cell();
+            let loaned = copy_cell.loan();
             assert_eq!(keyexpr_str(z_sample_keyexpr(loaned)), Some("demo/clone"));
             assert_ne!((*z_sample_keyexpr(loaned))._start, view.key.as_ptr());
             let payload = bytes_at(z_sample_payload(loaned)).expect("a payload");
@@ -8610,8 +8866,9 @@ mod tests {
         let sample = view.record();
         // SAFETY: the marshal is let go before `sample` and `view`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let marshal_cell = marshal.cell();
         // SAFETY: a sample this crate marshalled.
-        let loaned = unsafe { z_sample_encoding(marshal.as_loaned()) };
+        let loaned = unsafe { z_sample_encoding(marshal_cell.loan()) };
         assert!(!loaned.is_null(), "the sample carried an encoding");
         // SAFETY: the loaned encoding the accessor handed out, of the live marshal.
         let handle = unsafe { (*loaned).handle } as usize;
@@ -8628,14 +8885,14 @@ mod tests {
             "the schema is read where the view holds it, not copied"
         );
         // SAFETY: a marshal this crate made.
-        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+        let kept = unsafe { kept_copy_of(marshal_cell.loan()) }
             .expect("room for the copy")
             .cast::<KeptSample>();
         // SAFETY: the kept copy, bound at its final address, live until it is let go of below.
         unsafe {
+            let kept_cell = (*kept).marshal.cell();
             let kept_hint =
-                crate::encoding::encoding_view(z_sample_encoding((*kept).marshal.as_loaned()))
-                    .expect("kept");
+                crate::encoding::encoding_view(z_sample_encoding(kept_cell.loan())).expect("kept");
             assert_eq!(
                 (kept_hint.packed_id, kept_hint.schema),
                 (7, Some(&b"utf8"[..]))
@@ -8651,8 +8908,9 @@ mod tests {
         let plain = SampleRef::new("demo/plain", b"x", SampleKind::Put, Reliability::Reliable);
         // SAFETY: the marshal is let go before `plain`.
         let none = unsafe { SampleMarshal::lent(&plain, true) };
+        let none_cell = none.cell();
         // SAFETY: a sample this crate marshalled.
-        let carried = unsafe { z_sample_encoding(none.as_loaned()) };
+        let carried = unsafe { z_sample_encoding(none_cell.loan()) };
         assert_eq!(
             carried,
             crate::encoding::z_encoding_loan_default(),
