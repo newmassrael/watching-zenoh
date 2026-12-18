@@ -195,6 +195,101 @@ send state is already one (`transport_tx::BatchTx` is `send_place::SendPlace`), 
 second copy on the session's side to delete, and a move of code as it stands only moves bytes
 between areas.
 
+**OL-6a read again (2026-12-18): its completion proof.** Read on the explain reports of
+`45543c07c9` (the three cases' JSON of 2026-12-18), whose moved modules main still holds as read
+(one line of `link_step` changed since). A byte is placed by the owner of its innermost frame, so
+the bytes below are each module's own frames, wherever they are inlined; the library code inlined
+under them moves with them and is read by the step's build. OL-6a deletes no body and changes no
+code: it is a place, and every image (nostd, pdef, api, ship) stays at 0.
+
+What the `_tp` row of section 2 holds, read by module doc and by zenoh-pico's file of the same work:
+
+- **Moves (OL-6a).** The face table and the link a face's row holds (`face_table`, `row_link`);
+  a face's read and the walk of a datagram's units (`face_read` with `face_read::walk`,
+  `unit_walk`) and the unit judged by its link's step (`link_step`); a face's fragments
+  rejoined (`face_rejoin`); a peer's receive row (`peer_rx`); the link's due word, the
+  session's timers and the lease verdict (`due_word`, `session_timers`, `lease`); the duties
+  of the link's and the members' machines (`duty_outbox`); the close's reason
+  (`close_reason`); a link's facts placed at its session (`link_facts`). zenoh-pico counts each
+  in `src/transport` (table below). None of them names a module of the session's tables: their
+  `crate::` uses are value types (`session_zid`, `qos`, `policy`, `reliability`,
+  `parse_error`, `judged`, `extfragment`, `transport_refusal`, `face::EndNames`) and
+  `runtime_cell`.
+- **Stays, OL-6b's (perf-tx).** The send side: `send_place`, `tx_ring`, `send_gate`,
+  `transmitted`.
+- **Stays, not transport.** `byte_run` is a payload's byte string (zenoh-pico's `_z_bytes_t`, in
+  its collections). `face_plane`, `face` and `face_listener_rows` are the faces as the
+  program's watchers and reports read them (CONN; zenoh-pico's `src/api/connectivity.c`).
+  `periodic_jobs` are the session's tickers (zenoh-pico's advanced publisher's and subscriber's
+  tasks, in `src/api`). `face_row` is the session half of a face's row, by its own module doc.
+- **Moved before.** The engine's read of each face's link, its faces and its keep-alives
+  (`engine::direct`, `faces_added`, `standing`, `lease_task`, ...) at `0a76673413`, and
+  the group's session at `a73668e755`, both 2026-12-15.
+- **Deleted, not moved.** The engine's read turn (`Session::look`, `session_turn`,
+  `walk_dues`, `Timing`) is session work in `wz_capi_coop::engine` that l3-W1 and RD-1
+  delete; a place step does not carry it.
+
+The moved code against zenoh-pico's same job (bytes api / client / peer; a zenoh-pico body's
+copy inlined in `include/zenoh-pico/transport/transport.h` is counted with it):
+
+| job | wz owners moved | wz api | client | peer | zenoh-pico bodies (`src/transport`) | pico api | client | peer |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| J1 the face table | `face_table`, `row_link` | 1,416 | 812 | 1,178 | `peer.c`: `_z_transport_peer_unicast_add` 856 / 297 / 297 and its header copy 67 / 25 / 25, `_z_transport_peer_unicast_copy` 100, `_z_transport_peer_unicast_clear` 61, `_z_transport_peer_common_copy` 194 / 95 / 95, `_z_transport_peer_common_clear` 37 / 34 / 34, the sizes and compares 12; `_z_transport_get_peers_count` and its header copy 126 / 52 / 52 | 1,453 | 676 | 676 |
+| J2 the read and its units | `face_read` (with `walk`), `unit_walk`, `link_step` | 1,704 | 733 | 799 | `unicast/read.c`: `_zp_unicast_read_task_fn` 1,210 / 168 / 1,139 and its header copy 159 / 18 / 73, `_z_unicast_process_messages` 279, `_zp_unicast_read` 206 (+12), `_z_unicast_client_read` 225; `unicast/rx.c`: `_z_unicast_recv_t_msg` 270 (+15), `_z_unicast_handle_transport_message` 191, `_z_unicast_handle_frame` 276; `common/rx.c`: `_z_link_recv_t_msg` with its stream and datagram forms 431; `common/read.c`: `_z_read` 49 / 30 / 30 | 3,296 | 2,121 | 3,147 |
+| J3 a face's fragments | `face_rejoin` | 1,133 | 672 | 682 | `unicast/rx.c`: `_z_unicast_handle_fragment_inner` 772 | 772 | 772 | 772 |
+| J4 the link's life | `due_word`, `session_timers`, `lease`, `peer_rx`, `duty_outbox`, `close_reason` | 1,817 | 750 | 975 | `unicast/lease.c` (lease task, failed result, keep-alive task and send, expiry) 903 / 467 / 705 and the lease task's header copy 192 / 21 / 108; `common/lease.c` 59 / 28 / 28; `utils.c` (sequence numbers, a peer's channel gates) 426; `_z_unicast_send_close` 65, `_z_send_close` 60; api only: `multicast/lease.c` 1,080, whose members' dues `due_word` and `peer_rx` hold too | 2,785 | 1,067 | 1,392 |
+| J5 a link placed in its session | `link_facts` | 225 | 216 | 243 | `unicast/transport.c`: `_z_unicast_transport_create` 571 / 424 / 424 | 571 | 424 | 424 |
+| **sum** | 13 modules | **6,295** | **3,183** | **3,877** | | **8,877** | **5,060** | **6,411** |
+
+zenoh-pico's socket wait (`_z_unicast_wait_iter_*`, 89 B) is the driver's in wz
+(`wz_runtime_coop`) and is not counted against J2.
+
+Section 6 accepts a move where the moved code stays at or under zenoh-pico's same transport job.
+It does in every job and case but three cells:
+
+- J1 client, 812 against 676 (+136), and J1 peer, 1,178 against 676 (+502): the face table's own
+  bodies (`take_row`, `assemble`, `next_held`: peer 120, 131 and 94 of its frames) hold
+  more than zenoh-pico's peer list. The face table is transport work wherever it is counted;
+  left in sessions it would be read against a session job of zenoh-pico that holds no peer list
+  at all. So it moves, and its excess is a transport cell no step owns yet, sent to the
+  coordinating session as such.
+- J3 api, 1,133 against 772 (+361): about 82 B of it are the group members' fragments
+  (`step_group`, `meet_join_seated`, `serve`), which zenoh-pico rejoins inside
+  `_z_multicast_handle_transport_message` (2,580 + 331, OL-6c's job). The rest is the same
+  excess as J1, owned the same way.
+
+Over the five jobs the moved code is 0.71, 0.63 and 0.60 of zenoh-pico's same jobs.
+
+**Targets per case** (explain's area bytes of `45543c07c9`, owner frames only; the build adds the
+library code inlined under them to both sides of each move):
+
+| case | sessions now | sessions after | transport now | transport after | images |
+|---|---:|---:|---:|---:|---|
+| pico-api-coop-nostd | 152,441 | 146,146 | 82,462 | 88,757 | 0 |
+| pico-client-coop-nostd | 52,381 | 49,198 | 25,504 | 28,687 | 0 |
+| pico-peer-coop | 63,445 | 59,568 | 40,931 | 44,808 | 0 |
+
+The first reading of OL-6a (9,000 to 11,000) counted the send side, the payload's byte string,
+the connectivity plane and the tickers with the read; its moved bytes are 3,183 (client) to 6,295
+(api).
+
+**What it takes from where.** No wz body is deleted. What goes is the place of the 13 owners in
+`sessions` (the crate's rule `wz_session_core`); each gets an owner rule in `transport` of
+`deploy/size_ledger.json`, and the ledger's `transition` names each with `sessions`, the
+area it held. The `rebased` record is written from one build of that tip read on both
+boundaries (the coordinating session's measurement), as `a73668e755` and `7509c126aa` did.
+One step, OL-6a step 1 of 1.
+
+**Its boundary with the lanes that touch the same lines.** OL-6a edits no source file.
+l3-readturn (PW-3, WP-1: the pass, its wait, `PumpRows`, `Session::walk`) and unit-receive
+(RD-1 and l3-W1: `session_turn` at `crates/wz-capi-coop/src/engine/direct.rs` @
+`fn session_turn(`, `walk_dues`, `Timing` at `crates/wz-capi-coop/src/engine.rs` @
+`trait Timing<`, `DueInputs`, the look) edit engine bodies; the
+moved modules' frames inlined in those bodies (`due_word` and `session_timers` in
+`row_turn`, `walk_dues`, `look`, `session_turn`; `face_read` in `pump` and
+`hold_face`) read in transport once OL-6a lands, so a later step's delta of them is read there.
+perf-tx keeps the send side (OL-6b).
+
 **Each job to its bound (OL-8, 2026-12-16).** The steps above name bodies and fall short of the
 gap. Read by job (section 1), the area reaches the gap only when every job over its bound lands
 at about its bound: at 1.13 times zenoh-pico's same job, the over-bound jobs give back 100,029,
