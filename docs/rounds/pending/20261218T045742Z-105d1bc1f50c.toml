@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Docs: map the links job by work, body and owner (links-map.md) against the 12-18 core-inline reading; names three unowned works (OPEN, TX, CLOSE).
+'''
+changes = '''
+docs/size/steps/links-map.md; deploy/size_register.toml [[document]] row; docs/size/README.md view.
+'''
+verification = '''
+Docs only. 14 static gates rc 0 (lane). size_register_gate --check fails only on peer-as-pico.md, the main red item 2799 fixes; links-map.md itself registers.
+'''
+carry = '''
+OPEN, TX, CLOSE structural lanes assigned by the coordinator.
+'''
