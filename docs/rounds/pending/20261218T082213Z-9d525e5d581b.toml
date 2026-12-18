@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement S3-6 (put lane), step 0: design note and register rows S3-6-1b/1c/2/3 (not-started). Completion: default arm put <= pico 2,227 Ir/op and window put <= 1,640; release arm no regression against its base; the listed bodies (put LinkLeg, put_by_passes, prepared_body, forget_all, the session SendingOn mark) deleted; RAM 0.
+'''
+changes = '''
+docs/size/steps/s3-6-put-lane.md §1 §5 §8; deploy/size-steps/register S3-6-*; OL-3a after S3-6-1c.
+'''
+verification = '''
+Lane: size_register_gate and row_table --check rc 0. Docs only.
+'''
+carry = '''
+none
+'''
