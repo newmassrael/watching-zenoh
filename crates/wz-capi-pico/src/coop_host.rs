@@ -28,13 +28,13 @@ mod os_host {
     /// The host's sockets as the session's links: its datagram socket where the build has pico's
     /// unicast UDP link (`link-udp`) and its `tcp/` dial where it has pico's TCP link
     /// (`link-tcp`), each refused as unsupported where it has not.
-    pub(crate) type Links = wz_capi_coop::ip_links::IpLinks<
+    pub(crate) type Links = <wz_capi_coop::ip_links::IpLinks<
         Datagrams,
         TcpDial,
         wz_capi_coop::ip_links::NoDial,
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
-    >;
+    > as wz_capi_coop::ComposedLinks>::Drawing<Entropy>;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
     type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
@@ -68,6 +68,7 @@ mod os_host {
         Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
             .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>()
+            .drawing()
     }
 
     /// The host's `tcp/` dial, its sockets and ports kept alive as the session's `tcp-keepalive`
@@ -232,13 +233,13 @@ mod zephyr_host {
     /// unicast UDP link (`link-udp`) and its stream socket's dial where it has pico's TCP link
     /// (`link-tcp`), each refused as unsupported where it has not, as an image built with
     /// `CONFIG_NET_TCP=n` has no stream socket to give.
-    pub(crate) type Links = wz_capi_coop::ip_links::IpLinks<
+    pub(crate) type Links = <wz_capi_coop::ip_links::IpLinks<
         Datagrams,
         TcpDial,
         wz_capi_coop::ip_links::NoDial,
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
-    >;
+    > as wz_capi_coop::ComposedLinks>::Drawing<Entropy>;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
     type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
@@ -271,6 +272,7 @@ mod zephyr_host {
         Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
             .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>()
+            .drawing()
     }
 
     /// Zephyr's `tcp/` dial, its sockets kept alive as the session's `tcp-keepalive` states.

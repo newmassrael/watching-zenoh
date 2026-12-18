@@ -180,7 +180,7 @@ use wz_runtime_coop::session_drive::{
     DynLink, DynSink, PlacedBody, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
-use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+use wz_runtime_coop::session_runtime::{LinksEntropy, SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
 use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
@@ -2756,9 +2756,17 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
     })
 }
 
-/// The refusal of an open whose heap had no room for `bytes` it takes there (the entropy's cell,
-/// the admission's rows, the ports' book, and the engine's own allocation where the tables take
-/// their memory on use).
+/// The refusal of an open whose heap had no room for `bytes` it takes there (the admission's rows,
+/// the ports' book, the groups' tables, and the entropy's cell and the engine's own allocation
+/// where the tables take their memory on use). A build that takes none of them of the heap at its
+/// open refuses none this way.
+#[cfg(any(
+    wz_on_use,
+    test,
+    feature = "link-admission",
+    feature = "udp-listen",
+    feature = "group"
+))]
 #[inline(always)]
 pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
     ArenaRefused::NoMemory { bytes }
@@ -6218,11 +6226,13 @@ unsafe impl<T> Send for Confined<T> {}
 
 /// The network stacks an engine opens its links over: those that serve sessions whose handles are
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
-/// choice of lock reaches every stack the engine is built over. A group's transmit state owns its
-/// driver and sends through no link of the stack (`group::GroupCore`).
-pub trait CoopLinks: FormLinks {}
+/// choice of lock reaches every stack the engine is built over, and that state the entropy source
+/// of the platform they run on ([`LinksEntropy`]), whose place the session's image holds. A
+/// group's transmit state owns its driver and sends through no link of the stack
+/// (`group::GroupCore`).
+pub trait CoopLinks: FormLinks + LinksEntropy {}
 
-impl<L: FormLinks + ?Sized> CoopLinks for L {}
+impl<L: FormLinks + LinksEntropy + ?Sized> CoopLinks for L {}
 
 /// The stacks the engine's form opens its links over: each link held by one owner, the link's
 /// sink, and read by references that count nothing. The read steps each link in its face's row,
@@ -10882,6 +10892,11 @@ pub(crate) struct OpenHolds {
     /// their own.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     pub(crate) claim: usize,
+    /// The cell of the session's entropy source (`SessionEntropy::placed_by`), where the arena
+    /// holds it: a session whose tables take their memory on use holds it in an allocation of its
+    /// own.
+    #[cfg(not(wz_on_use))]
+    pub(crate) entropy: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups where the
     /// arena holds it: a session whose tables take their memory on use takes the table of the
     /// allocator at its open.
@@ -10927,6 +10942,21 @@ impl OpenFrom<'_> {
             Self::Config(holds, _) => holds.runtime,
         }
     }
+}
+
+/// The bytes of the cell the session's entropy source lies in, a source of the platform `L` runs
+/// on held as the session holds it: behind a lock of its own where reads lead and follow each
+/// other and links draw beside each other (`SessionEntropy::placed_locked`), as the session's
+/// lock kind holds its values elsewhere (`SessionEntropy::placed_by`).
+#[cfg(all(not(wz_on_use), not(wz_leaders)))]
+pub(crate) const fn entropy_cell_bytes<L: CoopLinks>() -> usize {
+    SessionEntropy::<SharedCount>::cell_bytes_by::<SessionLock, L::Source>()
+}
+
+/// See the form of a build whose reads do not lead and follow each other.
+#[cfg(all(not(wz_on_use), wz_leaders))]
+pub(crate) const fn entropy_cell_bytes<L: CoopLinks>() -> usize {
+    SessionEntropy::<SharedCount>::locked_cell_bytes::<L::Source>()
 }
 
 /// The admission the links of a session over the clock `C` ask while their handshakes run: owned
@@ -11000,6 +11030,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // its own and takes no place of the arena.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(holds.admission);
+    #[cfg(not(wz_on_use))]
+    plan.lay_entropy(holds.entropy);
     // The claims of a session whose tables take their memory on use lie in an allocation of their
     // own.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
@@ -14829,6 +14861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(all(wz_leaders, not(wz_on_use)))]
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
+            #[cfg(not(wz_on_use))]
+            entropy: entropy_cell_bytes::<L>(),
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -14909,7 +14943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn open_made_in<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: <L as LinksEntropy>::Source,
         source: impl OpenSource,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
@@ -14925,7 +14959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn assemble_from<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: <L as LinksEntropy>::Source,
         source: impl OpenSource,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
@@ -15030,7 +15064,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn assemble<S: RegionSet + ?Sized>(
         mut links: L,
         clock: C,
-        entropy: impl EntropySource + Send + 'static,
+        entropy: <L as LinksEntropy>::Source,
         input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
@@ -15176,18 +15210,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the first, as zenoh-pico's `z_open` decides and checks its zid before it allocates its
         // session or reads a locator (`vendor/zenoh-pico/src/api/api.c` @
         // `_z_id_t zid = _z_session_get_zid(cfg);`): drawn of the source itself, before the source
-        // takes its cell of the heap, and of the texts to listen on as the open writes them below.
+        // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(&config, &policy, &endpoints, &mut entropy)?;
-        // A heap with no room for the source's cell is memory the open cannot be given.
-        // Where reads lead and follow each other, faces are stepped side by side and each link
-        // draws as its handshake asks, under its own read slot: the source keeps a lock of its
-        // own. Elsewhere one reader draws, under the session's lock or in the seat, and the
-        // source is held as the session's lock kind holds its values.
-        #[cfg(not(wz_leaders))]
+        // Where the tables take their memory on use the source's cell is the heap's, and a heap
+        // with no room for it is memory the open cannot be given; elsewhere the cell lies in the
+        // session's image, made once the lend laid it out. Where reads lead and follow each other,
+        // faces are stepped side by side and each link draws as its handshake asks, under its own
+        // read slot: the source keeps a lock of its own. Elsewhere one reader draws, under the
+        // session's lock or in the seat, and the source is held as the session's lock kind holds
+        // its values.
+        #[cfg(all(wz_on_use, not(wz_leaders)))]
         let entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
             .map_err(heap_refused)?;
-        #[cfg(wz_leaders)]
+        #[cfg(all(wz_on_use, wz_leaders))]
         let entropy = SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
@@ -15330,6 +15366,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             admission_at,
             #[cfg(feature = "link-admission")]
             admission,
+            #[cfg(not(wz_on_use))]
+            entropy_at,
             #[cfg(feature = "listen")]
             port_rows,
             runtime,
@@ -15346,6 +15384,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the write leaves the whole admission in the place the lend reserved for it.
         #[cfg(feature = "link-admission")]
         let admission = unsafe { admission_at.fill(|at| at.write(admission)) };
+        // SAFETY: the plan laid the place out for this cell alone, of the bytes
+        // `entropy_cell_bytes` gives for this source held this way, on an arena's alignment. It is
+        // the arena's, which the session's state gives back last (`StateHolds`), after the
+        // session's links, faces and tasks, which hold every handle on the source.
+        #[cfg(all(not(wz_on_use), not(wz_leaders)))]
+        let entropy = unsafe {
+            SessionEntropy::<SharedCount>::placed_by::<SessionLock, _>(entropy, entropy_at)
+        };
+        // SAFETY: as above.
+        #[cfg(all(not(wz_on_use), wz_leaders))]
+        let entropy = unsafe { SessionEntropy::<SharedCount>::placed_locked(entropy, entropy_at) };
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
         // actions, which the faces, the tasks and the transport hold: the engine's drop drops the
         // session's tasks before the state (`CoopLocalSet::drop_tasks`), and the state drops its
@@ -26834,10 +26883,13 @@ pub trait ComposedLinks {
     /// these, the links beside them and the streams the stacks wrapping them place, so the drivers
     /// of all are one body.
     type PlacedIn<Q>;
+    /// The links `drawing` makes, whose sessions draw from a source of `F`, the platform's
+    /// ([`LinksEntropy`]).
+    type Drawing<F>;
 }
 
-impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X, P> ComposedLinks
-    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, P>
+impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X, P, E> ComposedLinks
+    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, P, E>
 where
     U: wz_runtime_coop::udp_link::DatagramSocket,
     D: wz_runtime_coop::stream_link::StreamDial,
@@ -26845,13 +26897,22 @@ where
         wz_runtime_coop::group_transport::GroupLent<N>,
     >,
 {
-    type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
-        wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;
-    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, X, P>;
+    type WithTls<S: wz_runtime_coop::stream_link::StreamDial> = wz_runtime_coop::ip_stack::IpLinks<
+        U,
+        D,
+        S,
+        G,
+        N,
+        X,
+        wz_runtime_coop::ip_stack::IpSockets<U, D, S, N>,
+        E,
+    >;
+    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, X, P, E>;
     type Closed =
-        wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, wz_runtime_coop::ip_link::NoLink, P>;
+        wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, wz_runtime_coop::ip_link::NoLink, P, E>;
     type Place = P;
-    type PlacedIn<Q> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, Q>;
+    type PlacedIn<Q> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, Q, E>;
+    type Drawing<F> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, P, F>;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop

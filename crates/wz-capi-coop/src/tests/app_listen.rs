@@ -138,11 +138,11 @@ mod lent_rows {
 
     /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
     /// `entropy`.
-    fn open(
+    fn open<E: EntropySource + Send + 'static>(
         sim: &Sim,
         memory: &'static Noting,
-        entropy: impl EntropySource + Send + 'static,
-    ) -> Result<EngineHold<Session<crate::tests::AppLinks, SetClock>>, OpenError> {
+        entropy: E,
+    ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
         let config = client_config()
             .with(|config| CoopConfig {
                 zid: None,
@@ -469,7 +469,12 @@ mod under_way {
     }
 
     /// A session the application drives, over the simulated world's clock.
-    type Held = crate::EngineHold<Session<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
+    type Held = crate::EngineHold<
+        Session<
+            crate::tests::AppLinks<crate::tests::sim::SeededEntropy>,
+            crate::tests::sim::SetClock,
+        >,
+    >;
 
     /// A session opened with `config` over a bound transport.
     fn open_with(

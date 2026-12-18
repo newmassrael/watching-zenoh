@@ -646,6 +646,9 @@ enum Owner<F: CellFlag = Cell<bool>> {
     Table(PlaceClaim<F>),
     /// A block of its own on the heap, of this layout.
     Heap(Layout),
+    /// A place its maker holds for as long as any handle on it ([`CellRc::in_place`]): nothing
+    /// is given back, the memory being the maker's.
+    Place,
 }
 
 /// A cell as it is laid out: the head first, so a pointer to the head is one to the cell.
@@ -845,6 +848,7 @@ unsafe fn give_back<F: CellFlag>(head: NonNull<CellHead<F>>) {
         // SAFETY: the block is the heap's, taken with this layout by `heap_head`, and nothing
         // reaches it after this call.
         Owner::Heap(layout) => unsafe { wz_heap::give_block(head.cast::<u8>(), layout) },
+        Owner::Place => {}
     }
 }
 
@@ -933,6 +937,33 @@ impl<K, N: CountKind> CellRc<K, N> {
             // handle, whose value this writes.
             Some(head) => Ok(unsafe { Self::fill(head, value) }),
             None => Err(value),
+        }
+    }
+
+    /// `value` in a cell written at `at`, its handles counted by `N`: the last handle drops the
+    /// value and gives nothing back, the place being its maker's. What a session whose image holds
+    /// the cell makes it with, where no heap is asked and none refuses.
+    ///
+    /// # Safety
+    /// `at` is aligned to an arena's alignment, and the [`Self::cell_bytes_of`] bytes from it are
+    /// valid for reads and writes, used by nothing else, and stay so for as long as any handle on
+    /// the cell lives.
+    pub unsafe fn in_place(at: NonNull<u8>, value: K) -> Self {
+        debug_assert!(
+            fits_layout(Self::cell_bytes_of(), Layout::new::<Slot<K, N::Flag>>())
+                && (at.as_ptr() as usize).checked_rem(ARENA_ALIGN) == Some(0),
+            "a place holds the cell on an arena's alignment"
+        );
+        // SAFETY: the caller's contract: the memory is a slot of `K`'s layout, aligned for it,
+        // that only this call reaches; its head is written with one handle, its value not yet.
+        unsafe {
+            let head = write_head(
+                at,
+                Owner::Place,
+                Slot::<K, N::Flag>::WHOLE,
+                Slot::<K, N::Flag>::PLACE,
+            );
+            Self::fill(head, value)
         }
     }
 
@@ -1844,6 +1875,38 @@ mod tests {
         );
         drop(second);
         assert_eq!((drops.get(), cells.in_use()), (3, 0));
+    }
+
+    /// A value made in a place its maker holds is named by every clone of its handle and dropped
+    /// once, when the last goes, with the place left where it was: the cell is the maker's and
+    /// nothing is given back. Turned red by a cell made in place that drops its value early or
+    /// twice, or that gives its place to the heap (a block of the stack given back faults).
+    #[test]
+    fn a_value_in_a_place_lives_while_a_handle_does_and_gives_nothing_back() {
+        #[repr(C, align(16))]
+        struct Place([u8; 64]);
+        assert!(
+            CellRc::<Counted>::cell_bytes_of() <= 64,
+            "CONTROL: the place holds the cell"
+        );
+        let mut place = Place([0; 64]);
+        let at = NonNull::from(&mut place).cast::<u8>();
+        let drops = Rc::new(Cell::new(0));
+        // SAFETY: the place is aligned to sixteen, holds the cell's bytes and outlives every
+        // handle made on it below.
+        let first = unsafe { CellRc::<Counted>::in_place(at, Counted(drops.clone())) };
+        assert_eq!(
+            CellRc::as_ptr(&first).cast::<u8>(),
+            at.as_ptr()
+                .wrapping_add(value_at(Slot::<Counted>::PLACE))
+                .cast_const(),
+            "the value lies in the place, after its head"
+        );
+        let copy = first.clone();
+        drop(first);
+        assert_eq!(drops.get(), 0, "a clone keeps the value");
+        drop(copy);
+        assert_eq!(drops.get(), 1, "the last handle drops it once");
     }
 
     /// A value is placed in a cell of a table when one is lent, refused with the value handed back

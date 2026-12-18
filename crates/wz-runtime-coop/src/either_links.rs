@@ -590,6 +590,15 @@ where
     }
 }
 
+/// The source of the first stack, which the second draws from too: both run on one platform.
+impl<A, B> crate::session_runtime::LinksEntropy for EitherLinks<A, B>
+where
+    A: crate::session_runtime::LinksEntropy,
+    B: crate::session_runtime::LinksEntropy<Source = A::Source>,
+{
+    type Source = A::Source;
+}
+
 /// Either side serves the sessions whose handles are counted as `N` counts them, when both do and
 /// hand their sessions links of one type. The first is the system's sockets.
 /// Both at once open a link that states no stack over the config's, the program's transport, and

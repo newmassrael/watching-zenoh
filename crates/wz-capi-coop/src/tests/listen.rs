@@ -2569,8 +2569,8 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
         let policy = crate::engine::resolve_policy(&config);
-        let listener = IpEngine::open_made_in(
-            sim.ip_links(SESSION_HOST),
+        let listener = crate::Session::<_, _>::open_made_in(
+            sim.ip_links::<RunsDry>(SESSION_HOST),
             sim.clock(),
             RunsDry {
                 dry: dry.clone(),

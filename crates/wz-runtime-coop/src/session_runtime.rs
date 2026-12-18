@@ -524,6 +524,44 @@ pub(crate) fn try_held_across_threads<V: DrawsEntropy + Send + Sync + 'static>(
     })
 }
 
+/// `held`, a source as the session's lock kind holds it, behind the first handle of a count that
+/// crosses threads, its cell made at `at` ([`CellRc::in_place`]).
+///
+/// # Safety
+/// As [`CellRc::in_place`]'s, for a cell of `V` counted across threads.
+#[cfg(all(
+    not(feature = "session-slot"),
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+pub(crate) unsafe fn placed_across_threads<V: DrawsEntropy + Send + Sync + 'static>(
+    held: V,
+    at: core::ptr::NonNull<u8>,
+) -> CellRc<dyn DrawsEntropy + Send + Sync, crate::link_cells::Atomic> {
+    // SAFETY: the caller's.
+    let held = unsafe { CellRc::<V, crate::link_cells::Atomic>::in_place(at, held) };
+    // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+    unsafe { held.unsize(|value| -> core::ptr::NonNull<dyn DrawsEntropy + Send + Sync> { value }) }
+}
+
+/// `source` behind the first handle of one task's count, its cell made at `at`
+/// ([`CellRc::in_place`]).
+///
+/// # Safety
+/// As [`CellRc::in_place`]'s, for a cell of `source` in a `RefCell` counted for one task.
+#[cfg(not(feature = "session-slot"))]
+pub(crate) unsafe fn placed_by_one_task<S: EntropySource + 'static>(
+    source: S,
+    at: core::ptr::NonNull<u8>,
+) -> CellRc<dyn DrawsEntropy> {
+    // SAFETY: the caller's.
+    let held =
+        unsafe { CellRc::<core::cell::RefCell<S>>::in_place(at, core::cell::RefCell::new(source)) };
+    // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
+    unsafe { held.unsize(|value| -> core::ptr::NonNull<dyn DrawsEntropy> { value }) }
+}
+
 /// `source` behind the first handle of one task's count, what a source that is not `Send` (a
 /// board's) is held by, or the bytes of the cell the heap refused, `source` let go of.
 #[cfg(not(feature = "session-slot"))]
@@ -539,6 +577,20 @@ pub(crate) fn try_held_by_one_task<S: EntropySource + 'static>(
     // SAFETY: the closure is the unsizing coercion of the pointer it is handed.
     Ok(unsafe { held.unsize(|value| -> core::ptr::NonNull<dyn DrawsEntropy> { value }) })
 }
+
+/// What the sessions over a stack of links draw their entropy from: the platform's source, which
+/// the platform states once as a type, as it states its clock. An engine over the links knows the
+/// source's size from it and lays its place out beside every other place of the session, and is
+/// handed a value of it when it opens a session. Composers of stacks draw from the source of the
+/// stack they wrap.
+pub trait LinksEntropy {
+    /// The source.
+    type Source: EntropySource + Send + 'static;
+}
+
+/// The source of links that have stated none: a stack made by its builders draws from none until
+/// it is told its platform's (`IpLinks::drawing`), and an engine opens no session over it.
+pub enum NoEntropy {}
 
 /// The session's one entropy source, as this profile's [`SessionRuntime::EntropyDraw`]: a counted
 /// handle on it, cloned to each of the session's links, whose bindings draw every InitAck's cookie
@@ -578,6 +630,30 @@ impl<N: EntropyCount> SessionEntropy<N> {
     ) -> Result<Self, usize> {
         K::hold_entropy(source).map(Self)
     }
+
+    /// The handle on `source`, the session's one source, held as the lock kind `K` holds what it
+    /// lends a session and counted as `K` counts what the session's faces share, its cell made at
+    /// `at`, a place of [`Self::cell_bytes_by`] bytes the session holds: nothing of the heap is
+    /// asked, and nothing refuses.
+    ///
+    /// # Safety
+    /// `at` is aligned to an arena's alignment, and the [`Self::cell_bytes_by`] bytes from it are
+    /// valid for reads and writes, used by nothing else, and stay so for as long as any handle on
+    /// the source lives.
+    pub unsafe fn placed_by<K: LockKind<SharedCount = N>, S: EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> Self {
+        // SAFETY: the caller's.
+        Self(unsafe { K::place_entropy(source, at) })
+    }
+
+    /// The bytes of the cell [`Self::placed_by`] makes of a source of `S` under the lock kind
+    /// `K`: what the plan of a session lays out for it.
+    pub const fn cell_bytes_by<K: LockKind<SharedCount = N>, S: EntropySource + Send + 'static>(
+    ) -> usize {
+        CellRc::<K::EntropyHeld<S>, N>::cell_bytes_of()
+    }
 }
 
 /// The handles of a session whose faces several threads step at once.
@@ -594,6 +670,24 @@ impl SessionEntropy<crate::link_cells::Atomic> {
     /// and no lock of the session's is held by every draw.
     pub fn try_locked(source: impl EntropySource + Send + 'static) -> Result<Self, usize> {
         try_held_across_threads(wz_host_sync::in_place::Mutex::new(source)).map(Self)
+    }
+
+    /// [`Self::try_locked`], its cell made at `at`, a place of [`Self::locked_cell_bytes`]
+    /// bytes the session holds: nothing of the heap is asked, and nothing refuses.
+    ///
+    /// # Safety
+    /// As [`Self::placed_by`]'s, for [`Self::locked_cell_bytes`] bytes.
+    pub unsafe fn placed_locked<S: EntropySource + Send + 'static>(
+        source: S,
+        at: core::ptr::NonNull<u8>,
+    ) -> Self {
+        // SAFETY: the caller's.
+        Self(unsafe { placed_across_threads(wz_host_sync::in_place::Mutex::new(source), at) })
+    }
+
+    /// The bytes of the cell [`Self::placed_locked`] makes of a source of `S`.
+    pub const fn locked_cell_bytes<S: EntropySource + Send + 'static>() -> usize {
+        CellRc::<wz_host_sync::in_place::Mutex<S>, crate::link_cells::Atomic>::cell_bytes_of()
     }
 }
 
@@ -924,6 +1018,80 @@ mod cookie_nonce_draw_tests {
                 .expect("room for the cell");
         assert!(actions.draw_cookie_nonce(&mut entropy));
         assert_eq!(actions.cookie_nonce(), Some(expected));
+    }
+
+    /// A source placed in a place its session holds is drawn from by every handle on it, all
+    /// from its one stream, with no heap asked even when the heap refuses, and is let go of once,
+    /// by the last handle. Turned red by `placed_by` asking the heap for its cell (the refusing
+    /// heap would refuse it), by a cell made outside the place, or by a source dropped by a handle
+    /// that is not the last.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_source_placed_in_a_sessions_place_asks_no_heap_and_is_let_go_of_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// How many times the placed source below was let go of.
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+        /// [`Counting`], counting its drops.
+        struct Kept(Counting);
+
+        impl EntropySource for Kept {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                self.0.try_fill_bytes(buf)
+            }
+        }
+
+        impl Drop for Kept {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        #[repr(C, align(16))]
+        struct Place([u8; 128]);
+        let bytes = SessionEntropy::<OneTask>::cell_bytes_by::<crate::sync::Shared, Kept>();
+        assert!(
+            bytes <= core::mem::size_of::<Place>(),
+            "CONTROL: the place holds the cell"
+        );
+        let mut place = Place([0; 128]);
+        let at = core::ptr::NonNull::from(&mut place).cast::<u8>();
+        let mut probe = Counting(0);
+        let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
+        let mut here = crate::table_tests::refused(|| {
+            // SAFETY: the place is aligned to sixteen, holds the cell's bytes, is used by nothing
+            // else and outlives every handle made on it below.
+            unsafe {
+                SessionEntropy::<OneTask>::placed_by::<crate::sync::Shared, _>(
+                    Kept(Counting(0)),
+                    at,
+                )
+            }
+        });
+        let mut there = here.clone();
+        assert_eq!(
+            there.try_next_u64().ok(),
+            Some(first),
+            "a clone draws the first value"
+        );
+        assert_eq!(
+            here.try_next_u64().ok(),
+            Some(second),
+            "and the handle it came of the next"
+        );
+        drop(there);
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            0,
+            "a handle left keeps the source"
+        );
+        drop(here);
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            1,
+            "the last handle lets it go, once"
+        );
     }
 
     #[test]

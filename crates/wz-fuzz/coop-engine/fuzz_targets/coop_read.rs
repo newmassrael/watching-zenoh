@@ -102,6 +102,10 @@ struct Links(Queue);
 type FedPump =
     wz_runtime_coop::ip_link::OwnedLink<dyn SessionDatagramLink, wz_capi_coop::LinkCount>;
 
+impl wz_capi_coop::LinksEntropy for Links {
+    type Source = Counting;
+}
+
 impl SessionLinks<wz_capi_coop::LinkCount> for Links {
     type Body = HeapBody<wz_capi_coop::LinkCount>;
 

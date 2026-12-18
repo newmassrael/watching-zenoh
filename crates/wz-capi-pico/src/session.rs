@@ -841,7 +841,11 @@ pub(crate) type HostLinks = PipeLinks;
 /// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
 /// a link, and as the host's links beside them are.
 #[cfg(feature = "app-transport")]
-pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, BuildPlace>;
+pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<
+    wz_capi_coop::LinkCount,
+    BuildPlace,
+    crate::coop_host::Entropy,
+>;
 
 #[cfg(feature = "app-transport")]
 pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
