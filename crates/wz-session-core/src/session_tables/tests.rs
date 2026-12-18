@@ -5382,10 +5382,9 @@ fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
 
 /// An entity's loan names the declaration its row lends its key with: the one of the entity's own
 /// key where the row holds one, else the one the key is named by, by its row, the address of its
-/// count of holders and how many bytes of the key it covers; the CONTROL is a key named by no
+/// count of holders, the word the ABI reads no more left zero; the CONTROL is a key named by no
 /// declaration, lent with none. Turned red by a loan written with the prefix where the entity's own
-/// declaration is another (`own`), with another row's count (`count`), or with a length other
-/// than the declaration's key's (`covers`, `KeyexprCount::covers`).
+/// declaration is another (`own`), or with another row's count (`count`).
 #[test]
 fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     let mut tables = of_build::<Calls>();
@@ -5426,7 +5425,7 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     assert_eq!(words[1], "demo/x".len(), "text");
     assert_eq!(words[2], count_of(&tables, prefix.handle), "count");
     assert_eq!(words[3], 0, "owner");
-    assert_eq!(words[4], "demo/".len(), "covers");
+    assert_eq!(words[4], 0, "unread");
     assert_eq!(words[5], held_word(prefix.handle), "row");
 
     let owning = KeyForm {
@@ -5436,7 +5435,6 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     let token = tables.declare_token("demo/own", owning).unwrap();
     let words = words_of(&tables, DeclaredRow::of(token.handle));
     assert_eq!(words[2], count_of(&tables, own.handle), "own");
-    assert_eq!(words[4], "demo/own".len(), "covers");
     assert_eq!(words[5], held_word(own.handle), "own");
 
     let bare = tables
@@ -5490,7 +5488,6 @@ fn a_key_named_by_a_declaration_on_a_set_is_lent_as_its_text_alone() {
         words[2], 0,
         "CONTROL: lent with the declaration on every link"
     );
-    assert_eq!(words[4], "demo/".len(), "CONTROL");
 }
 
 /// Declare a queryable on `key` through the one declaration, a history cache's with `cache`.
