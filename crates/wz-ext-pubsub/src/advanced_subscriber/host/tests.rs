@@ -526,7 +526,7 @@ impl wz_capi_port::SessionApi for Script {
     fn filter_facts(
         &self,
         _id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         None
     }

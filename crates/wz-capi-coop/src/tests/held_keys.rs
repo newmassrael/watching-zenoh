@@ -1722,7 +1722,7 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             .expect("the filter's facts");
         // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
         let written = unsafe { *facts.as_ptr() };
-        assert_eq!(written, [stated.entity as usize], "the entity's id");
+        assert_eq!(written, [stated.entity], "the entity's id");
         let kept = |filter: wz_capi_port::FilterId| {
             engine.read_tables(|tables| {
                 core::num::NonZeroU32::new(filter)

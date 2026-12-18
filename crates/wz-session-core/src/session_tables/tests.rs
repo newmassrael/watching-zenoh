@@ -15917,7 +15917,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let row = tables.write_filters().get(handle).unwrap();
     // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
     let facts = unsafe { row.facts().as_ptr().read() };
-    assert_eq!(facts, [made.id as usize], "facts");
+    assert_eq!(facts, [made.id], "facts");
     assert_eq!(
         row.filter_facts().levels(),
         crate::publish_options::QosLevels::of_plain(&params),

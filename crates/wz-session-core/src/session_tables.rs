@@ -1712,7 +1712,7 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 // `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
-    words: core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>,
+    words: core::cell::UnsafeCell<[u32; FILTER_FACTS_WORDS]>,
     /// Stored whole and read with no lock of the session: a write reads it before it takes any,
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
@@ -1740,7 +1740,7 @@ impl FilterFacts {
     /// The facts of the entity numbered `entity`, its word `word`.
     const fn of(entity: EntityId, word: u32) -> Self {
         Self {
-            words: core::cell::UnsafeCell::new([entity as usize]),
+            words: core::cell::UnsafeCell::new([entity]),
             word: AtomicU32::new(word),
         }
     }
@@ -1770,7 +1770,7 @@ impl FilterFacts {
     }
 
     /// The words, where they lie.
-    pub fn words(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
+    pub fn words(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
         // SAFETY: an `UnsafeCell`'s pointer is never null.
         unsafe { core::ptr::NonNull::new_unchecked(self.words.get()) }
     }
@@ -1787,8 +1787,7 @@ impl FilterFacts {
         // SAFETY: the id word is written only as the entity is declared, before any handle to it
         // is answered, and read whole here.
         let [entity] = unsafe { self.words.get().read() };
-        // Written from an `EntityId`: the cast gives it back whole.
-        entity as EntityId
+        entity
     }
 
     /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
@@ -2549,7 +2548,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     }
 
     /// The words its entity's ABI keeps the entity's facts in ([`FilterFacts`]), where they lie.
-    pub fn facts(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
+    pub fn facts(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
         self.words.facts.words()
     }
 

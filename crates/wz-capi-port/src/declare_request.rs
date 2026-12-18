@@ -760,7 +760,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
     if let Some(words) = engine.filter_facts(filter) {
         // SAFETY: the words lie in the filter's row, which stands, and no one reads them before
         // the entity's handle is handed out.
-        unsafe { words.as_ptr().write([entity as usize]) };
+        unsafe { words.as_ptr().write([entity]) };
     }
     // The plain way names the key by a declaration, which a key the entity declared none of has
     // not: such an entity writes the general way, which a fresh row keeps already.

@@ -567,7 +567,7 @@ impl wz_capi_port::SessionApi for RouterState {
     fn filter_facts(
         &self,
         id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         self.engine.filter_record(id, |record| record.words.facts())
     }

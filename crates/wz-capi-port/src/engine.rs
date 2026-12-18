@@ -503,7 +503,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn filter_facts(
         &self,
         id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
 
     /// The schema the entity holding write filter `id` was declared with
     /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
@@ -1490,7 +1490,7 @@ impl FilterWords {
     /// The words of the facts, where they lie.
     pub fn facts(
         &self,
-    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
+    ) -> core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
         self.facts.words()
     }
 }

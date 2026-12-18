@@ -363,8 +363,7 @@ impl QuerierHandle {
             // SAFETY: the words lie in the filter's row, which stands while the querier does, and
             // were written whole at its declaration, before anything could read them.
             let [eid] = unsafe { words.as_ptr().read() };
-            // Written from an `EntityId`: the cast gives it back whole.
-            eid as wz_session_core::wire_id::EntityId
+            eid
         });
         Some((engine.zid(), eid))
     }

@@ -428,7 +428,7 @@ impl WriteFilter {
     pub(crate) fn facts(
         &self,
         engine: &EngineHold,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
     {
         row_read();
         engine.filter_facts(self.id)
@@ -634,10 +634,7 @@ mod tests {
             .expect("the filter's row keeps facts");
         // SAFETY: as the loan's: written at the declaration.
         let [eid] = unsafe { facts.as_ptr().read() };
-        assert_eq!(
-            eid, declared.entity as usize,
-            "the row keeps the entity's id"
-        );
+        assert_eq!(eid, declared.entity, "the row keeps the entity's id");
         assert!(
             filter.active(pico.engine),
             "nothing matches on a session with no peer"
