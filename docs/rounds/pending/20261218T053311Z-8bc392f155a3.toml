@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Register: record what codec-tx S4 to S7c measured together into the S7a, S7b, S7c rows.
+'''
+changes = '''
+deploy/size-steps/register S7a, S7b, S7c comments.
+'''
+verification = '''
+size-verdict ebc5c4a84d against its merge-base: api -6840, pdef -6576, nostd -4464, RAM 0. size_register_gate --check ok (lane).
+'''
+carry = '''
+none
+'''
