@@ -4087,8 +4087,8 @@ mod tests {
         LinkIn::initiator_with_buffers(dialled::<P>(state), PEER, 64, TxRegion::heap(2, 32))
     }
 
-    /// ...or the slot profile's, whose two buffers are claimed from tables the test declares
-    /// (more cells than tests run at once) and go back when the driver is dropped.
+    /// ...or the slot profile's, whose two buffers are claimed from tables of the test's thread
+    /// ([`slot_buffers`]) and go back when the driver is dropped.
     #[cfg(feature = "session-slot")]
     fn driver<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
         let (rx, tx) = slot_buffers();
@@ -4117,18 +4117,29 @@ mod tests {
         )
     }
 
+    /// A receive buffer and a frame buffer, claimed from tables of the calling thread's own. A
+    /// table is one task's to claim from and release to (`ByteCells`), and the tests run on
+    /// threads of their own at once, so tables two threads share would race; each thread's are
+    /// made once and kept for the run, with more cells than one test holds at once.
     #[cfg(feature = "session-slot")]
     fn slot_buffers() -> (
         wz_session_core::byte_cells::ByteBuf,
         wz_session_core::byte_cells::ByteBuf,
     ) {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
-        static RX: ByteCells<64, 64> = ByteCells::new();
-        static TX: ByteCells<32, 64> = ByteCells::new();
-        (
-            RX.claim().expect("a receive buffer"),
-            TX.claim().expect("a frame buffer"),
-        )
+        type Tables = (&'static ByteCells<64, 8>, &'static ByteCells<32, 8>);
+        std::thread_local! {
+            static TABLES: Tables = (
+                Box::leak(Box::new(ByteCells::new())),
+                Box::leak(Box::new(ByteCells::new())),
+            );
+        }
+        TABLES.with(|&(rx, tx)| {
+            (
+                rx.claim().expect("a receive buffer"),
+                tx.claim().expect("a frame buffer"),
+            )
+        })
     }
 
     /// The locator pair a reader of the link writes its ends as, `None` while it names none.
