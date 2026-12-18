@@ -439,6 +439,20 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> D
 #[cfg(wz_on_use)]
 type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
 
+// The bytes the holders of a group's state that name no type of the stack take on the 32-bit MCU
+// target, in the form `--no-default-features --features group`: the line the group's state, held
+// in one row, is held to. The holders that name the stack's types are read on the host
+// (`Session::GROUP_HELD_BYTES`).
+#[cfg(all(target_pointer_width = "32", target_os = "none"))]
+const _: () = {
+    use core::mem::size_of;
+    assert!(size_of::<JoinFacts>() == 56, "a join's facts");
+    assert!(size_of::<RowCells>() == 56, "a group row's cells");
+    assert!(size_of::<MemberPlace>() == 5_736, "a group's member table");
+    assert!(size_of::<MemberRejoin>() == 56, "a group's member buffers");
+    assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
+};
+
 impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     super::Session<L, C, Abi>
 {
@@ -447,6 +461,58 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     #[cfg(not(wz_on_use))]
     pub(crate) const GROUP_ROW_BYTES: usize =
         core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>();
+
+    /// The bytes of each holder of a group's state in this session's form, by name: first the
+    /// three held apart (the group's row of the table of groups, its row of the read slots and its
+    /// send part), then the parts of the group's row.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group-host",
+        feature = "connectivity",
+        target_os = "linux",
+        target_pointer_width = "64",
+        not(feature = "threads")
+    ))]
+    pub(crate) const GROUP_HELD_BYTES: [(&'static str, usize); 13] = [
+        (
+            "group row",
+            core::mem::size_of::<GroupSlot<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
+        ),
+        (
+            "read slot",
+            core::mem::size_of::<GroupPump<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>(),
+        ),
+        (
+            "send part",
+            core::mem::size_of::<GroupTx<super::SinkOf<L>, C, super::GroupOf<L>>>(),
+        ),
+        (
+            "join",
+            core::mem::size_of::<Option<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>>>(),
+        ),
+        (
+            "session place",
+            core::mem::size_of::<GroupPlace<SessionLink<super::GroupOf<L>>>>(),
+        ),
+        (
+            "join row",
+            core::mem::size_of::<GroupRow<super::SinkOf<L>, C, super::GroupOf<L>>>(),
+        ),
+        (
+            "transmit state",
+            core::mem::size_of::<GroupCore<super::SinkOf<L>, C, super::GroupOf<L>>>(),
+        ),
+        (
+            "link cell",
+            core::mem::size_of::<FaceLinkCell<super::GroupOf<L>>>(),
+        ),
+        ("join facts", core::mem::size_of::<JoinFacts>()),
+        ("row cells", core::mem::size_of::<RowCells>()),
+        ("member table", core::mem::size_of::<MemberPlace>()),
+        ("member buffers", core::mem::size_of::<MemberRejoin>()),
+        ("plan", core::mem::size_of::<Option<GroupPlan>>()),
+    ];
 
     /// Where the session in the place of the group in row `row` of the config's groups holds its
     /// transport's receive half, by its address, and whether the session was opened: `None` where
