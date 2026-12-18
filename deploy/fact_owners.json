@@ -1251,26 +1251,24 @@
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/session/session.h` @ `} _z_subscription_t;`",
       "owner": [
         "wz-session-core::session_tables::SessionTables",
-        "wz-session-core::session_tables::DeclaredRow",
-        "wz-session-core::session_tables::KeyexprRow"
+        "wz-session-core::session_tables::KeyexprRow",
+        "wz-capi-coop::engine::RowRecord"
       ],
       "placement": [
-        "wz-capi-coop::engine::aggregation::Aggregation.retired",
-        "wz-capi-coop::engine::aggregation::Held.holders",
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables",
-        "wz-router-core::local_face::LocalFace.owed"
+        "wz-capi-core::faces::Inner.tables"
       ],
       "lane": "ONE-decl",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::session_tables::DeclaredRow",
         "wz-session-core::session_tables::KeyexprRow",
         "wz-capi-pico::keyexpr::DeclaredKeyexpr",
         "wz-capi-coop::engine::RowRecord"
       ],
       "seeds_from": "entity-holders-1218, read from the declaration rows",
-      "identity": [],
+      "identity": [
+        "wz-session-core::session_tables::DeclaredRow"
+      ],
       "holders": [
         "wz-capi-coop::engine::RowRecord",
         "wz-capi-coop::engine::SetOf",
@@ -1288,7 +1286,6 @@
         "wz-router-core::local_face::tokens::RoutedLiveliness",
         "wz-router-core::local_face::tokens::RoutedTokens",
         "wz-session-core::session_tables::DeclaredEntity",
-        "wz-session-core::session_tables::DeclaredRow",
         "wz-session-core::session_tables::KeyexprRow",
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::own_key::Made",
