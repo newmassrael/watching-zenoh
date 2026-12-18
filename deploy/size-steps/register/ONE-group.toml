@@ -1,0 +1,13 @@
+title = "one owner of a group: a peer row of kind group, its members a column"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
+# body estimated as zenoh-pico's share of the same job:
+#   api: 11,489 deleted, 3,647 new
+# The spike of section 6.3 measures the new body before the row's next step.
+estimate = [7842, 7842]
+deletes = ["StepReads::take", "Session::group_life", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]

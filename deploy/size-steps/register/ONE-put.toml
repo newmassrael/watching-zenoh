@@ -1,0 +1,15 @@
+title = "one owner of a put: the filter's row writes it, the door's and engine's parts gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
+# body estimated as zenoh-pico's share of the same job:
+#   api: 9,708 deleted, 1,591 new
+#   client: 6,850 deleted, 1,821 new
+#   peer: 4,431 deleted, 1,106 new
+# The spike of section 6.3 measures the new body before the row's next step.
+estimate = [3325, 8117]
+deletes = ["batch_door", "Session::call_pinned", "write_family", "Session::pin_walk", "SendParts::of", "PlaceState::send_batch", "Session::put_on_dial"]

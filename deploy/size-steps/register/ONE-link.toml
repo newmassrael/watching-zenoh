@@ -1,0 +1,15 @@
+title = "one owner of a link: the peer one row, its holders in the engine and the runtime gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["peers", "transport", "read-turn", "links", "lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
+# body estimated as zenoh-pico's share of the same job:
+#   api: 34,078 deleted, 11,180 new
+#   client: 11,492 deleted, 5,114 new
+#   peer: 22,169 deleted, 7,639 new
+# The spike of section 6.3 measures the new body before the row's next step.
+estimate = [6378, 22898]
+deletes = ["DirectFace", "DirectRows", "RowSession", "RowRead", "RowSite", "FaceRecord", "PlacedWire", "FaceWire", "FacePlace", "FaceUp", "FaceRow", "TransportState", "LinkPlace::link", "SessionLinks::begin_initiator_for", "SessionState::look", "Session::accept_links", "Session::open_links", "Session::begin_handshake", "Session::seat_wait", "Session::pump", "Session::engine_of", "StreamFlow::receive", "SessionLinkActions::dispatch_network_message_in"]

@@ -1,0 +1,13 @@
+title = "one owner of a get: the pending get's row, the door's order and copies gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
+# body estimated as zenoh-pico's share of the same job:
+#   api: 22,105 deleted, 9,857 new
+# The spike of section 6.3 measures the new body before the row's next step.
+estimate = [12248, 12248]
+deletes = ["Session::get_on", "order_get", "Session::hand_reply", "send_reply", "Session::retire_gets_by", "Session::reply_query", "z_owned_query_t::keep_copy", "Session::run_peer_queryable", "SessionTables::take_get", "DirectSink::request", "SessionTables::settle_leg"]

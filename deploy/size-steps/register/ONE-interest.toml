@@ -1,0 +1,15 @@
+title = "one owner of an interest: the relation's told column, one replay"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["interest-replay"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Its own part only (no body another live row names), linked at e05fe3eebb, less the new
+# body estimated as zenoh-pico's share of the same job:
+#   api: 9,099 deleted, 4,140 new
+#   client: 2,951 deleted, 4,296 new
+#   peer: 3,250 deleted, 4,247 new
+# The spike of section 6.3 measures the new body before the row's next step.
+estimate = [0, 4959]
+deletes = ["Telling::read_row", "tell_rows", "send_change", "Replays::transfer", "retracted", "write_end"]
