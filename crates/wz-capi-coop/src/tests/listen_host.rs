@@ -1306,11 +1306,14 @@ impl Work {
 /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
 /// wake, the one read, the one write and the one try of the face's read slot; its two takes of the
 /// session's lock, the dispatch of the sample and the put's decision, stand for zenoh-pico's two
-/// takes of its session's mutexes. The read pass reads the session's own due off the word its last
-/// hold left, with no take (`SessionDue`), and neither hold reads that due anew:
-/// the dispatch and the put change nothing it is read off (`Timing::left_due_us`).
+/// takes of its session's mutexes. Where a key's Pushes are handed as a run (`wz_push_runs`), each
+/// sample of a steady trip repeats the Push kept on its key and is handed with nothing of the
+/// session held (`Session::begin_repeat`), so the put's decision is the trip's one take. The read
+/// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
+/// and neither hold reads that due anew: the dispatch and the put change nothing it is read off
+/// (`Timing::left_due_us`).
 const ONE_TRIP: Work = Work {
-    takes: 2,
+    takes: if cfg!(wz_push_runs) { 1 } else { 2 },
     waits: 1,
     kept: 1,
     wakes: 1,
@@ -1362,8 +1365,9 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// costs (`Session::pass_on_kept` answering `Gather`), a lock take more or less on either side
 /// (a pass that takes the lock for the session's entry where none came, `Session::end_pass`,
 /// as zenoh-pico's read task does not), a run's end that takes the lock after the callback
-/// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
-/// call, or a hold that reads the session's due whatever it changed (`Timing::left_due_us`).
+/// (`DirectSink::drain_pushes`), a repeat of a kept Push handed under a take of the session
+/// (`Session::begin_repeat`), a put held for another thread rather than written in its own call,
+/// or a hold that reads the session's due whatever it changed (`Timing::left_due_us`).
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(not(wz_owners))]

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (test): the c1 round trip counts one session take per trip under push-runs, where a steady trip's sample is the repeat of a kept Push handed without the session (Session::begin_repeat); c3 without push-runs keeps two. ONE_TRIP.takes=2 was stale since before 12-16, not a regression.
+'''
+changes = '''
+the a_round_trip test: takes by cfg(wz_push_runs); doc and red line name the repeat handed under a session take.
+'''
+verification = '''
+Lane: a_round_trip c1 and c3 ok (ran 1 each); clippy c1 rc 0; take sites probed by track_sites.
+'''
+carry = '''
+a test counting frames at establishment.
+'''
