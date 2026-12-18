@@ -1,0 +1,12 @@
+title = "the gates that end a link and the undecodable batch ended by one body"
+design = "docs/size/steps/unit-receive.md"
+section = "4"
+status = "branch"
+branch = "unit-receive-1218b"
+change = "Ic4c1c394dd3efe57191c3e2c54fcec348ee42768"
+families = ["read-turn", "transport"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "unit-receive"
+estimate = [10, 90]
+deletes = ["drive::end_unread"]
+after = ["RXU-1"]

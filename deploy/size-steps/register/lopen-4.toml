@@ -1,0 +1,11 @@
+title = "a link's policies read by the build's domain, so a value it leaves out is not linked"
+design = "docs/size/steps/links-open.md"
+section = "5.1"
+status = "branch"
+branch = "links-open-e3-1218"
+change = "I9c3673e1bbaced2b426c61752091aceaeee085c4"
+families = ["links"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"
+estimate = [130, 150]
+deletes = ["PosixUdpSocket::bind_to_device (unreached in a domain of address)"]

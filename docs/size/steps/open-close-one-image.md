@@ -1327,3 +1327,50 @@ step is designed for that body.
 
 Each step lands as it is ready and records its measured deltas in its register row; the
 replacement is judged when it is finished (owner, 2026-12-17).
+
+### 10.8 M1 and M2 read (2026-12-18)
+
+Read from the main session's explain of the open's and the close's bodies by source line (main of
+2026-12-18, the same toolchain), each byte by the file and line its owner is read from **L**. The
+lines are put in kinds by what they are: a refusal (a `?`, `ok_or`, `map_err`, or the line
+of a call whose `Result` is read there), a scope's end (the drops of the locals made so far, on a
+refusal's path), a write of a value into its place, a line no line table names, and the rest.
+
+`Session::assemble`:
+
+| kind | api | client | peer |
+|---|---:|---:|---:|
+| refusals | 704 | 450 | 555 |
+| scopes' ends: the drops on a refusal's path (`engine.rs` at the body's last brace, `region.rs` at the lend's) | 330 | 221 | 272 |
+| writes into place | 1,257 | 755 | 883 |
+| no line | 598 | 359 | 602 |
+| `engine.rs`'s other lines | 712 | 276 | 414 |
+| other code inlined (the makers of the parts) | 1,782 | 840 | 1,409 |
+| whole body | 5,383 | 2,901 | 4,135 |
+
+The largest refusals of the api are the texts' write (`write_into`'s `?`, 123), the zid (136
+over two lines), the config's judgments (`plan_session`, 112), the region asked (43), the wait
+room (74 with its layout) and the entropy's cell (28); the largest writes are the links'
+supervisor made in place (`faces.rs`, 123), the ledger (79), the ABI's places (73), the arena's
+hold (62), the entropy (44), the lookup (43) and the zid (41).
+
+`Session::close` of the api (1,773 with the rows' walk, `let_go_of_rows`, inlined): the rows'
+walk about 600, the periodic jobs' close 275 (the row-by-row loop OI-9 deletes, `periodic_jobs.rs`
+lines 200 to 204 of that commit), refusals 151, scopes' ends 147, no line 152; every other line is
+a call or a mark under 60 B. Past OI-9 no structure is claimed for the close.
+
+So the open's own cost is less its writes than its refusing while it writes: about a fifth of
+`assemble` (api 1,034, client 671, peer 827) is the refusals and the drops on their paths,
+because each refusal after the first value that owns something (the links, the entropy, the
+config) drops every such value made so far and builds an `OpenError` in the return place.
+Step OI-10 (below) takes that structure out; the writes stay, each the part's one store.
+
+**OI-10: judge, then make.** The open is two bodies: one that judges and takes, answering every
+refusal while it holds nothing that drops (the config's judgments, the region asked, the zid, the
+texts' extents and rows counted, the image and, after OI-7, nothing of the heap); and one that
+makes and writes the parts over the image and cannot refuse (no `?`, no drop on a refusal's
+path). The texts' write moves to the making body as a copy the judging body has counted rows for,
+so its refusal (`write_into`'s 123) goes too. Deletes: the scopes' ends of `assemble` and of the
+lend (api 330), and the refusals' share that is the copy of an `OpenError` past a value that
+drops. Estimate **R** api 300 to 700, client 200 to 450, peer 250 to 550; completion proof as 10.6,
+(a) the scopes' ends and the refusals' lines it deletes **L** (api 330 + up to 704), (b) **M**.

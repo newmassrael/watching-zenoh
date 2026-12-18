@@ -221,6 +221,98 @@ fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
     );
 }
 
+/// A listener that looks, as it ends, whether its row's gate is free: by the address of the rows
+/// and its id, written once it is declared; it undeclares itself from inside its call when
+/// `inside` says so.
+struct LooksAtGate {
+    log: Arc<Log>,
+    at: Arc<StdMutex<Option<(usize, usize)>>>,
+    inside: bool,
+}
+
+impl LooksAtGate {
+    fn rows_and_id(&self) -> Option<(&ListenerRows<LooksAtGate>, usize)> {
+        let (rows, id) = (*self.at.lock().expect("an unpoisoned lock"))?;
+        // SAFETY: the rows the address names outlive every listener of the test.
+        Some((unsafe { &*(rows as *const ListenerRows<LooksAtGate>) }, id))
+    }
+}
+
+impl FaceListener for LooksAtGate {
+    fn since(&self) -> u64 {
+        0
+    }
+
+    fn transport(&self) -> Option<([u8; 16], bool)> {
+        None
+    }
+
+    fn call(&self, _: ListenerPlane, _: FaceEventKind, _: &NumberedRow) {
+        self.log.push("looks", "heard");
+        if !self.inside {
+            return;
+        }
+        if let Some((rows, id)) = self.rows_and_id() {
+            rows.undeclare(id);
+        }
+    }
+}
+
+impl Drop for LooksAtGate {
+    fn drop(&mut self) {
+        let free = self
+            .rows_and_id()
+            .and_then(|(rows, id)| Some(rows.row_of(id)?.1.gate.try_lock().is_some()));
+        self.log.push(
+            "looks",
+            match free {
+                Some(true) => "ended past the gate",
+                Some(false) => "ended under the gate",
+                None => "ended",
+            },
+        );
+    }
+}
+
+/// A listener's end runs with its row's gate let go of, so the end may reach the session and the
+/// rows: undeclared from another call and undeclared from inside its own. Turned red by a let-go
+/// of the listener before the guard of its gate is dropped.
+#[test]
+fn a_listener_ends_past_its_rows_gate() {
+    let log = Arc::new(Log::default());
+    let rows: Box<ListenerRows<LooksAtGate>> = crate::plane_lock::boxed_at(|at| {
+        // SAFETY: the box's place is valid for writes of the listeners, which stay there.
+        unsafe { ListenerRows::init_at(at, &SessionLimits::BUILD) }
+    });
+    for inside in [false, true] {
+        let at = Arc::new(StdMutex::new(None));
+        let listener = LooksAtGate {
+            log: log.clone(),
+            at: at.clone(),
+            inside,
+        };
+        let id = rows
+            .declare(ListenerPlane::Links, listener)
+            .ok()
+            .expect("a row");
+        let address = core::ptr::from_ref::<ListenerRows<LooksAtGate>>(&rows) as usize;
+        *at.lock().expect("an unpoisoned lock") = Some((address, id));
+        if inside {
+            rows.tell(FaceEventKind::Up, &told(0));
+        } else {
+            rows.undeclare(id);
+        }
+    }
+    assert_eq!(
+        log.taken(),
+        [
+            ("looks", "ended past the gate"),
+            ("looks", "heard"),
+            ("looks", "ended past the gate")
+        ]
+    );
+}
+
 /// A plane's listeners are held to its share of the rows and to what the session's limits admit
 /// of it, and leave the other plane its own; one past them is handed back and ended by the
 /// caller. Turned red by a declare that counts the rows of both planes, or reads the build's share

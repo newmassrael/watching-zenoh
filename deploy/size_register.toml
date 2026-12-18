@@ -298,6 +298,94 @@ area = "transport"
 family = "interest-replay"
 reason = "the transport area's share of a family wz wins: interest-replay is wz 3871 B (sessions 3163, transport 708) against zenoh-pico 5824 B, all in its sessions area, at the reading of 2026-12-15. The share is the replay's and the Interests' sends (send_interest, send_change, at_once::send), which wz's session actions place in the transport area and zenoh-pico's _z_interest_send_decl_* in its sessions area; what the replay does over zenoh-pico's by job is its paced turns, the wait for a link's room and the session's write filters' Interests told again, work zenoh-pico does not do, and RXD-P1 moves this image by 0 (docs/size/steps/replay-one-walk.md sections 3 and 5)"
 
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "interest-replay"
+reason = "the transport area's share of a family wz wins: interest-replay is wz 6931 B (sessions 5455, transport 1268, driver 208) against zenoh-pico 8092 B, all in its sessions area, at the reading of 2026-12-15. The share (1268 B) is the replay's and the Interests' sends and the group member's answers (send_interest, send_change, StageReplies::offer), which wz's session actions place outside the sessions area and zenoh-pico's _z_interest_send_decl_* in it; the one walk that was to take the second copy of the walk out of this image (RXD-P1) grew every image and is withdrawn (docs/size/steps/replay-one-walk.md section 5)"
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "interest-replay"
+reason = "the driver area's share of a family wz wins: interest-replay is wz 6931 B (sessions 5455, transport 1268, driver 208) against zenoh-pico 8092 B, all in its sessions area, at the reading of 2026-12-15. The share (208 B) is the replay's and the Interests' sends and the group member's answers (send_interest, send_change, StageReplies::offer), which wz's session actions place outside the sessions area and zenoh-pico's _z_interest_send_decl_* in it; the one walk that was to take the second copy of the walk out of this image (RXD-P1) grew every image and is withdrawn (docs/size/steps/replay-one-walk.md section 5)"
+
+# ---- generic functions: the owner of each one's copies (check (f)) ----
+
+[[generic]]
+function = "wz_session_core::network_message::pull::lend_view"
+cases = ["*"]
+owner = "codec-tx"
+steps = ["AX-6"]
+reason = "the read bodies of each message kind inlined in a copy are the codec-tx lane's RXH-1 to RXH-4, rows on its branches; the number of copies has no step yet (docs/size/steps/generic-one-body.md section 6)"
+
+[[generic]]
+function = "<wz_session_core::session_state::SessionState as wz_capi_coop::engine::told::Telling>::read_row"
+cases = ["pico-api-coop-nostd"]
+owner = "rx-deliver-1218"
+reason = "RXD-C3, one body for every row asked, in two forms on the branches rx-conn3b-1218 and rx-conn3c-1218, the coordinating session choosing by measure (docs/size/steps/conn-one-reader.md section 6.1)"
+
+[[generic]]
+function = "core::ptr::drop_glue"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a copy for each type dropped, each its fields' own work, one symbol a type; the whole drop work is a third of zenoh-pico's clearing (docs/size/steps/generic-one-body.md sections 2 and 3)"
+
+[[generic]]
+function = "core::ptr::drop_in_place"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "as drop_glue: a copy for each type dropped, one symbol a type (docs/size/steps/generic-one-body.md sections 2 and 3)"
+
+[[generic]]
+function = "wz_session_core::bounded::drop_row"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a copy for each table's row type dropped, each its own work (docs/size/steps/generic-one-body.md sections 2 and 3)"
+
+[[generic]]
+function = "sce_forge_runtime::chain::walk_chain_with"
+cases = ["*"]
+owner = "codec-rx"
+reason = "codec-rx-C2, an ask of the SCE runtime, a row on the codec-rx lane's branch codec-rx-c2row"
+
+[[generic]]
+function = "sce_forge_runtime::chain::read_body"
+cases = ["*"]
+owner = "codec-rx"
+reason = "codec-rx-C2, with walk_chain_with"
+
+[[generic]]
+function = "<wz_capi_coop::engine::group::LendTx>::new::call"
+cases = ["*"]
+owner = "group-one"
+reason = "G0-lt, the group-one lane's step, a row it writes after its capability declaration branch"
+
+[[generic]]
+function = "wz_capi_pico::keyexpr::canonized_then"
+cases = ["*"]
+owner = "door-query"
+steps = ["D1-a"]
+reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), a row on the door-query lane's branch; the declarations' are D1-a's"
+
+[[generic]]
+function = "<wz_capi_port::column::OwnerTurn>::new::call"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a thin callback for each owner's call in a column's turn, each copy that call's own work; what they share is an Option taken and a cast (docs/size/steps/generic-one-body.md section 2)"
+
+[[generic]]
+function = "<wz_capi_coop::engine::Session>::end_answer"
+cases = ["*"]
+owner = "rx-deliver-1218"
+steps = ["RXD-G1"]
+
+[[generic]]
+function = "<wz_session_core::slot_map::SlotMap>::get_in"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a shell for each table over the one out-of-line find, which takes the row's size: the target form already (docs/size/steps/generic-one-body.md section 2)"
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -393,8 +481,20 @@ path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
 [[document]]
+path = "docs/size/steps/cells-and-checks.md"
+about = "OL-4b and OL-5 measured before they are designed: the session's cells, placed tables, atomics and lookup checks by owner and by line, against zenoh-pico's fields and its gets"
+
+[[document]]
+path = "docs/size/steps/codec-rx.md"
+about = "the codec's receive side against zenoh-pico's decode: where its bytes are and the steps that cut them"
+
+[[document]]
 path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
+
+[[document]]
+path = "docs/size/steps/generic-one-body.md"
+about = "One generic, one body: the copies of each generic function read by what they copy, against zenoh-pico's macro bodies, and their owners"
 
 [[document]]
 path = "docs/size/steps/remote-one-relation.md"
@@ -681,6 +781,10 @@ path = "docs/size/steps/one-filtered-declaration.md"
 about = "One filtered declaration: the engine keeps a publisher's id and plain way (replacement FD)"
 
 [[document]]
+path = "docs/size/steps/query-path.md"
+about = "The query path: each query job one record from the door to the wire (replacement query-path)"
+
+[[document]]
 path = "docs/size/steps/one-get-method.md"
 about = "One get method: the get's issue, its replies and its end once each, in the core (replacement GQ)"
 
@@ -691,3 +795,7 @@ about = "The sessions area as one layer, measured: each op's engine half, its ba
 [[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"
+
+[[document]]
+path = "docs/size/steps/unit-receive.md"
+about = "The receive of a unit after its decode: the cell's bodies by owner, its work and its form (RXU)"
