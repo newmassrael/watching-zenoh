@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the pico preset arena sum test derives the read waits row by the plan contract (a wait per face, per port, per group, plus the dial link and the wake), as the plan already lays it.
+'''
+changes = '''
+wz-capi-coop tests/arena.rs read waits branch and its doc; no code or image change.
+'''
+verification = '''
+The test red before (ran=1, 13 != 2), 1 passed after with --features listen; clippy --features listen --all-targets -D warnings rc 0.
+'''
+carry = '''
+None.
+'''
