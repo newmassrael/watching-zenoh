@@ -21,7 +21,8 @@
 //!    word by word (`link-up` and `LinkUp` are one name): the generator reads that chart, so
 //!    the list is its data.
 //!
-//! The source the rule names is the generated place, or the chart.
+//! The source the rule names is the chart, or the first generated place: the generator writes
+//! every generated copy from one input.
 //!
 //! # Why it is sound, and what it misses
 //!
@@ -140,7 +141,7 @@ impl Kind for GeneratedTwin {
     }
 
     fn items(&self, corpus: &Corpus) -> Result<Vec<Item>, String> {
-        let read = ssot::Crates::read(corpus)?;
+        let read = ssot::Crates::read(corpus, true)?;
         let is_generated = |path: &str| read.generated(path);
         // 1. Twins of kinds 2 and 4 over the hand-written and the generated files together.
         let mut items: Vec<Item> =
@@ -165,9 +166,9 @@ impl Kind for GeneratedTwin {
                 .iter()
                 .filter(|p| is_generated(&p.path))
                 .collect();
-            if generated.len() == 1 {
-                item.source = Some(generated[0].path.clone());
-            }
+            // The generator writes every generated copy from one input; its first output stands
+            // for it.
+            item.source = generated.first().map(|place| place.path.clone());
         }
         // 2. Statecharts against the hand-written enums.
         let mut charts = Vec::new();

@@ -12,8 +12,9 @@
 //! Two groups are items:
 //!
 //! 1. A NAME TWIN: types of one name in two or more crates, when the name is a compound of two
-//!    words or more (`FaceUp`, `z_owned_closure_query_t`), or the types share two members or
-//!    more (a field by its name and written type, an enum's variant by its name). A compound name
+//!    words or more (`FaceUp`, `z_owned_closure_query_t`); for a one-word name, those of its types
+//!    that share three members or more (a field by its name and written type, an enum's variant
+//!    by its name) with one in another crate. A compound name
 //!    names one concept, so two crates that define it hold one fact twice in whatever shape each
 //!    gave it; that is why a twin with no member in common is still an item (two shapes of one
 //!    fact are the worst case of the kind, not an exception to it). A one-word name (`Error`,
@@ -32,7 +33,7 @@
 //! inferred from prose. A compound name is the strongest mechanical sign of one concept short of
 //! reading the bodies, and every twin it reports either is one fact twice or is two concepts that
 //! one name confuses, which is a defect of its own. It misses: a type a macro or a build script
-//! writes, a type in a function body, a one-word name whose copies share fewer than two members,
+//! writes, a type in a function body, a one-word name whose copies share fewer than three members,
 //! two names of one concept whose shapes differ (kind 3 finds those it can see a translation
 //! between), traits, and aliases (an alias names a type, it defines none).
 
@@ -164,6 +165,9 @@ fn outside_types(file: &ssot::FileRead) -> Vec<Result<TypeRow, String>> {
         .collect()
 }
 
+/// How many members two types of one one-word name share to be one type.
+const ONE_WORD_SHARED: usize = 3;
+
 /// The items of a read graph: `defs` are the types to group, `members` theirs, and `bytes`
 /// each type's size in the text.
 pub(crate) fn twins(defs: &[TypeRow]) -> Vec<Item> {
@@ -180,18 +184,33 @@ pub(crate) fn twins(defs: &[TypeRow]) -> Vec<Item> {
             continue;
         }
         let compound = ssot::words(name).len() >= 2;
-        let shared = group
+        let pairs: Vec<(usize, usize, usize)> = group
             .iter()
             .enumerate()
             .flat_map(|(n, &a)| group[n + 1..].iter().map(move |&b| (a, b)))
             .filter(|(a, b)| crate_of(&defs[*a].0) != crate_of(&defs[*b].0))
-            .map(|(a, b)| defs[a].2.intersection(&defs[b].2).count())
-            .max()
-            .unwrap_or(0);
-        if !compound && shared < 2 {
+            .map(|(a, b)| (a, b, defs[a].2.intersection(&defs[b].2).count()))
+            .collect();
+        let shared = pairs.iter().map(|(_, _, n)| *n).max().unwrap_or(0);
+        // A one-word name (`State`, `Config`) is one fact only where the types say so: those
+        // of its places that share members with one in another crate.
+        let group: Vec<usize> = if compound {
+            group.clone()
+        } else {
+            pairs
+                .iter()
+                .filter(|(_, _, n)| *n >= ONE_WORD_SHARED)
+                .flat_map(|(a, b, _)| [*a, *b])
+                .collect::<BTreeSet<usize>>()
+                .into_iter()
+                .collect()
+        };
+        if group.is_empty() {
             continue;
         }
+        let crates: BTreeSet<String> = group.iter().map(|&i| crate_of(&defs[i].0)).collect();
         named.extend(group.iter().copied());
+        let group = &group;
         let why = if compound {
             format!(
                 "one compound name in {} crates, {shared} member(s) in common",
@@ -249,11 +268,12 @@ impl Kind for TypeTwin {
     }
 
     fn items(&self, corpus: &Corpus) -> Result<Vec<Item>, String> {
-        let read = ssot::Crates::read(corpus)?;
-        let mut items: Vec<Item> = twins(&crate_types(&read)?)
+        let read = ssot::Crates::read(corpus, false)?;
+        let hand: Vec<TypeRow> = crate_types(&read)?
             .into_iter()
-            .filter(|item| item.places.iter().all(|place| !read.generated(&place.path)))
+            .filter(|row| !read.generated(&row.0.path))
             .collect();
+        let mut items = twins(&hand);
         for item in &mut items {
             item.source = ssot::lowest_layer(corpus, &item.places);
         }
@@ -287,26 +307,35 @@ impl Kind for TypeTwin {
                 vec!["name:FaceUp"],
             ),
             (
-                "a one-word name with fewer than two members in common is none",
+                "a one-word name with fewer than three members in common is none",
                 vec![
-                    def("crates/a/src/x.rs", "Error", &["a: u8", "b: u8"]),
-                    def("crates/b/src/y.rs", "Error", &["a: u8", "c: u8"]),
+                    def(
+                        "crates/a/src/x.rs",
+                        "State",
+                        &["variant Idle", "variant Done", "a: u8"],
+                    ),
+                    def(
+                        "crates/b/src/y.rs",
+                        "State",
+                        &["variant Idle", "variant Done", "c: u8"],
+                    ),
                 ],
                 vec![],
             ),
             (
-                "a one-word name with two members in common is a twin",
+                "a one-word name with three members in common is a twin of those places alone",
                 vec![
                     def(
                         "crates/a/src/x.rs",
                         "Priority",
-                        &["variant Data", "variant Control", "variant X"],
+                        &["variant Data", "variant Control", "variant Block"],
                     ),
                     def(
                         "crates/b/src/y.rs",
                         "Priority",
-                        &["variant Data", "variant Control"],
+                        &["variant Data", "variant Control", "variant Block"],
                     ),
+                    def("crates/c/src/z.rs", "Priority", &["variant Data"]),
                 ],
                 vec!["name:Priority"],
             ),
@@ -345,11 +374,15 @@ impl Kind for TypeTwin {
         if bytes.first().map(|item| item.bytes) != Some(10) {
             failures.push("the bytes of a twin are not its copies past the largest".to_string());
         }
+        let places = twins(&cases[2].1);
+        if places.first().map(|item| item.places.len()) != Some(2) {
+            failures.push("a one-word twin holds a place that shares nothing".to_string());
+        }
         failures
     }
 
     fn selftest_cases(&self) -> usize {
-        7
+        8
     }
 }
 

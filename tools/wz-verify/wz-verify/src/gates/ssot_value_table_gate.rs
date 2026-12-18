@@ -13,12 +13,14 @@
 //!    two words or more, holding one literal value (an integer other than 0 and 1, or a string),
 //!    in two files or more. An associated constant of a trait's `impl` is the trait's slot, not a
 //!    fact of its own, and is not read.
-//! 2. A TABLE MIRROR (`table:<A>=<B>`): an enum whose variants are all units with integer values
+//! 2. A TABLE MIRROR (`table:<list>`): an enum whose variants are all units with integer values
 //!    (stated, or counted on from the one before, as rustc counts them), three variants or more,
 //!    and another enum of that shape, or the integer constants of one module (one file, inline
 //!    module and `impl`), in another file, that state at least three of its entries and at least
 //!    four in five of them: the same names (a constant whose name's words end with the
-//!    variant's) with the same values. One list of codes written twice.
+//!    variant's) with the same values. One list of codes written twice. The lists joined so,
+//!    through any chain of pairs, are one item, keyed by the least of their keys (an enum's
+//!    `<crate>::<module>::<Name>`, a module's constants' `<file>#<their common prefix>`).
 //! 3. A LIST TWIN (`list:<NAMES>`): `const` or `static` items in two files or more whose values
 //!    are the same list of three elements or more, written as literals.
 //!
@@ -139,18 +141,34 @@ pub(crate) fn groups(data: &[Datum], codes: &[Codes], keep: &dyn Fn(&[bool]) -> 
         item.bytes = copies(group.iter().map(|d| d.bytes));
         items.push(item);
     }
-    // 2. Table mirrors: an enum and another enum, or a module's constants.
+    // 2. Table mirrors: enums, and the constants of a module, that state one list of codes; each
+    // set of lists joined by agreement is one item, so a list stated n times is one item of n
+    // places and not n * (n - 1) / 2 pairs.
     let mut scopes: BTreeMap<&str, Vec<&Datum>> = BTreeMap::new();
     for datum in data {
         if matches!(datum.value, Value::Int(_)) {
             scopes.entry(datum.scope.as_str()).or_default().push(datum);
         }
     }
+    // Each list: its key, its place, its bytes, whether it is generated; enums first, by index.
+    let mut lists: Vec<(String, Place, usize, bool)> = codes
+        .iter()
+        .map(|table| {
+            (
+                table.key.clone(),
+                table.place.clone(),
+                table.bytes,
+                table.generated,
+            )
+        })
+        .collect();
+    let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+    let mut const_lists: BTreeMap<String, usize> = BTreeMap::new();
     for (index, table) in codes.iter().enumerate() {
         if table.entries.len() < 3 {
             continue;
         }
-        for other in codes.iter().skip(index + 1) {
+        for (other_index, other) in codes.iter().enumerate().skip(index + 1) {
             if other.place.path == table.place.path || other.entries.len() < 3 {
                 continue;
             }
@@ -160,16 +178,8 @@ pub(crate) fn groups(data: &[Datum], codes: &[Codes], keep: &dyn Fn(&[bool]) -> 
                 .filter(|(name, value)| other.entries.get(*name) == Some(value))
                 .count();
             let smaller = table.entries.len().min(other.entries.len());
-            if agree >= 3 && agree * 5 >= smaller * 4 && keep(&[table.generated, other.generated]) {
-                let mut keys = [table.key.clone(), other.key.clone()];
-                keys.sort();
-                let mut item = Item::new(
-                    format!("table:{}={}", keys[0], keys[1]),
-                    vec![table.place.clone(), other.place.clone()],
-                    format!("{agree} codes of one name and value in two enums"),
-                );
-                item.bytes = table.bytes.min(other.bytes);
-                items.push(item);
+            if agree >= 3 && agree * 5 >= smaller * 4 {
+                edges.push((index, other_index, agree));
             }
         }
         for (scope, consts) in &scopes {
@@ -192,26 +202,62 @@ pub(crate) fn groups(data: &[Datum], codes: &[Codes], keep: &dyn Fn(&[bool]) -> 
                     })
                 })
                 .collect();
-            let flags: Vec<bool> = std::iter::once(table.generated)
-                .chain(matched.iter().map(|d| d.generated))
-                .collect();
-            if matched.len() >= 3 && matched.len() * 5 >= table.entries.len() * 4 && keep(&flags) {
+            if matched.len() >= 3 && matched.len() * 5 >= table.entries.len() * 4 {
                 let prefix = common_prefix(matched.iter().map(|d| d.place.name.as_str()));
-                let consts_key = format!("{}#{prefix}", scope_path(scope));
-                let mut places: Vec<Place> = vec![table.place.clone()];
-                places.push(matched[0].place.clone());
-                let mut item = Item::new(
-                    format!("table:{}={consts_key}", table.key),
-                    places,
-                    format!(
-                        "{} codes of one name and value in an enum and a module's constants",
-                        matched.len()
-                    ),
-                );
-                item.bytes = copies([table.bytes, matched.iter().map(|d| d.bytes).sum()]);
-                items.push(item);
+                let key = format!("{}#{prefix}", scope_path(scope));
+                let node = *const_lists.entry(key.clone()).or_insert_with(|| {
+                    lists.push((
+                        key,
+                        matched[0].place.clone(),
+                        matched.iter().map(|d| d.bytes).sum(),
+                        matched.iter().any(|d| d.generated),
+                    ));
+                    lists.len() - 1
+                });
+                edges.push((index, node, matched.len()));
             }
         }
+    }
+    let mut parent: Vec<usize> = (0..lists.len()).collect();
+    fn root(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
+    }
+    for (a, b, _) in &edges {
+        let (ra, rb) = (root(&mut parent, *a), root(&mut parent, *b));
+        parent[ra.max(rb)] = ra.min(rb);
+    }
+    let mut components: BTreeMap<usize, (BTreeSet<usize>, usize)> = BTreeMap::new();
+    for (a, b, agree) in &edges {
+        let entry = components
+            .entry(root(&mut parent, *a))
+            .or_insert((BTreeSet::new(), usize::MAX));
+        entry.0.extend([*a, *b]);
+        entry.1 = entry.1.min(*agree);
+    }
+    for (members, agree) in components.values() {
+        let flags: Vec<bool> = members.iter().map(|&m| lists[m].3).collect();
+        if !keep(&flags) {
+            continue;
+        }
+        let key = members
+            .iter()
+            .map(|&m| lists[m].0.as_str())
+            .min()
+            .unwrap_or_default();
+        let mut item = Item::new(
+            format!("table:{key}"),
+            members.iter().map(|&m| lists[m].1.clone()).collect(),
+            format!(
+                "one list of codes, {agree} or more of one name and value, in {} places",
+                members.len()
+            ),
+        );
+        item.bytes = copies(members.iter().map(|&m| lists[m].2));
+        items.push(item);
     }
     // 3. List twins.
     let mut lists: BTreeMap<&Value, Vec<&Datum>> = BTreeMap::new();
@@ -378,9 +424,13 @@ impl Kind for ValueTable {
     }
 
     fn items(&self, corpus: &Corpus) -> Result<Vec<Item>, String> {
-        let read = ssot::Crates::read(corpus)?;
-        let (data, codes) = read_values(&value_files(&read))?;
-        let mut items = groups(&data, &codes, &|flags| flags.iter().all(|g| !g));
+        let read = ssot::Crates::read(corpus, false)?;
+        let hand: Vec<ValueFile> = value_files(&read)
+            .into_iter()
+            .filter(|file| !file.3)
+            .collect();
+        let (data, codes) = read_values(&hand)?;
+        let mut items = groups(&data, &codes, &|_| true);
         for item in &mut items {
             item.source = ssot::lowest_layer(corpus, &item.places);
         }
@@ -466,7 +516,7 @@ impl Kind for ValueTable {
                     datum("crates/b/src/y.rs", "Z_SAMPLE_KIND_QUERY", Value::Int(2)),
                 ],
                 vec![codes("crates/a/src/x.rs", "Kind", &kinds)],
-                vec!["table:crates/a/src/x.rs::Kind=crates/b/src/y.rs#Z_SAMPLE_KIND"],
+                vec!["table:crates/a/src/x.rs::Kind"],
             ),
             (
                 "constants of other values are no mirror",
@@ -485,7 +535,7 @@ impl Kind for ValueTable {
                     codes("crates/a/src/x.rs", "Kind", &kinds),
                     codes("crates/b/src/y.rs", "SampleKind", &kinds),
                 ],
-                vec!["table:crates/a/src/x.rs::Kind=crates/b/src/y.rs::SampleKind"],
+                vec!["table:crates/a/src/x.rs::Kind"],
             ),
             (
                 "one list of literals in two files is a twin",
@@ -534,13 +584,27 @@ impl Kind for ValueTable {
             &|flags| flags.iter().all(|g| !g),
         );
         if !generated.is_empty() {
-            failures.push("a group with a generated place is kind 4's".to_string());
+            failures.push("a group the caller refuses is still an item".to_string());
+        }
+        let chain = groups(
+            &[],
+            &[
+                codes("crates/a/src/x.rs", "Kind", &kinds),
+                codes("crates/b/src/y.rs", "SampleKind", &kinds),
+                codes("crates/c/src/z.rs", "Mode", &kinds),
+            ],
+            &|_| true,
+        );
+        if chain.len() != 1 || chain[0].places.len() != 3 {
+            failures.push(format!(
+                "one list stated three times is not one item of three places: {chain:?}"
+            ));
         }
         failures
     }
 
     fn selftest_cases(&self) -> usize {
-        10
+        11
     }
 }
 

@@ -14,8 +14,10 @@
 //! struct when its return type names it, or a struct expression of its body does (`B { .. }`,
 //! `Self { .. }` in B's `impl`). Each name is resolved in the function's module as rustc resolves
 //! a path ([`TypeGraph::resolve_at`]). Two structs A and B are an item when some function reads
-//! A and builds B, and B has two fields or more of A's names, at least half of its own fields:
-//! B is A's value again, in another form, and the function is the copy.
+//! A and builds B, and B has three fields or more of A's names, at least half of its own fields:
+//! B is A's value again, in another form, and the function is the copy. Two names in common
+//! (`key` and `len`, a cursor's `buf` and `pos`) are what a view, an iterator or a builder of
+//! A holds to walk it, not a copy of its value.
 //!
 //! The key is `form:<A>~<B>`, the two types by their paths (`<crate>::<module>::<Name>`), sorted:
 //! a translation each way is one item. The source the rule names is the struct only read (the
@@ -27,8 +29,8 @@
 //! types, and fields of the same names. A struct that merely holds the other (`B { a: A }`) shares
 //! no field name with it and is no item. It misses: a translation through a generic parameter
 //! (`fn of<T>(options: &T) -> B`, where no signature names A), one whose copy is spread over
-//! several functions none of which names both, fields renamed in the copy, and a second form
-//! that is no struct (a tuple, a set of locals).
+//! several functions none of which names both, fields renamed in the copy, a copy of two
+//! fields, and a second form that is no struct (a tuple, a set of locals).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,10 +86,10 @@ struct Translation {
     name: String,
 }
 
-/// Whether B (`b`) carries A's (`a`) fields: two or more of A's names, half of B's own at least.
+/// Whether B (`b`) carries A's (`a`) fields: three or more of A's names, half of B's own at least.
 fn carries(a: &Record, b: &Record) -> usize {
     let shared = a.fields.intersection(&b.fields).count();
-    if shared >= 2 && shared * 2 >= b.fields.len() {
+    if shared >= 3 && shared * 2 >= b.fields.len() {
         shared
     } else {
         0
@@ -197,7 +199,7 @@ impl Kind for SecondForm {
     }
 
     fn items(&self, corpus: &Corpus) -> Result<Vec<Item>, String> {
-        let read = ssot::Crates::read(corpus)?;
+        let read = ssot::Crates::read(corpus, false)?;
         let graph = &read.graph;
         let mut records = Vec::new();
         let mut index: BTreeMap<usize, usize> = BTreeMap::new();
@@ -305,9 +307,13 @@ impl Kind for SecondForm {
         };
         let records = vec![
             record("Sample", &["key", "payload", "encoding", "timestamp"]),
-            record("SampleParts", &["key", "payload", "extra"]),
+            record("SampleParts", &["key", "payload", "encoding", "extra"]),
             record("Holder", &["sample", "extra"]),
-            record("Narrow", &["key", "a", "b", "c", "d"]),
+            record(
+                "Narrow",
+                &["key", "payload", "encoding", "a", "b", "c", "d"],
+            ),
+            record("Cursor", &["key", "payload"]),
         ];
         let translate = |reads: &[usize], builds: &[usize]| Translation {
             reads: reads.iter().copied().collect(),
@@ -316,7 +322,7 @@ impl Kind for SecondForm {
         };
         let cases: Vec<(&str, Vec<Translation>, Vec<&str>)> = vec![
             (
-                "a function from A to B with two of A's fields in B is one",
+                "a function from A to B with three of A's fields in B is one",
                 vec![translate(&[0], &[1])],
                 vec!["form:a::Sample~a::SampleParts"],
             ),
@@ -333,6 +339,11 @@ impl Kind for SecondForm {
             (
                 "fewer than half of B's fields from A is none",
                 vec![translate(&[0], &[3])],
+                vec![],
+            ),
+            (
+                "two of A's fields are a view's, not a copy",
+                vec![translate(&[0], &[4])],
                 vec![],
             ),
             ("no function between the two is none", vec![], vec![]),
@@ -357,7 +368,7 @@ impl Kind for SecondForm {
     }
 
     fn selftest_cases(&self) -> usize {
-        6
+        7
     }
 }
 

@@ -509,7 +509,8 @@ pub struct FileRead<'c> {
 
 impl<'c> Crates<'c> {
     /// Every crate under `crates/` with a manifest, read.
-    pub fn read(corpus: &'c Corpus) -> Result<Crates<'c>, String> {
+    /// `outputs` reads the generator's outputs no module tree reaches too (`out/`).
+    pub fn read(corpus: &'c Corpus, outputs: bool) -> Result<Crates<'c>, String> {
         let dirs: BTreeSet<String> = corpus
             .glob("crates/*/Cargo.toml")?
             .iter()
@@ -534,7 +535,12 @@ impl<'c> Crates<'c> {
         }
         let reached: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         let mut outside = Vec::new();
-        for file in corpus.rust_sources("out") {
+        let out = if outputs {
+            corpus.rust_sources("out")
+        } else {
+            Vec::new()
+        };
+        for file in out {
             if reached.contains(file.path()) {
                 continue;
             }

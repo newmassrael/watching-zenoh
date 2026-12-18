@@ -230,7 +230,7 @@ impl Kind for ConfigDefault {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("{DECLARATION} is missing"))?;
         let rows = declared(text, table);
-        let read = ssot::Crates::read(corpus)?;
+        let read = ssot::Crates::read(corpus, false)?;
         let mut literals = Vec::new();
         for file in read.files.iter().filter(|f| !f.generated) {
             for constant in file.shapes.constants.iter().filter(|c| !c.in_fn) {
