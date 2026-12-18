@@ -4770,11 +4770,11 @@ mod tests {
     }
 
     /// A message of a window joins the frame its lane holds open asking nothing of what a frame's
-    /// opening asks: no room of the link, no number. A message of another lane, an express one,
-    /// one past the frame's room and one behind a kept datagram join nothing and write nothing,
-    /// each left to the push that opens a frame. Turned red by a join that asks the link for room
-    /// or takes a number, by one that writes what the frame has no room for, or by a join of an
-    /// express message, of another lane's or of one behind a kept datagram.
+    /// opening asks: no room of the link, no number. A message of another lane, an express one
+    /// and one past the frame's room join nothing and write nothing, each left to the push that
+    /// opens a frame. Turned red by a join that asks the link for room or takes a number, by one
+    /// that writes what the frame has no room for, or by a join of an express message or of
+    /// another lane's.
     #[cfg(feature = "transport-batching")]
     #[test]
     fn a_message_of_a_window_joins_the_open_frame_asking_nothing() {
@@ -4835,19 +4835,34 @@ mod tests {
         }
         place.flush(&socket);
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b"])]);
+    }
 
+    /// A message of a window joins nothing behind a datagram its full socket refused and its
+    /// place keeps, and writes nothing: the push that opens a frame offers the kept one first.
+    /// Only where a place keeps one, as a flush elsewhere waits on the full socket until it takes
+    /// the frame. Turned red by a join that writes behind the kept datagram.
+    #[cfg(all(feature = "transport-batching", wz_place_keeps))]
+    #[test]
+    fn a_message_of_a_window_joins_nothing_behind_a_kept_datagram() {
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
         let full = Socket::with_room(0);
-        let mut holding = self::place(16, true);
+        let mut holding = place(16, true);
         assert_eq!(
             ride(&mut holding, &full, message(true, false), b"a", windowed),
             Ok(PushOutcome::Pushed)
         );
         holding.flush(&full);
+        let written = holding.batch_len();
+        let body = body(b"b");
         assert_eq!(
-            join(&mut holding, &full, message(true, false), b"b"),
+            holding.join_window(&full, message(true, false), &body as &dyn WireWrite),
             None,
             "behind the kept datagram"
         );
+        assert_eq!(holding.batch_len(), written, "nothing written");
     }
 
     /// The frames a place sends whole through one call of its lender
