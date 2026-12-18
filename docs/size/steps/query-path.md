@@ -154,7 +154,7 @@ Target per job, api: J1 at or under 3,350 with the engine's reading (zenoh-pico 
 `_z_query`'s 268), J2 500 (400), J3 700 (574), J4 1,100 (992), J5 as it is (369 against 334): the
 doors save about 5,100 of their 11,659, against section 3's 7,690. The core's issue, `get_on`
 (7,983, of which `ask_legs` 2,255), is not the doors' and no step here changes it; it is a
-replacement of its own, with a design note of its own. nostd, the client and the peer: 0, none of
+replacement of its own (`get-issue.md`). nostd, the client and the peer: 0, none of
 it linked. Each step's measured experiment replaces these before the step lands.
 
 ## 5. Completion proof

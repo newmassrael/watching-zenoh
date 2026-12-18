@@ -1,0 +1,10 @@
+title = "the groups' places in the same column, written by the groups' turn"
+design = "docs/size/steps/get-issue.md"
+section = "6.2"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [700, 1000]
+deletes = ["ask_legs's groups' rounds"]
+after = ["GI-3"]

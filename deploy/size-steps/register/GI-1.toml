@@ -1,0 +1,9 @@
+title = "the get's row written in place, its callback leaving by one door"
+design = "docs/size/steps/get-issue.md"
+section = "6.2"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [1200, 1800]
+deletes = ["GetBy","unbegun","PendingGetAsk as a moved record","the issue's cancel_get_in"]

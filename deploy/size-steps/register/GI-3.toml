@@ -1,0 +1,10 @@
+title = "the request written by the walk of the faces' owed writes"
+design = "docs/size/steps/get-issue.md"
+section = "6.2"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [1500, 2200]
+deletes = ["GetSend","GetSend::send_to","RequestNow","Session::own_after_take","Session::request_pass","RequestLeg::on_no_link"]
+after = ["GI-2"]

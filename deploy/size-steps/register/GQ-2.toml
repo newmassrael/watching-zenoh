@@ -2,9 +2,9 @@ title = "the request a leg of the one send, the issue's outcome cells the send's
 design = "docs/size/steps/one-get-method.md"
 section = "5"
 status = "folded"
-into = ["QP-1"]
-# Carried by the query path's QP-1 (docs/size/steps/query-path.md section 6), one record per
-# job from door to wire; its bodies are that step's to judge.
+into = ["GI-3"]
+# Carried by the get's issue's GI-3 (docs/size/steps/get-issue.md section 6.2): the request
+# written by the walk of the faces' owed writes; its bodies are that step's to judge.
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"

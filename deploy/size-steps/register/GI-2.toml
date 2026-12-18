@@ -1,0 +1,10 @@
+title = "what a get owes kept in its row's one column"
+design = "docs/size/steps/get-issue.md"
+section = "6.2"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+estimate = [700, 1100]
+deletes = ["owing","planned","untaken","back","owe_legs as a second write","SessionTables::settle_get_issue","FaceSlots in the issue"]
+after = ["GI-1"]

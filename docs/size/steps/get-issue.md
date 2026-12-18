@@ -1,0 +1,180 @@
+# The get's issue: a query writes its legs into its row, and the walk writes them (replacement get-issue)
+
+Kind: a structural replacement, `get-issue` (`GI`), of the core's issue of a get in the api image
+(`pico-api-coop-nostd`): `Session::get_on`, the largest body of the query area, with the bodies it
+calls to send a request. It takes the issue half of `one-get-method.md` (`GQ`), whose first step
+`GQ-1` was withdrawn (section 6 there) and whose `GQ-2` and `GQ-3` are folded into this
+replacement's `GI-3` and `GI-4`. It is not `query-path.md`'s (`QP`): the doors write the order,
+this replacement is what the engine does with it. Its rows are `GI-1` to `GI-4` of
+`deploy/size-steps/register/`.
+
+Every wz figure is a line of the explain of `3f9a22d68f` (`QP-1`'s experiment, 2026-12-18) on api,
+each byte by the file and line its owner is read from; the engine's lines are cited at that
+commit. zenoh-pico's are its explain's at `6a881c21dad1` read in `one-get-method.md` section 2;
+the bodies that section reads whole are read by line once the pico query explain of this
+replacement is filed, and that reading replaces the whole-body figures here before `GI-1` lands.
+nostd links no get (the client builds none) and reads 0 throughout; ship is not read.
+
+## 1. The cell
+
+| | wz, api | zenoh-pico, api |
+|---|---:|---:|
+| the issue's body | `get_on` 7,983 (`ask_legs`, `ruled_legs`, `settle_issue` and the core's bodies inlined) | `_z_query` 1,061 |
+| the request's send | `RequestLeg::send_on` 675, `GetSend::send_to` 565, `RequestLeg::on_no_link` 70 (`one-get-method.md` 1, at `3f61d71de9`) | `_z_send_n_msg` 397 |
+| the request's record | inlined (`RequestWriter::new` 200) | `_z_n_msg_make_query` 469 |
+| the cancellation's registration | inlined (172) | `_z_pending_query_register_cancellation` 352 |
+| the record's room | inlined | `_z_unsafe_register_pending_query` 45 |
+| **all** | **about 9,290** | **2,324** |
+
+## 2. zenoh-pico's same work, line by line
+
+`_z_query` (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_query(const _z_session_rc_t *session,`):
+the parameters checked (83); the Finals counted, one per peer and one for the session's own
+queryables, none: the dropper run (57); the key copied (4); the consolidation and `_anyke` resolved
+(124); the record registered under the lock that opens only on an open session and filled field
+by field where it lies (203); the request built and sent once (151); a failed send unregisters the
+record (64); the headers inlined (peers' count 97, key copy 52, slices 138, lock 68, rest 20: 375).
+
+`_z_send_n_msg` (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,`):
+one switch on the transport's type; in unicast the transport writes every peer's link in one call
+(`_z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, zn->_tp._transport._unicast._peers)`),
+the peers' lock taken around it. The request has no leg of its own: the message is one, its
+writes per peer are the transport's, the same call a put makes.
+
+`_z_pending_query_register_cancellation` (`vendor/zenoh-pico/src/session/query.c` @
+`z_result_t _z_pending_query_register_cancellation(_z_pending_query_t *pq,`): a handler made on the
+heap, added to the token, the token cloned into the record where it lies.
+
+What zenoh-pico does once: **one record**, filled where it lies; **one count** of what is owed,
+set before the send; **one send** of one message, the transport writing each peer; **one refusal**,
+the record unregistered and the dropper run.
+
+## 3. wz's bodies of the cell, by what each asks
+
+`get_on`'s 7,983 B on api by file: `engine.rs` 4,085 (of which `ask_legs` 2,255 and lines of no line
+1,059), `session_tables.rs` 950, `get_legs.rs` 471, `slot_map.rs` 425, `engine/group.rs` 242,
+`lent_request.rs` 200, `handed.rs` 155, `bounded.rs` 148, `once_rows.rs` 135, the rest 1,172
+(the port, the callbacks, the faces, `direct`, `replay`, `ledger`, `reach`, the transport's write).
+
+### 3.1 `ask_legs`, 2,255
+
+| what its lines ask | lines (`3f9a22d68f`) | bytes |
+|---|---|---:|
+| the issue's own records: the request read off the query, `GetBy` with the callback and the token, `GetSend` and its cells, `unbegun`, `planned`, `owing` | `:20663-20725`, `:20853` | 593 |
+| the decision: closed, the key's form on the wire, the deadline, the accept, the mode, a column's hold | `:20769-20839` | 163 |
+| the callback taken out of `GetBy` and written into the row, the token's link registered, a cancelling token's row taken back into `unbegun` | `:20875-20919` | 276 |
+| the faces walked and owed, the faces owed the key whole | `:20938-20984` | 147 |
+| the hold's answer read, the links' outcome read (`took`, `untaken`) | `:21038-21106` | 88 |
+| the groups asked, each in a round of its own: the row's place, the take-back of what no link took, the settle, the group's write | `:21114-21280` | 702 |
+| the drops at the end of the issue: `unbegun`, `by`, the cells | `:21317-21319` | 260 |
+| the statement refused, the destination read | `:20621-20678` | 26 |
+
+### 3.2 The lines of no line, 1,059
+
+`get_on`'s frame: the records of 3.1 spilled and reloaded around every call that takes `&self`
+and the closure passed to `planned_with`/`decided`, and the drop glue of `ReplyRow` and `GetBy`
+inlined where either may end. They are the cost of the records, not work: they go with them.
+
+### 3.3 The core's bodies inlined
+
+| body | asks | bytes |
+|---|---|---:|
+| `session_tables.rs` | the row taken: `reserve_get` 196 and its room and id (`kind_has_room`, `GetBounds::of_kind`, `pending_gets_lend`, `EntityIds`, `begun`, `into_callback`) 399; the legs written into the row's column (`owe_legs` 89, `owe_leg` 60, `unsent_leg` 49, `settle_get_issue` 47, `settle_get` 31) 276; `names_on_wire` 90; `cancel_get` 80; `lower_due` 42; no line 63 | 950 |
+| `get_legs.rs` | the issue's second column beside the row's: `places_owing` 122, `is_empty` 82, `set` 73, `less` 63, `next_owed` 18, no line 113 | 471 |
+| `slot_map.rs` | the row written into its slot: `insert` 175, `vacant_in` 70, `is_full` 43, the slot's room and limit 43, `drop` 23, the rest 71 | 425 |
+| `bounded.rs` | the slot's room, `room` 120 | 148 |
+| `lent_request.rs` | the request described: `RequestWriter::new` | 200 |
+| `handed.rs` | the faces the request is written to after the take (`FaceSlots`) | 155 |
+| `engine/group.rs`, the port's group, `multicast_tx` | the groups' rounds | 334 |
+
+### 3.4 By zenoh-pico's step
+
+| step | wz | zenoh-pico |
+|---|---:|---:|
+| the record taken and filled (3.3's row, slot and room, the decision) | about 1,140 | 331 |
+| the callback carried and dropped (`GetBy`, `unbegun`, the end's drops, `cancel_get`, `cancel_get_in`, `once_rows`, `lodge`, `callbacks`) | about 1,120 | 64 |
+| what is owed, in two columns (`get_legs`, the leg writes, `handed`, `owing`/`planned`) | about 930 | 57 |
+| the groups asked by rounds | about 1,040 | 0 |
+| the request described (`GetSend`, the request, `RequestWriter`) | about 580 | 138 and `_z_n_msg_make_query` |
+| the faces walked and written (the walk, `names_on_wire`, `direct`, `faces`, `reach`, `replay`, the transport's write) | about 620 | 248 and `_z_send_n_msg` |
+| the frame and code of no line | about 1,380 | |
+| the rest (the hold, the ledger's due, the token, the outcome) | about 1,170 | 280 |
+| **all** | **7,983** | **1,061** |
+
+## 4. The cause
+
+- **The get is described across the issue in records of its own** (`GetAsked`, `GetBy`,
+  `PendingGetAsk`, `GetSend` and its twelve cells), each moved, spilled and dropped; zenoh-pico fills
+  one record where it lies.
+- **The callback leaves by five doors** (`unbegun` at a refusal of the row, a cancelling token, an
+  own queryables' row missing, the end of the issue, the row's retirement), each inlining a
+  row's drop glue.
+- **What is owed is kept twice**: the row's column, and the issue's `owing`, `planned`, `took`,
+  `untaken` and `back` beside it, written into the row by `owe_legs` and `settle_get_issue`.
+- **The issue sends**: it walks the faces under the take, writes or plans each request, reads what
+  each link made of it, takes back what none took, and asks the groups in rounds of their own; a
+  put's legs and the declarations owed to a face are written by the engine's walk of the faces
+  (`Replays::tell_owed`), which already writes what a face is owed and settles it at the write.
+
+## 5. The structure, and its target per case
+
+**A query writes its legs into its row; the walk writes them.** The issue does what `_z_query` does
+and nothing else: under one hold of the session it reserves the row, writes into it where it lies
+the callback, the token's link, the deadline, the mode and the accept from the order, and owes in
+the row's one column every place the get reaches (each face whose link is up and the reach admits,
+the session's own queryables, each group's place, the router's): one word, the count of its
+Finals. It lets the hold go and runs, in the same call, the walk of the faces' owed writes over
+this row: each owed place is written its Request by the same body that writes a face what it is
+owed (`Replays::tell_owed`'s turn), the request's own bytes alone per kind; a group's place by the
+group's turn, as a put's groups are. A write a link refuses, or a link lost before its write,
+takes the place back by the row's one retirement of a leg (a lost face's, `settle_leg`); the get
+whose last place is taken back ends there, as a get whose Final comes. The issue refuses only what
+`_z_query` refuses: a closed session, a full table, a token already cancelling, the callback
+dropped by the door's one drop with no row written.
+
+What goes: `GetBy`, `GetSend` and its cells, `unbegun`, `owing`, `planned`, `untaken`, `back`,
+`settle_get_issue`, `owe_legs` as a second write, `ask_legs`'s groups' rounds, `RequestNow`,
+`own_after_take` (both forms), `request_pass`, `GetSend::send_to`, `RequestLeg::on_no_link`,
+`FaceSlots` as the issue's after-take set. What stays and shrinks: `get_on` (the hold and the row's
+write), `RequestLeg::send_on` (the request's bytes), `RequestWriter`.
+
+Target per case (linked bytes of the cell, section 1):
+
+| case | now | target | zenoh-pico | how it is read |
+|---|---:|---:|---:|---|
+| api (`pico-api-coop-nostd`) | about 9,290 | at most 3,300: the issue's hold and row about 1,200, the owed word 150, the token 170, the frame 500, the request's leg in the walk 600, the groups' turn 300, the refusal 150, the rest 230 | 2,324 | the explain's line table of each step, by section 3's rows |
+| pdef | read at `GI-1` | the api figure's share, as api | read at `GI-1` | the size verdict |
+| nostd | 0 | 0 | | not linked |
+| RAM | | not grown: the row is the one record; the issue's records were on the stack | | |
+
+The rest above zenoh-pico's 2,324 is the work wz does that it does not: a column per face (a lost
+face's leg ends at once where `get-legs-by-face` is built), the groups' places, the key's form per
+link (`names_on_wire`), the ledger's deadline.
+
+## 6. Completion proof and steps
+
+### 6.1 What completion deletes
+
+Of `get_on`'s 7,983 on api: the issue's records and their drops (593 and 260), the callback's
+doors (about 500 of 276 and the drops), the second column (`get_legs`'s issue uses 471, the leg
+writes 276, `handed` 155, part of `owing`/`planned`), the groups' rounds (702 and 334), the outcome
+reads (88), and the frame they cost (about 1,000 of 1,059): about 4,700; and the send's bodies
+outside it, `GetSend::send_to` 565 and `RequestLeg::on_no_link` 70, with `RequestNow`,
+`own_after_take` and `request_pass` in the forms that link them. The new bodies: the walk's request
+turn (about 600) and the groups' turn (about 300) written into the walk that exists. About 6,000
+deleted against about 900 written.
+
+### 6.2 Steps
+
+Each step deletes its old path whole in the commit that writes the new one, keeps every test
+green, and is measured on the four images against its merge-base; its deltas go in its row. A
+step lands when ready (a structural replacement); the replacement is judged when `GI-4` lands: the
+cell at or under section 5's target, no old body beside its new one, RAM not grown.
+
+| step | structure | deletes | estimate, api | held by |
+|---|---|---|---:|---|
+| GI-1 | the row written in place: the callback and the token stay where the door holds them until the row's slot is reserved, then are written into it once; one door out for the callback (the lesson of `GQ-1`: no record of the row moved through a result) | `GetBy`, `unbegun`, `PendingGetAsk` as a moved record, the issue's `cancel_get_in` | 1,200 to 1,800 | `tests/get.rs`, the cancellation tests, a test of each refusal dropping the callback once |
+| GI-2 | one column: what is owed written in the row's column as the faces are walked, settled by `settle_leg` alone | `owing`, `planned`, `untaken`, `back`, `owe_legs` as a second write, `settle_get_issue`, `FaceSlots` in the issue | 700 to 1,100 | `get-one-life.md` 8 and 9's tests, `a_lost_face_leaves_a_counted_get_to_its_deadline` |
+| GI-3 | the request written by the walk of the faces' owed writes, in the same call | `GetSend` and its cells, `GetSend::send_to`, `RequestNow`, `own_after_take`, `request_pass`, `RequestLeg::on_no_link` | 1,500 to 2,200 | the `GetSend` tests re-pointed at the walk, `get_completion.rs` |
+| GI-4 | the groups' places in the same column, written by the groups' turn as a put's | `ask_legs`'s groups' rounds | 700 to 1,000 | the group tests of `get-one-life.md` 9, `app_transport_doors::a_two_member_group_carries_a_put_and_a_get` |
