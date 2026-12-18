@@ -187,7 +187,8 @@ selector are read by `_z_query_params` at the door.
 (`encoding` 203, `timestamp` 109, `encoding_parts` 66, `payload_shared_owned` 63) and
 `raw_sample_call` 238 read it again; `has_param` 513 is a second walk of a selector's parameters
 beside `param_value` (603, U4's); the encoding hint (`ref_from_bytes` 320, `z_encoding_to_string` 101),
-the qos (`PublisherQos::apply` 139, `QosLevels::apply` 98, `push_metadata` 131) and the source and
+the qos (`PublisherQos::apply` 139, deleted since by DS-6 of `docs/size/steps/one-filtered-declaration.md`;
+`QosLevels::apply` 98, `push_metadata` 131) and the source and
 responder extensions (`decode_source_info_payload` 197, `decode_responder_ext_body` 100) are each read
 by a body of their own.
 

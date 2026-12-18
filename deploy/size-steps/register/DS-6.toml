@@ -1,0 +1,14 @@
+title = "a publisher's plain way read off its declared levels"
+design = "docs/size/steps/one-filtered-declaration.md"
+section = "7.3"
+status = "branch"
+branch = "doors-ds6-1218"
+change = "Idc1cc4e03a35c419eb3036abb6fa13ea64ac9ba5"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "doors-struct-1218"
+estimate = [100, 200]
+after = ["FD-2"]
+# The declaration reads its plain way off the levels it keeps, by the one body the options' own
+# answer is made with, so no put's options are made, laid over and read back to learn it.
+deletes = ["PublisherQos::plain_way's put_options, apply and plain_put_params round", "PublisherQos::apply"]

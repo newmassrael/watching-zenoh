@@ -9471,6 +9471,66 @@
       "carry_forward_bullets": [
         "RAM proof of PF-2 at the spike; E1 on-use peer case."
       ]
+    },
+    "Round 6293": {
+      "decision_summary": "Defect fix (register red on main 4ef2afe75a): row pico-client-coop-nostd-on-use/transport/interest-replay lost 574 B with no step after WP-5 and S2-R1 were withdrawn. Accepted at the coordinator's delegated size verdict: the family interest-replay is won by wz (on-use client 3,721 against pico 5,824); the transport share is replay and Interest send that wz places in transport and pico in sessions. client (574) and peer (708) accepted on the same ground; api not accepted (RXD-P1 and the group lane reach it).",
+      "changes_bullets": [
+        "deploy/size_register.toml accept rows with their reason and numbers; docs/size/README.md view."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0 on the tip (FAIL on origin/main 4ef2afe75a); prose_dep_graph, reason_citation, row_table gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api transport 1,268 and driver 208 of interest-replay to be read again when RXD-P1 lands."
+      ]
+    },
+    "Round 6294": {
+      "decision_summary": "Design note of the links TX cell (link-tx-ring.md section 6): one-batch form as one record and four bodies, other forms keep TxRegion; completion table deletes 3,935/3,322/3,340 against an estimated 850..1,150 added.",
+      "changes_bullets": [
+        "docs/size/steps/link-tx-ring.md section 6; register rows ltx-S5r owner perf-tx, ltx-T1, ltx-T2, ltx-T3."
+      ],
+      "verification_bullets": [
+        "Docs and register only; reason_citation rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "spike 7734439313 measured by the coordinator."
+      ]
+    },
+    "Round 6295": {
+      "decision_summary": "Structural replacement D5 (one filtered declaration) steps FD-2, DS-6 and D1-a: a filtered declaration keeps one row under the take that declares it; a publisher's plain way is read off its levels (PublisherQos::apply deleted); the engine writes a publisher's and a querier's key canon form into the key arena (canonized_then monomorphs of declare_publisher_into and declare_querier_into deleted). The advanced publisher keeps with_sent_key; put/get canonization is the door-query lane's.",
+      "changes_bullets": [
+        "wz-session-core keyexpr_canon canon_len, is_form_of, KeySpace::canon_key, BudgetKeys::canon_key, PlainPutParams::of_qos; wz-capi-port FilteredRequest canon; wz-capi-coop declare_row canon; wz-capi-pico declared_form, publisher and querier doors; register rows FD-2, DS-6, D1-a with pending records; design commits of doors-d1-1218 cherry-picked."
+      ],
+      "verification_bullets": [
+        "Lane, on committed content through bx: named tests session-core 6, capi-coop 1 and router 2, capi-pico 1 plus FD-2 checks (capi-pico, capi-core check rc 0); clippy --all-targets -D warnings of session-core, capi-coop, capi-pico, capi-port, wz-ext-pubsub rc 0; 14 static gates rc 0. Size measured per step by the coordinator into the rows (structural steps land as ready)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size of FD-2, DS-6, D1-a into their rows; advanced publisher canon form; put/get canon in the tx buffer after codec-tx S7."
+      ]
+    },
+    "Round 6296": {
+      "decision_summary": "Docs: map the sessions area rest cell by body and owner (sessions-rest-map.md): 17,288 is a stale reading; under main family patterns the cell is 3,362/721/849 against 0; misfiled bodies named; largest unowned work is faces tell and listener (connectivity 5,339 api against pico 100).",
+      "changes_bullets": [
+        "docs/size/steps/sessions-rest-map.md; size_register [[document]] row; README view. Stacked on 4762b1f38a (item 2813)."
+      ],
+      "verification_bullets": [
+        "Docs only. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "family pattern moves and two one-body-two-rows cases, by the same lane."
+      ]
     }
   },
   "inventory_entries": {

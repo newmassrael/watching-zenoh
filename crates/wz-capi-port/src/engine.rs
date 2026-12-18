@@ -1277,6 +1277,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// that declares the key, takes the id and declares the filter under one take of its session
     /// overrides it, as it does [`Self::declare_entity`].
     ///
+    /// Before it answers, the filter's record keeps the entity's id in its facts
+    /// ([`SessionApi::filter_facts`]) and its plain way where the request states one and a
+    /// declaration names the key ([`SessionApi::keep_write_filter_plain`]); the answer names the
+    /// words the door writes the loan of the key in ([`SessionApi::filter_key_loan`]). A filter
+    /// whose record lends no key or no words refuses the entity as a closed session's
+    /// ([`DeclareRefusal::Entity`] of [`crate::Refusal::Closed`]), the filter undeclared.
+    ///
     /// Out of line, as [`Self::declare_entity`] is.
     #[inline(never)]
     fn declare_filtered(

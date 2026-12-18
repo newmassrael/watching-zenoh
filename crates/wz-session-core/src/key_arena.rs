@@ -1049,6 +1049,7 @@ mod interned {
         held_bytes, held_len, ArenaBytes, KeyFound, KeySpace, KeysExhausted, KeysLocked, LEN_SHIFT,
         LINK, NIL, SIZE,
     };
+    use crate::bounded::{CanonUnkept, KeyUnkept};
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
     /// text, or a key's text. Only this module names the text's kind, so only [`KeySpace::key`]
@@ -1117,15 +1118,58 @@ mod interned {
         // key both call.
         #[inline(never)]
         pub fn kept(&self, text: &str) -> Option<KeyRef> {
-            let store = self.store();
-            store.assert_owner_lock();
             if text.is_empty() {
+                self.store().assert_owner_lock();
                 return Some(KeyRef(ArenaBytes {
                     store: self.store,
                     at: NIL,
                     len: 0,
                 }));
             }
+            self.walk(text.len(), |held| held == text.as_bytes())
+        }
+
+        /// `text`'s canonical form in `dialect` kept as a key: the block that keeps that form
+        /// already, one holder more, whoever holds it, or else a new block of the form's length
+        /// written by the canonizer straight from `text`, so no room is taken for the text itself
+        /// and a text in canon form is kept as [`Self::key`] keeps it. Refused, taking nothing, for
+        /// a text with no form, for a form past the longest key the arena keeps
+        /// ([`Self::holds_key`]), and for no room, which is counted as [`Self::bytes`] counts it.
+        #[inline(never)]
+        pub fn canon_key(
+            &self,
+            text: &str,
+            dialect: crate::keyexpr_canon::KeyexprDialect,
+        ) -> Result<KeyRef, CanonUnkept> {
+            let len =
+                crate::keyexpr_canon::canon_len(text, dialect).map_err(CanonUnkept::Refused)?;
+            if !self.holds_key(len) {
+                return Err(CanonUnkept::Unkept(KeyUnkept::TooLong));
+            }
+            let kept = self.walk(len, |held| {
+                crate::keyexpr_canon::is_form_of(held, text, dialect)
+            });
+            if let Some(kept) = kept {
+                return Ok(kept);
+            }
+            self.block_of(len, BlockKind::TEXT, |at| {
+                // SAFETY: `at` starts `len` writable bytes of the arena's blocks, which `text` is
+                // none of.
+                let room = unsafe { core::slice::from_raw_parts_mut(at, len) };
+                // `len` is the form's length, which the pass writes whole into a room of it.
+                let written = crate::keyexpr_canon::canonize_into(text, room, dialect);
+                debug_assert_eq!(written, Ok(len), "the form fills its block");
+            })
+            .map(KeyRef)
+            .map_err(|_| CanonUnkept::Unkept(KeyUnkept::NoRoom))
+        }
+
+        /// The key of the arena of a text `len` bytes long whose bytes `same` takes, one holder
+        /// more of its block, or `None`: [`Self::kept`]'s walk, for both ways a text is compared.
+        #[inline(always)]
+        fn walk(&self, len: usize, same: impl Fn(&[u8]) -> bool) -> Option<KeyRef> {
+            let store = self.store();
+            store.assert_owner_lock();
             let (mut at, mut free) = (0, store.free.get());
             while at < store.top.get() {
                 let word = store.word(at, SIZE);
@@ -1136,16 +1180,16 @@ mod interned {
                     at = at.wrapping_add(word);
                     continue;
                 }
-                let len = held_len(word);
+                let held = held_len(word);
                 if word & BlockKind::TEXT.0 != 0
-                    && len as usize == text.len()
-                    && store.text(at, len) == text.as_bytes()
+                    && held as usize == len
+                    && same(store.text(at, held))
                 {
                     store.set_word(at, LINK, store.word(at, LINK).saturating_add(1));
                     return Some(KeyRef(ArenaBytes {
                         store: self.store,
                         at,
-                        len,
+                        len: held,
                     }));
                 }
                 at = at.wrapping_add(held_bytes(word));
@@ -2215,6 +2259,76 @@ mod tests {
         );
         drop((peer, other));
         assert_eq!(keys.counts().used, 0);
+    }
+
+    /// A text's canonical form is kept as one block, which the form's own text and every other
+    /// text of that form find again, and a text in canon form is kept as a key of it is: counted
+    /// once, the last holder giving it back. Turned red by `KeySpace::canon_key` keeping the text
+    /// as given, or making a second block of a form the arena keeps.
+    #[test]
+    fn a_texts_form_is_one_block_found_again_from_any_text_of_it() {
+        use crate::keyexpr_canon::KeyexprDialect::Pico;
+        let keys = keys_of(256);
+        let block = block_bytes("demo/*/one".len()).expect("short");
+        let form = keys.canon_key("demo/$*/one", Pico).expect("room");
+        assert_eq!(form.as_str(), "demo/*/one");
+        assert_eq!(keys.counts().used, block, "the form's block alone");
+        let key = keys.key("demo/*/one").expect("the form's block");
+        let again = keys
+            .canon_key("demo/$*$*/one", Pico)
+            .expect("the form's block");
+        assert_eq!((key.parts(), again.parts()), (form.parts(), form.parts()));
+        let canon = keys.canon_key("demo/one", Pico).expect("room");
+        assert_eq!(canon.parts(), keys.key("demo/one").expect("room").parts());
+        assert_eq!(
+            keys.counts().used,
+            block + block_bytes("demo/one".len()).expect("short"),
+            "one block for each form"
+        );
+        drop((form, key, again, canon));
+        assert_eq!(keys.counts().used, 0);
+    }
+
+    /// A form is written into a block of its own length, so a long text whose form is short takes
+    /// no room for itself, and a full arena keeps a form it keeps already. Refused, taking nothing:
+    /// a text with no form, a form past the arena's longest key, and a new form with no room, which
+    /// is counted. Turned red by a block asked for the text's length, or a refusal that takes room.
+    #[test]
+    fn a_form_takes_its_own_length_and_is_refused_taking_nothing() {
+        use crate::bounded::CanonUnkept;
+        use crate::keyexpr_canon::KeyexprDialect::Pico;
+        let long = alloc::format!("demo/{}x", "$*".repeat(40));
+        let block = block_bytes("demo/$*x".len()).expect("short");
+        let keys = keys_of(block);
+        let form = keys.canon_key(&long, Pico).expect("the form's length fits");
+        assert_eq!(form.as_str(), "demo/$*x");
+        assert_eq!(keys.counts().untouched, 0, "no room is left");
+        let found = keys
+            .canon_key("demo/$*$*x", Pico)
+            .expect("the block that keeps it");
+        assert_eq!(found.parts(), form.parts());
+        assert_eq!(
+            keys.canon_key("demo/$*y", Pico),
+            Err(CanonUnkept::Unkept(KeyUnkept::NoRoom))
+        );
+        assert_eq!(
+            keys.canon_key("demo//x", Pico),
+            Err(CanonUnkept::Refused(
+                crate::keyexpr_canon::KeyexprCanonError::EmptyChunk
+            ))
+        );
+        assert_eq!((keys.counts().used, keys.counts().refused), (block, 1));
+        drop((form, found));
+        let mut limits = SessionLimits::defaults();
+        if limits.select_max_keyexpr_bytes(Quota::at_most(8)).is_ok() {
+            let short = keys_held_to(256, limits.max_keyexpr_bytes_held());
+            assert_eq!(
+                short.canon_key("k/$*/kkkkk", Pico),
+                Err(CanonUnkept::Unkept(KeyUnkept::TooLong)),
+                "a form of 9 bytes past a bound of 8"
+            );
+            assert_eq!((short.counts().used, short.counts().refused), (0, 0));
+        }
     }
 
     /// Bytes no one reads as text are a block of their own kind, which a key never shares: a key of

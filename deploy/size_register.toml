@@ -280,6 +280,24 @@ area = "heap"
 family = "heap"
 reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
 
+[[accept]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "interest-replay"
+reason = "the transport area's share of a family wz wins: interest-replay is wz 3442 B (sessions 2868, transport 574) against zenoh-pico 5824 B, all in its sessions area, at the reading of 2026-12-15. The share is the replay's and the Interests' sends (send_interest, send_change, at_once::send), which wz's session actions place in the transport area and zenoh-pico's _z_interest_send_decl_* in its sessions area; what the replay does over zenoh-pico's by job is its paced turns, the wait for a link's room and the session's write filters' Interests told again, work zenoh-pico does not do, and RXD-P1 moves this image by 0 (docs/size/steps/replay-one-walk.md sections 3 and 5)"
+
+[[accept]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "interest-replay"
+reason = "the transport area's share of a family wz wins: interest-replay is wz 3721 B (sessions 3147, transport 574) against zenoh-pico 5824 B, all in its sessions area, at the reading of 2026-12-15. The share is the replay's and the Interests' sends (send_interest, send_change, at_once::send), which wz's session actions place in the transport area and zenoh-pico's _z_interest_send_decl_* in its sessions area; what the replay does over zenoh-pico's by job is its paced turns, the wait for a link's room and the session's write filters' Interests told again, work zenoh-pico does not do, and RXD-P1 moves this image by 0 (docs/size/steps/replay-one-walk.md sections 3 and 5)"
+
+[[accept]]
+case = "pico-peer-coop"
+area = "transport"
+family = "interest-replay"
+reason = "the transport area's share of a family wz wins: interest-replay is wz 3871 B (sessions 3163, transport 708) against zenoh-pico 5824 B, all in its sessions area, at the reading of 2026-12-15. The share is the replay's and the Interests' sends (send_interest, send_change, at_once::send), which wz's session actions place in the transport area and zenoh-pico's _z_interest_send_decl_* in its sessions area; what the replay does over zenoh-pico's by job is its paced turns, the wait for a link's room and the session's write filters' Interests told again, work zenoh-pico does not do, and RXD-P1 moves this image by 0 (docs/size/steps/replay-one-walk.md sections 3 and 5)"
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -539,6 +557,10 @@ path = "docs/size/steps/sessions-map.md"
 about = "the sessions area of the api image by job, wz body against zenoh-pico body, each job's owning steps: a reading, not a cell"
 
 [[document]]
+path = "docs/size/steps/sessions-rest-map.md"
+about = "the sessions area's rest cell by body: the families its bodies are read by now, the bodies left, their owners: a reading, not a cell"
+
+[[document]]
 path = "docs/size/steps/links-map.md"
 about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
 
@@ -649,6 +671,10 @@ about = "The sessions area as one layer: the seam out, one relation, each op onc
 [[document]]
 path = "docs/size/steps/one-declaration-table.md"
 about = "One declaration table: a declaration made once, in the tables, on one row (replacement DT)"
+
+[[document]]
+path = "docs/size/steps/one-filtered-declaration.md"
+about = "One filtered declaration: the engine keeps a publisher's id and plain way (replacement FD)"
 
 [[document]]
 path = "docs/size/steps/one-get-method.md"
