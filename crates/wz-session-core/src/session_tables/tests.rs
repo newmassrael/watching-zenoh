@@ -15792,7 +15792,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
             );
             assert_eq!(
                 kept.map(|ask| ask.id),
-                groups.map(|_| made.id),
+                groups.map(|_| made.entity.id),
                 "{key}: by the id the filter spent"
             );
             (faces, groups)
