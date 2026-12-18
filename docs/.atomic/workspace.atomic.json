@@ -9171,6 +9171,21 @@
       "carry_forward_bullets": [
         "crates/wz-capi-pico/link/run-text.ld placement line for GroupHost write_close is stale after the end_link rename; its generator needs a built library and a callgrind trace."
       ]
+    },
+    "Round 6273": {
+      "decision_summary": "Structural replacement TB-PUT: hold a reply run rest only where a chain lends, and read a held reply payload without the alloc gate. Judged by c9 against the merge-base: pdef -1,776, api 0, nostd 0, RAM 0.",
+      "changes_bullets": [
+        "crates/wz-session-core: the reply writer holds a run rest only where a chain lends; RunRef payload read no longer goes through the alloc gate (fixes the RunRef::to_vec alloc red)."
+      ],
+      "verification_bullets": [
+        "size-verdict 57bbde93ed (identical tree to 30877c4edd) vs merge-base 7491eced1f: pdef -1776 (text -1696, data.rel.ro -80), api +0, nostd +0, RAM +0. Merge 82bdca0c02 re-made carrying only its conflict resolution; adaptation 2524863634 on its own. Lane ran its crate check, clippy and named tests through bx."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
