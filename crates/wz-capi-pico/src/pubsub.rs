@@ -301,6 +301,7 @@ impl SampleCell {
     }
 
     /// An empty cell: no handle and an empty payload, what a take leaves.
+    #[cfg(feature = "query")]
     pub(crate) fn empty() -> Self {
         Self {
             handle: core::ptr::null_mut(),
