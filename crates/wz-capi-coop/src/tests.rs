@@ -2669,7 +2669,7 @@ fn client_config() -> CoopConfig {
             &wz_session_core::limits::SessionLimits::defaults(),
         )
         .expect("the build admits its own value"),
-        listen_shares: crate::ListenShares::default(),
+        listen_shares: Default::default(),
         max_faces:
             crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
                 .expect("the build admits its own value"),
