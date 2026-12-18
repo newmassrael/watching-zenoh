@@ -14,8 +14,7 @@
 //! (`wz_session_core::group_locator::udp_link`) beside the reading that refuses a config pico's
 //! parser refuses (`wz_session_core::locator_grammar::read_link_config`). The answers agree row by row, but
 //! where wz goes past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
-//! has no link for and a build with `udp-listen` opens, and a group's address to dial under the
-//! policy `connect-multicast-joins` on. What each link keeps of the text, pico's
+//! has no link for and a build with `udp-listen` opens. What each link keeps of the text, pico's
 //! `_z_endpoint_to_string`, is the text wz's reading keeps.
 //!
 //! A `tls/` endpoint's config is read by pico's `tls/` link's own reading, which the library is
@@ -157,15 +156,15 @@ fn pico_text<const N: usize>(
     Some(())
 }
 
-/// wz's answer, under `connect-multicast-joins` at `joins`: an endpoint whose text the reading
-/// refuses is refused, a `tcp/` endpoint is its stream link, and a `udp/` one the link
-/// `udp_link` reads with pico's keys, a group's address to listen on that names no
-/// interface refused as `multicast-link-requires-iface` refuses it at zenoh-pico's own value.
-fn wz_link(endpoint: &str, side: OpenSide, joins: bool) -> Link {
+/// wz's answer: an endpoint whose text the reading refuses is refused, a `tcp/` endpoint is its
+/// stream link, and a `udp/` one the link `udp_link` reads with pico's keys, a group's address
+/// to listen on that names no interface refused as `multicast-link-requires-iface` refuses it at
+/// zenoh-pico's own value.
+fn wz_link(endpoint: &str, side: OpenSide) -> Link {
     if wz_kept(endpoint).is_none() {
         return Link::Refused;
     }
-    match udp_link(endpoint, side, joins, PairRule::PICO) {
+    match udp_link(endpoint, side, PairRule::PICO) {
         Some(UdpLink::Unicast) => Link::UdpUnicast,
         Some(UdpLink::Group) => Link::UdpGroup,
         Some(UdpLink::UnpinnedGroup) => Link::Refused,
@@ -249,8 +248,8 @@ fn group_address(endpoint: &str) -> bool {
     endpoint.contains("224.0.0.224") || endpoint.contains("ff02::1")
 }
 
-/// Every row opens the link zenoh-pico's open or listen selects for it, at zenoh-pico's own value
-/// of `connect-multicast-joins`: a dialled group's address is dialled over the unicast link, from
+/// Every row opens the link zenoh-pico's open or listen selects for it: a dialled group's address
+/// is dialled over the unicast link, from
 /// the interface it names, an endpoint to listen on that names an interface before the first key
 /// its link does not know is a group whatever its address, and a text pico's parser refuses is
 /// refused. wz goes past pico only where it listens on a unicast address whose text pico reads,
@@ -267,7 +266,7 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
     for endpoint in endpoints() {
         for side in [OpenSide::Connect, OpenSide::Listen] {
             let pico = pico_link(&as_pico_is_asked(&endpoint), side);
-            let wz = wz_link(&endpoint, side, false);
+            let wz = wz_link(&endpoint, side);
             seen.push(pico);
             if listens_past_pico(side, pico, wz) {
                 past.push(endpoint.clone());
@@ -301,41 +300,6 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
     assert!(
         past.iter().any(|endpoint| endpoint == "udp/127.0.0.1:7447"),
         "CONTROL: a bare unicast address is listened on"
-    );
-}
-
-/// A session that joins dialled groups parts from zenoh-pico at the rows the policy names and
-/// nowhere else: a group's address to dial that names its interface as pico's listen reads it,
-/// which pico dials over its unicast link and the session joins. Turned red by a policy that
-/// reaches a unicast address, a group naming no interface pico's link reads, or the listen side.
-#[test]
-fn joining_dialled_groups_parts_from_zenoh_pico_only_at_a_dialled_group_naming_its_interface() {
-    let mut parted = Vec::new();
-    let mut named = Vec::new();
-    for endpoint in endpoints() {
-        if group_address(&endpoint)
-            && pico_link(&as_pico_is_asked(&endpoint), OpenSide::Listen) == Link::UdpGroup
-        {
-            named.push(endpoint.clone());
-        }
-        for side in [OpenSide::Connect, OpenSide::Listen] {
-            let pico = pico_link(&as_pico_is_asked(&endpoint), side);
-            let wz = wz_link(&endpoint, side, true);
-            if wz != pico && !listens_past_pico(side, pico, wz) {
-                assert_eq!(
-                    (side, pico, wz),
-                    (OpenSide::Connect, Link::UdpUnicast, Link::UdpGroup)
-                );
-                parted.push(endpoint.clone());
-            }
-        }
-    }
-    assert_eq!(parted, named);
-    assert!(
-        parted
-            .iter()
-            .any(|endpoint| endpoint == "udp/224.0.0.224:7447#iface=lo"),
-        "CONTROL: a dialled group naming its interface is joined"
     );
 }
 

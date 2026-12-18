@@ -103,6 +103,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
     ("link-tls-psk", &["core", "pico"]),
+    ("link-tls-psk-legacy-suite", &["core", "pico"]),
     ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
@@ -144,7 +145,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("config-plan", &["core", "pico"]),
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
-    ("keyexpr-declare-on-interest", &["core", "pico"]),
+    ("keyexpr-declare-on-interest", &["core", "pico", "c"]),
     ("declaration-sync-lose-link", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
@@ -192,7 +193,11 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-send-hold", &["core", "pico"]),
     ("group-tx-coalesce", &["core", "pico"]),
     ("group-rx-burst", &["core", "pico"]),
+    ("group-own-source-filter", &["core", "pico"]),
+    ("group-port-kept", &["core", "pico"]),
+    ("multicast-loopback", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
+    ("connect-joins-group", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
@@ -332,8 +337,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS",
         20,
     ),
+    ("PAYLOAD_CHAIN_PIECES", "WZ_LIMIT_PAYLOAD_CHAIN_PIECES", 16),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
-    ("HELD_WRITERS", "WZ_LIMIT_HELD_WRITERS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",
         "WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES",
@@ -727,6 +732,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "udp-interface-bind",
+        "WZ_POLICY_UDP_INTERFACE_BIND",
+        &["address", "device"],
+        "address",
+    ),
+    (
         "tx-no-progress-deadline",
         "WZ_POLICY_TX_NO_PROGRESS_DEADLINE",
         &["off", "on"],
@@ -737,6 +748,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_TX_EXPIRY_KEEPS_SESSION",
         &["off", "on"],
         "on",
+    ),
+    (
+        "send-without-link",
+        "WZ_POLICY_SEND_WITHOUT_LINK",
+        &["refuse", "accept"],
+        "refuse",
     ),
     (
         "declaration-sync-pacing",
@@ -761,12 +778,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE",
         &["off", "on"],
         "on",
-    ),
-    (
-        "connect-multicast-joins",
-        "WZ_POLICY_CONNECT_MULTICAST_JOINS",
-        &["off", "on"],
-        "off",
     ),
     (
         "listen-port-zero",
@@ -1202,6 +1213,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "connect-joins-group",
+        "WZ_POLICY_CONNECT_JOINS_GROUP",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "govern-multicast",
         "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
@@ -1266,6 +1283,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
         &["deliver", "discard"],
         "discard",
+    ),
+    (
+        "held-payload-pieces",
+        "WZ_POLICY_HELD_PAYLOAD_PIECES",
+        &["whole", "fragments"],
+        "whole",
     ),
     (
         "keyexpr-canonical-only",
@@ -1440,6 +1463,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_MULTICAST_LOOPBACK", "multicast-loopback"),
     ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-session-rules"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-session-rules"),
@@ -1491,6 +1515,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
+    ("WZ_POLICY_CONNECT_JOINS_GROUP", "connect-joins-group"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
@@ -1530,8 +1555,12 @@ pub const ORIGINALS: &[(&str, &str)] =
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh-c", "os-default"),
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh", "os-default"),
+    ("WZ_POLICY_UDP_INTERFACE_BIND", "zenoh-c", "device"),
+    ("WZ_POLICY_UDP_INTERFACE_BIND", "zenoh", "device"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
+    ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh-c", "accept"),
+    ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh", "accept"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh-c", "off"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh", "off"),
     ("WZ_POLICY_LISTEN_PORT_ZERO", "zenoh-c", "on"),
@@ -1552,6 +1581,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh-c",
+        "south-on-interest",
+    ),
     (
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
         "zenoh",

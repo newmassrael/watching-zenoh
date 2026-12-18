@@ -2080,8 +2080,8 @@ mod tests {
             SessionStacks::System
         );
 
-        // A group past a locator the open passes over is the one transport, where the session joins
-        // dialled groups, so the stack stated for the locator it passes over is none of the session's.
+        // A group past a locator the open passes over is the one transport, so the stack stated for
+        // the locator it passes over is none of the session's.
         let mut cfg = ConfigState::default();
         let group = c"udp/224.0.0.224:7447#iface=lo";
         for locator in [group.to_str().unwrap(), unknown] {

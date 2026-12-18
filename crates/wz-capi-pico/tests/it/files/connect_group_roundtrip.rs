@@ -29,11 +29,7 @@
 //! test is about. The group is a real one on the loopback interface, so the test
 //! needs a multicast route on the host, as every group test of the host's sockets does.
 
-#![cfg(all(
-    feature = "multicast-transport",
-    feature = "config-policy",
-    target_os = "linux"
-))]
+#![cfg(all(feature = "multicast-transport", target_os = "linux"))]
 
 use std::ffi::{CStr, CString};
 

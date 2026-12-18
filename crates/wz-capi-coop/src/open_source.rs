@@ -181,8 +181,11 @@ impl OpenEndpoints<'_> {
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen.texts() {
-            let mut kept = LocatorText::new();
-            read((self.reading)(endpoint, &mut kept));
+            let mut kept = RowText::default();
+            // A text past a row's room has no row: the open refuses it when it writes the rows.
+            if let Some(text) = row_text(endpoint, &mut kept) {
+                read(text);
+            }
         }
     }
 }
@@ -201,7 +204,9 @@ fn write_text(
     endpoint: &str,
     #[cfg(feature = "link-settings")] batch: u16,
 ) -> Result<(), OpenError> {
-    let text = wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint);
+    let mut kept = RowText::default();
+    let text =
+        row_text(endpoint, &mut kept).ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
@@ -213,6 +218,32 @@ fn write_text(
     rows.write(role, text)
         .map_err(|why| unwritten(why, role, row))?;
     Ok(())
+}
+
+/// What [`row_text`] makes a text in, where a build makes one: the `dtls/` locator a `tls/`
+/// endpoint of the `dtls` transport is kept as, which is no slice of the endpoint's text.
+#[cfg(feature = "link-dtls")]
+type RowText = wz_session_core::locator_directory::LocatorText;
+/// See the `link-dtls` form: a build without that link makes no text.
+#[cfg(not(feature = "link-dtls"))]
+type RowText = ();
+
+/// The text of `endpoint` its row holds: as far as the driver's one reading of it reads
+/// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, and
+/// for a `tls/` endpoint whose transport is `dtls` the `dtls/` locator of its address, made in
+/// `kept`, the text the link is kept by and its material found by (`wz_platform::tls_material`).
+/// `None` for a `dtls/` locator past `kept`'s room, which is past a row's too.
+fn row_text<'a>(endpoint: &'a str, kept: &'a mut RowText) -> Option<&'a str> {
+    #[cfg(feature = "link-dtls")]
+    if let Some(address) = wz_runtime_coop::locator_text::dtls_address_of_tls(endpoint) {
+        use wz_session_core::bounded::push_text;
+        push_text(kept, "dtls/").ok()?;
+        push_text(kept, address).ok()?;
+        return Some(kept.as_str());
+    }
+    #[cfg(not(feature = "link-dtls"))]
+    let () = *kept;
+    Some(wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint))
 }
 
 /// The open's refusal of the endpoint in row `row` of the list of `role` that has no row of the
@@ -402,12 +433,42 @@ mod tests {
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447#tout");
     }
 
+    /// A `tls/` endpoint whose transport is `dtls` is written as the `dtls/` locator of its
+    /// address, to dial and to listen on, and one whose transport is `tls` as its reading reads it.
+    /// Turned red by the `tls/` text written whole, which a `dtls/` link's key is not found by.
+    #[cfg(feature = "link-dtls")]
+    #[test]
+    fn a_tls_endpoint_of_the_dtls_transport_is_written_as_its_dtls_locator() {
+        const KEY: &str = "psk=000102030405060708090a0b0c0d0e0f;psk_identity=n";
+        let dtls = format!("tls/127.0.0.1:7448#{KEY};transport=dtls");
+        let stream = format!("tls/127.0.0.1:7447#{KEY};transport=tls");
+        let listen = format!("tls/0.0.0.0:7449#transport=dtls;{KEY}");
+        let (dial, listen) = ([dtls.as_str(), stream.as_str()], [listen.as_str()]);
+        let endpoints = written(&dial, &listen);
+        let mut rows = session_rows(2, 1);
+        assert_eq!(
+            endpoints.write_into(
+                &mut rows,
+                #[cfg(feature = "link-settings")]
+                u16::MAX
+            ),
+            Ok(())
+        );
+        assert_eq!(rows.text(EndpointRole::Dial, 0), "dtls/127.0.0.1:7448");
+        assert_eq!(
+            rows.text(EndpointRole::Dial, 1),
+            wz_runtime_coop::locator_text::endpoint_extent(&stream).unwrap_or(&stream)
+        );
+        assert_eq!(rows.text(EndpointRole::Listen, 0), "dtls/0.0.0.0:7449");
+    }
+
     /// The texts to listen on are handed out as the open writes them into their rows: the views
     /// then the strings, each as the reading reads it, and none of the texts to dial. Turned red
     /// by a text handed as the ABI holds it, a dial's text handed, or the strings handed first.
     #[test]
     fn the_texts_to_listen_on_are_read_as_they_are_written() {
         use alloc::vec::Vec;
+        use wz_session_core::locator_grammar::{PairRule, UnknownKey};
 
         let found = [String::from("udp/0.0.0.0:7449#iface=lo")];
         let endpoints = OpenEndpoints {
@@ -419,11 +480,15 @@ mod tests {
                 views: &["tcp/0.0.0.0:7448#iface=lo"],
                 strings: &found,
             },
-            reading: up_to_hash,
         };
         let mut read = Vec::new();
         endpoints.read_listens(&mut |text| read.push(String::from(text)));
-        assert_eq!(read, ["tcp/0.0.0.0:7448", "udp/0.0.0.0:7449"]);
+        // A `tcp/` link reads no interface, which zenoh-pico's rule ends its text at.
+        let tcp = match PairRule::OF_THE_BUILD.unknown {
+            UnknownKey::Stop => "tcp/0.0.0.0:7448",
+            UnknownKey::PassOver => "tcp/0.0.0.0:7448#iface=lo",
+        };
+        assert_eq!(read, [tcp, "udp/0.0.0.0:7449#iface=lo"]);
         let mut none = 0;
         OpenEndpoints::NONE.read_listens(&mut |_| none += 1);
         assert_eq!(none, 0, "endpoints that name none hand nothing");

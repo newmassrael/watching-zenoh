@@ -406,16 +406,34 @@ pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
     Some(read_extent(endpoint, view.config, read.taken))
 }
 
+/// The address of a `tls/` endpoint whose transport is `dtls`
+/// (`wz_session_core::locator_grammar::TRANSPORT_KEY`): the link it names is the `dtls/` one of
+/// that address, whose text the engine keeps in place of the `tls/` one, so the endpoint's key is
+/// found by it. Its config is read as a `tls/` link's material is, by the build's rule. `None` for
+/// any other text, one whose transport is `tls` or none among them.
+#[cfg(feature = "dtls")]
+pub fn dtls_address_of_tls(endpoint: &str) -> Option<&str> {
+    let view = read_endpoint(endpoint);
+    if view.scheme != Scheme::Tls {
+        return None;
+    }
+    let keys = link_keys(NamedLink::Ip(LinkProto::Tls), true)
+        .and(TLS_MATERIAL_KEYS)
+        .and(TLS_PSK_KEYS);
+    let read = read_link_config(view.config, keys, PairRule::OF_THE_BUILD);
+    (read.words.get(LinkKey::Transport) == Some("dtls")).then_some(view.address)
+}
+
 /// The keys of a `#config` span the one reading of an endpoint of `scheme` reads by the build's
 /// rule ([`link_keys`], [`serial_keys`]), for a reader of the same span that must read as far as
 /// it does; `None` for a scheme whose link reads no key by them here.
 pub fn config_keys_of(scheme: Scheme) -> Option<LinkKeys> {
     Some(match scheme {
-        Scheme::Udp => link_keys(NamedLink::Ip(LinkProto::Udp)),
-        Scheme::Tcp => link_keys(NamedLink::Ip(LinkProto::Tcp)),
-        Scheme::Tls => link_keys(NamedLink::Ip(LinkProto::Tls)),
+        Scheme::Udp => link_keys(NamedLink::Ip(LinkProto::Udp), true),
+        Scheme::Tcp => link_keys(NamedLink::Ip(LinkProto::Tcp), true),
+        Scheme::Tls => link_keys(NamedLink::Ip(LinkProto::Tls), true),
         #[cfg(feature = "ws")]
-        Scheme::Ws => link_keys(NamedLink::Ws),
+        Scheme::Ws => link_keys(NamedLink::Ws, true),
         #[cfg(feature = "serial")]
         Scheme::Serial => serial_keys(),
         _ => return None,
@@ -588,12 +606,14 @@ fn parts_view(
 /// the IP reader to refuse; the `?metadata` span by its form alone, as pico reads it, in a build
 /// that honours no key of it ([`metadata_malformed`]), and by its pairs in one that does
 /// ([`metadata_part`]). A span pico refuses ([`LinkConfigRead::malformed`]) and a value a key's row
-/// refuses name no link ([`DialRefused::BadAddress`]); an interface on a `udp/` link, whose socket
-/// no link here places, is [`DialRefused::Unsupported`].
+/// refuses name no link ([`DialRefused::BadAddress`]); an interface on a `udp/` link is read where
+/// the text is a link's to open (`opens`), whose socket the stack binds by it, and is
+/// [`DialRefused::Unsupported`] on an address read alone, as nothing binds a socket for it.
 fn read_by_stop<'a>(
     view: EndpointView<'a>,
     link: NamedLink,
     read: LinkConfigRead<'_>,
+    opens: bool,
 ) -> Result<(EndpointView<'a>, LinkConfigRow), DialRefused> {
     if read.malformed || metadata_malformed(view.metadata) {
         return Err(DialRefused::BadAddress);
@@ -607,7 +627,7 @@ fn read_by_stop<'a>(
     if read.bad.is_some() {
         return Err(DialRefused::BadAddress);
     }
-    if read.words.get(LinkKey::Iface).is_some() {
+    if !opens && read.words.get(LinkKey::Iface).is_some() {
         return Err(DialRefused::Unsupported);
     }
     Ok((
@@ -1139,6 +1159,29 @@ mod tests {
         } else {
             DialRefused::Unsupported
         };
+
+    /// A `tls/` endpoint whose transport is `dtls` names the `dtls/` link of its address, whatever
+    /// key of its material or its pre-shared key stands before the transport; one whose transport
+    /// is `tls` or none, and an endpoint of another scheme, name none. Turned red by a transport
+    /// read off another scheme, or a reading that stops before the transport at a key of the
+    /// link's material.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_tls_endpoint_of_the_dtls_transport_names_the_dtls_link_of_its_address() {
+        for (endpoint, address) in [
+            (
+                "tls/127.0.0.1:7448#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n;transport=dtls",
+                Some("127.0.0.1:7448"),
+            ),
+            ("tls/[::1]:9000?rel=0#transport=dtls", Some("[::1]:9000")),
+            ("tls/127.0.0.1:7448#transport=tls;psk_identity=n", None),
+            ("tls/127.0.0.1:7448#psk_identity=n", None),
+            ("dtls/127.0.0.1:7448#transport=dtls", None),
+            ("udp/127.0.0.1:7448#transport=dtls", None),
+        ] {
+            std::assert_eq!(dtls_address_of_tls(endpoint), address, "{endpoint}");
+        }
+    }
 
     /// What a build without the QoS metadata of a link answers a text that states a band, `read`
     /// being what it reads to without the band: one that honours the span's keys refuses a band it
@@ -2029,11 +2072,6 @@ mod tests {
             ),
             ("tls/127.0.0.1:7447#tout=1", past_what_it_reads(())),
             ("tcp/127.0.0.1:7447#tout", Err(NO_KEY_WRITTEN)),
-            // An interface is a key pico's `udp/` link reads, which this build places no socket on.
-            (
-                "udp/127.0.0.1:7447#tout=1;iface=lo",
-                Err(DialRefused::Unsupported),
-            ),
         ] {
             std::assert_eq!(parse_locator(text).map(|_| ()), read, "{text}");
             std::assert_eq!(read_dial_host(text).map(|_| ()), read, "{text}");
@@ -2068,9 +2106,10 @@ mod tests {
 
     /// A dial of a `udp/` text reads the interface its socket is bound by, beside the link
     /// timeout, by every reader of a dial, as zenoh-pico's unicast UDP open reads it, and so does
-    /// the reader of a port to listen on, as zenoh's listener reads it; an address read alone and a
-    /// dial of a `tcp/` or `tls/` text refuse the key as before. Turned red by a dial's or a
-    /// listener's reader that refuses `iface` on `udp/`, or the reader of an address that takes it.
+    /// the reader of a port to listen on, as zenoh's listener reads it; an address read alone
+    /// refuses the key, and a dial of a `tcp/` or `tls/` text answers it as a key past what its link
+    /// reads. Turned red by a dial's or a listener's reader that refuses `iface` on `udp/`, or the
+    /// reader of an address that takes it.
     #[test]
     fn a_udp_dial_reads_the_interface_its_socket_is_bound_to() {
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
@@ -2086,19 +2125,20 @@ mod tests {
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
             std::assert_eq!(parse_listen_locator(text), Ok(Locator::udp(at)), "{text}");
         }
+        // A key past what the link reads is the build's rule's to answer.
         for text in [
             "tcp/127.0.0.1:7447#iface=lo",
             "tls/127.0.0.1:7447#iface=lo",
             "udp/127.0.0.1:7447#iface=lo;join=239.1.1.1",
         ] {
             std::assert_eq!(
-                read_dial_address(text),
-                Err(DialRefused::Unsupported),
+                read_dial_address(text).map(|_| ()),
+                past_what_it_reads(()),
                 "{text}"
             );
             std::assert_eq!(
                 read_dial_host(text).map(|_| ()),
-                Err(DialRefused::Unsupported),
+                past_what_it_reads(()),
                 "{text}"
             );
         }

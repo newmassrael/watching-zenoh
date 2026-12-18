@@ -57,7 +57,8 @@ const _: () = assert!(
 /// delivered to members of that group on the same host. `os-default` leaves the operating
 /// system's setting alone. `on` and `off` set it on every multicast socket the node opens:
 /// `on` is for nodes that share a host and must hear one another, `off` for a node that
-/// must not hear its own host's traffic.
+/// must not hear its own host's traffic. A build without the multicast-loopback capability
+/// has only os-default.
 /// Upstream: Never sets IP_MULTICAST_LOOP on a multicast socket, so each sending socket
 /// keeps the operating system's setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,92 @@ impl TcpKeepalive {
 }
 
 impl Default for TcpKeepalive {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `udp-interface-bind`: Where a UDP socket whose endpoint names an interface (#iface=) is
+/// bound. `address`, as zenoh-pico does, binds a dial's socket to the interface's address
+/// and sends its multicast out of it, on a stack whose zenoh-pico port reads the name, and
+/// binds a listener's socket as one that names none. `device`, as zenoh does, binds the
+/// socket of a dial and of a listener to the interface itself where the system can
+/// (SO_BINDTODEVICE on Linux and Android), and passes the name over where it cannot.
+/// Upstream: Binds a UDP socket whose endpoint names an interface to that device by its
+/// name, a dial's socket bound on the unspecified address first, on Linux and Android, and
+/// passes the name over on other systems; a listener's socket is bound to it as a dial's
+/// is. zenoh and zenoh-c do so (`device`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UdpInterfaceBind {
+    /// `address`.
+    Address,
+    /// `device`.
+    Device,
+}
+
+impl UdpInterfaceBind {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Device => "device",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["address", "device"];
+    const ALL: [Self; 2] = [Self::Address, Self::Device];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_UDP_INTERFACE_BIND");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Address)
+    }
+}
+
+impl Default for UdpInterfaceBind {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `send-without-link`: What a client's write tells its program where its link failed it: a
+/// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
+/// the flush or the stop of a batch window whose link failed what it held, where no other
+/// link or group took it. `refuse`, as zenoh-pico's client does, answers that the transport
+/// did not send it, and hands the session's own subscribers nothing of the put. `accept`,
+/// as zenoh does, answers it sent, and a get so answered reached nobody. A peer writes to
+/// each of its peers and answers by none of their writes under either value.
+/// Upstream: Answers a put or a get its transport did not send as sent: the session hands
+/// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
+/// `primitives.send_push_consume(`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendWithoutLink {
+    /// `refuse`.
+    Refuse,
+    /// `accept`.
+    Accept,
+}
+
+impl SendWithoutLink {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::Accept => "accept",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["refuse", "accept"];
+    const ALL: [Self; 2] = [Self::Refuse, Self::Accept];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_SEND_WITHOUT_LINK");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Refuse)
+    }
+}
+
+impl Default for SendWithoutLink {
     /// The build default; a machine reads the value of the snapshot it is handed instead.
     fn default() -> Self {
         Self::DEFAULT
@@ -1985,6 +2072,50 @@ impl Default for HeldRepliesAtDeadline {
     }
 }
 
+/// `held-payload-pieces`: How a payload the session lends out of several chunks of its own
+/// store (a reply its own cache answers a get of the session with) is handed to the
+/// program. `whole` lays it into one block held for the call, so it is one piece and the
+/// contiguous view answers for it, as zenoh-pico's payload is one slice. `fragments` lends
+/// it where it lies, a chain of its pieces read by the slice iterator and the reader, with
+/// no copy, and the contiguous view refuses it. An attachment and an encoding's schema lent
+/// in several pieces are laid whole under either value. The library is built with one
+/// value, which no session or document chooses.
+/// Upstream: Keeps no payload in several pieces of a store of its own: a payload a program
+/// is handed lies in the one slice it was decoded into
+/// (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldPayloadPieces {
+    /// `whole`.
+    Whole,
+    /// `fragments`.
+    Fragments,
+}
+
+impl HeldPayloadPieces {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Fragments => "fragments",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["whole", "fragments"];
+    const ALL: [Self; 2] = [Self::Whole, Self::Fragments];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Whole)
+    }
+}
+
+impl Default for HeldPayloadPieces {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `router-declared-key`: The text under which a node that routes for others holds a
 /// declaration it received on a key not in canon form, and passes it on to its other links.
 /// `as-given` is zenoh's router: the declaration is held under the text as it came and
@@ -3115,8 +3246,12 @@ const SERVED_ALONE: Option<Original> = match (
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tcp-keepalive", Original::ZenohC, "os-default"),
     ("tcp-keepalive", Original::Zenoh, "os-default"),
+    ("udp-interface-bind", Original::ZenohC, "device"),
+    ("udp-interface-bind", Original::Zenoh, "device"),
     ("tx-expiry-keeps-session", Original::ZenohC, "off"),
     ("tx-expiry-keeps-session", Original::Zenoh, "off"),
+    ("send-without-link", Original::ZenohC, "accept"),
+    ("send-without-link", Original::Zenoh, "accept"),
     ("multicast-link-requires-iface", Original::ZenohC, "off"),
     ("multicast-link-requires-iface", Original::Zenoh, "off"),
     ("listen-port-zero", Original::ZenohC, "on"),
@@ -3137,6 +3272,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
     ("handshake-cookie", Original::Zenoh, "stateless"),
+    (
+        "key-declaration-demand",
+        Original::ZenohC,
+        "south-on-interest",
+    ),
     (
         "key-declaration-demand",
         Original::Zenoh,
@@ -3262,6 +3402,11 @@ pub struct SessionPolicy {
     /// on or accepts. zenoh and zenoh-c keep the operating system's setting there
     /// (`os-default`).
     tcp_keepalive: TcpKeepaliveBound,
+    /// `udp-interface-bind`. Upstream: Binds a UDP socket whose endpoint names an interface
+    /// to that device by its name, a dial's socket bound on the unspecified address first,
+    /// on Linux and Android, and passes the name over on other systems; a listener's socket
+    /// is bound to it as a dial's is. zenoh and zenoh-c do so (`device`).
+    udp_interface_bind: UdpInterfaceBindBound,
     /// `tx-no-progress-deadline`. Upstream: Gives a blocking message one wait_before_close
     /// for the whole of it, however many fragments go out: its deadline has no cap to
     /// extend by, so a fragment out leaves the deadline where it is.
@@ -3269,6 +3414,10 @@ pub struct SessionPolicy {
     /// `tx-expiry-keeps-session`. Upstream: Closes the session as unresponsive when a
     /// blocking message found no room in its deadline, and tells the sender nothing.
     tx_expiry_keeps_session: TxExpiryKeepsSessionBound,
+    /// `send-without-link`. Upstream: Answers a put or a get its transport did not send as
+    /// sent: the session hands the message to its primitives, a call that answers nothing
+    /// (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+    send_without_link: SendWithoutLinkBound,
     /// `declaration-sync-pacing`. Upstream: Replays every declaration it holds to a new
     /// peer in one call, as soon as the session is open again.
     declaration_sync_pacing: DeclarationSyncPacingBound,
@@ -3285,12 +3434,6 @@ pub struct SessionPolicy {
     /// kernel's choice when the host has none, so the link may sit on an interface nobody
     /// chose. zenoh-pico's listen has no link for a group that names no interface: `on`.
     multicast_link_requires_iface: MulticastLinkRequiresIfaceBound,
-    /// `connect-multicast-joins`. Upstream: Refuses a multicast endpoint in a connect list:
-    /// the connector it would start for one is refused before any link is opened
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn spawn_peer_connector(`).
-    /// zenoh-pico's open dials every connect locator over the unicast link of its scheme, a
-    /// group's address too, from the interface its iface key names: `off`.
-    connect_multicast_joins: ConnectMulticastJoinsBound,
     /// `listen-port-zero`. Upstream: Binds a listener whose locator names port 0 on a port
     /// the system chooses (`io/zenoh-link-commons/src/tcp.rs` @
     /// `pub fn new_listener(&self, addr: &SocketAddr)`), and zenoh-c listens through it.
@@ -3640,6 +3783,15 @@ pub struct SessionPolicy {
     /// a datagram (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `fn try_pull_deep(&mut self) -> Pull {`): on.
     group_tx_coalesce: GroupTxCoalesceBound,
+    /// `connect-joins-group`. Upstream: zenoh-pico joins a group only from its listen
+    /// locator: its connect opens a link of `_z_open_link`, which has no multicast link, so
+    /// a group's locator is dialled as a unicast UDP endpoint whose handshake no member
+    /// answers (`vendor/zenoh-pico/src/link/link.c` @
+    /// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`).
+    /// zenoh refuses a multicast endpoint in its connect list
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `bail!("Forbidden multicast endpoint in connect list!")`).
+    connect_joins_group: ConnectJoinsGroupBound,
     /// `govern-multicast`. Upstream: Installs no access control, downsampling, low-pass or
     /// QoS overwrite on a multicast group, in either direction
     /// (`zenoh/src/net/routing/interceptor/access_control.rs` @
@@ -3704,6 +3856,10 @@ pub struct SessionPolicy {
     /// the timeout reply (`zenoh/src/api/session.rs` @
     /// `Timeout on query {}! Send error and close.`).
     held_replies_at_deadline: HeldRepliesAtDeadlineBound,
+    /// `held-payload-pieces`. Upstream: Keeps no payload in several pieces of a store of
+    /// its own: a payload a program is handed lies in the one slice it was decoded into
+    /// (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`).
+    held_payload_pieces: HeldPayloadPiecesBound,
     /// `keyexpr-canonical-only`. Upstream: zenoh makes a key of text only where the text is
     /// in canon form, refusing any other where the key is made
     /// (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
@@ -3865,13 +4021,14 @@ impl SessionPolicy {
         Self {
             multicast_loopback: Bound::build_default(),
             tcp_keepalive: Bound::build_default(),
+            udp_interface_bind: Bound::build_default(),
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
+            send_without_link: Bound::build_default(),
             declaration_sync_pacing: Bound::build_default(),
             declaration_sync_final_in_burst: Bound::build_default(),
             datagram_fragment_pacing: Bound::build_default(),
             multicast_link_requires_iface: Bound::build_default(),
-            connect_multicast_joins: Bound::build_default(),
             listen_port_zero: Bound::build_default(),
             reliable_gap_reconnect: Bound::build_default(),
             entity_link_restriction: Bound::build_default(),
@@ -3943,6 +4100,7 @@ impl SessionPolicy {
             reassembly_router: Bound::build_default(),
             multicast_send_hold: Bound::build_default(),
             group_tx_coalesce: Bound::build_default(),
+            connect_joins_group: Bound::build_default(),
             govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
             link_takeover: Bound::build_default(),
@@ -3954,6 +4112,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
+            held_payload_pieces: Bound::build_default(),
             keyexpr_canonical_only: Bound::build_default(),
             router_declared_key: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
@@ -3997,7 +4156,9 @@ impl SessionPolicy {
     pub const fn of_original(original: Original) -> Self {
         Self {
             tcp_keepalive: Bound::inside(TcpKeepalive::of_original(original)),
+            udp_interface_bind: Bound::inside(UdpInterfaceBind::of_original(original)),
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
+            send_without_link: Bound::inside(SendWithoutLink::of_original(original)),
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
                 original,
             )),
@@ -4078,8 +4239,18 @@ impl SessionPolicy {
         pick.select(self, Self::select_tcp_keepalive, TcpKeepalive::STATED)?;
         pick.select(
             self,
+            Self::select_udp_interface_bind,
+            UdpInterfaceBind::STATED,
+        )?;
+        pick.select(
+            self,
             Self::select_tx_expiry_keeps_session,
             TxExpiryKeepsSession::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_send_without_link,
+            SendWithoutLink::STATED,
         )?;
         pick.select(
             self,
@@ -4287,6 +4458,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `udp-interface-bind` as this snapshot holds it.
+    pub const fn udp_interface_bind(&self) -> UdpInterfaceBind {
+        self.udp_interface_bind.get()
+    }
+
+    /// Selects `udp-interface-bind`, when the build's domain holds `value`.
+    pub fn select_udp_interface_bind(
+        &mut self,
+        value: UdpInterfaceBind,
+    ) -> Result<(), OutsideDomain<UdpInterfaceBind>> {
+        self.udp_interface_bind = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `tx-no-progress-deadline` as this snapshot holds it: `true` for `on`.
     pub const fn tx_no_progress_deadline(&self) -> bool {
         self.tx_no_progress_deadline.get().is_on()
@@ -4312,6 +4497,20 @@ impl SessionPolicy {
         value: TxExpiryKeepsSession,
     ) -> Result<(), OutsideDomain<TxExpiryKeepsSession>> {
         self.tx_expiry_keeps_session = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `send-without-link` as this snapshot holds it.
+    pub const fn send_without_link(&self) -> SendWithoutLink {
+        self.send_without_link.get()
+    }
+
+    /// Selects `send-without-link`, when the build's domain holds `value`.
+    pub fn select_send_without_link(
+        &mut self,
+        value: SendWithoutLink,
+    ) -> Result<(), OutsideDomain<SendWithoutLink>> {
+        self.send_without_link = Bound::select(value)?;
         Ok(())
     }
 
@@ -4368,20 +4567,6 @@ impl SessionPolicy {
         value: MulticastLinkRequiresIface,
     ) -> Result<(), OutsideDomain<MulticastLinkRequiresIface>> {
         self.multicast_link_requires_iface = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `connect-multicast-joins` as this snapshot holds it: `true` for `on`.
-    pub const fn connect_multicast_joins(&self) -> bool {
-        self.connect_multicast_joins.get().is_on()
-    }
-
-    /// Selects `connect-multicast-joins`, when the build's domain holds `value`.
-    pub fn select_connect_multicast_joins(
-        &mut self,
-        value: ConnectMulticastJoins,
-    ) -> Result<(), OutsideDomain<ConnectMulticastJoins>> {
-        self.connect_multicast_joins = Bound::select(value)?;
         Ok(())
     }
 
@@ -5364,6 +5549,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `connect-joins-group` as this snapshot holds it: `true` for `on`.
+    pub const fn connect_joins_group(&self) -> bool {
+        self.connect_joins_group.get().is_on()
+    }
+
+    /// Selects `connect-joins-group`, when the build's domain holds `value`.
+    pub fn select_connect_joins_group(
+        &mut self,
+        value: ConnectJoinsGroup,
+    ) -> Result<(), OutsideDomain<ConnectJoinsGroup>> {
+        self.connect_joins_group = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `govern-multicast` as this snapshot holds it: `true` for `on`.
     pub const fn govern_multicast(&self) -> bool {
         self.govern_multicast.get().is_on()
@@ -5515,6 +5714,20 @@ impl SessionPolicy {
         value: HeldRepliesAtDeadline,
     ) -> Result<(), OutsideDomain<HeldRepliesAtDeadline>> {
         self.held_replies_at_deadline = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `held-payload-pieces` as this snapshot holds it.
+    pub const fn held_payload_pieces(&self) -> HeldPayloadPieces {
+        self.held_payload_pieces.get()
+    }
+
+    /// Selects `held-payload-pieces`, when the build's domain holds `value`.
+    pub fn select_held_payload_pieces(
+        &mut self,
+        value: HeldPayloadPieces,
+    ) -> Result<(), OutsideDomain<HeldPayloadPieces>> {
+        self.held_payload_pieces = Bound::select(value)?;
         Ok(())
     }
 
@@ -5925,7 +6138,7 @@ impl PolicyValue for MulticastLoopback {
     const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];
     const IDS: &'static [&'static str] = &["os-default", "on", "off"];
     const NAMES: &'static str = "multicast-loopback\0os-default\0on\0off";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OS_DEFAULT"),
             option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_ON"),
@@ -5933,6 +6146,7 @@ impl PolicyValue for MulticastLoopback {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-multicast-loopback"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -5949,6 +6163,21 @@ impl PolicyValue for MulticastLoopback {
     }
 }
 
+impl MulticastLoopback {
+    /// The domain the build states of `multicast-loopback`, read as though it carried
+    /// `carries-multicast-loopback`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OS_DEFAULT"),
+            option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_ON"),
+            option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OFF"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     MulticastLoopback::stated().is_some(),
     "a WZ_POLICY_* value is not one of its policy's choices"
@@ -5959,6 +6188,7 @@ const _: () = assert!(
     "the default of multicast-loopback is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-multicast-loopback")]
 impl PolicyField for MulticastLoopback {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MulticastLoopback);
 
@@ -6064,6 +6294,102 @@ impl PolicyField for TcpKeepalive {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tcp_keepalive.get()
+    }
+}
+
+/// How `udp-interface-bind` is held: in no byte when its domain is one value.
+type UdpInterfaceBindBound = Bound<UdpInterfaceBind, { UdpInterfaceBind::HELD }>;
+
+impl PolicyValue for UdpInterfaceBind {
+    const POLICY: &'static str = "udp-interface-bind";
+    const ALL: &'static [Self] = &[Self::Address, Self::Device];
+    const IDS: &'static [&'static str] = &["address", "device"];
+    const NAMES: &'static str = "udp-interface-bind\0address\0device";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_ADDRESS"),
+            option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+        Self::Device as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+        Self::Device as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Address,
+    };
+    const SCOPE: Scope = Scope::Link;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl UdpInterfaceBind {
+    /// Whether the build's environment states `udp-interface-bind` (`WZ_POLICY_UDP_INTERFACE_BIND`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_UDP_INTERFACE_BIND").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Device,
+            Original::Zenoh => Self::Device,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+            Original::Zenoh => option_env!("WZ_POLICY_UDP_INTERFACE_BIND_ALLOWS_DEVICE"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    UdpInterfaceBind::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<UdpInterfaceBind>(UdpInterfaceBind::DEFAULT as usize),
+    "the default of udp-interface-bind is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for UdpInterfaceBind {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::UdpInterfaceBind);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_udp_interface_bind(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.udp_interface_bind.get()
     }
 }
 
@@ -6325,6 +6651,102 @@ impl PolicyField for TxExpiryKeepsSession {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tx_expiry_keeps_session.get()
+    }
+}
+
+/// How `send-without-link` is held: in no byte when its domain is one value.
+type SendWithoutLinkBound = Bound<SendWithoutLink, { SendWithoutLink::HELD }>;
+
+impl PolicyValue for SendWithoutLink {
+    const POLICY: &'static str = "send-without-link";
+    const ALL: &'static [Self] = &[Self::Refuse, Self::Accept];
+    const IDS: &'static [&'static str] = &["refuse", "accept"];
+    const NAMES: &'static str = "send-without-link\0refuse\0accept";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_REFUSE"),
+            option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+        Self::Accept as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+        Self::Accept as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Refuse,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl SendWithoutLink {
+    /// Whether the build's environment states `send-without-link` (`WZ_POLICY_SEND_WITHOUT_LINK`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_SEND_WITHOUT_LINK").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Accept,
+            Original::Zenoh => Self::Accept,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+            Original::Zenoh => option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    SendWithoutLink::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<SendWithoutLink>(SendWithoutLink::DEFAULT as usize),
+    "the default of send-without-link is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for SendWithoutLink {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::SendWithoutLink);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_send_without_link(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.send_without_link.get()
     }
 }
 
@@ -6808,115 +7230,6 @@ impl PolicyField for MulticastLinkRequiresIface {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.multicast_link_requires_iface.get()
-    }
-}
-
-/// `connect-multicast-joins` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConnectMulticastJoins {
-    /// `off`.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl ConnectMulticastJoins {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_CONNECT_MULTICAST_JOINS");
-        policy_bool(stated, false)
-    }
-}
-
-impl From<bool> for ConnectMulticastJoins {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<ConnectMulticastJoins> for bool {
-    fn from(value: ConnectMulticastJoins) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for ConnectMulticastJoins {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `connect-multicast-joins` is held: in no byte when its domain is one value.
-type ConnectMulticastJoinsBound = Bound<ConnectMulticastJoins, { ConnectMulticastJoins::HELD }>;
-
-impl PolicyValue for ConnectMulticastJoins {
-    const POLICY: &'static str = "connect-multicast-joins";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "connect-multicast-joins\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_CONNECT_MULTICAST_JOINS_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_CONNECT_MULTICAST_JOINS_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
-    };
-    const SCOPE: Scope = Scope::Link;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::Visible;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-const _: () = assert!(
-    ConnectMulticastJoins::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<ConnectMulticastJoins>(ConnectMulticastJoins::DEFAULT as usize),
-    "the default of connect-multicast-joins is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-impl PolicyField for ConnectMulticastJoins {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ConnectMulticastJoins);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_connect_multicast_joins(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.connect_multicast_joins.get()
     }
 }
 
@@ -9929,6 +10242,13 @@ impl PolicyValue for KeyDeclarationDemand {
         option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
         Self::SouthOnInterest as usize,
         !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-keyexpr-declare-on-interest"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST"),
+        Self::SouthOnInterest as usize,
+        !Self::STATED
             && cfg!(feature = "original-zenoh")
             && cfg!(feature = "carries-keyexpr-declare-on-interest"),
     );
@@ -9971,6 +10291,7 @@ impl KeyDeclarationDemand {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
+            Original::ZenohC => Self::SouthOnInterest,
             Original::Zenoh => Self::SouthOnInterest,
             _ => Self::DEFAULT,
         };
@@ -9985,6 +10306,9 @@ impl KeyDeclarationDemand {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
+            Original::ZenohC => {
+                option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
+            }
             Original::Zenoh => {
                 option_env!("WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST")
             }
@@ -14717,6 +15041,131 @@ impl PolicyField for GroupTxCoalesce {
     }
 }
 
+/// `connect-joins-group` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectJoinsGroup {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ConnectJoinsGroup {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONNECT_JOINS_GROUP");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for ConnectJoinsGroup {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ConnectJoinsGroup> for bool {
+    fn from(value: ConnectJoinsGroup) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ConnectJoinsGroup {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `connect-joins-group` is held: in no byte when its domain is one value.
+type ConnectJoinsGroupBound = Bound<ConnectJoinsGroup, { ConnectJoinsGroup::HELD }>;
+
+impl PolicyValue for ConnectJoinsGroup {
+    const POLICY: &'static str = "connect-joins-group";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "connect-joins-group\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-connect-joins-group"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ConnectJoinsGroup {
+    /// The domain the build states of `connect-joins-group`, read as though it carried
+    /// `carries-connect-joins-group`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ConnectJoinsGroup::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ConnectJoinsGroup>(ConnectJoinsGroup::DEFAULT as usize),
+    "the default of connect-joins-group is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-connect-joins-group")]
+impl PolicyField for ConnectJoinsGroup {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ConnectJoinsGroup);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_connect_joins_group(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.connect_joins_group.get()
+    }
+}
+
 /// `govern-multicast` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GovernMulticast {
@@ -16146,6 +16595,59 @@ impl PolicyField for HeldRepliesAtDeadline {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.held_replies_at_deadline.get()
+    }
+}
+
+/// How `held-payload-pieces` is held: in no byte when its domain is one value.
+type HeldPayloadPiecesBound = Bound<HeldPayloadPieces, { HeldPayloadPieces::HELD }>;
+
+impl PolicyValue for HeldPayloadPieces {
+    const POLICY: &'static str = "held-payload-pieces";
+    const ALL: &'static [Self] = &[Self::Whole, Self::Fragments];
+    const IDS: &'static [&'static str] = &["whole", "fragments"];
+    const NAMES: &'static str = "held-payload-pieces\0whole\0fragments";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES_ALLOWS_WHOLE"),
+            option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES_ALLOWS_FRAGMENTS"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Whole,
+    };
+    const SCOPE: Scope = Scope::Runtime;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    HeldPayloadPieces::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<HeldPayloadPieces>(HeldPayloadPieces::DEFAULT as usize),
+    "the default of held-payload-pieces is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for HeldPayloadPieces {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HeldPayloadPieces);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_held_payload_pieces(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.held_payload_pieces.get()
     }
 }
 
@@ -18995,7 +19497,8 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 54] = [
+const CARRIED: [bool; 56] = [
+    cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19032,6 +19535,7 @@ const CARRIED: [bool; 54] = [
     cfg!(feature = "carries-reassembly-router"),
     cfg!(feature = "carries-multicast-send-hold"),
     cfg!(feature = "carries-group-tx-coalesce"),
+    cfg!(feature = "carries-connect-joins-group"),
     cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-link-takeover"),
@@ -19070,15 +19574,17 @@ const fn count_set(flags: &[bool]) -> usize {
 /// [`POLICIES`]: what a row of the table reaches the field and the policy's names through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotField {
+    #[cfg(feature = "carries-multicast-loopback")]
     MulticastLoopback,
     TcpKeepalive,
+    UdpInterfaceBind,
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
+    SendWithoutLink,
     DeclarationSyncPacing,
     DeclarationSyncFinalInBurst,
     DatagramFragmentPacing,
     MulticastLinkRequiresIface,
-    ConnectMulticastJoins,
     ListenPortZero,
     ReliableGapReconnect,
     #[cfg(feature = "carries-switch-doors")]
@@ -19186,6 +19692,8 @@ pub enum SnapshotField {
     MulticastSendHold,
     #[cfg(feature = "carries-group-tx-coalesce")]
     GroupTxCoalesce,
+    #[cfg(feature = "carries-connect-joins-group")]
+    ConnectJoinsGroup,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast,
     #[cfg(feature = "carries-link-admission")]
@@ -19206,6 +19714,7 @@ pub enum SnapshotField {
     TlsEmptyRootsRefused,
     DeclareQosExt,
     HeldRepliesAtDeadline,
+    HeldPayloadPieces,
     KeyexprCanonicalOnly,
     RouterDeclaredKey,
     RedeclaredKeyAnnounce,
@@ -19249,15 +19758,17 @@ impl SnapshotField {
     /// The policy's id, then each value's after a NUL.
     pub(crate) const fn names(self) -> &'static str {
         match self {
+            #[cfg(feature = "carries-multicast-loopback")]
             Self::MulticastLoopback => MulticastLoopback::NAMES,
             Self::TcpKeepalive => TcpKeepalive::NAMES,
+            Self::UdpInterfaceBind => UdpInterfaceBind::NAMES,
             Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
             Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
+            Self::SendWithoutLink => SendWithoutLink::NAMES,
             Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
             Self::DeclarationSyncFinalInBurst => DeclarationSyncFinalInBurst::NAMES,
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
             Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
-            Self::ConnectMulticastJoins => ConnectMulticastJoins::NAMES,
             Self::ListenPortZero => ListenPortZero::NAMES,
             Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
             #[cfg(feature = "carries-switch-doors")]
@@ -19365,6 +19876,8 @@ impl SnapshotField {
             Self::MulticastSendHold => MulticastSendHold::NAMES,
             #[cfg(feature = "carries-group-tx-coalesce")]
             Self::GroupTxCoalesce => GroupTxCoalesce::NAMES,
+            #[cfg(feature = "carries-connect-joins-group")]
+            Self::ConnectJoinsGroup => ConnectJoinsGroup::NAMES,
             #[cfg(feature = "carries-access-acl-multicast")]
             Self::GovernMulticast => GovernMulticast::NAMES,
             #[cfg(feature = "carries-link-admission")]
@@ -19385,6 +19898,7 @@ impl SnapshotField {
             Self::TlsEmptyRootsRefused => TlsEmptyRootsRefused::NAMES,
             Self::DeclareQosExt => DeclareQosExt::NAMES,
             Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
+            Self::HeldPayloadPieces => HeldPayloadPieces::NAMES,
             Self::KeyexprCanonicalOnly => KeyexprCanonicalOnly::NAMES,
             Self::RouterDeclaredKey => RouterDeclaredKey::NAMES,
             Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
@@ -19436,15 +19950,17 @@ impl SnapshotField {
 /// field reads. A table, not a match over the fields: the arms of a match are constants the
 /// compiler specializes that reader and writer into, a body of code for each policy.
 static HELD_AT: [HeldAt; POLICY_COUNT] = [
+    #[cfg(feature = "carries-multicast-loopback")]
     field_held!(MulticastLoopback, multicast_loopback),
     field_held!(TcpKeepalive, tcp_keepalive),
+    field_held!(UdpInterfaceBind, udp_interface_bind),
     field_held!(TxNoProgressDeadline, tx_no_progress_deadline),
     field_held!(TxExpiryKeepsSession, tx_expiry_keeps_session),
+    field_held!(SendWithoutLink, send_without_link),
     field_held!(DeclarationSyncPacing, declaration_sync_pacing),
     field_held!(DeclarationSyncFinalInBurst, declaration_sync_final_in_burst),
     field_held!(DatagramFragmentPacing, datagram_fragment_pacing),
     field_held!(MulticastLinkRequiresIface, multicast_link_requires_iface),
-    field_held!(ConnectMulticastJoins, connect_multicast_joins),
     field_held!(ListenPortZero, listen_port_zero),
     field_held!(ReliableGapReconnect, reliable_gap_reconnect),
     #[cfg(feature = "carries-switch-doors")]
@@ -19552,6 +20068,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(MulticastSendHold, multicast_send_hold),
     #[cfg(feature = "carries-group-tx-coalesce")]
     field_held!(GroupTxCoalesce, group_tx_coalesce),
+    #[cfg(feature = "carries-connect-joins-group")]
+    field_held!(ConnectJoinsGroup, connect_joins_group),
     #[cfg(feature = "carries-access-acl-multicast")]
     field_held!(GovernMulticast, govern_multicast),
     #[cfg(feature = "carries-link-admission")]
@@ -19572,6 +20090,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(TlsEmptyRootsRefused, tls_empty_roots_refused),
     field_held!(DeclareQosExt, declare_qos_ext),
     field_held!(HeldRepliesAtDeadline, held_replies_at_deadline),
+    field_held!(HeldPayloadPieces, held_payload_pieces),
     field_held!(KeyexprCanonicalOnly, keyexpr_canonical_only),
     field_held!(RouterDeclaredKey, router_declared_key),
     field_held!(RedeclaredKeyAnnounce, redeclared_key_announce),
@@ -19613,20 +20132,22 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 65 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 66 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
 pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
+    #[cfg(feature = "carries-multicast-loopback")]
     PolicyEntry::of::<MulticastLoopback>(),
     PolicyEntry::of::<TcpKeepalive>(),
+    PolicyEntry::of::<UdpInterfaceBind>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
+    PolicyEntry::of::<SendWithoutLink>(),
     PolicyEntry::of::<DeclarationSyncPacing>(),
     PolicyEntry::of::<DeclarationSyncFinalInBurst>(),
     PolicyEntry::of::<DatagramFragmentPacing>(),
     PolicyEntry::of::<MulticastLinkRequiresIface>(),
-    PolicyEntry::of::<ConnectMulticastJoins>(),
     PolicyEntry::of::<ListenPortZero>(),
     PolicyEntry::of::<ReliableGapReconnect>(),
     #[cfg(feature = "carries-switch-doors")]
@@ -19734,6 +20255,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<MulticastSendHold>(),
     #[cfg(feature = "carries-group-tx-coalesce")]
     PolicyEntry::of::<GroupTxCoalesce>(),
+    #[cfg(feature = "carries-connect-joins-group")]
+    PolicyEntry::of::<ConnectJoinsGroup>(),
     #[cfg(feature = "carries-access-acl-multicast")]
     PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
@@ -19754,6 +20277,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
+    PolicyEntry::of::<HeldPayloadPieces>(),
     PolicyEntry::of::<KeyexprCanonicalOnly>(),
     PolicyEntry::of::<RouterDeclaredKey>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
@@ -19797,16 +20321,17 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 114] = [
+pub const STATABLE_POLICY_NAMES: [&str; 116] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
+    UdpInterfaceBind::NAMES,
     TxNoProgressDeadline::NAMES,
     TxExpiryKeepsSession::NAMES,
+    SendWithoutLink::NAMES,
     DeclarationSyncPacing::NAMES,
     DeclarationSyncFinalInBurst::NAMES,
     DatagramFragmentPacing::NAMES,
     MulticastLinkRequiresIface::NAMES,
-    ConnectMulticastJoins::NAMES,
     ListenPortZero::NAMES,
     ReliableGapReconnect::NAMES,
     EntityLinkRestriction::NAMES,
@@ -19878,6 +20403,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     ReassemblyRouter::NAMES,
     MulticastSendHold::NAMES,
     GroupTxCoalesce::NAMES,
+    ConnectJoinsGroup::NAMES,
     GovernMulticast::NAMES,
     LinkAdmission::NAMES,
     LinkTakeover::NAMES,
@@ -19921,15 +20447,17 @@ pub const STATABLE_POLICY_NAMES: [&str; 114] = [
 const PROFILE_STANDARD: Profile = Profile {
     id: "standard",
     statements: PolicySet::declared(&[
+        #[cfg(feature = "carries-multicast-loopback")]
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
+        Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
-        Statement::new("connect-multicast-joins", "off"),
         Statement::new("listen-port-zero", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
         #[cfg(feature = "carries-switch-doors")]
@@ -20037,6 +20565,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("multicast-send-hold", "off"),
         #[cfg(feature = "carries-group-tx-coalesce")]
         Statement::new("group-tx-coalesce", "off"),
+        #[cfg(feature = "carries-connect-joins-group")]
+        Statement::new("connect-joins-group", "off"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -20101,15 +20631,17 @@ const _: () = assert!(PROFILE_STANDARD.statements.len() == 60 + count_set(&CARRI
 const PROFILE_EXTENDED: Profile = Profile {
     id: "extended",
     statements: PolicySet::declared(&[
+        #[cfg(feature = "carries-multicast-loopback")]
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
+        Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
-        Statement::new("connect-multicast-joins", "off"),
         Statement::new("listen-port-zero", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
         #[cfg(feature = "carries-switch-doors")]
@@ -20217,6 +20749,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("multicast-send-hold", "on"),
         #[cfg(feature = "carries-group-tx-coalesce")]
         Statement::new("group-tx-coalesce", "off"),
+        #[cfg(feature = "carries-connect-joins-group")]
+        Statement::new("connect-joins-group", "on"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
@@ -20280,7 +20814,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 119] = [
+const OWN_ZENOH_PICO: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20292,6 +20826,11 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         <TcpKeepalive as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "udp-interface-bind",
+        "address",
+        <UdpInterfaceBind as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "tx-no-progress-deadline",
         "off",
         <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
@@ -20300,6 +20839,11 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         "tx-expiry-keeps-session",
         "on",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "send-without-link",
+        "refuse",
+        <SendWithoutLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "declaration-sync-pacing",
@@ -20320,11 +20864,6 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         "multicast-link-requires-iface",
         "on",
         <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "connect-multicast-joins",
-        "off",
-        <ConnectMulticastJoins as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "listen-port-zero",
@@ -20678,6 +21217,11 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "connect-joins-group",
+        "off",
+        <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -20731,6 +21275,11 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         "held-replies-at-deadline",
         "discard",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-payload-pieces",
+        "whole",
+        <HeldPayloadPieces as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "keyexpr-canonical-only",
@@ -20881,13 +21430,14 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
+        Statement::new("udp-interface-bind", "address"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
-        Statement::new("connect-multicast-joins", "off"),
         Statement::new("listen-port-zero", "off"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
@@ -20959,6 +21509,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("reassembly-router", "off"),
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "off"),
+        Statement::new("connect-joins-group", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "off"),
         Statement::new("link-takeover", "keep-held"),
@@ -20998,7 +21549,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 119] = [
+const OWN_ZENOH_C: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21010,6 +21561,11 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         <TcpKeepalive as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "udp-interface-bind",
+        "device",
+        <UdpInterfaceBind as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "tx-no-progress-deadline",
         "off",
         <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
@@ -21018,6 +21574,11 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         "tx-expiry-keeps-session",
         "off",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "send-without-link",
+        "accept",
+        <SendWithoutLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "declaration-sync-pacing",
@@ -21038,11 +21599,6 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         "multicast-link-requires-iface",
         "off",
         <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "connect-multicast-joins",
-        "off",
-        <ConnectMulticastJoins as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "listen-port-zero",
@@ -21222,7 +21778,7 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
     ),
     OwnValue::new(
         "key-declaration-demand",
-        "every-link",
+        "south-on-interest",
         <KeyDeclarationDemand as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21396,6 +21952,11 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "connect-joins-group",
+        "off",
+        <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -21449,6 +22010,11 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         "held-replies-at-deadline",
         "deliver",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-payload-pieces",
+        "whole",
+        <HeldPayloadPieces as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "keyexpr-canonical-only",
@@ -21599,13 +22165,14 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "os-default"),
+        Statement::new("udp-interface-bind", "device"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("send-without-link", "accept"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
-        Statement::new("connect-multicast-joins", "off"),
         Statement::new("listen-port-zero", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
@@ -21642,7 +22209,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("handshake-cookie", "stateless"),
         Statement::new("key-wire-form", "declared"),
         Statement::new("declaration-sync-timeout", "give-up-interest"),
-        Statement::new("key-declaration-demand", "every-link"),
+        Statement::new("key-declaration-demand", "south-on-interest"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "on"),
@@ -21677,6 +22244,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("reassembly-router", "off"),
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "off"),
+        Statement::new("connect-joins-group", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),
@@ -21716,7 +22284,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 119] = [
+const OWN_ZENOH: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21728,6 +22296,11 @@ const OWN_ZENOH: [OwnValue; 119] = [
         <TcpKeepalive as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "udp-interface-bind",
+        "device",
+        <UdpInterfaceBind as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "tx-no-progress-deadline",
         "off",
         <TxNoProgressDeadline as PolicyValue>::DEFAULT as usize,
@@ -21736,6 +22309,11 @@ const OWN_ZENOH: [OwnValue; 119] = [
         "tx-expiry-keeps-session",
         "off",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "send-without-link",
+        "accept",
+        <SendWithoutLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "declaration-sync-pacing",
@@ -21756,11 +22334,6 @@ const OWN_ZENOH: [OwnValue; 119] = [
         "multicast-link-requires-iface",
         "off",
         <MulticastLinkRequiresIface as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "connect-multicast-joins",
-        "off",
-        <ConnectMulticastJoins as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "listen-port-zero",
@@ -22114,6 +22687,11 @@ const OWN_ZENOH: [OwnValue; 119] = [
         <GroupTxCoalesce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "connect-joins-group",
+        "off",
+        <ConnectJoinsGroup as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -22167,6 +22745,11 @@ const OWN_ZENOH: [OwnValue; 119] = [
         "held-replies-at-deadline",
         "deliver",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "held-payload-pieces",
+        "whole",
+        <HeldPayloadPieces as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "keyexpr-canonical-only",
@@ -22317,13 +22900,14 @@ const PROFILE_OF_ZENOH: Profile = Profile {
     statements: PolicySet::declared(&[
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "os-default"),
+        Statement::new("udp-interface-bind", "device"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("send-without-link", "accept"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "off"),
-        Statement::new("connect-multicast-joins", "off"),
         Statement::new("listen-port-zero", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
@@ -22395,6 +22979,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("reassembly-router", "off"),
         Statement::new("multicast-send-hold", "off"),
         Statement::new("group-tx-coalesce", "on"),
+        Statement::new("connect-joins-group", "off"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),

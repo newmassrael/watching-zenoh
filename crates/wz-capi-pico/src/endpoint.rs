@@ -90,6 +90,12 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
             _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
         }
     }
+    // The transport a `tls/` link of a pre-shared key runs on names the link the endpoint is
+    // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
+    #[cfg(feature = "link-tls-psk")]
+    if crate::tls_config::reads_tls_keys(view.scheme) {
+        crate::tls_config::LocatorTls::read(endpoint).link_locator()?;
+    }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
     let named = !(streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp))
         || view
@@ -141,6 +147,8 @@ fn link_built(scheme: Scheme) -> bool {
 mod tests {
     use super::*;
     use crate::prelude::*;
+    #[cfg(feature = "link-tls-psk")]
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
     use crate::result::{
         ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -336,6 +344,62 @@ mod tests {
             checked_endpoint("dtls/127.0.0.1:9000#psk_identity=n;garbage"),
             by_picos_rule(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
+    }
+
+    /// A `tls/` endpoint whose transport is `dtls` or `tls` is taken, its row being the `dtls/`
+    /// locator of its address or its own text (`wz_capi_coop`'s `row_text`), and any other
+    /// transport, or `tls` on a `dtls/` locator, is a value pico's config refuses. Turned red by
+    /// a transport read off the scheme alone, or one the check passes that names no link.
+    #[cfg(feature = "link-dtls")]
+    #[test]
+    fn a_tls_endpoint_names_its_link_by_its_transport() {
+        for taken in [
+            "tls/127.0.0.1:9000#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n;transport=dtls",
+            "tls/[::1]:9000?rel=0#transport=dtls;psk_identity=n",
+            "tls/127.0.0.1:9000#transport=tls;psk_identity=n",
+            "dtls/127.0.0.1:9000#transport=dtls",
+        ] {
+            assert_eq!(checked_endpoint(taken), Ok(()), "{taken}");
+        }
+        for refused in [
+            "tls/127.0.0.1:9000#transport=quic",
+            "tls/127.0.0.1:9000#transport=",
+            "dtls/127.0.0.1:9000#transport=tls",
+        ] {
+            assert_eq!(
+                checked_endpoint(refused),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Without the `dtls/` link a `tls/` endpoint whose transport is `dtls` names a link the
+    /// build has none of, as a `dtls/` endpoint does, while `tls` is the stream it has and any
+    /// other transport is refused. Turned red by a build that dials such an endpoint as a stream.
+    #[cfg(all(feature = "link-tls-psk", not(feature = "link-dtls")))]
+    #[test]
+    fn without_the_dtls_link_a_tls_endpoint_of_the_dtls_transport_is_no_link_of_the_build() {
+        assert_eq!(
+            checked_endpoint("tls/127.0.0.1:9000#transport=dtls"),
+            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        assert_eq!(checked_endpoint("tls/127.0.0.1:9000#transport=tls"), Ok(()));
+        assert_eq!(
+            checked_endpoint("tls/127.0.0.1:9000#transport=quic"),
+            Err(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+    }
+
+    /// Without `link-tls-psk` the transport key is a key the `tls/` link does not know, which
+    /// ends the reading by zenoh-pico's rule: the endpoint is the stream of its locator. Turned
+    /// red by a build that reads the key with the feature off.
+    #[cfg(all(feature = "link-tls", not(feature = "link-tls-psk")))]
+    #[test]
+    fn without_keys_of_its_own_a_tls_endpoints_transport_ends_its_reading() {
+        let written = "tls/127.0.0.1:9000#transport=dtls";
+        assert_eq!(handed(written), read_by_rule(written, "tls/127.0.0.1:9000"));
+        assert_eq!(checked_endpoint(written), Ok(()));
     }
 
     /// With `link-settings` an endpoint keeps the two buffers of its stream socket and the batch

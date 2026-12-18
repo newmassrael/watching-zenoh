@@ -9771,35 +9771,6 @@ zenoh-c = "off"
 zenoh = "off"
 
 [[policy]]
-id = "connect-multicast-joins"
-kind = "bool"
-kconfig = "WZ_POLICY_CONNECT_MULTICAST_JOINS"
-default = "off"
-upstream = "Refuses a multicast endpoint in a connect list: the connector it would start for one is refused before any link is opened (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn spawn_peer_connector(`). zenoh-pico's open dials every connect locator over the unicast link of its scheme, a group's address too, from the interface its iface key names: `off`."
-scope = "link"
-binding = "open"
-mutability = "fixed"
-wire = "visible"
-since = 2
-help = '''
-What a session does with a connect locator whose address is a multicast group
-and whose iface key names an interface. Off, as zenoh-pico, it is dialled as
-any other connect locator: a unicast link sends to the group's address from
-the named interface. On, the session joins the group on that interface and
-opens its one transport there, as it does for a group it listens on. A connect
-locator whose address is no group is dialled either way, and the locator a
-session listens on is not read by this policy. The pico library reads it when
-it reads the locators of a config.
-'''
-
-[policy.original_default]
-# zenoh-pico's open dials a connect locator only over the unicast link of its scheme
-# (`vendor/zenoh-pico/src/link/link.c` @ `if (_z_endpoint_udp_unicast_valid(&ep) == _Z_RES_OK) {`),
-# whose socket is placed on the interface the iface key names
-# (`vendor/zenoh-pico/src/link/unicast/udp.c` @ `return _z_udp_unicast_open(`).
-zenoh-pico = "off"
-
-[[policy]]
 id = "listen-port-zero"
 kind = "bool"
 kconfig = "WZ_POLICY_LISTEN_PORT_ZERO"
@@ -13426,7 +13397,6 @@ declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "on"
-connect-multicast-joins = "off"
 listen-port-zero = "off"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"
@@ -13555,7 +13525,6 @@ declaration-sync-pacing = "off"
 declaration-sync-final-in-burst = "off"
 datagram-fragment-pacing = "off"
 multicast-link-requires-iface = "on"
-connect-multicast-joins = "off"
 listen-port-zero = "off"
 reliable-gap-reconnect = "off"
 entity-link-restriction = "off"

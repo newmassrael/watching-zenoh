@@ -820,6 +820,9 @@ pub enum LinkKey {
     Psk,
     /// `psk_identity`.
     PskIdentity,
+    /// [`TRANSPORT_KEY`]: the transport a `tls/` link of a pre-shared key runs on, read from the
+    /// locator alone beside its key, by no row here.
+    Transport,
     /// [`SERIAL_BAUDRATE_KEY`]: a `serial/` line's rate, the key both presets' serial links read.
     Baudrate,
     /// [`SERIAL_EXCLUSIVE_KEY`]: zenoh's serial link alone reads it; its timeout is [`Self::Tout`].
@@ -842,7 +845,7 @@ impl LinkKey {
     /// and every other key where a capability of the build that reads it is built. A row the
     /// build does not read is not in its table ([`Self::TABLE`]), so no byte of the image names
     /// it, and a span's pair of it is a key no link of the build reads.
-    const DECLARED: [(Self, bool); 36] = [
+    const DECLARED: [(Self, bool); 37] = [
         (Self::Tout, true),
         (Self::Iface, true),
         (Self::SoSndbuf, cfg!(feature = "stream-socket-buffers")),
@@ -879,6 +882,7 @@ impl LinkKey {
         (Self::VerifyNameOnConnect, TLS_KEYS),
         (Self::Psk, TLS_PSK_ROWS),
         (Self::PskIdentity, TLS_PSK_ROWS),
+        (Self::Transport, TLS_PSK_ROWS),
         (Self::Baudrate, SERIAL_KEYS),
         (Self::Exclusive, SERIAL_KEYS),
         (Self::ReleaseOnClose, SERIAL_KEYS),
@@ -988,6 +992,7 @@ impl LinkKey {
             | Self::VerifyNameOnConnect
             | Self::Psk
             | Self::PskIdentity
+            | Self::Transport
             | Self::Baudrate
             | Self::Exclusive
             | Self::ReleaseOnClose
@@ -1030,6 +1035,7 @@ impl LinkKey {
             Self::VerifyNameOnConnect => "verify_name_on_connect",
             Self::Psk => "psk",
             Self::PskIdentity => "psk_identity",
+            Self::Transport => TRANSPORT_KEY,
             Self::Baudrate => SERIAL_BAUDRATE_KEY,
             Self::Exclusive => SERIAL_EXCLUSIVE_KEY,
             Self::ReleaseOnClose => SERIAL_RELEASE_ON_CLOSE_KEY,
@@ -1142,8 +1148,13 @@ pub const TLS_MATERIAL_KEYS: LinkKeys = LinkKeys::of(&TLS_MATERIAL);
 /// so neither ends a reading of them.
 pub const TLS_PSK: [LinkKey; 2] = [LinkKey::Psk, LinkKey::PskIdentity];
 
-/// [`TLS_PSK`] as one set.
-pub const TLS_PSK_KEYS: LinkKeys = LinkKeys::of(&TLS_PSK);
+/// The key of a `tls/` endpoint of a pre-shared key that names the transport its link runs on:
+/// `tls`, a stream, as with no such key, or `dtls`, the `dtls/` link of the same address and key.
+/// Read from the endpoint alone, as its key is, so two endpoints of one session may name two.
+pub const TRANSPORT_KEY: &str = "transport";
+
+/// [`TLS_PSK`] and [`TRANSPORT_KEY`] as one set: the keys of a link of a pre-shared key.
+pub const TLS_PSK_KEYS: LinkKeys = LinkKeys::of(&TLS_PSK).with(LinkKey::Transport);
 
 /// The keys zenoh's serial link reads (`io/zenoh-links/zenoh-link-serial/src/lib.rs` @
 /// `pub const PORT_EXCLUSIVE_RAW: &str = "exclusive";`): the rate, whether the line is the
@@ -1457,25 +1468,27 @@ mod tests {
     };
     use crate::text_out::FixedText;
 
-    /// A link of a pre-shared key reads `psk` and `psk_identity` beside its material where the
-    /// build has one (`carries-tls-psk-at-link`), so zenoh-pico's rule reads past them to the key
-    /// after; a build without one reads `psk` as a key no link knows, which ends that reading.
-    /// Turned red by a pre-shared key's row left out of a build that has the link, or read by one
-    /// that has none.
+    /// A link of a pre-shared key reads `psk`, `psk_identity` and `transport` beside its material
+    /// where the build has one (`carries-tls-psk-at-link`), so zenoh-pico's rule reads past them to
+    /// the key after; a build without one reads `psk` as a key no link knows, which ends that
+    /// reading. Turned red by a pre-shared key's row left out of a build that has the link, or read
+    /// by one that has none.
     #[test]
     fn a_pre_shared_key_is_read_where_the_build_has_its_link() {
         use super::{read_link_config, LinkKey, PairRule, TLS_PSK_KEYS};
         let read = read_link_config(
-            "psk=0a0b;psk_identity=n;tout=5",
+            "psk=0a0b;psk_identity=n;transport=dtls;tout=5",
             TLS_PSK_KEYS.with(LinkKey::Tout),
             PairRule::PICO,
         );
         let built = cfg!(feature = "carries-tls-psk-at-link");
         assert_eq!(read.words.get(LinkKey::Psk), built.then_some("0a0b"));
         assert_eq!(read.words.get(LinkKey::PskIdentity), built.then_some("n"));
+        assert_eq!(read.words.get(LinkKey::Transport), built.then_some("dtls"));
         assert_eq!(read.words.get(LinkKey::Tout), built.then_some("5"));
         assert_eq!(LinkKey::Psk.name(), "psk");
         assert_eq!(LinkKey::PskIdentity.name(), "psk_identity");
+        assert_eq!(LinkKey::Transport.name(), "transport");
     }
 
     /// The pairs of a span are the pieces a split at `;` gives but the empty ones, each cut at its
