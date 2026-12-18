@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the refused-open test expected rows back from an open now refused at its zid before it takes any memory (28e43f405e drew the zid first, as zenoh-pico does).
+'''
+changes = '''
+app_listen test renamed an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row: counts reserves (refused open asks 0, returns 0), the table holds only the other session rows, a standing session asks one block and gives its rows back first.
+'''
+verification = '''
+Lane: reproduced red on origin/main via bx (0/1, left [] right [4]); after the fix 1/1 in listen,query,queryable,app-transport; clippy -D warnings that form; 16 static gates rc 0.
+'''
+carry = '''
+none
+'''
