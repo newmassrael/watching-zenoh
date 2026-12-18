@@ -6983,8 +6983,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut table = self.subscribers.lend(entities);
         // A row a call of which runs is kept, retired, for the call that ends last to let go of;
         // a row the close keeps holds one pin more, given back at its handle's undeclaration.
-        let pins = u8::from(!idle) + u8::from(keeps);
-        if !(0..pins).all(|_| table.pin(handle).is_some()) {
+        if ![!idle, keeps]
+            .into_iter()
+            .filter(|pinned| *pinned)
+            .all(|_| table.pin(handle).is_some())
+        {
             // Refused, the row stands where it was read: it is told again, so no reader misses it.
             if let Some(row) = told {
                 self.published.written(handle.place(), row);
