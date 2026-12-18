@@ -278,15 +278,15 @@ fn a_pin_pair_names_no_tty_of_the_host() {
     assert!(refused.is_err(), "a session opened over a pin pair");
 }
 
-/// A `serial/` listener's read waits on the set it kept between the puts of the dialler: while
+/// A `serial/` listener's read waits on its seat between the puts of the dialler: while
 /// the link holds the line its port gives no wait, and sleeps until the line comes back, so it
 /// owes the session no look at each step. Turned red by a serial port asked at every step while
 /// a link holds its line (`SerialListener::asked_when_ready` false then), or by a port that gives
 /// no wait and is not let sleep on the session's wake (`Listening::asleep`), either of which
-/// keeps every read off its kept set.
+/// keeps every read off its seat.
 #[cfg(feature = "threads")]
 #[test]
-fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn a_serial_listener_s_read_waits_on_its_seat_between_puts() {
     const KEY: &str = "demo/serial/kept";
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
     let listener = Driven::open(move || {
@@ -336,7 +336,7 @@ fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
             .expect("a put the link carries");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for _ in 0..20 {
         let before = heard.load(Ordering::SeqCst);
         dialler
@@ -349,9 +349,9 @@ fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
 }

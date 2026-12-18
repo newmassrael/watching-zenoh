@@ -1174,6 +1174,53 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
     });
 }
 
+/// A port the session holds while a handshake is under way is left out of the waits the reads
+/// that sit next make on the reader's seat: the hold the session owes once the read whose pass
+/// took the connection hands the seat on moves the seat (`Timing::seat_moved` reading
+/// `LinkSupervisor::hold_owed`), so the next read writes it anew under the lock with no entry of
+/// the held port, and a connection waiting on that port names no wait. CONTROL: before the dial
+/// the reads waited on the seat with the port named, and the handshake is under way. Turned red
+/// by a seat that reads no owed hold, whose stale port entry the waiting connection ends every
+/// wait at. Run under each seed of `SEEDS`.
+#[cfg(feature = "threads")]
+#[test]
+fn a_port_held_right_after_the_seat_is_handed_on_is_left_out_of_the_next_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 60_000;
+        });
+        sim.turns_to_rest();
+        assert!(
+            listener.takes.seat_port_waits.load(Ordering::SeqCst) > 0,
+            "CONTROL: the reads waited on the seat with the port named"
+        );
+        let pending = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&pending),
+            "CONTROL: the handshake is under way"
+        );
+        let named = listener.takes.seat_port_waits.load(Ordering::SeqCst);
+        let waiting = raw_dial(&endpoint, 4);
+        let mut turns = 0;
+        sim.turns_until("a run of turns with a connection on the held port", || {
+            turns += 1;
+            turns > 50
+        });
+        assert_eq!(
+            listener.takes.seat_port_waits.load(Ordering::SeqCst),
+            named,
+            "a wait named the held port"
+        );
+        assert!(
+            !closed_by_peer(&waiting),
+            "the connection waits on its port"
+        );
+    });
+}
+
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
 /// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
@@ -4208,34 +4255,33 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
 }
 
 /// A read of the read task that begins after a stop ended its run reads nothing: it holds the run
-/// its thread was made in (`ReaderBody::run`), so it neither waits on the kept set nor takes the
-/// run the stop began for its own, which would have it pass again on the set for as long as input
-/// keeps coming and the stop's join wait on it. The stop is its mark on the engine's run alone,
-/// made between the task's look at its run and its read, where a thread's stop lands when the read
-/// task's thread is slow to begin its read. CONTROL: the face is found quiet and a read of the run
-/// still going waits on the kept set. Turned red by a read that marks the kept set with the
-/// engine's run as it begins (`KeptWaits::resume` given a reading of `reader_run`) and does not
-/// read its run over once seated (`Session::run_over`). Run under each seed of `SEEDS`.
+/// its thread was made in (`ReaderBody::run`), so it neither waits on the seat nor takes the run
+/// the stop began for its own, which would have it pass again for as long as input keeps coming
+/// and the stop's join wait on it. The stop is its mark on the engine's run alone, made between
+/// the task's look at its run and its read, where a thread's stop lands when the read task's
+/// thread is slow to begin its read. CONTROL: the face is found quiet and a read of the run still
+/// going waits on the seat. Turned red by a read that does not read its run over once seated
+/// (`Session::run_over` unread by `Session::read_on_task`). Run under each seed of `SEEDS`.
 #[test]
 fn a_read_of_the_task_begun_after_its_stop_reads_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
-        let going = listener.takes.kept_waits.load(Ordering::SeqCst);
+        let going = listener.takes.seat_waits.load(Ordering::SeqCst);
         listener.read_as_task().expect("the session is open");
         assert!(
-            listener.takes.kept_waits.load(Ordering::SeqCst) > going,
-            "CONTROL: a read of the run going waits on the kept set"
+            listener.takes.seat_waits.load(Ordering::SeqCst) > going,
+            "CONTROL: a read of the run going waits on the seat"
         );
         let ended = listener.end_reader_run();
-        let stopped = listener.takes.kept_waits.load(Ordering::SeqCst);
+        let stopped = listener.takes.seat_waits.load(Ordering::SeqCst);
         listener
             .read_as_task_of(ended)
             .expect("the session is open");
         assert_eq!(
-            listener.takes.kept_waits.load(Ordering::SeqCst),
+            listener.takes.seat_waits.load(Ordering::SeqCst),
             stopped,
-            "a read of the run the stop ended waited on the kept set"
+            "a read of the run the stop ended waited on the seat"
         );
     });
 }
@@ -4377,8 +4423,8 @@ fn a_lent_link_word_lowers_the_rows_bound() {
 }
 
 /// The session's own due, which every hold leaves in a word the read task reads with no take of
-/// the lock, reads back as the instant it was left at, to the microsecond: a wait on the kept set
-/// that the word bounds ends at the due and not up to a millisecond short of it, which would cost
+/// the lock, reads back as the instant it was left at, to the microsecond: a wait on the seat that
+/// the word bounds ends at the due and not up to a millisecond short of it, which would cost
 /// a pass that finds nothing owed. The due is a periodic job's, on whole milliseconds of the
 /// clock, and the session opened 300 us past one, so the job's time lies off a millisecond of
 /// the epoch the word counts from (the CONTROL), with no look owed at once. Turned red by a word
@@ -4466,18 +4512,17 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     });
 }
 
-/// A link whose peer closes it while the listener's reads are served by the kept set is looked at
-/// by the read whose step took the close: no read returns with a face whose link it ended and did
-/// not look at, and the face is let go. CONTROL: the face was found quiet, and the kept set
-/// served a read of the close. Turned red by a pass on the kept set that steps
-/// its faces by a body of its own, with no look after a step that ended the link
-/// (`Session::kept_turn` not turning the face by `Session::row_turn`). Run under each seed of
+/// A link whose peer closes it while the listener's reads wait on the seat is looked at by the
+/// read whose step took the close: no read returns with a face whose link it ended and did not
+/// look at, and the face is let go. CONTROL: the face was found quiet, and a read of the close
+/// waited on the seat. Turned red by a turn with no look after a step that ended the link
+/// (`Session::row_turn` reading only the life's due before it looks). Run under each seed of
 /// `SEEDS`.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(not(wz_owners))]
 #[test]
-fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
+fn a_close_a_read_on_the_seat_reads_is_looked_at_by_that_read() {
     const READS: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -4485,7 +4530,7 @@ fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
         assert_eq!(listener.quiet_faces(), 1, "CONTROL: the face found quiet");
         SessionDrive::close(&*client);
         let mut reads = 0;
-        let kept_before = listener.takes.kept_turns.load(Ordering::SeqCst);
+        let seat_before = listener.takes.seat_waits.load(Ordering::SeqCst);
         while listener.faces_up() != 0 {
             assert!(
                 reads < READS,
@@ -4500,8 +4545,8 @@ fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
             );
         }
         assert!(
-            listener.takes.kept_turns.load(Ordering::SeqCst) > kept_before,
-            "CONTROL: the kept set served a read of the close (seed {seed:#x})"
+            listener.takes.seat_waits.load(Ordering::SeqCst) > seat_before,
+            "CONTROL: a read of the close waited on the seat (seed {seed:#x})"
         );
     });
 }
@@ -4764,14 +4809,15 @@ fn looks_of(session: &IpEngine) -> usize {
         + session.takes.walk_looks.load(Ordering::Relaxed)
 }
 
-/// A read of the read task on a quiet world ends where its wait on the kept set spent the
-/// session's bound of 10 s with nothing found and nothing due by then, as zenoh-pico's read returns
-/// at its socket's timeout, with no look at the face: the read task's body reads again. CONTROL:
-/// the face found quiet, its life's entry at no time. Turned red by a pass that goes on past the
-/// bound (`Session::pass_on_kept`'s `ends_at_bound`), whose read never returns on a quiet
-/// world. Run under each seed of `SEEDS`.
+/// A read of the read task on a quiet world ends where its wait ran the read's whole bound and
+/// found nothing, as zenoh-pico's read returns at its socket's timeout, with no look at the face:
+/// the read task's body reads again. A wait bounded short of that bound, by a due or at nothing,
+/// does not end it. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
+/// pass that goes on past a wait that spent the bound (`Waited::spent` unread by
+/// `Session::turn_rows`), whose read never returns on a quiet world, or by one that ends at a
+/// poll, whose wait spends none of the clock. Run under each seed of `SEEDS`.
 #[test]
-fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
+fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
@@ -4783,7 +4829,7 @@ fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
         assert_eq!(
             listener.takes.bound_ends.load(Ordering::Relaxed),
             ends + 1,
-            "the read ended at the session's bound"
+            "the read ended at a wait that found nothing"
         );
         assert!(
             sim.clock().now_us() > before,

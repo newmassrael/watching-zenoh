@@ -233,7 +233,7 @@ fn a_quic_link_names_the_common_name_its_peer_presented() {
     }
 }
 
-/// The listener's wait bound in the tests of its kept set: long, so a read that spends it is told
+/// The listener's wait bound in the tests of its seat: long, so a read that spends it is told
 /// from one woken at once.
 #[cfg(feature = "threads")]
 const BOUND_MS: u32 = 2_000;
@@ -242,7 +242,7 @@ const BOUND_MS: u32 = 2_000;
 /// a client that dialled it, whose read waits at most `client_bound_ms`, and what the listener
 /// hears on `lab/**`, a first put heard.
 #[cfg(feature = "threads")]
-fn kept_pair(
+fn seat_pair(
     material: &CapiTlsConfig,
     bound_ms: u32,
     client_bound_ms: u32,
@@ -274,49 +274,49 @@ fn kept_pair(
     (listener, endpoint, client, at_lab)
 }
 
-/// A `quic/` listener's read waits on the set it kept between the puts of a client: its port,
+/// A `quic/` listener's read waits on its seat between the puts of a client: its port,
 /// with no connection in its handshake or waiting to be taken, is asked once a wait finds it
 /// ready. Turned red by a QUIC port that is asked at every step (`asked_when_ready` false for
 /// `QuicListener`, or not passed through `quic_link::QuicListener`), which owes the session a
-/// look at each step and keeps every read off its kept set.
+/// look at each step and keeps every read off its seat.
 #[cfg(feature = "threads")]
 #[test]
-fn a_quic_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn a_quic_listener_s_read_waits_on_its_seat_between_puts() {
     let material = tls();
-    let (listener, _endpoint, client, at_lab) = kept_pair(&material, BOUND_MS, BOUND_MS);
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let (listener, _endpoint, client, at_lab) = seat_pair(&material, BOUND_MS, BOUND_MS);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for n in 0u32..20 {
         put_until_heard(&client, "lab/n", &n.to_le_bytes(), &at_lab);
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
 }
 
-/// A second client's dial to a `quic/` listener whose read waits on its kept set is taken at
+/// A second client's dial to a `quic/` listener whose read waits on its seat is taken at
 /// once: the face's step drives the endpoint the dial's datagrams reach, whose handshake moves on
 /// there, where no wait of the port's finds it, and the port wakes the session as a connection
 /// comes and as its handshake ends, so the read gathers its wait and takes the connection.
-/// CONTROL: the listener's read waited on its kept set. Turned red by a port that wakes no one
+/// CONTROL: the listener's read waited on its seat. Turned red by a port that wakes no one
 /// (`StreamListen::wake_on_progress` of `QuicListener` keeping no waker, or the session's wake
 /// handed to no port by `LinkSupervisor::wake_links_with`): the connection waits on the port until
 /// the read gathers a pass for another reason, past the wait's bound.
 #[cfg(feature = "threads")]
 #[test]
-fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
+fn a_dial_to_a_quic_listener_on_its_seat_is_taken_at_once() {
     let material = tls();
-    let (listener, endpoint, client, at_lab) = kept_pair(&material, BOUND_MS, BOUND_MS);
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let (listener, endpoint, client, at_lab) = seat_pair(&material, BOUND_MS, BOUND_MS);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for n in 0u32..10 {
         put_until_heard(&client, "lab/n", &n.to_le_bytes(), &at_lab);
     }
     assert!(
-        listener.takes.kept_waits.load(Ordering::SeqCst) > kept_before,
-        "CONTROL: the listener's read waited on its kept set"
+        listener.takes.seat_waits.load(Ordering::SeqCst) > kept_before,
+        "CONTROL: the listener's read waited on its seat"
     );
-    // Let the listener's read come to its wait on the kept set.
+    // Let the listener's read come to its wait on the seat.
     std::thread::sleep(Duration::from_millis(100));
     let began = Instant::now();
     let second = opened(
@@ -350,21 +350,21 @@ fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
     );
 }
 
-/// A dialled `quic/` link's read whose wait is on the set it kept steps a face whose stack holds
+/// A dialled `quic/` link's read whose wait is on its seat steps a face whose stack holds
 /// input a call over another user of the link's socket took off it. Each round, a put of the
 /// listener's holds the client's read in its subscriber's callback; meanwhile the listener puts
 /// again, and once that put lies on the client's socket a publish of the client's program drives
 /// the endpoint, which takes it into the connection's stack, where no wait on the socket finds
 /// it. The second put is then heard well within the read's wait bound. CONTROL: the client's read
-/// waited on its kept set. Turned red by a pass on the kept set that waits on the socket with
-/// input in the stack (`Session::stack_due_now` unread in `Session::pass_on_kept`): the
-/// put is heard only when the wait ends at its bound.
+/// waited on its seat. Turned red by a wait on the seat that waits on the socket with input in
+/// the stack (the stack's timer unread by `wz_runtime_coop::faces::row_wait`): the put is heard
+/// only when the wait ends at its bound.
 #[cfg(feature = "threads")]
 #[test]
-fn input_another_call_took_is_read_without_waiting_out_the_kept_set() {
+fn input_another_call_took_is_read_without_waiting_out_the_seat() {
     const ROUNDS: u32 = 12;
     let material = tls();
-    let (listener, _endpoint, client, _at_lab) = kept_pair(&material, BOUND_MS, BOUND_MS);
+    let (listener, _endpoint, client, _at_lab) = seat_pair(&material, BOUND_MS, BOUND_MS);
     let back = hear(&listener, "back/**");
     let at_client = hear(&client, "lab/**");
     let (held, held_rx) = std::sync::mpsc::channel::<()>();
@@ -387,7 +387,7 @@ fn input_another_call_took_is_read_without_waiting_out_the_kept_set() {
     put_until_heard(&listener, "lab/back", b"first", &at_client);
     put_until_heard(&client, "back/first", b"first", &back);
     let remote = PublishOptions::put().with_locality(Locality::Remote);
-    let kept_before = client.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = client.takes.seat_waits.load(Ordering::SeqCst);
     let mut took = Vec::new();
     for n in 0..ROUNDS {
         let payload = n.to_le_bytes();
@@ -426,14 +426,11 @@ fn input_another_call_took_is_read_without_waiting_out_the_kept_set() {
         }
         took.push(began.elapsed());
     }
-    let kept = client.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
-    assert!(
-        kept > 0,
-        "CONTROL: the client's read waited on its kept set"
-    );
+    let kept = client.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
+    assert!(kept > 0, "CONTROL: the client's read waited on its seat");
     let bound = Duration::from_millis(u64::from(BOUND_MS / 2));
     assert!(
         took.iter().all(|took| *took < bound),
-        "puts heard only near the wait's bound ({kept} kept waits): {took:?}"
+        "puts heard only near the wait's bound ({kept} seat waits): {took:?}"
     );
 }
