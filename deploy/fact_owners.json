@@ -1286,8 +1286,6 @@
         "wz-capi-coop::engine::aggregation::Aggregation",
         "wz-capi-coop::engine::aggregation::Held",
         "wz-capi-coop::engine::aggregation::Left",
-        "wz-capi-coop::engine::get::EndedBy",
-        "wz-capi-coop::engine::get::EndedGet",
         "wz-capi-coop::engine::plan::Plan",
         "wz-capi-coop::engine::plan::PlanRoom",
         "wz-capi-coop::engine::replay::Legs",
