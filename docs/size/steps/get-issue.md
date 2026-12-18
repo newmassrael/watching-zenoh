@@ -10,10 +10,10 @@ this replacement is what the engine does with it. Its rows are `GI-1` to `GI-4` 
 
 Every wz figure is a line of the explain of `3f9a22d68f` (`QP-1`'s experiment, 2026-12-18) on api,
 each byte by the file and line its owner is read from; the engine's lines are cited at that
-commit. zenoh-pico's are its explain's at `6a881c21dad1` read in `one-get-method.md` section 2;
-the bodies that section reads whole are read by line once the pico query explain of this
-replacement is filed, and that reading replaces the whole-body figures here before `GI-1` lands.
-nostd links no get (the client builds none) and reads 0 throughout; ship is not read.
+commit. At origin/main before `QP-1` lands, `get_on` is 8,337: `QP-1` moves the session's and the
+key's reading out of it into `issue_get`. zenoh-pico's figures are the explain of the same build
+(pico-api-coop-nostd, zenoh-pico `6a881c21dad1`, 2026-12-18), each body read by line. nostd links
+no get (the client builds none) and reads 0 throughout; ship is not read.
 
 ## 1. The cell
 
@@ -22,33 +22,66 @@ nostd links no get (the client builds none) and reads 0 throughout; ship is not 
 | the issue's body | `get_on` 7,983 (`ask_legs`, `ruled_legs`, `settle_issue` and the core's bodies inlined) | `_z_query` 1,061 |
 | the request's send | `RequestLeg::send_on` 675, `GetSend::send_to` 565, `RequestLeg::on_no_link` 70 (`one-get-method.md` 1, at `3f61d71de9`) | `_z_send_n_msg` 397 |
 | the request's record | inlined (`RequestWriter::new` 200) | `_z_n_msg_make_query` 469 |
-| the cancellation's registration | inlined (172) | `_z_pending_query_register_cancellation` 352 |
-| the record's room | inlined | `_z_unsafe_register_pending_query` 45 |
-| **all** | **about 9,290** | **2,324** |
+| the cancellation's registration | inlined (172) | `_z_pending_query_register_cancellation` 417 |
+| the record's room and its take-back | inlined | `_z_unsafe_register_pending_query` 70, `_z_unregister_pending_query` 96 |
+| the Finals counted | inlined (the faces' walk) | `_z_transport_get_peers_count` 126 |
+| the key's wire form | inlined (`names_on_wire`, `abi_names`) | `_z_declared_keyexpr_alias_to_wire` 104 |
+| the session's own queryables | inlined (none asked by the preset) | `_z_session_deliver_query_locally` 3 |
+| **all** | **about 9,290** | **2,743** |
+
+Counted on neither side: the transport's write of a network message to each peer's link, which a
+put's message takes too (zenoh-pico's `_z_transport_tx_send_n_msg` 1,328 and
+`_z_network_message_encode` 91; wz's link write past `RequestLeg::send_on`).
 
 ## 2. zenoh-pico's same work, line by line
 
-`_z_query` (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_query(const _z_session_rc_t *session,`):
-the parameters checked (83); the Finals counted, one per peer and one for the session's own
-queryables, none: the dropper run (57); the key copied (4); the consolidation and `_anyke` resolved
-(124); the record registered under the lock that opens only on an open session and filled field
-by field where it lies (203); the request built and sent once (151); a failed send unregisters the
-record (64); the headers inlined (peers' count 97, key copy 52, slices 138, lock 68, rest 20: 375).
+`_z_query` (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_query(const _z_session_rc_t *session,`), 1,061:
 
-`_z_send_n_msg` (`vendor/zenoh-pico/src/transport/common/tx.c` @
-`z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,`):
-one switch on the transport's type; in unicast the transport writes every peer's link in one call
-(`_z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, zn->_tp._transport._unicast._peers)`),
-the peers' lock taken around it. The request has no leg of its own: the message is one, its
-writes per peer are the transport's, the same call a put makes.
+| lines | step | bytes |
+|---|---|---:|
+| 545-549 | the parameters checked | 83 |
+| 550-562 | the Finals counted, one per peer and one for the session's own queryables; none: the dropper run | 57 |
+| 563-565 | the key copied into the record | 4 |
+| 566-578 | the consolidation resolved (`AUTO`), `_anyke` read | 124 |
+| 579-609 | the record registered under the lock that opens only on an open session, filled field by field where it lies, the cancellation registered | 203 |
+| 610-627 | the request built and sent once | 151 |
+| 628-631 | a failed send unregisters the record | 64 |
+| headers | the session's lock and its open test (`session.h` 97, `utils.h` 68), the slices 138, the key's copy 52, the rest 20 | 375 |
 
-`_z_pending_query_register_cancellation` (`vendor/zenoh-pico/src/session/query.c` @
-`z_result_t _z_pending_query_register_cancellation(_z_pending_query_t *pq,`): a handler made on the
-heap, added to the token, the token cloned into the record where it lies.
+The bodies it calls, each read by line:
+
+- `_z_n_msg_make_query` (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
+  `void _z_n_msg_make_query(`), 469: the message's fields written one by one from the arguments;
+  lines 194-197, the payload, the encoding, the source info and the attachment copied by value into
+  the message, 306 of it. The request is a value on the stack, made once for every peer.
+- `_z_send_n_msg` (`vendor/zenoh-pico/src/transport/common/tx.c` @
+  `z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,`), 397:
+  the entry (487, 23); one switch on the transport's type (497-509, 134); in unicast every peer's
+  link written by one call of the transport under the peers' lock (514-532, 120, and the peers'
+  list and lock of `transport.h` 66), a peer named alone pushed into a list of one; multicast and
+  the default arm (540, 54). There is no leg: the
+  message is one, the writes per peer are the transport's, the same call a put makes.
+- `_z_pending_query_register_cancellation` (`vendor/zenoh-pico/src/session/query.c` @
+  `z_result_t _z_pending_query_register_cancellation(_z_pending_query_t *pq,`), 417: the record's
+  cancellation data cleared (308-310, 53); a handler's argument made on the heap with a weak
+  session (311-317, 42 and `weak_session.h` 23); the handler added to the token (319-326, 60 and
+  `cancellation.h` 107); the token cloned into the record and its notifier read (327-334, 90 and
+  `session.h` 42).
+- `_z_unsafe_register_pending_query` (`vendor/zenoh-pico/src/session/query.c` @
+  `_z_pending_query_t *_z_unsafe_register_pending_query(_z_session_t *zn) {`), 70: the id taken,
+  a record pushed onto the list, its id written. `_z_unregister_pending_query` (@
+  `void _z_unregister_pending_query(_z_session_t *zn, _z_zint_t qid) {`), 96: the lock, one filter
+  of the list by id.
+- `_z_transport_get_peers_count` (`vendor/zenoh-pico/src/transport/transport.c` @
+  `size_t _z_transport_get_peers_count(_z_transport_t *zt) {`), 126: the peers' list's length under
+  the peers' lock, per transport type.
+- `_z_declared_keyexpr_alias_to_wire` (`vendor/zenoh-pico/src/session/keyexpr.c` @
+  `_z_wireexpr_t _z_declared_keyexpr_alias_to_wire(const _z_declared_keyexpr_t *key, const _z_session_t *session) {`), 104: the key's
+  declared id where this session declared it, its text otherwise.
 
 What zenoh-pico does once: **one record**, filled where it lies; **one count** of what is owed,
-set before the send; **one send** of one message, the transport writing each peer; **one refusal**,
-the record unregistered and the dropper run.
+the peers' number, set before the send; **one message** made on the stack and **one send**, the
+transport writing each peer; **one refusal**, the record unregistered and the dropper run.
 
 ## 3. wz's bodies of the cell, by what each asks
 
@@ -143,12 +176,12 @@ Target per case (linked bytes of the cell, section 1):
 
 | case | now | target | zenoh-pico | how it is read |
 |---|---:|---:|---:|---|
-| api (`pico-api-coop-nostd`) | about 9,290 | at most 3,300: the issue's hold and row about 1,200, the owed word 150, the token 170, the frame 500, the request's leg in the walk 600, the groups' turn 300, the refusal 150, the rest 230 | 2,324 | the explain's line table of each step, by section 3's rows |
+| api (`pico-api-coop-nostd`) | about 9,290 | at most 3,300: the issue's hold and row about 1,200, the owed word 150, the token 170, the frame 500, the request's leg in the walk 600, the groups' turn 300, the refusal 150, the rest 230 | 2,743 | the explain's line table of each step, by section 3's rows |
 | pdef | read at `GI-1` | the api figure's share, as api | read at `GI-1` | the size verdict |
 | nostd | 0 | 0 | | not linked |
 | RAM | | not grown: the row is the one record; the issue's records were on the stack | | |
 
-The rest above zenoh-pico's 2,324 is the work wz does that it does not: a column per face (a lost
+The rest above zenoh-pico's 2,743 is the work wz does that it does not: a column per face (a lost
 face's leg ends at once where `get-legs-by-face` is built), the groups' places, the key's form per
 link (`names_on_wire`), the ledger's deadline.
 
