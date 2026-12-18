@@ -19946,7 +19946,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // Refused at the key, as the key step refuses a key it cannot keep.
                     Some(dialect) => {
                         Some(core.keys.canon_key(ask.key(), dialect).map_err(|why| {
-                            DeclareRefusal::Key(unnamed(Unnamed::Table(why.into())))
+                            DeclareRefusal::Key(unnamed(Unnamed::Table(
+                                wz_session_core::registry_error::RegisterError::of_canon_unkept(
+                                    why,
+                                ),
+                            )))
                         })?)
                     }
                     None => None,
