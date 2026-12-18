@@ -1721,6 +1721,15 @@
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 app-transport" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 group" = ""
 
+# The arena rows of a session's group in the form of one thread that reads its faces' changes,
+# where each change of the declarations is told at once: the line the group's rows, held in one
+# row, are held to (`the_rows_of_a_sessions_group_take_these_bytes`, 1).
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31" = "wz-capi-coop|hook|tests::arena::the_rows_of_a_sessions_group_take_these_bytes|"
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 -default" = ""
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 connectivity" = ""
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 group-host" = ""
+"wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 std" = ""
+
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
 # not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
@@ -2308,6 +2317,15 @@
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
+
+# The bytes each holder of a group's state takes, and the endpoint a session in a group of the
+# host's sockets reads its group by (`tests::group_held::`, 2), in the form of one thread that
+# reads its faces' changes, where each change of the declarations is told at once.
+"wz-capi-coop:tests::group_held:::2f720a31" = "wz-capi-coop|hook|tests::group_held::|"
+"wz-capi-coop:tests::group_held:::2f720a31 -default" = ""
+"wz-capi-coop:tests::group_held:::2f720a31 connectivity" = ""
+"wz-capi-coop:tests::group_held:::2f720a31 group-host" = ""
+"wz-capi-coop:tests::group_held:::2f720a31 std" = ""
 
 # A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
 # and the open says so.

@@ -21798,6 +21798,23 @@ _layer_g_target() {
         echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     fi
+    # G.20 the cooperative engine with its groups alone, on each triple the row of
+    # scripts/lib/lane_forms.toml names: the bytes of a group's holders that name no type of the
+    # stack are held to the line written beside them (crates/wz-capi-coop/src/engine/group.rs),
+    # by a const assert that only a 32-bit bare-metal build compiles.
+    local -a _coop_group_triples _coop_group_features
+    local i
+    _runci_forms_into _coop_group_triples _coop_group_features coop-group-image || fail=1
+    for i in "${!_coop_group_features[@]}"; do
+        [[ "${_coop_group_triples[i]}" == "$t" ]] || continue
+        if (cd crates && cargo check -p wz-capi-coop --target "$t" --no-default-features \
+            --features "${_coop_group_features[i]}" --quiet); then
+            echo "  G.20 coop group image $t OK"
+        else
+            echo "  G.20 coop group image $t FAIL" >&2
+            fail=1
+        fi
+    done
     return "$fail"
 }
 

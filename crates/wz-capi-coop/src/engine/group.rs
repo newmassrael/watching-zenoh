@@ -440,8 +440,9 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> D
 type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
 
 // The bytes the holders of a group's state that name no type of the stack take on the 32-bit MCU
-// target, in the form `--no-default-features --features group`: the line the group's state, held
-// in one row, is held to. The holders that name the stack's types are read on the host
+// target, in the form `--no-default-features --features group` (`forms coop-group-image` of
+// scripts/lib/lane_forms.toml, which Layer G checks): the line the group's state, held in one row,
+// is held to. The holders that name the stack's types are read on the host
 // (`Session::GROUP_HELD_BYTES`).
 #[cfg(all(target_pointer_width = "32", target_os = "none"))]
 const _: () = {
