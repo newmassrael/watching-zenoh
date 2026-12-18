@@ -2233,7 +2233,7 @@ wz-runtime-core = { path = "../wz-runtime-core" }
 # nothing outside the two.
 wz-package-face = { path = "../wz-package-face" }
 wz-package-slot = { path = "../wz-package-slot" }
-# The heap's one body (`on_use::take_block` / `give_block` re-export it), its heap under `alloc`;
+# The heap's one body (`take_block` / `give_block`), its heap under `alloc`;
 # and the tables of chunks and the late commits every build lays its pools by, which need no heap.
 wz-heap = { path = "../wz-heap", default-features = false }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot

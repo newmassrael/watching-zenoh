@@ -3575,15 +3575,15 @@ help = "The replies a queryable's callbacks make wait in the face's open frame a
 # zenoh-pico preset: zenoh-pico's group send writes each datagram on its blocking socket and returns
 # once the socket took it (`vendor/zenoh-pico/src/transport/common/tx.c` @
 # `static z_result_t _z_transport_tx_send_n_msg_inner(`). A behaviour of a group's sends, not a
-# door, so it implies nothing and the host profiles keep it as they keep the send's. Not the zenoh-c
-# ABI's: its groups are the tokio engine's, whose group writes from a task of its own.
+# door, so it implies nothing and the host profiles keep it as they keep the send's. The zenoh-c
+# ABI's too: its library joins its groups on the cooperative engine, whose send it is.
 [[capability]]
 id = "multicast-send-hold"
 kconfig = "WZ_CAP_MULTICAST_SEND_HOLD"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
 implies = []
 help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
 
@@ -3628,8 +3628,8 @@ id = "group-own-source-filter"
 kconfig = "WZ_CAP_GROUP_OWN_SOURCE_FILTER"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
 implies = []
 help = "A group's joined socket is given a filter the kernel runs on each datagram before it is queued, which drops the member's own, so they never wake its reader, on a host whose sockets take one (Linux) (wz-own). Off, the member's own datagrams reach the joined socket and its receive drops each by its source address and port, as zenoh-pico's group read drops them."
 
@@ -3645,8 +3645,8 @@ id = "group-port-kept"
 kconfig = "WZ_CAP_GROUP_PORT_KEPT"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
 implies = []
 help = "The port a group named on port 0 was given at its first join is kept for its joins again, so the group is addressed by one port for as long as the session holds it (wz-own). Off, each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's, and the session keeps no table of its groups' ports."
 
@@ -3659,8 +3659,8 @@ id = "multicast-loopback"
 kconfig = "WZ_CAP_MULTICAST_LOOPBACK"
 default = "off"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
 implies = []
 help = "The multicast-loopback policy's on and off, each set on the sockets of a session's groups (wz-own). Off, the policy holds os-default alone, as no socket of zenoh-pico's sets the loopback, and a document that states on or off is refused by name."
 

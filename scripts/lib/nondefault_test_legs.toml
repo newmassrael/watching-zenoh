@@ -1062,6 +1062,13 @@
 "wz-capi-coop:aggregation:::a72a5f06 listen" = ""
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
+# The arena's tests in a build with no standard library and none of the defaults, where the
+# tables lie in the session's arena: the one leg that compiles the crate's own tests without
+# `std`, so a test that reads a part of the arena only a `std` build keeps is seen to fail.
+"wz-capi-coop:arena::tests:::50cb5bfc" = "wz-capi-coop|hook|arena::tests::|"
+"wz-capi-coop:arena::tests:::50cb5bfc -default" = ""
+"wz-capi-coop:arena::tests:::50cb5bfc queryable" = ""
+
 # The ABI's place for the advanced caches of a session, laid out by the plan of the bytes the
 # session gives them, in a build that counts them (`arena::tests::`, `advanced`).
 "wz-capi-coop:arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them|"
@@ -5989,6 +5996,20 @@
 # reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::aggregate::tests::|"
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
+
+# The tables of chunks and the late commits of a reserved block, moved here from the session core:
+# the commit of a table's chunks as a take first reaches them, and the account they commit by.
+"wz-heap:*:0e9d155a" = "wz-heap|hook||"
+"wz-heap:*:0e9d155a commit-rows" = ""
+
+# The build of no heap and no pool, which answers no block whatever is asked.
+"wz-heap:*:43253f51" = "wz-heap|hook||"
+"wz-heap:*:43253f51 -default" = ""
+
+# The build whose every block is the pool's (`block-pool`): a take answered from the pool the
+# program laid and from no heap, and a value's block given back to it.
+"wz-heap:*:96ae81df" = "wz-heap|hook||"
+"wz-heap:*:96ae81df block-pool" = ""
 
 # What a hosted OS tells a node about its network, and the multicast sockets built from it,
 # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and

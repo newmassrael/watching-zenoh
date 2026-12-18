@@ -360,7 +360,7 @@ impl<T> OwnPlaced<T> {
         };
         let layout = Layout::new::<T>();
         // The layout is of some bytes (above), so the on-use policy's entry takes a block of it.
-        let at = wz_session_core::on_use::take_block(layout, false)
+        let at = wz_heap::take_block(layout, false)
             .ok_or(ArenaRefused::NoMemory {
                 bytes: layout.size(),
             })?
@@ -396,7 +396,7 @@ impl<T> Drop for OwnPlaced<T> {
         // this layout and `OwnVacant::fill` handed on, given back once, after it.
         unsafe {
             ManuallyDrop::drop(&mut self.value);
-            wz_session_core::on_use::give_block(at, Layout::new::<T>());
+            wz_heap::give_block(at, Layout::new::<T>());
         }
     }
 }
@@ -436,7 +436,7 @@ impl<T> Drop for OwnVacant<T> {
     fn drop(&mut self) {
         // SAFETY: the allocation is the one `OwnPlaced::vacant` took with this layout, holding no
         // value (a filled one never reaches this drop), given back once, here.
-        unsafe { wz_session_core::on_use::give_block(self.at.cast::<u8>(), Layout::new::<T>()) }
+        unsafe { wz_heap::give_block(self.at.cast::<u8>(), Layout::new::<T>()) }
     }
 }
 

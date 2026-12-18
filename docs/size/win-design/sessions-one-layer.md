@@ -161,8 +161,8 @@ step that crosses several lanes names each lane's part.
 | **OL-2c one relation: gets** | `query_rows`, `reply_hold` | S1: a get a row | part of QUERY | sz-get | 1,500 to 3,000 | - |
 | **OL-2d one relation: the engine's row view** (withdrawn 2026-12-18 by the coordinating session; the rows after it follow OL-2a) | `registry`, `reach`, `hold`, `column`, `ledger`, `filter_scope` (DELIVER's `pinned` and `deliveries` give 0; read by job, no body to delete: `docs/size/steps/row-view-by-job.md`) | S1: the relation the one index | CONN, DECL | rx-deliver | 0 | - |
 | **OL-3 the op once** | the engine's half of each op (`put_on_faces`, `decide_put`, `get_on`, `retire_gets_by`, `hand_reply`, `run_peer_queryable`, `assemble`, `lend_session`, `Session::close`, `Session::look`, `session_turn`, `declare_row`, `declare_entity`) | S3: one method each | PUT, QUERY, OPEN, READ, DECL | perf-tx (PUT), sz-get / edge-doors (QUERY), session-open (OPEN), readturn (READ), L3-1 (DECL) | 18,000 to 26,000 | - |
-| **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), ws-conn (cells) | 4,000 to 6,000 | - |
-| **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 3,000 to 6,000 | - |
+| **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), rx-deliver-1218 (cells; was ws-conn) | 4,000 to 6,000 | - |
+| **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | rx-deliver-1218 (measure first; was ws-conn) | 3,000 to 6,000 | - |
 | **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 15,000 to 18,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
@@ -188,7 +188,8 @@ folds WS-F, OL-2a to OL-2d fold WS-R, and OL-7 is folded into WS-2. OL-3 is spli
 - OL-3d OPEN, session-open, 2,500 to 3,500
 - OL-3e DECL, L3-1, 500 to 1,500
 
-OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn), 2,000 to 3,000 each.
+OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn; rx-deliver-1218 since
+2026-12-18 by the coordinating session's decision), 2,000 to 3,000 each.
 OL-6 is split into OL-6a (readturn), OL-6b (perf-tx) and OL-6c (l3-group). OL-6b is 0: the
 send state is already one (`transport_tx::BatchTx` is `send_place::SendPlace`), so there is no
 second copy on the session's side to delete, and a move of code as it stands only moves bytes
@@ -211,11 +212,11 @@ lane. OL-4b and OL-5 cut across the jobs and are counted inside them, not added.
 | OL-8c | GROUP | 15,873 | 83 | 15,779 | 6,000 | 9,779 to 9,798 | l3-group |
 | OL-8d | PUT | 15,276 | 593 | 14,606 | 6,000 | 8,606 to 8,742 | perf-tx |
 | OL-8e | QUERY | 25,011 | 13,467 | 9,793 | 4,500 | 5,293 to 8,391 | sz-get |
-| OL-8f | CONN | 5,535 | 848 | 4,577 | 4,000 | 577 to 772 | ws-conn-1216 |
+| OL-8f | CONN | 5,535 | 848 | 4,577 | 4,000 | 577 to 772 | rx-deliver-1218 (was ws-conn-1216) |
 | OL-8g | TEXT | 3,991 | 0 | 3,991 | 2,500 | 1,491 to 1,491 | ws-text-scout |
 | OL-8h | ADV | 4,076 | 1,947 | 1,876 | 1,000 | 876 to 1,324 | preset-api-b |
 | OL-8i | SCOUT | 4,212 | 2,597 | 1,277 | 1,200 | 77 to 675 | preset-scout |
-| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 1,758 to 1,790 | ws-conn-1216 |
+| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 0: withdrawn, its bodies other families' work (`sessions-rest-map.md` 7) | rx-deliver-1218 (was ws-conn-1216) |
 | | OPEN, REMOTE, DELIVER | | | | | 0 (covered) | |
 | **sum** | | | | **100,029** | **55,200** | **46,683 to 52,834** | |
 
@@ -280,6 +281,9 @@ behaviour. A behaviour that moves names its test in the step that moves it.
     `ok_or`: about 10,100), not `?` (`branch` 9,146), which carries real errors.
   - OL-5's estimate is therefore 3,000 to 6,000: half or less of the lookup checks, and at most
     700 of the atomics.
+  - Re-read 2026-12-18 by what those bytes do (`docs/size/steps/cells-and-checks.md`): the api
+    image threads by its contract, so its atomics stay, and a lookup's check is a compare and a
+    branch of a line whose other bytes are the work; OL-5 is api 500 to 1,500, OL-4b 300 to 700.
 - **OL-2's split between the lanes** was decided with L3-1's owner (the four rows OL-2a to
   OL-2d above). OL-2a goes first. OL-2d follows OL-1.
 - **The peer case** (61,314 against 29,888) is read by module only. Its JSON is needed to split the

@@ -1,0 +1,12 @@
+title = "a reply handed as the sample a subscriber is handed, beside its reply word"
+design = "docs/size/steps/query-path.md"
+section = "6"
+status = "not-started"
+families = ["doors", "query"]
+cases = ["pico-api-coop-nostd"]
+owner = "door-query"
+# Written with GQ's hand_reply: the engine reads a Response into a SampleRef, the row's callback
+# hands marshal_sample's view inside the loaned reply.
+estimate = [900, 1300]
+deletes = ["hand_reply", "lend_parts", "ReplyMarshal::sample_of", "ReplyMarshal::lent"]
+after = ["QP-1"]

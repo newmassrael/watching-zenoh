@@ -4924,12 +4924,12 @@ pub struct AllocatorMemory;
 
 impl ArenaMemory for AllocatorMemory {
     fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-        wz_session_core::on_use::take_block(layout, false)
+        wz_heap::take_block(layout, false)
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's contract: `reserve` took `base` for `layout`, given back once.
-        unsafe { wz_session_core::on_use::give_block(base, layout) }
+        unsafe { wz_heap::give_block(base, layout) }
     }
 }
 
@@ -5226,8 +5226,7 @@ impl OwnHandle {
         let layout =
             Layout::from_size_align(bytes, ARENA_ALIGN).map_err(|_| ArenaRefused::TooLarge)?;
         // The layout's size is not zero, so the on-use policy's entry takes a block of it.
-        let base = wz_session_core::on_use::take_block(layout, true)
-            .ok_or(ArenaRefused::NoMemory { bytes })?;
+        let base = wz_heap::take_block(layout, true).ok_or(ArenaRefused::NoMemory { bytes })?;
         Ok(Some(Self {
             place: HandlePlace { base, bytes },
         }))
@@ -5252,7 +5251,7 @@ impl Drop for OwnHandle {
         let HandlePlace { base, bytes } = self.place;
         if let Ok(layout) = Layout::from_size_align(bytes, ARENA_ALIGN) {
             // SAFETY: `taken` took the block for this layout, given back once, here.
-            unsafe { wz_session_core::on_use::give_block(base, layout) };
+            unsafe { wz_heap::give_block(base, layout) };
         }
     }
 }
@@ -5294,8 +5293,8 @@ pub(crate) struct SessionArena {
     /// The count of the block the arena lies in, which every value placed in it that may outlive
     /// the session takes one of its own of (`Self::runtime_place`).
     hold: KeptHold,
-    /// Where the arena starts, which the tests read its bytes from.
-    #[cfg(all(test, feature = "std"))]
+    /// Where the arena starts, which the tests read its bytes and its tables' offsets from.
+    #[cfg(test)]
     start: NonNull<u8>,
 }
 
@@ -5303,13 +5302,13 @@ pub(crate) struct SessionArena {
 impl SessionArena {
     /// The arena over the tail of a session's image.
     pub(crate) fn over(tail: ImageTail) -> Self {
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(test)]
         let start = tail.at();
         let (arena, hold) = tail.into_arena();
         Self {
             arena,
             hold,
-            #[cfg(all(test, feature = "std"))]
+            #[cfg(test)]
             start,
         }
     }
@@ -5389,8 +5388,9 @@ impl SessionArena {
         unsafe { Laid::over(&self.arena) }
     }
 
-    /// The arena, which the tests lend spans of as an arena lends them.
-    #[cfg(test)]
+    /// The arena, which the tests lend spans of as an arena lends them: the host's tests and the
+    /// faces' places' tests.
+    #[cfg(all(test, any(feature = "std", wz_face_spans)))]
     pub(crate) fn arena_mut(&mut self) -> &mut Arena {
         &mut self.arena
     }
@@ -6378,20 +6378,23 @@ mod tests {
     }
 
     /// A row of a size the list cannot state is laid out by no plan: the arena is refused as too
-    /// large and the rows before it stay, so no report reads a size cut short. Turned red by a
-    /// size kept in the bits the list has for it.
+    /// large and the rows before it stay, so no report reads a size cut short. The row is of no
+    /// entry, so it takes no byte and the list alone refuses it. Turned red by a size kept in the
+    /// bits the list has for it.
     #[cfg(all(not(feature = "runtime-plan"), target_pointer_width = "64"))]
     #[test]
     fn a_row_past_what_the_list_states_is_refused() {
+        let largest = u32::MAX as usize & !(ARENA_ALIGN - 1);
         let mut plan = empty_plan();
-        plan.put(ArenaPart::EndpointTexts, 1, u32::MAX as usize);
-        assert_eq!(plan.settled(), Ok(()), "CONTROL: the largest size stated");
-        plan.put(ArenaPart::FaceRows, 1, u32::MAX as usize + 1);
-        assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
+        plan.put(ArenaPart::EndpointTexts, 1, largest);
         assert_eq!(
-            plan.rows().next().map(|row| row.entry_bytes),
-            Some(u32::MAX as usize)
+            plan.settled(),
+            Ok(()),
+            "CONTROL: the largest row an arena's 32 bits reserve"
         );
+        plan.put(ArenaPart::FaceRows, 0, u32::MAX as usize + 1);
+        assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
+        assert_eq!(plan.rows().next().map(|row| row.entry_bytes), Some(largest));
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's

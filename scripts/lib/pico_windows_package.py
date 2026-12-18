@@ -1297,10 +1297,19 @@ def library_features(features: list[str], table: dict[str, list[str]]) -> list[s
     return list(features)
 
 
-def library_args(features: list[str], dependency: str = LIB_DEPENDENCY) -> list[str]:
-    """Cargo's feature arguments of the C library's crate for the ABI crate's `features`: each
-    named through the crate's dependency `dependency` on the ABI crate, over none of the defaults."""
-    return ["--no-default-features", "--features", ",".join(f"{dependency}/{f}" for f in features)]
+def library_args(features: list[str], dependency: str = LIB_DEPENDENCY,
+                 patches: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Cargo's arguments of the C library's crate for the ABI crate's `features`: each named
+    through the crate's dependency `dependency` on the ABI crate, over none of the defaults, then
+    the configuration's `patches` (`wz_config.resolved_patches`)."""
+    return ["--no-default-features", "--features", ",".join(f"{dependency}/{f}" for f in features), *patches]
+
+
+def ext_library_args(ext_list: list[str], patches: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Cargo's arguments of the additional library's crate (`EXT_CRATE`) for its own feature list
+    `ext_list`, over none of its defaults, then the configuration's `patches`: it reaches the
+    session core, so a package's build that left them off would link the tree's slot in it."""
+    return ["--no-default-features", *(["--features", ",".join(ext_list)] if ext_list else []), *patches]
 
 
 # A product version as a package's maker gives it: `major.minor.patch`, each a decimal number with no
@@ -4408,15 +4417,18 @@ def resolve_profile_at(decl: dict, given: profile_input.Profile, extra: tuple[pa
             raise Refusal(f"`{fragment}` is no fragment to merge after the profile {profile} (no such file)")
     try:
         kconf = wz_config.resolve([path, *extra])
-        # The limits and policies the one resolver gives the build (`wz_config.resolved_build`).
-        _, env_lines = wz_config.resolved_build(decl, "pico", kconf)
+        # The limits and policies the one resolver gives the build (`wz_config.resolved_build`),
+        # and the patches every cargo run of it takes; its feature arguments are the ABI crate's,
+        # which the library names through its dependency (`library_args`).
+        _, env_lines = wz_config.resolved_build(decl, "pico", kconf, [path, *extra])
+        patches = wz_config.resolved_patches(kconf, [path, *extra])
         # The profile's capabilities on the engine it chose, as `--resolve-features pico` prints them.
         features = wz_config.resolved_features(decl, "pico", kconf)
     except wz_config.PresetError as err:
         raise Refusal(f"profile {profile} does not resolve: {err}") from err
     statement = wz_config.resolved_statement(decl, "pico", kconf,
                                              {"kind": "presets", "inputs": [path.name, *(p.name for p in extra)]})
-    return {"features": features, "env": parse_env_lines(env_lines),
+    return {"features": features, "env": parse_env_lines(env_lines), "patches": patches,
             "ext_env": ext_environment(decl, kconf, env_lines, features), "statement": statement,
             "profile": profile, "profile_file": profile_input.record(given), "preset": None, "with": [],
             "word": profile, "said": f"profile `{profile}`"}
@@ -4436,6 +4448,7 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
     try:
         kconf = wz_config.resolve([], original=original)
         _, env_lines = wz_config.resolved_build(decl, "pico", kconf)
+        patches = wz_config.resolved_patches(kconf)
         features = wz_config.resolved_features(decl, "pico", kconf)
     except wz_config.PresetError as err:
         raise Refusal(f"{defconfig.name} does not resolve: {err}") from err
@@ -4448,7 +4461,7 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
             raise Refusal(f"{original}'s preset already has `{feature}`, so `--with` adds nothing")
     added = list(with_features)
     said = f"the library's default build for the preset `{original}`"
-    return {"features": [*features, *added], "env": parse_env_lines(env_lines),
+    return {"features": [*features, *added], "env": parse_env_lines(env_lines), "patches": patches,
             "ext_env": ext_environment(decl, kconf, env_lines, [*features, *added]), "statement": statement,
             "profile": None, "profile_file": None, "preset": original, "with": added,
             "word": preset_word(original, added),
@@ -5447,8 +5460,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
     command, its environment over the caller's)."""
     lib_args = library_args(features)
-    ext_list = ext_features(features, ext_declared)
-    ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
+    ext_args = ext_library_args(ext_features(features, ext_declared))
     crates = [(LIB_CRATE, lib_args, env)] + ([(EXT_CRATE, ext_args, ext_env)] if form == "split" else [])
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
                                          *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
@@ -6295,7 +6307,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal("the headers and the configuration documents hold what a shipped file must not: "
                       + "; ".join(found))
 
-    lib_args = library_args(features, dependency)
+    lib_args = library_args(features, dependency, plan["patches"])
     try:
         capi_library_build.graph_refusal(lib_crate, target, lib_args)
     except capi_library_build.Refusal as err:
@@ -6303,7 +6315,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # The additional library's own list: the profile's features it declares, over none of its
     # defaults, so the two libraries are built from the one list of the profile.
     ext_list = ext_features(features, set(ext["features"]) - {"default"}) if ext is not None else []
-    ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
+    ext_args = ext_library_args(ext_list, plan["patches"])
     # The split form's core is the same crate built with another cfg, so it is built in a target
     # directory of its own and the one library's build is not overwritten by it; the additional
     # library shares it when both are built in one workspace, so the crates both link compile once.
@@ -10264,6 +10276,22 @@ def selftest() -> int:
                    and outside_plan["preset"] is None and outside_plan["with"] == []
                    and outside_plan["statement"]["derived_from"] == {"kind": "presets",
                                                                      "inputs": [kept.name]})
+            # A package keeps its crate beside its profile file: the path is read from the file's directory.
+            slot_value = pathlib.Path(os.path.relpath(wz_config.ROOT / "crates" / wz_config.PACKAGE_SLOT_CRATE,
+                                                      outside)).as_posix()
+            slotted = outside / "pkg-slotted.conf"
+            slotted.write_text(registered.read_text(encoding="utf-8")
+                               + f'CONFIG_{wz_config.PACKAGE_SLOT_SYMBOL}="{slot_value}"\n', encoding="utf-8")
+            slotted_plan = resolve_build(decl, "--profile-file", str(slotted))
+            patches = wz_config.package_slot_args(slot_value, slotted)
+            expect("a profile file that names a package's crate hands every cargo run of its build the "
+                   "slot's patch, the library's and the additional library's alike, and one that names "
+                   f"none hands none ({slotted_plan['patches']})",
+                   patches != [] and slotted_plan["patches"] == patches
+                   and outside_plan["patches"] == [] == inside_plan["patches"]
+                   and library_args(["os-host"], LIB_DEPENDENCY, slotted_plan["patches"])[-len(patches):] == patches
+                   and ext_library_args(["door"], slotted_plan["patches"])[-len(patches):] == patches
+                   and library_args(["os-host"]) == library_args(["os-host"], LIB_DEPENDENCY, outside_plan["patches"]))
             test_kconfig = decl["caps"][wz_config.TEST_DOORS]["kconfig"]
             tested = outside / "pkg-tested.conf"
             tested.write_text(registered.read_text(encoding="utf-8") + f"CONFIG_{test_kconfig}=y\n",

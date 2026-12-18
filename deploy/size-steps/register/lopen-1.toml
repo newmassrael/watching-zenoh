@@ -1,0 +1,11 @@
+title = "a dial's connect written once, bounded by the kernel's send timeout"
+design = "docs/size/steps/links-open.md"
+section = "5"
+status = "branch"
+branch = "links-open-e2-1218"
+change = "I33ac245a45ed5092bb400a8ae44afbe20a11674c"
+families = ["links"]
+cases = ["*"]
+owner = "driver-links"
+estimate = [150, 300]
+deletes = ["PosixTcpSocket::connect_started_with (inlined in connect_within)", "PosixTcpSocket::connected (inlined in connect_within)"]

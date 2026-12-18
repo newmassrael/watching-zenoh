@@ -84,9 +84,9 @@ none.
 | family | wz from the cell | rows naming a body (owner, status) | named (B) | lane in this clone |
 |---|---:|---|---:|---|
 | `connectivity` and the 2,302 of section 3 | 5,339 / 0 / 0 | OL-8f `tell_faces` (`ws-conn-1216`, not-started) | 2,706 | `ws-conn-1216`: no branch, no worktree |
-| `publish-tx` | 2,765 / 666 / 666 | WP-4 `send_by_passes`, `wait_links_room` (`perf-tx-struct-1215`); OL-8d `send_by_passes` (`perf-tx`); GQ-2 `on_no_link` (`perf-tx`) | 809 | `perf-tx-struct-1215` last 2026-12-16 |
+| `publish-tx` | 2,765 / 666 / 666 | WP-4 `send_by_passes`, `wait_links_room` (`perf-tx-struct-1215`); GQ-2 `on_no_link` (`perf-tx`) | 809 | `perf-tx-struct-1215` last 2026-12-16 |
 | `scouting` | 2,257 / 0 / 2,257 | OL-8i `Scouting::step`, `begin` (`preset-scout` on main; taken over by `rx-deliver-1218`, `scout-one-look.md`); WW-S `scout_port::open`, `drain` (`unowned`); WS-3 `Taker::take` (`ws-text-scout-1216`) | 1,949 | `rx-deliver-1218` alive |
-| `open-close` | 1,350 / 470 / 1,027 | OL-8j `end_with_links` (`ws-conn-1216`); S1R-8 and PR-2 `let_go_links` | 79 / 8 / 31 | `ws-conn-1216`: none |
+| `open-close` | 1,350 / 470 / 1,027 | OL-8j `end_with_links` (`ws-conn-1216`); PR-2 `let_go_links` | 79 / 8 / 31 | `ws-conn-1216`: none |
 | `read-turn` | 1,177 / 593 / 614 | none | 0 | - |
 | `query` | 1,094 / 0 / 0 (1,742 with the request legs) | OL-8j `write_layout`, `end_held` (`ws-conn-1216`) | 294 | `ws-conn-1216`: none |
 | `rest` left | 657 / 493 / 517 | OI-Z `Placer::vacant` (`session-open-s1c-1216`, branch); DT-7 `order_of` (`decl-table-1218`); l3-W1, l3-W2 `look_input` (`l3-readturn`) | 182 / 131 / 131 | - |
@@ -97,9 +97,11 @@ The steps that name `rest` in their `families` with no body of it named are `ws-
 OK-4b (0 to 326 together). OL-4b and OL-5 cut across every family; their bytes are counted inside
 the families, not added to this cell.
 
-One body, one row, is broken twice: `send_by_passes` is named by WP-4 and OL-8d, `let_go_links` by
-S1R-8 and PR-2. A third comes with the scout's branch (`scout-rx-1218`), whose OL-8i names
-`Taker::take` as WS-3 does.
+One body, one row, was broken once: `send_by_passes` was named by WP-4 and OL-8d; OL-8d names it no
+more, as WP-4's design names the structure that replaces it (`win-peer.md` section 5.4) and OL-8d
+is a budget. S1R-8's `let_go_link` is `DirectFace::let_go_link`, not `Session::let_go_links`,
+which `s1-link-life-owner.md` keeps as the read's let-go and PR-2 alone names. A second comes with
+the scout's branch (`scout-rx-1218`), whose OL-8i names `Taker::take` as WS-3 does.
 
 ## 5. The largest works no live step names
 
@@ -148,3 +150,34 @@ do not name yet.
 - The figures of the 12-15 reading are not read again: the bodies are `40e52bfc`'s.
 - Section 3 proposes family patterns; it changes no ceiling and no reading.
 - Whether a lane is alive is read from this clone's branches and worktrees only.
+
+## 7. The cell read again for OL-8j, 2026-12-18
+
+Read from the explain reports of main `3123ff3d5f` with the families as the register holds them
+after the patterns of section 3 landed: the sessions `rest` cell is 2,055 / 1,122 / 1,146 B (api,
+client, peer) against zenoh-pico's 0, thirteen bodies, each the work of a family its patterns did
+not name. Named by these patterns (`deploy/size_register.toml`), they leave the cell at 0 / 7 / 0:
+
+| body | api / client / peer (sessions) | family | why |
+|---|---:|---|---|
+| `Session::order_of` | 555 / 555 / 555 | `declare` | the one order every door hands the tables' declaration |
+| `face::write_end` | 422 / - / - | `text` | a face's locator text, either end, as the faces' rows write it |
+| `Session::walk_read` | 227 / 185 / 185 | `read-turn` | the one walk of a link's records |
+| `Session::read_dialled` | 192 / - / - | `text` | the dialled endpoint's text, lent |
+| `Session::standing` | 171 / 151 / 151 | `declare` | the row an entity's word names |
+| `engine::router_among` | 155 / 143 / 146 | `matching` | whether a peer is a router, for the answer and a write filter's rule |
+| `Session::read_listen` | 113 / - / - | `text` | a listened endpoint's text |
+| `Session::look_input` | 51 / - / - | `read-turn` | the read's look at a link's input |
+| `kept::Shared::last_placed_retiring` | 46 / 26 / 26 | `open-close` | the last hold of a placed session let go of |
+| `face_plane::Order::hold` | 39 / - / - | `connectivity` | a change of a face held for its watchers |
+| `Session::with_places` | 36 / 35 / 35 | `open-close` | the session's places, lent |
+| `region::StateRegion::place` | 28 / - / 28 | `open-close` | the session's state placed in its region |
+| `RuntimeTables::laid_runtime` | 20 / 20 / 20 | `open-close` | the runtime laid in its tables |
+
+The same patterns move these bodies' bytes of the transport and driver areas too (`look_input`
+1,576 B of api transport, `laid_runtime` 268 B of each case's driver, `write_end` 222 of api driver,
+`walk_read`, `read_dialled`, `standing`, `router_among`, `with_places`, `last_placed_retiring`),
+and no body of any other family. So OL-8j, REST to its bound, has no body left to delete: its
+estimate's `ResponseWriter::write_layout` and `RequestWriter::write_layout` are the codec area's
+now, and `end_held` and `end_with_links` are not in the cell. It is withdrawn by this reading; the
+bodies' bytes are their families' cells', counted by the steps that reach those.

@@ -889,9 +889,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     schema,
                     entity: step.entity,
                     #[cfg(feature = "alloc")]
-                    plain: plain
-                        .zip(step.own.filter(|own| own.id != 0))
-                        .map(|(params, own)| super::PlainWay::of(params, own, order.key)),
+                    plain: plain.zip(step.own.filter(|own| own.id != 0)),
                 };
                 interest = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
                 // A publisher's filter an aggregate includes asks nothing of its own where it would

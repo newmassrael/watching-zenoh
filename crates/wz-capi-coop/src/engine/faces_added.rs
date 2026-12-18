@@ -80,15 +80,19 @@ impl Besides {
         let Self::Dialled { settled, up } = self else {
             return false;
         };
-        let reached = (0..dials)
-            .filter(|&row| {
-                row != usize::from(settled)
-                    && up
-                        .get(row / 8)
-                        .is_some_and(|bits| bits & 1 << (row % 8) != 0)
+        // A byte of rows at a time: the rows below `dials` but the settled one are owed a face, and
+        // one owed whose bit is clear is short; a row past the bits can never be counted up.
+        let settled = usize::from(settled);
+        let owed_past = dials > up.len().wrapping_mul(8);
+        owed_past
+            || up.iter().enumerate().any(|(at, &bits)| {
+                let owed = dials.saturating_sub(at.wrapping_mul(8)).min(8);
+                let mut want = (1u16 << owed).wrapping_sub(1) as u8;
+                if settled / 8 == at {
+                    want &= !(1 << (settled % 8));
+                }
+                bits & want != want
             })
-            .count();
-        reached < dials.saturating_sub(1)
     }
 
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
@@ -244,6 +248,11 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     ///
     /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
     fn hold_ports_while_handshaking(&mut self);
+
+    /// Whether the ports are to be held as the handshakes under way stand
+    /// (`Self::hold_ports_while_handshaking`), read where the session's due asks whether the
+    /// reader's seat still holds them as they are (`Timing::seat_moved`).
+    fn ports_held_wanted(&self) -> bool;
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
@@ -512,9 +521,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(never)]
     fn hold_ports_while_handshaking(&mut self) {
-        let held = self.engine.config.whatami == WhatAmI::Client
-            || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
+        let held = self.ports_held_wanted();
         self.engine.transport.links.hold_ports(held);
+    }
+
+    fn ports_held_wanted(&self) -> bool {
+        self.engine.config.whatami == WhatAmI::Client
+            || (self.handshakes_full() && !self.engine.policy.accept_pending_close())
     }
 
     // A place whose face went keeps it, its departure untold, until the watchers are told: no

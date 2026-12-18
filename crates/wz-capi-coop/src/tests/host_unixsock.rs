@@ -73,12 +73,12 @@ impl Drop for Stepped {
     }
 }
 
-/// A `unixsock-stream/` listener's read waits on the set it kept between the puts of a client: its
+/// A `unixsock-stream/` listener's read waits on its seat between the puts of a client: its
 /// port is asked once a wait finds a connection on it. Turned red by a family's port asked at
 /// every step (`SockStreamListener::asked_when_ready` false), which owes the session a look at
-/// each step and keeps every read off its kept set.
+/// each step and keeps every read off its seat.
 #[test]
-fn a_unixsock_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn a_unixsock_listener_s_read_waits_on_its_seat_between_puts() {
     const KEY: &str = "demo/sock/kept";
     let path = format!("/tmp/wzcs{}.sock", std::process::id());
     let _ = std::fs::remove_file(&path);
@@ -124,7 +124,7 @@ fn a_unixsock_listener_s_read_waits_on_its_kept_set_between_puts() {
             .expect("a put the link carries");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for _ in 0..20 {
         let before = heard.load(Ordering::SeqCst);
         client
@@ -137,9 +137,9 @@ fn a_unixsock_listener_s_read_waits_on_its_kept_set_between_puts() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
 }

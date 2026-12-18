@@ -1,0 +1,12 @@
+title = "the open's cells of the heap made in its image, at their offsets by their shape"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.7"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate; the client's and the peer's are section 10.6's. Its completion proof
+# (section 10.6) is read before it starts, RAM with it.
+estimate = [100, 300]
+deletes = ["SessionEntropy::try_held_by (heap cell)", "WaitRoom::reserved (heap take)", "ClaimRoom::reserved (heap take)", "admission_rows (heap take)"]
+after = ["OI-Z"]

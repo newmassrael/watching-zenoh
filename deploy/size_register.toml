@@ -21,7 +21,7 @@ about = "a handshake longer than the link's buffer read through, extensions pass
 id = "scouting"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::"]
+wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::", "::lookup_turn\\b"]
 pico = ["scout", "_z_hello", "copy_hello"]
 about = "scouting and the open's lookup of a node: the stepped scout's port, the windows, the Hello tables, the multicast sockets"
 
@@ -37,7 +37,7 @@ about = "the walk of the host's network interfaces"
 id = "matching"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["matching", "unwatch", "filter_verdicts", "publish_verdicts", "write_filter", "declare_filtered", "filter_schema", "filter_facts", "filter_key_loan"]
+wz = ["matching", "unwatch", "filter_verdicts", "publish_verdicts", "write_filter", "declare_filtered", "filter_schema", "filter_facts", "filter_key_loan", "engine::router_among\\b"]
 pico = ["_z_write_filter", "matching_listener", "^z_publisher_get_matching_status$"]
 about = "write filters and matching listeners"
 
@@ -63,7 +63,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer(?!_dial\\b|_on\\b)", "_gets", "get_call", "selector_params", "lent_request", "::end_hold\\b", "::end_held\\b", "::send_final\\b", "keep_final", "next_get_to_end", "column_row", "column_hold_of", "column::finisher", "hand_admitted", "lent_response::"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer(?!_dial\\b|_on\\b)", "_gets", "get_call", "selector_params", "lent_request", "::end_hold\\b", "::end_held\\b", "::send_final\\b", "keep_final", "next_get_to_end", "column_row", "column_hold_of", "column::finisher", "hand_admitted", "lent_response::", "RequestLeg"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query", "pending_queries", "_z_err_encode", "_z_value_"]
 about = "gets, queries, queryables and their replies"
 
@@ -71,7 +71,7 @@ about = "gets, queries, queryables and their replies"
 id = "tasks"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["start_reader", "stop_reader", "start_ticker", "stop_ticker", "InCallback", "Cancellation", "cancel", "zp_start_read_task", "zp_stop_read_task", "zp_read_task_is_running", "handlers::", "_z_fifo_mt", "OpenClosures", "CountIn"]
+wz = ["start_reader", "stop_reader", "start_ticker", "stop_ticker", "InCallback", "Cancellation", "cancel", "zp_start_read_task", "zp_stop_read_task", "zp_read_task_is_running", "\\bzp_read\\b", "\\bzp_spin_once\\b", "handlers::", "_z_fifo_mt", "OpenClosures", "CountIn"]
 pico = ["zp_start_read_task", "zp_stop_read_task", "zp_start_lease_task", "zp_stop_lease_task", "_zp_read_task", "_zp_lease_task", "cancellation", "zp_spin_once", "zp_read", "zp_send_keep_alive", "zp_send_join"]
 about = "the reader and the ticker: their starts, stops and the callback hand-off"
 
@@ -111,7 +111,7 @@ about = "a received message dispatched to the plane that reads it"
 id = "declare"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row"]
+wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row", "EntityHandle>::key_loan\\b", "LentDeclaration>::lay\\b", "engine::Session>::order_of\\b", "engine::Session>::standing\\b"]
 pico = ["declare", "_z_register_", "_z_unregister_", "resource", "_z_get_resource", "subscription", "_z_prune_declaration", "_z_subscriber", "z_subscriber_", "z_publisher_id", "z_internal_subscriber_check", "z_internal_publisher_check", "_z_keyexpr_wire_declaration", "_z_filter_target"]
 about = "own declarations, their tables and their keys"
 
@@ -119,7 +119,7 @@ about = "own declarations, their tables and their keys"
 id = "publish-tx"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["fan_out", "put_on", "TxRoute", "send_as", "hand_lent", "decide_put", "decide_alone", "send_on_links", "call_pinned", "put_leg", "leg_of", "chain_from", "send_place", "tx_ring", "LinkLeg", "publish", "send_push", "write_owed", "tx_slot", "tx_lend", "next_peer", "pin_walk", "chunks::", "batch_link", "batch_door", "session_write", "SendParts", "WaitingOnSet", "behind_waiting_sends", "RoomTable", "look_for_room", "SiteSend", "WaitRoom", "LegAfterTake", "::send_by_passes\\b", "wait_links_room", "faces_reached", "live_to_send", "TxBuf", "TxRegion", "lent_push::", "QosLevels", "PublisherQos", "PlainPublisher", "put_options", "pubsub::write_family", "SampleParts", "life_refusal", "count_held_back", "push_held", "ReachEngine", "reach::clear_row", "reach::let_go_unfilled", "handed::"]
+wz = ["fan_out", "put_on", "TxRoute", "send_as", "hand_lent", "decide_put", "decide_alone", "send_on_links", "call_pinned", "put_leg", "leg_of", "chain_from", "send_place", "tx_ring", "LinkLeg", "publish", "send_push", "write_owed", "tx_slot", "tx_lend", "next_peer", "pin_walk", "chunks::", "batch_link", "batch_door", "session_write", "SendParts", "WaitingOnSet", "behind_waiting_sends", "RoomTable", "look_for_room", "SiteSend", "WaitRoom", "LegAfterTake", "::send_by_passes\\b", "wait_links_room", "faces_reached", "live_to_send", "TxBuf", "TxRegion", "lent_push::", "QosLevels", "PublisherQos", "PlainPublisher", "put_options", "pubsub::write_family", "SampleParts", "life_refusal", "count_held_back", "push_held", "ReachEngine", "reach::clear_row", "reach::let_go_unfilled", "handed::", "put::leg_outcome\\b"]
 pico = ["_z_write", "_z_send_", "_z_transport_tx", "_z_link_send", "_z_publisher", "_z_wbuf", "prepare_wbuf", "finalize_wbuf", "_z_push_body_encode", "deliver_push_locally", "z_internal_sample_check"]
 about = "a put decided, placed and sent"
 
@@ -135,7 +135,7 @@ about = "the faces of a session: accept, the second link to a node, the face tab
 id = "open-close"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b"]
+wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b", "process_limits::snapshot::take\\b", "engine::Session>::with_places\\b", "region::StateRegion>::place\\b", "RuntimeTables>::laid_runtime\\b", "kept::Shared>::last_placed_retiring\\b"]
 pico = ["^_z_open$", "_z_session_init", "_z_close", "_z_session_clear", "_z_session_close", "_z_open_locators", "^z_open$", "^z_close$", "_z_config", "_z_open_socket", "_z_info", "fetch_zid", "info_session", "z_session_drop", "_z_session_is_closed", "_z_session_generate_zid", "_z_session_weak_upgrade", "_z_init_logger"]
 about = "the session opened and closed, its arena and its plan"
 
@@ -143,7 +143,7 @@ about = "the session opened and closed, its arena and its plan"
 id = "read-turn"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent", "OnUnit", "DirectFace>::(?:step_look|begin_look|read_word|init_at)\\b", "\\bdrive::(?:unit_out_of_step|end_unread|control_unit)\\b", "LentRecords", "OwnerTurn", "seat::", "SeatMonitor", "Session>::(?:live|join|lock_called)\\b", "join_owed", "SessionState>::keep\\b", "drop_receive", "keep_refusal", "engine::lend_on\\b", "RowRecord", "engine::unnamed", "KeptWaits"]
+wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent", "OnUnit", "DirectFace>::(?:step_look|begin_look|read_word|init_at)\\b", "\\bdrive::(?:unit_out_of_step|end_unread|control_unit)\\b", "LentRecords", "OwnerTurn", "seat::", "SeatMonitor", "Session>::(?:live|join|lock_called)\\b", "join_owed", "SessionState>::keep\\b", "drop_receive", "keep_refusal", "engine::lend_on\\b", "RowRecord", "engine::unnamed", "KeptWaits", "::walk_read\\b", "::look_input\\b"]
 pico = ["_zp_unicast_read", "_z_socket_wait_readable", "_z_link_recv", "_z_unicast_process_messages", "read_exact", "_z_read\\b", "read_stream_size"]
 about = "the read: the session's turn, the waits and a link's receive"
 
@@ -159,7 +159,7 @@ about = "a link: its sockets, its dial, its regions"
 id = "text"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["locator_text", "kept_text", "address_text", "endpoint", "EndpointText", "locator_grammar", "LinkTexts", "EndTexts", "dialled_text", "integer_text::", "time_range", "string_array"]
+wz = ["locator_text", "kept_text", "address_text", "endpoint", "EndpointText", "locator_grammar", "LinkTexts", "EndTexts", "dialled_text", "integer_text::", "time_range", "string_array", "::read_dialled\\b", "::read_listen\\b", "wz_session_core::face::write_end\\b"]
 pico = ["_z_endpoint", "_z_locator", "config_from", "config_onto", "config_strlen", "_z_ip_port", "address", "time_range"]
 about = "locators, endpoints and addresses as text"
 
@@ -248,7 +248,7 @@ id = "connectivity"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
 # After interest-replay, which takes the tells of the declarations named tell_faces_*.
-wz = ["::tell_faces\\b", "next_face_change", "z_info_links", "z_info_transports", "tell_hub", "connectivity::", "face_link_at"]
+wz = ["::tell_faces\\b", "next_face_change", "z_info_links", "z_info_transports", "tell_hub", "connectivity::", "face_link_at", "Telling>::read_row\\b", "face_listener_rows::", "StatePlaces>::faces\\b", "face_plane::Order>::hold\\b"]
 pico = ["connectivity", "z_info_links", "z_info_transports"]
 about = "the faces' watchers: a link or a transport that came up or went, told to its listeners"
 
@@ -297,6 +297,94 @@ case = "pico-peer-coop"
 area = "transport"
 family = "interest-replay"
 reason = "the transport area's share of a family wz wins: interest-replay is wz 3871 B (sessions 3163, transport 708) against zenoh-pico 5824 B, all in its sessions area, at the reading of 2026-12-15. The share is the replay's and the Interests' sends (send_interest, send_change, at_once::send), which wz's session actions place in the transport area and zenoh-pico's _z_interest_send_decl_* in its sessions area; what the replay does over zenoh-pico's by job is its paced turns, the wait for a link's room and the session's write filters' Interests told again, work zenoh-pico does not do, and RXD-P1 moves this image by 0 (docs/size/steps/replay-one-walk.md sections 3 and 5)"
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "interest-replay"
+reason = "the transport area's share of a family wz wins: interest-replay is wz 6931 B (sessions 5455, transport 1268, driver 208) against zenoh-pico 8092 B, all in its sessions area, at the reading of 2026-12-15. The share (1268 B) is the replay's and the Interests' sends and the group member's answers (send_interest, send_change, StageReplies::offer), which wz's session actions place outside the sessions area and zenoh-pico's _z_interest_send_decl_* in it; the one walk that was to take the second copy of the walk out of this image (RXD-P1) grew every image and is withdrawn (docs/size/steps/replay-one-walk.md section 5)"
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "interest-replay"
+reason = "the driver area's share of a family wz wins: interest-replay is wz 6931 B (sessions 5455, transport 1268, driver 208) against zenoh-pico 8092 B, all in its sessions area, at the reading of 2026-12-15. The share (208 B) is the replay's and the Interests' sends and the group member's answers (send_interest, send_change, StageReplies::offer), which wz's session actions place outside the sessions area and zenoh-pico's _z_interest_send_decl_* in it; the one walk that was to take the second copy of the walk out of this image (RXD-P1) grew every image and is withdrawn (docs/size/steps/replay-one-walk.md section 5)"
+
+# ---- generic functions: the owner of each one's copies (check (f)) ----
+
+[[generic]]
+function = "wz_session_core::network_message::pull::lend_view"
+cases = ["*"]
+owner = "codec-tx"
+steps = ["AX-6"]
+reason = "the read bodies of each message kind inlined in a copy are the codec-tx lane's RXH-1 to RXH-4, rows on its branches; the number of copies has no step yet (docs/size/steps/generic-one-body.md section 6)"
+
+[[generic]]
+function = "<wz_session_core::session_state::SessionState as wz_capi_coop::engine::told::Telling>::read_row"
+cases = ["pico-api-coop-nostd"]
+owner = "rx-deliver-1218"
+reason = "RXD-C3, one body for every row asked, in two forms on the branches rx-conn3b-1218 and rx-conn3c-1218, the coordinating session choosing by measure (docs/size/steps/conn-one-reader.md section 6.1)"
+
+[[generic]]
+function = "core::ptr::drop_glue"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a copy for each type dropped, each its fields' own work, one symbol a type; the whole drop work is a third of zenoh-pico's clearing (docs/size/steps/generic-one-body.md sections 2 and 3)"
+
+[[generic]]
+function = "core::ptr::drop_in_place"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "as drop_glue: a copy for each type dropped, one symbol a type (docs/size/steps/generic-one-body.md sections 2 and 3)"
+
+[[generic]]
+function = "wz_session_core::bounded::drop_row"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a copy for each table's row type dropped, each its own work (docs/size/steps/generic-one-body.md sections 2 and 3)"
+
+[[generic]]
+function = "sce_forge_runtime::chain::walk_chain_with"
+cases = ["*"]
+owner = "codec-rx"
+reason = "codec-rx-C2, an ask of the SCE runtime, a row on the codec-rx lane's branch codec-rx-c2row"
+
+[[generic]]
+function = "sce_forge_runtime::chain::read_body"
+cases = ["*"]
+owner = "codec-rx"
+reason = "codec-rx-C2, with walk_chain_with"
+
+[[generic]]
+function = "<wz_capi_coop::engine::group::LendTx>::new::call"
+cases = ["*"]
+owner = "group-one"
+steps = ["G0-lt"]
+
+[[generic]]
+function = "wz_capi_pico::keyexpr::canonized_then"
+cases = ["*"]
+owner = "door-query"
+steps = ["D1-a"]
+reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), a row on the door-query lane's branch; the declarations' are D1-a's"
+
+[[generic]]
+function = "<wz_capi_port::column::OwnerTurn>::new::call"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a thin callback for each owner's call in a column's turn, each copy that call's own work; what they share is an Option taken and a cast (docs/size/steps/generic-one-body.md section 2)"
+
+[[generic]]
+function = "<wz_capi_coop::engine::Session>::end_answer"
+cases = ["*"]
+owner = "rx-deliver-1218"
+steps = ["RXD-G1"]
+
+[[generic]]
+function = "<wz_session_core::slot_map::SlotMap>::get_in"
+cases = ["*"]
+owner = "rx-deliver-1218"
+reason = "a shell for each table over the one out-of-line find, which takes the row's size: the target form already (docs/size/steps/generic-one-body.md section 2)"
 
 # ---- documents: every file under docs/size ----
 
@@ -393,8 +481,20 @@ path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
 [[document]]
+path = "docs/size/steps/cells-and-checks.md"
+about = "OL-4b and OL-5 measured before they are designed: the session's cells, placed tables, atomics and lookup checks by owner and by line, against zenoh-pico's fields and its gets"
+
+[[document]]
+path = "docs/size/steps/codec-rx.md"
+about = "the codec's receive side against zenoh-pico's decode: where its bytes are and the steps that cut them"
+
+[[document]]
 path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
+
+[[document]]
+path = "docs/size/steps/generic-one-body.md"
+about = "One generic, one body: the copies of each generic function read by what they copy, against zenoh-pico's macro bodies, and their owners"
 
 [[document]]
 path = "docs/size/steps/remote-one-relation.md"
@@ -565,6 +665,14 @@ path = "docs/size/steps/links-map.md"
 about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
 
 [[document]]
+path = "docs/size/steps/in-build.md"
+about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table"
+
+[[document]]
+path = "docs/size/steps/links-open.md"
+about = "the links job's open: one connect, one claim after the socket, one datagram open; structural replacement links-open"
+
+[[document]]
 path = "docs/size/steps/unicast-map.md"
 about = "the unicast job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
 
@@ -677,6 +785,10 @@ path = "docs/size/steps/one-filtered-declaration.md"
 about = "One filtered declaration: the engine keeps a publisher's id and plain way (replacement FD)"
 
 [[document]]
+path = "docs/size/steps/query-path.md"
+about = "The query path: each query job one record from the door to the wire (replacement query-path)"
+
+[[document]]
 path = "docs/size/steps/one-get-method.md"
 about = "One get method: the get's issue, its replies and its end once each, in the core (replacement GQ)"
 
@@ -687,3 +799,7 @@ about = "The sessions area as one layer, measured: each op's engine half, its ba
 [[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"
+
+[[document]]
+path = "docs/size/steps/unit-receive.md"
+about = "The receive of a unit after its decode: the cell's bodies by owner, its work and its form (RXU)"

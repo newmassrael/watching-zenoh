@@ -2,9 +2,13 @@ title = "CONN to its bound: the faces' tell and the link's row"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
 status = "not-started"
-families = ["rest", "links"]
+families = ["connectivity", "rest", "links"]
 cases = ["pico-api-coop-nostd"]
-owner = "ws-conn-1216"
+owner = "rx-deliver-1218"
 estimate = [577, 772]
 deletes = ["tell_faces", "link_of_row"]
 after = ["OL-2a"]
+# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
+# branch and no worktree.
+# By whole bodies the job's bound (1.13 times zenoh-pico's) is met after RXD-C1 to within about
+# 20 B (conn-one-reader.md section 6.1); the budget was read off the sessions area alone.
