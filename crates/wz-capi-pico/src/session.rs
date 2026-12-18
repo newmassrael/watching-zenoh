@@ -3865,7 +3865,7 @@ mod dial_set_tests {
 /// as it writes each locator a lookup finds where the config states none to connect to.
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
-    listen: &'a [&'a str],
+    listen: &'a ListenTexts<'a>,
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
     use wz_capi_coop::open_source::{EndpointTextList, OpenEndpoints};
     OpenEndpoints {
@@ -3874,6 +3874,9 @@ fn unicast_endpoints<'a>(
             strings: &[],
         },
         listen: EndpointTextList {
+            #[cfg(not(feature = "listen-set"))]
+            views: listen.as_slice(),
+            #[cfg(feature = "listen-set")]
             views: listen,
             strings: &[],
         },
@@ -3898,15 +3901,33 @@ fn stated_dials<'v, 'a>(
 
 #[cfg(test)]
 mod unicast_endpoint_tests {
-    use super::{stated_dials, unicast_endpoints, DialViews, REGION_DIALS};
+    use super::{stated_dials, unicast_endpoints, DialViews, ListenTexts, REGION_DIALS};
     use wz_capi_coop::open_source::EndpointTextList;
+
+    /// `text` as the open hands the engine the locators it listens on.
+    fn listening(text: Option<&str>) -> ListenTexts<'_> {
+        #[cfg(not(feature = "listen-set"))]
+        {
+            text
+        }
+        #[cfg(feature = "listen-set")]
+        {
+            let mut views = super::ListenViews::new_static();
+            if let Some(text) = text {
+                views
+                    .push(text)
+                    .expect("a build listens on one address at least");
+            }
+            views
+        }
+    }
 
     /// The endpoint the config states to connect to is dialled and the one it states to listen on
     /// is listened on. Turned red by the listen endpoint handed as one to dial.
     #[test]
     fn the_stated_dial_is_dialled_and_the_listen_one_listened_on() {
-        let listen = Some("tcp/0.0.0.0:7448");
-        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], listen.as_slice());
+        let listen = listening(Some("tcp/0.0.0.0:7448"));
+        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen);
         assert_eq!(
             endpoints.dial,
             EndpointTextList {
@@ -3932,7 +3953,8 @@ mod unicast_endpoint_tests {
         let (dial, counted) = stated_dials(stated.iter().copied(), &mut views);
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
         assert_eq!(counted.count, stated.len(), "every one stated is counted");
-        let endpoints = unicast_endpoints(dial, &[]);
+        let listen = listening(None);
+        let endpoints = unicast_endpoints(dial, &listen);
         assert_eq!(endpoints.dial.views, dial);
         assert_eq!(endpoints.listen, EndpointTextList::NONE);
     }
@@ -3979,6 +4001,14 @@ type ListenViews<'a> = wz_session_core::bounded::BoundedVec<
     { wz_session_core::caps::MAX_LISTENS },
     wz_session_core::bounded::Static,
 >;
+
+/// The locators the open hands the engine to listen on: the one zenoh-pico's open reads, or in a
+/// build with `listen-set` each address the open keeps, in the list's order
+/// ([`unicast_endpoints`]).
+#[cfg(not(feature = "listen-set"))]
+type ListenTexts<'a> = Option<&'a str>;
+#[cfg(feature = "listen-set")]
+type ListenTexts<'a> = ListenViews<'a>;
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
@@ -5897,10 +5927,12 @@ unsafe fn place_session(
     let dial_texts: &[&str] = if joins_a_group { &[] } else { stated_views };
     #[cfg(not(feature = "listen-set"))]
     let listen_text = listen.filter(|_| !joins_a_group);
-    #[cfg(not(feature = "listen-set"))]
-    let listen_text = listen_text.as_slice();
     #[cfg(feature = "listen-set")]
-    let listen_text: &[&str] = if joins_a_group { &[] } else { &listen_views };
+    let listen_text = if joins_a_group {
+        ListenViews::new_static()
+    } else {
+        listen_views
+    };
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
     // application drives waits for nothing, the application waiting on its own host instead.
     #[cfg(feature = "multi-thread")]
@@ -6039,7 +6071,7 @@ unsafe fn place_session(
                 // zenoh-pico keeps no transport counters.
                 stats: None,
             },
-            endpoints: unicast_endpoints(dial_texts, listen_text),
+            endpoints: unicast_endpoints(dial_texts, &listen_text),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
