@@ -1,0 +1,15 @@
+title = "a filter's id, plain way and loan written as its row is put"
+design = "docs/size/steps/one-filtered-declaration.md"
+section = "7.3"
+status = "branch"
+branch = "doors-fd2-1218"
+change = "I4a0c5bbc8f5afb31bdb7792aca649aac4cbcc235"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "doors-struct-1218"
+estimate = [400, 600]
+after = ["DS-5"]
+# The tables write the entity's id and its plain way in the filter's row as they put it, and the
+# declaration answers the words its key is lent in, so the coop engine's declare takes the session
+# once.
+deletes = ["Session::declare_filtered's second take of the session", "Session::declare_filtered's undeclaration on no loan"]
