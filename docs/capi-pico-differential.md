@@ -526,8 +526,12 @@ The test runs by name in the `wz_integration_tests_it` target of `wz-integration
 cells of ten functions, gave every cell of `z_keyexpr_is_canon`, `z_entity_global_id_new` and
 `z_slice_copy_from_buf` a row (equal cells `compared`, the NULLs zenoh-pico crashes on
 `stronger`, the lengths past their buffer `exempt`, the empty copy `pico-defect`), and those
-three left the list. The other seven stay listed: a reply error's live states need a session
-(step 6), and the rest differ in cells still to be triaged (9.2).
+three left the list. Triaged next (9.2), `z_bytes_get_contiguous_view` and
+`z_string_copy_from_str` left it too: the empty text's copy is a `pico-defect` (zenoh-c at its
+pin answers 0 for any text but NULL), and a copy past the largest payload block of wz's memory
+plan, which zenoh-pico's heap does not bound, is an exemption, as an allocation's size is not a
+contract (section 10). The five reply-error functions stay listed: their live states need a
+session (step 6).
 
 ## 10. What each part would have caught, and what it still would not
 
