@@ -1,10 +1,11 @@
 title = "the request written by the walk of the faces' owed writes"
 design = "docs/size/steps/get-issue.md"
 section = "6.2"
-status = "not-started"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "door-query"
 estimate = [1500, 2200]
 deletes = ["GetSend","GetSend::send_to","RequestNow","Session::own_after_take","Session::request_pass","RequestLeg::on_no_link"]
 after = ["GI-2"]
+reason = "the walk writes under the session's lock, which the send-lock form of the measured image does not hold over a link's wait for room; RequestNow is the one-lock form's alone (section 5.1)"

@@ -1,10 +1,10 @@
-title = "the groups' places in the same column, written by the groups' turn"
+title = "the one group of a session asked in the hold that decides the get"
 design = "docs/size/steps/get-issue.md"
 section = "6.2"
 status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "door-query"
-estimate = [700, 1000]
-deletes = ["ask_legs's groups' rounds"]
-after = ["GI-3"]
+estimate = [300, 500]
+deletes = ["ask_legs's groups' rounds in the one-group form", "ISSUE_PLACE for the group", "the group's unsent_leg"]
+after = ["GI-2"]

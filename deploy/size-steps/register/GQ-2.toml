@@ -3,8 +3,8 @@ design = "docs/size/steps/one-get-method.md"
 section = "5"
 status = "folded"
 into = ["GI-3"]
-# Carried by the get's issue's GI-3 (docs/size/steps/get-issue.md section 6.2): the request
-# written by the walk of the faces' owed writes; its bodies are that step's to judge.
+# Carried by the get's issue's GI-3 (docs/size/steps/get-issue.md section 6.2), withdrawn there:
+# the send-lock form keeps its request writer (section 5.1).
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"
