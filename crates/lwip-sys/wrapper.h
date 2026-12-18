@@ -9,7 +9,7 @@
  * R311az-1 minimum surface: init + netif lifecycle + udp raw API +
  * pbuf + ip4_addr + sys_check_timeouts (NO_SYS=1 timer pump).
  *
- * R311ir: + igmp.h (multicast scouting RX — igmp_joingroup /
+ * R311ir: + igmp.h (multicast scouting RX -- igmp_joingroup /
  * igmp_leavegroup) + ip4.h (ip4_set_default_multicast_netif).
  */
 
@@ -43,14 +43,14 @@ int wz_lwip_tcp_keepalive(const struct tcp_pcb *pcb);
 /* The port's millisecond clock, the one lwIP's timers run on. */
 unsigned int wz_lwip_now_ms(void);
 
-/* R2390 — the netif carrier seam, defined in `shim.c` beside the lwIP sources.
+/* R2390 -- the netif carrier seam, defined in `shim.c` beside the lwIP sources.
  * Declared here so bindgen emits it; both halves are C macros in lwIP, so
  * neither can be reached from Rust (see shim.c for what measured that).
  */
 int wz_lwip_any_link_up(void);
 void wz_lwip_set_all_links(int up);
 
-/* R2835 — the Ethernet netif seam, defined in `shim.c`: a netif whose MAC is
+/* R2835 -- the Ethernet netif seam, defined in `shim.c`: a netif whose MAC is
  * a Rust driver behind `tx`, and the input path for the frames it receives.
  */
 typedef int (*wz_ethif_tx_fn)(void *ctx, const u8_t *frame, u16_t len);
@@ -84,7 +84,7 @@ int wz_ethif_rx_is_lent(const struct pbuf *p);
 int wz_ethif_is_default(const struct netif *n);
 void wz_ethif_remove_all(void);
 
-/* R2841 — a link's two ends: the routed source address, the bound port. */
+/* R2841 -- a link's two ends: the routed source address, the bound port. */
 u32_t wz_lwip_route_src(u32_t dst);
 /* The name of the nth netif that holds an address, every netif's for 0. */
 int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name);

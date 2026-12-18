@@ -329,7 +329,9 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
 /// The config `z_open` is handed, taken from the caller: the session is written as a gravestone
 /// first, so it is one on every refusal after, as zenoh-c states ("the session will be in its
 /// gravestone state"), and the moved config is left null, so a defensive `z_config_drop` after
-/// the open is a no-op. `Z_ENULL` for a session or a config that is not there.
+/// the open is a no-op. `Z_ENULL` for a null session or config, which zenoh-c's references cannot
+/// be, and `Z_EINVAL` for a config in its gravestone state, as zenoh-c answers a config it is not
+/// provided (zenoh-c `src/session.rs` @ `crate::report_error!("Config not provided");`).
 ///
 /// # Safety
 /// As [`z_open`].
@@ -346,7 +348,7 @@ pub(crate) unsafe fn take_config(
     let loaned = unsafe { &raw mut (*config)._this } as *mut crate::abi::z_loaned_config_t;
     // SAFETY: as above.
     if unsafe { config_state(loaned) }.is_none() {
-        return Err(Z_ENULL);
+        return Err(Z_EINVAL);
     }
     // SAFETY: as above.
     let handle = unsafe { (*config)._this.handle };
