@@ -133,8 +133,10 @@ reads it, and read where it lies.** The record is the core's; the door adds no f
   `RowRecord<PicoReply>::hand` 890, `hand_reply::{closure#0}` 856, `lend_parts::{closure#1}` 46
   and a shim of 5).
 - **A kept query is one copy** (`QP-3`): the bytes laid once into one block of the pools, and the
-  marshal written by the dispatch's own constructor over the block's view, where it stays.
-  `write_deferred_copy`, the copy's `bind` and `clone_query_marshal`'s rebinding go.
+  marshal written by the dispatch's own constructor over the block's view, where it stays: one
+  out-of-line body (`QueryMarshal::write_at`) writes the dispatch's marshal in its frame and a
+  kept copy in its slot, and binds each there. `write_deferred_copy`, the copy's `bind` and
+  `clone_query_marshal`'s rebinding go.
 - **A reply is the core's answer** (`QP-4`, with `GQ-6`): each reply door reads its options and
   what it was moved straight into `QueryAnswer` on its frame and calls the responder once.
   `take_reply`, `PendingReply` and `answer_of` go; `send_reply` stays as the three doors' one
