@@ -7377,7 +7377,7 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 }
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
-/// session's lookup and the transport check. pico answers a null session as a closed one for all
+/// session's lookup and the step. pico answers a null session as a closed one for all
 /// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
 /// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
 /// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
@@ -7397,16 +7397,15 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             if crate::pubsub::life_refusal(engine) == Z_ERR_SESSION_CLOSED {
                 return Z_ERR_SESSION_CLOSED;
             }
-            if !engine.has_transport() {
-                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
-            }
-            // A client's link that did not write what the step handed it is a send that failed,
-            // as zenoh-pico's client answers a write its blocking socket did not take
+            // The step reads the transport off the links and groups it reaches, and asks the
+            // session only where none took it (`wz_capi_coop::Session::batch_door`). A client's
+            // link that did not write what the step handed it is a send that failed, as
+            // zenoh-pico's client answers a write its blocking socket did not take
             // (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
-            if engine.batch_step(step).written {
-                Z_OK
-            } else {
-                Z_ERR_TRANSPORT_TX_FAILED
+            match engine.batch_door(step) {
+                None => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Some(true) => Z_OK,
+                Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
             }
         }
         None => Z_ERR_SESSION_CLOSED,
@@ -9388,5 +9387,125 @@ mod open_step_tests {
             assert_eq!(left_empty, Some(true), "the placed session was dropped");
             world.end(opened.ok());
         }
+    }
+}
+
+/// The holders of a session as the open fills them and its drop gives them back.
+#[cfg(test)]
+mod session_holder_tests {
+    use super::*;
+    use crate::config::{z_config_default, z_config_drop, z_config_move};
+    use crate::result::{Z_ERR_NULL, Z_OK};
+
+    /// An open handed no session, or no config, answers `Z_ERR_NULL` and takes nothing: a config
+    /// handed beside no session stays its caller's, and a config already moved out of its block
+    /// leaves the session written null, as the open writes it before it reads the config. Turned
+    /// red by an open that consumes a config it refused, or one that leaves the caller's session
+    /// as it found it once it read the config.
+    #[test]
+    fn an_open_handed_no_session_or_no_config_answers_null_and_takes_nothing() {
+        // SAFETY: every pointer is null or to a live owned value of this frame, and the config is
+        // dropped once below, by its caller.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                z_open(
+                    core::ptr::null_mut(),
+                    z_config_move(&mut config),
+                    core::ptr::null()
+                ),
+                Z_ERR_NULL
+            );
+            assert!(
+                !config.handle.is_null(),
+                "the open refused for want of a session left the config its caller's"
+            );
+            let mut session = z_owned_session_t::null_value();
+            assert_eq!(
+                z_open(&mut session, core::ptr::null_mut(), core::ptr::null()),
+                Z_ERR_NULL
+            );
+            let mut moved = z_owned_config_t::null_value();
+            session = z_owned_session_t {
+                _val: core::ptr::NonNull::<c_void>::dangling().as_ptr(),
+                _cnt: core::ptr::null_mut(),
+            };
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut moved), core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert!(
+                session._val.is_null(),
+                "a config moved out of its block leaves the session written null"
+            );
+            z_config_drop(z_config_move(&mut config));
+        }
+    }
+
+    /// A closure counted in a session keeps the place of the session's handle, and the engine
+    /// whose arena the place lies in, past the handle's drop, which closes the session: the place
+    /// goes back, and the engine with it, when the closure is let go of. The CONTROL is the engine
+    /// standing while the handle does. Turned red by a drop that gives the place back while a
+    /// closure is counted in it, or a place that keeps the engine past its last closure.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    fn a_closure_counted_in_a_session_keeps_its_place_and_engine_until_let_go_of() {
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame until its drop below, and the hold
+        // is counted in it while its place stands.
+        unsafe {
+            let engine = EngineHold::weak(engine_held(
+                session_handle(z_session_loan(&session)).expect("an open session"),
+            ));
+            let held = session_count(z_session_loan(&session)).hold();
+            assert!(
+                engine.hold().is_some(),
+                "CONTROL: the engine stands while its handle does"
+            );
+            z_session_drop(z_session_move(&mut session));
+            let kept = engine.hold();
+            assert!(
+                kept.as_ref().is_some_and(|kept| kept.is_closed()),
+                "the counted closure keeps the engine past the handle's drop, which closed it"
+            );
+            drop(kept);
+            drop(held);
+            assert!(
+                engine.hold().is_none(),
+                "the last closure let go of gives the place back, and the engine with it"
+            );
+        }
+    }
+
+    /// The bytes each holder of a session takes in this build, printed, and the place of the
+    /// handle holding the handle, what stays beside it and the word that says whether the handle
+    /// stands, and nothing else: at most one word of the place's alignment more than those. Turned
+    /// red by a holder of the session's state added to the place beside the handle and its tail.
+    #[test]
+    fn the_place_of_a_session_holds_its_handle_its_tail_and_one_word() {
+        let handle = core::mem::size_of::<PicoSessionHandle>();
+        let tail = core::mem::size_of::<SessionTail>();
+        let place = SessionPlace::LAYOUT;
+        for (name, bytes) in [
+            ("handle", handle),
+            (
+                "handle state",
+                core::mem::size_of::<crate::session_ext::PicoSessionExt>(),
+            ),
+            ("tail", tail),
+            ("place", place.size()),
+            ("engine", core::mem::size_of::<Engine>()),
+        ] {
+            std::eprintln!("session holder {name}: {bytes} bytes");
+        }
+        assert!(
+            place.size() > handle + tail,
+            "the place holds the handle, the tail and the word beside them"
+        );
+        assert!(
+            place.size() <= handle + tail + place.align(),
+            "the place holds nothing past one word of its alignment besides the handle and the tail"
+        );
     }
 }

@@ -62,21 +62,74 @@ So `row_turn` is one form in every build: the step first, the life told after it
 look before the step goes, and with it the second copy of the ledger's arm and the replay read again
 for a look made for the books alone. `look_input` goes: its five arms are the five sites above.
 
-## 4. The target
+## 4. The target, line group by line group
 
-By 2 **L** and **R**, api / client / peer:
+The rule (the coordinator's of 2026-12-18, the same as the GO verdict's): zenoh-pico has no body for
+this part, so every byte the part keeps over zenoh-pico's is allowed only as a line group named here,
+of one of two kinds, and a group that is neither goes:
 
-| | api | client | peer |
-|---|---:|---:|---:|
-| the part now **L** | 4,782 | 2,290 | 3,489 |
-| (a) the look's own form deleted, at most **R** | 1,563 | 800 | 1,044 |
-| (b) added: the sites' calls, 20 to 50 B each over five sites; in the client the pass's entry **R** | 100 to 250 | 200 to 550 | 100 to 250 |
-| **after** | 3,319 to 3,469 | 1,690 to 2,040 | 2,545 to 2,695 |
-| **taken back** | 1,313 to 1,463 | 250 to 600 | 794 to 944 |
+- **A, work zenoh-pico does elsewhere**: the same work in another of its bodies, cited. It is kept at
+  most at the bytes of zenoh-pico's lines for it; what wz spends past them is form and goes.
+- **B, a wz feature zenoh-pico has not**: zenoh-pico's body that lacks it is cited, and the images the
+  feature is built in are named.
+- **C, form**: the look's choosing and carrying, which no event needs. It goes whole.
 
-What stays is `Session::tell`, the work each event makes, over zenoh-pico's 79 B of lines because
-zenoh-pico's carry is its failed result and reopen (P3's, `RD-1`). The read whole is `RD-1`'s
-target, which counts this part's after as its P2.
+Lines are `crates/wz-capi-coop/src/engine/direct.rs` on main `8df67f3d7b` unless named otherwise.
+The bytes by group are the line table asked as **M** in 7; until it is read, the row's estimate is
+the bound of 2 and this table is the target's shape. A row's image letters are a (api), c (client),
+p (peer).
+
+| lines | what they do | kind | zenoh-pico (rooted path @ needle) | images |
+|---|---|---|---|---|
+| `row_turn` 11566 | a group's row turned by its own turn | A | `src/transport/multicast/read.c` @ `_z_fut_fn_result_t _zp_multicast_read_task_fn(`: a task per transport | a |
+| `row_turn` 11573-11580 | the client's look before every step | C | none: the read task reads first (`src/transport/unicast/read.c` @ `if (!_z_unicast_client_read(ztu, curr_peer, &to_read)) {`) | c |
+| `row_turn` 11587, `walk` 12445 on, inlined | the step: the link's input read and handed out | A, and not this part's | `src/transport/unicast/read.c` @ `static bool _z_unicast_client_read(` and @ `static z_result_t _z_unicast_process_messages(`: P1's (`RD-1`), where its bytes are to be counted | a c p |
+| `walk`'s `wz_owes_answers` lines | the answers a link had no room for kept and sent first | B | none: a reply is sent at once with its query's congestion control, waiting or dropped (`src/net/primitives.c` @ `z_result_t _z_send_reply(`) | a |
+| `walk`'s `not(wz_told_at_once)` lines | the declarations a link had no room for written before its input | B | none: a declaration's send waits for the transport's send mutex (`src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`), nothing is kept owed | a p |
+| `row_turn` 11595-11604 | the test `looks` | C | none | a p |
+| `look_input` 13302 | a placing left to the face's place tried again | B | none: a send waits for the transport's send mutex (`src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`), and the read places no send's parts | a (`wz_place_waits`) |
+| `look_input` 13316 | the open owed to the dial role's life | A as the open's input, B as an open that returns at the dial (`OpenUntil::DialBegun`) | `src/net/session.c` @ `z_result_t _z_open(`, which blocks until the handshake | a c p |
+| `look_input` 13319 | the dial a life still owes | B | none: `src/net/session.c` @ `_z_fut_fn_result_t _z_client_reopen_task_fn(` opens at once or waits 1 s | a (`wz_place_waits`) |
+| `next_input` 5384 | a group's life told what its group came to | A | `src/transport/multicast/lease.c` @ `_z_fut_fn_result_t _zp_multicast_lease_task_fn(` | a |
+| `next_input` 5393, `faces.rs` `read_face` 4823 on | the link's reading: a handshake completed or over, a dial answered, a link made at its dial | A for the end (`src/transport/unicast/read.c`'s failed process), B for the rest: a handshake and a dial read by a read that does not block | `src/transport/unicast/transport.c` @ `static z_result_t _z_unicast_handshake_open(` blocks in the open | a c p |
+| `read_face`'s `read_node` (`listen`) | a node two links reached held by one face, the other standing by | B | none: `src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(` adds every peer it is handed | a p |
+| `read_face`'s `read_departure` (`connectivity`) | the departure told before a dial again | A | `src/transport/unicast/lease.c` @ `_z_connectivity_peer_disconnected(zs, &disconnected_peer` | none of the three |
+| `look` 11708 | the session's lock | A | `src/transport/unicast/lease.c` @ `_z_transport_peer_mutex_lock(&ztu->_common);` in the failed result | a c p |
+| `look` 11716-11727 (`wz_face_joins`) | a link that joined the face carried over | B | none | none of the three |
+| `look` 11728 | the facts a loss ends | A | `src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);` and `_z_transport_clear` | a c p |
+| `look` 11732-11767 | the input chosen, `moves_link`, `dials`, `books` | C | none | a c p |
+| `look` 11775, 11869-11876, 11886, 11895 (client) | the gets timed out, the matching read, the ledger settled, the jobs due | A, moved to E6 | `src/session/query.c` @ `_z_pending_query_process_timeout`, `src/net/filtering.c` @ `_z_write_filter_callback`, the executor's timed tasks | c |
+| `look` 11780-11797 | the carry called with the input | A | `src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_failed_result(`: P3's | a c p |
+| `look` 11798-11821 | the place read after the carry: a dial the program answered between two steps, the replay owed, the rest of the face, the endpoints besides | A for the replay (`src/net/session.c` @ `if (!_z_network_message_slist_is_empty(s->_declaration_cache)) {`) and the besides (`src/transport/manager.c` @ `_z_fut_fn_result_t _zp_add_peers_task_fn(`); B for the program's answer to a dial (app-driven); the rest is the wait's mark, P1's | as named | a c p |
+| `look` 11822-11853 | the life's next due armed, or the session ended | A | the lease task's `_z_fut_fn_result_wake_up_after`; the failed result's `return _z_fut_fn_result_ready();` | a c p |
+| `look` 11854-11866 (client) | the replay read again for a look made for the books alone | C | none | c |
+| `look` 11877-11884 (`listen`) | the face marked at rest for the wait | P1's, not this part's | none: the read task waits on every peer (`_z_unicast_wait_peer_event`) | a p |
+| `look` 11892-11925 | the hand-outs: a lost link's tokens, the gets a loss ended, the answers owed, the faces told | A for the tokens (`src/transport/unicast/lease.c` @ `_z_liveliness_subscription_undeclare_all(zs);`) and the faces told (`_z_connectivity_peer_disconnected`); B for the gets ended with the link that carried them (zenoh-pico ends them at their timeout or at the session's close, `src/session/utils.c` @ `_z_flush_pending_queries(zn);`) and for the answers owed | as named | a c p |
+| `look` 11934-11958 | the replay's turn after the lock, the router's hold | A for the replay; the router is in none of the three | `src/net/session.c` @ `ret = _z_send_n_msg(s, n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);` in the reopen | a c p |
+| `look` 11959-11972 | the open told it is over; what the look came to | A for the open (`_z_open`'s return); C for `Looked` | as named | a c p |
+
+The lines that run where the dial role's look finds its face `Up` or `Held` and dials the
+endpoints besides at once (l3-readturn's WP-1a, after `match looked`) are A
+(`src/transport/manager.c` @ `_z_fut_fn_result_t _zp_add_peers_task_fn(`) and stay at that edge in `Session::tell`.
+
+**The target in the ultimate structure**: the A groups at the bytes of the zenoh-pico lines each
+cites, plus the B groups at their own, plus nothing else: every C group goes, and so does what an A
+group spends past its zenoh-pico lines. The step inlined in `row_turn` is P1's and leaves this
+part's count; the M reading gives each group its bytes, and the row's estimate is set from them.
+The earlier bound (`read-life-by-events.md` 8.4.2, the look's own form 1,563 / 800 / 1,044 and the
+sites 100 to 250 / 200 to 550 / 100 to 250 added) is the first two steps' share of that, not the
+target.
+
+**Why the read cannot simply carry the life as zenoh-pico's does.** What stays is the carry and the
+work it calls (P3), and the structure above already tells it from the line that read the event, as
+zenoh-pico's read task calls `_zp_unicast_failed_result` from its failed process. Two things keep
+the carry a call under the session's lock rather than lines of the read: a session's read steps
+many faces with nothing of the session held (`RD-1`'s pass), while the life's effects write the
+session's tables (tokens, gets, the replay, the faces told), which zenoh-pico writes under its
+session and peer mutexes too (`_z_session_transport_mutex_lock`, `_z_transport_peer_mutex_lock`);
+and wz's open and dials do not block, so a handshake's and a dial's steps arrive by the same read and
+are told to the same life, where zenoh-pico's open reads them in a blocking sequence of its own. The
+life machine itself, its size against zenoh-pico's failed result and reopen, is P3's and `WW-E`'s.
 
 ## 5. What it deletes
 
@@ -93,7 +146,9 @@ as a choice (its reading stays, called by E1 and E2), `Session::tell_found` wher
 With l3-readturn: this part takes `Session::look`, `look_input`, `DirectFace::next_input` and
 `row_turn`'s test; l3-readturn keeps every body that builds, holds or hands in the pass's wait
 (`link_wait`, `seat_wait`, the seat, `FoundPorts`, `end_wait`, `session_turn`'s `back` and
-`told`), and `l3-W1`'s steps on its branches (L1 to L3 landed; L5 to L7b) stay its own. With
+`told`), and `l3-W1`'s steps on its branches (L1 to L3 landed; L5 to L7b) stay its own. Its WP-1a
+(`l3-wp1a`) adds to `Session::look`, after `match looked`, the dial of the endpoints besides where
+the dial role's face is found `Up` or `Held`: those lines stay at that edge in `Session::tell`. With
 `RD-1` (unit-receive): P4 keeps `session_turn` and `serve_session`; the ledger's arm both forms
 call (`serve_ledger`) is the body P4's ledger entry calls, written once here and kept there.
 

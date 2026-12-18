@@ -4,7 +4,9 @@ section = "8.3"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "perf-tx"
+# A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 800]
 deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words", "Session::prepared_body", "Session::send_prepared", "put_options", "SendParts::fold"]
 after = ["S3-6-2"]

@@ -39,12 +39,27 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Tra
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// The bytes of one place of the session's table of faces: the face's row, its told column and
-    /// this engine's record of the face beside them, as the open lays the places out in the
-    /// arena (`crate::arena::ArenaPlan::lay_face_rows`).
+    /// Where a face's read slot and send place lie in its place's block of the session's table of
+    /// faces (`direct::FaceSlots`): past the place's part under the session's lock, on the row's
+    /// alignment, so one stride reaches both.
+    #[cfg(wz_face_spans)]
+    pub(crate) const FACE_ROW_AT: usize = {
+        assert!(
+            core::mem::align_of::<super::direct::DirectFace<L, C, Abi>>()
+                <= wz_session_core::bounded::ARENA_ALIGN,
+            "a block's face row is aligned for a row"
+        );
+        core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>()
+            .next_multiple_of(core::mem::align_of::<super::direct::DirectFace<L, C, Abi>>())
+    };
+
+    /// The bytes of one block of the session's table of faces: the place under the session's
+    /// lock (the face's row, its told column and this engine's record of the face), then the
+    /// face's read slot and send place (`Self::FACE_ROW_AT`), as the open lays the blocks out in
+    /// the arena (`crate::arena::ArenaPlan::lay_face_rows`).
     #[cfg(wz_face_spans)]
     pub(crate) const FACE_ROW_BYTES: usize =
-        core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>();
+        Self::FACE_ROW_AT + core::mem::size_of::<super::direct::DirectFace<L, C, Abi>>();
 
     /// The bytes of the head of the session's image: its count, its state (the region, which
     /// holds this engine's record of each face beside the face's row, or the session's own state

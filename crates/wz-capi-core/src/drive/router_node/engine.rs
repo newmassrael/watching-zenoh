@@ -772,13 +772,28 @@ impl wz_capi_port::SessionApi for RouterState {
         0
     }
 
-    // A query by one leg of the node's own face, the liveliness tokens by another.
-    fn get(
+    // A query by one leg of the node's own face, the liveliness tokens by another, on every link:
+    // the node reads no set of links, which it refuses by name as the provided answer does, and no
+    // querier's filter, which leaves every link the get may use. A key the door read must be asked
+    // in its canon form is written first, and asked as its text.
+    fn issue_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        wz_capi_port::LinksNotHonoured::unless_unrestricted(order.links)?;
+        if let Some(dialect) = order.canon {
+            return wz_capi_port::in_canon_form(order.keyexpr, dialect, |form| {
+                wz_capi_port::SessionApi::issue_get(
+                    self,
+                    &order.in_form(form, &WireKey::literal()),
+                    token,
+                    callback,
+                )
+            })
+            .unwrap_or(Err(Refusal::KeyTooLong));
+        }
         // A closed node asks nothing, as upstream's query on a session whose primitives are gone
         // fails (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`).
         if RouterState::is_closed(self) {
@@ -789,18 +804,18 @@ impl wz_capi_port::SessionApi for RouterState {
         // which is all the node keeps of a get.
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
-        match ask.of {
+        match order.of {
             wz_capi_port::GetOf::Query(query) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.
                 let (own, callback) = crate::fan_undo::owned_get(fan, callback);
                 let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
-                self.query_get(ask.keyexpr, query, own.as_deref().or(fan), callback)
+                self.query_get(order.keyexpr, query, own.as_deref().or(fan), callback)
             }
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { .. } => {
                 let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
-                self.tokens_get(ask.keyexpr, fan, callback)
+                self.tokens_get(order.keyexpr, fan, callback)
             }
             #[cfg(not(feature = "liveliness-get"))]
             wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
@@ -823,7 +838,7 @@ impl wz_capi_port::SessionApi for RouterState {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // Refused on a closed node, and when it states what the router does not read, as a
-        // query's `get` is.
+        // query's `issue_get` is.
         if RouterState::is_closed(self) {
             return Err(Refusal::Closed);
         }
@@ -837,7 +852,7 @@ impl wz_capi_port::SessionApi for RouterState {
         let fan = own.as_deref().or(fan);
         // The node keeps the query past the call, as options: the slots the caller lent are copied.
         let opts = &query.to_owned_options();
-        // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
+        // One leg, as a query's `issue_get`'s, holding a count of the get's callback as it does: the
         // node's own face asks, with the chunk as the value, and the router sends its descriptor
         // to a face that negotiated shared memory and its bytes to any other
         // (`RouterState::get_numbered_shm`).
@@ -1099,10 +1114,10 @@ impl RouterState {
     }
 }
 
-/// The two kinds of get of the node, which the port's one get ([`wz_capi_port::SessionApi::get`]) picks by
+/// The two kinds of get of the node, which the port's one get ([`wz_capi_port::SessionApi::issue_get`]) picks by
 /// the kind its ask names.
 impl RouterState {
-    /// A query of the node ([`wz_capi_port::SessionApi::get`]): one leg, the node's own face asking.
+    /// A query of the node ([`wz_capi_port::SessionApi::issue_get`]): one leg, the node's own face asking.
     fn query_get(
         &self,
         keyexpr: &str,
@@ -1139,7 +1154,7 @@ impl RouterState {
         Ok(1)
     }
 
-    /// The liveliness tokens alive on `keyexpr` ([`wz_capi_port::SessionApi::get`]).
+    /// The liveliness tokens alive on `keyexpr` ([`wz_capi_port::SessionApi::issue_get`]).
     #[cfg(feature = "liveliness-get")]
     fn tokens_get(
         &self,

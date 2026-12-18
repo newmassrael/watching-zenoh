@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["multicast"]
 cases = ["*"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # Read by owner at 7fa31a59d7 (docs/size/steps/group-one-face.md section 0.6): 5,255 B moved
 # by the ledger's rules at a73668e755, 787 by three more (multicast_peer_lost, multicast_params,
 # group_hold); a place, every image 0.

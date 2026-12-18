@@ -4,7 +4,9 @@ section = "6"
 status = "not-started"
 families = ["open-close", "peers"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd"]
-owner = "unit-receive"
+# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [1500, 4500]
 deletes = ["SetSource::build", "RawRows::bind_place", "RawRows::detach", "ChainSlots::take", "ChainSlots::lent_at", "ChainSlots::release"]
 # Steps (1) and (2) of the design's section 6, which may land as one item. Step (3), the client's

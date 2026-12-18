@@ -4,7 +4,9 @@ section = "2.8"
 status = "not-started"
 families = ["multicast"]
 cases = ["*"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # After G0-s1 the seat at a look stands in app-link builds alone, beside the join's open: the
 # program's answer becomes the life's pending dial answered, which opens the session through the
 # body the join calls, and the seat goes in every build.

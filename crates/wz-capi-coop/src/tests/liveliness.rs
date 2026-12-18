@@ -907,15 +907,15 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
         );
         let answered: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = answered.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/ls/**",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/ls/**",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: DeadlineTold::Reply,
                 },
-            },
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 into.lock().unwrap().push(view.keyexpr.to_owned());
@@ -996,15 +996,15 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
         let asked_before = router.seen(|s| s.interests);
         let answered: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = answered.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/liveliness/alive",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/liveliness/alive",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: DeadlineTold::Reply,
                 },
-            },
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 into.lock().unwrap().push(view.keyexpr.to_owned());

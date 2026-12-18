@@ -334,12 +334,12 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
         }
         let end = End(ended.clone());
         let into = replies.clone();
-        let issued = listener.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "lab/q/x",
-                wire: &WireKey::aliased(43, Some("/x".to_owned())),
-                of: wz_capi_port::GetOf::Query(&remote_get().ask()),
-            },
+        let issued = listener.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "lab/q/x",
+                &WireKey::aliased(43, Some("/x".to_owned())),
+                wz_capi_port::GetOf::Query(&remote_get().ask()),
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
@@ -407,12 +407,12 @@ mod shared_get_allocations {
                 .cast::<core::ffi::c_void>();
             let opts = remote_get();
             let ask = || {
-                listener.get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: "lab/q/x",
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&opts.ask()),
-                    },
+                listener.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        "lab/q/x",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&opts.ask()),
+                    ),
                     None, // SAFETY: the counter is a static, which outlives every get.
                     unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
                 )
@@ -1190,15 +1190,15 @@ fn a_liveliness_subscribers_interest_follows_the_links_form() {
 /// A liveliness get on [`ASKED`], asked by the declaration `declared`.
 #[cfg(feature = "liveliness-get")]
 fn alive_by(engine: &IpEngine, declared: ExprId) {
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
-            keyexpr: ASKED,
-            wire: &WireKey::aliased(declared, None),
-            of: wz_capi_port::GetOf::Tokens {
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            ASKED,
+            &WireKey::aliased(declared, None),
+            wz_capi_port::GetOf::Tokens {
                 timeout_ms: 5_000,
                 told: wz_session_core::reply_sink::DeadlineTold::Reply,
             },
-        },
+        ),
         None,
         ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
     );
@@ -1416,12 +1416,12 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
         }
     }
     let end = End(ended.clone());
-    let issued = client.get(
-        wz_capi_port::GetAsk {
-            keyexpr: "lab/z",
-            wire: &WireKey::aliased(44, None),
-            of: wz_capi_port::GetOf::Query(&remote_get().ask()),
-        },
+    let issued = client.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            "lab/z",
+            &WireKey::aliased(44, None),
+            wz_capi_port::GetOf::Query(&remote_get().ask()),
+        ),
         None,
         ReplyCallback::shared(move |_: &ReplyRef<'_>| {
             let _held = &end;

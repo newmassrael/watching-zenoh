@@ -312,6 +312,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."capi_pico_differential.py"]
+mem_mb = 512
+where = "local"
+
+[tool."capi_pico_differential.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."capi_replay_abi_pin.py"]
 mem_mb = 512
 where = "local"
@@ -609,6 +617,14 @@ mem_mb = 512
 where = "local"
 
 [tool."ensure_zenohd_at_pin.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."entity_image_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."entity_image_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 

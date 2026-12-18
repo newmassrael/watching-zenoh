@@ -4,7 +4,9 @@ section = "6.6"
 status = "not-started"
 families = ["links"]
 cases = ["*"]
-owner = "perf-tx"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # estimate read off the explain of main 40e52bfc before the spike measures the record's shape
 estimate = [400, 700]
 deletes = ["StreamFlow::wait_for_room_lent", "StreamFlow::room_for", "StreamFlow::wait_for_room"]

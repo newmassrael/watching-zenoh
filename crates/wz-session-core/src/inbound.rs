@@ -2389,152 +2389,36 @@ pub(crate) fn read_control(
 }
 
 /// [`read_control`] of the message `header` begins, its chain shown to `hook`, which names the
-/// entry a chain refuses.
+/// entry a chain refuses. The message is read by the transport message's dispatch
+/// (`sources/codecs/transport_message.scxml`), each arm's view handed to [`ControlVisit`].
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 fn read_control_by<'a>(
     hook: &mut crate::ext_admit::ChainAdmission<'a>,
     header: u8,
     bytes: &'a [u8],
 ) -> Result<(ControlRead<'a>, usize), InboundParseError> {
+    // A Frame and a Fragment are the unit walk's to read, and an id of no transport message ends
+    // the link unread; the dispatch's default arm would read the last as an OAM.
+    if !reads_as_control(header & 0x1F) {
+        return Ok(unread_control());
+    }
     let mut cursor = SceCursor::new(bytes);
-    // An Init whose zid is no zid, refused once its chain's own refusal has been asked.
-    #[cfg(feature = "codec-init-body")]
-    let mut unnamed = None;
-    // The role bits of an Init or a JOIN, judged in the one place behind the zid: bits that name
-    // a role for a message that states none.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-join"))]
-    let mut role = wz_codecs::whatami::WhatAmI::Router.to_wire();
-    // Each arm reads its message, showing each entry of the chain it carries to the one hook, and
-    // names the message's facts and the chain the judgement reads beside them, an Init's or an
-    // Open's.
-    let (facts, list): (ControlFacts<'_>, ReadList<'_>) = match header & 0x1F {
+    let mut visit = ControlVisit {
         #[cfg(feature = "codec-init-body")]
-        wire_const::T_MID_INIT => {
-            let mut view = TransportInitView::default();
-            hook.judged(&mut cursor, |cursor, hook| {
-                TransportInitView::decode_with(cursor, &mut view, hook)
-            })?;
-            // The fixed profile refuses a body its storage cannot hold, the cookie past its
-            // capacity; the view holds any, so the decoder's storing is asked for its verdict.
-            #[cfg(feature = "session-slot")]
-            view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
-            // A cookie past the build's bound is refused as the slot profile's storing refuses
-            // it, and not read only to be left out of the Open that echoes it.
-            #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-            refuse_unkept_cookie(
-                view.body
-                    .cookie
-                    .as_option()
-                    .map(|cookie| cookie.inner().as_slice()),
-            )?;
-            role = view.body.whatami();
-            let zid = match crate::session_zid::SessionZid::new(view.body.zid.inner()) {
-                Ok(zid) => Some(zid),
-                Err(refused) => {
-                    unnamed = Some(refused);
-                    None
-                }
-            };
-            (
-                ControlFacts::Init(InitFacts {
-                    is_ack: (view.header & wire_const::FLAG_T_INIT_A) != 0,
-                    version: view.body.version,
-                    whatami: view.body.whatami(),
-                    zid,
-                    s: view.body.s,
-                    cookie: view
-                        .body
-                        .cookie
-                        .as_option()
-                        .map(|cookie| cookie.inner().as_slice()),
-                }),
-                view.extensions.as_option().map(|list| *list.inner()),
-            )
-        }
-        #[cfg(feature = "codec-open-body")]
-        wire_const::T_MID_OPEN => {
-            let mut view = TransportOpenView::default();
-            hook.judged(&mut cursor, |cursor, hook| {
-                TransportOpenView::decode_with(cursor, &mut view, hook)
-            })?;
-            #[cfg(feature = "session-slot")]
-            view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
-            // A cookie past the build's bound is refused as the slot profile's storing refuses
-            // it, and not read only to be left out of the Open that echoes it.
-            #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-            refuse_unkept_cookie(
-                view.body
-                    .cookie
-                    .as_option()
-                    .map(|cookie| cookie.inner().as_slice()),
-            )?;
-            (
-                ControlFacts::Open(OpenFacts {
-                    is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
-                    // R311ku — the seconds form is projected back to milliseconds at the wire
-                    // boundary, as the decoded Open's lease is.
-                    lease: crate::lease::lease_from_wire(
-                        (view.header & wire_const::FLAG_T_OPEN_T) != 0,
-                        view.body.lease,
-                    ),
-                    initial_sn: view.body.initial_sn,
-                    cookie: view
-                        .body
-                        .cookie
-                        .as_option()
-                        .map(|cookie| cookie.inner().as_slice()),
-                }),
-                view.extensions.as_option().map(|list| *list.inner()),
-            )
-        }
-        // A Close's and a KeepAlive's chains are judged for their admission and handed to no
-        // reader.
-        #[cfg(feature = "codec-close")]
-        wire_const::T_MID_CLOSE => {
-            let mut view = TransportCloseView::default();
-            hook.judged(&mut cursor, |cursor, hook| {
-                TransportCloseView::decode_with(cursor, &mut view, hook)
-            })?;
-            (
-                ControlFacts::Close {
-                    reason: view.body.reason,
-                    session: (view.header & wire_const::FLAG_T_CLOSE_S) != 0,
-                },
-                None,
-            )
-        }
-        #[cfg(feature = "codec-keep-alive")]
-        wire_const::T_MID_KEEP_ALIVE => {
-            read_keep_alive(&mut cursor, hook)?;
-            (ControlFacts::KeepAlive, None)
-        }
-        // A JOIN is acted on in nothing it says, but it is read to its end with the decoder's
-        // refusals, in the decoder's order (the message, its chain, its zid, its role), so the
-        // walk of the unit steps over it as the decoder's reading does. Nothing of it is kept: the
-        // zid is judged where it lies, the role where an Init's is and the chain by its admission
-        // alone.
-        #[cfg(feature = "codec-join")]
-        wire_const::T_MID_JOIN => {
-            // Shown to the one hook the header named, which a JOIN's chain is judged by.
-            role = pass_join(&mut cursor, hook)?;
-            (ControlFacts::Unhandled, None)
-        }
-        // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
-        // them, and nothing of it is kept.
-        wire_const::T_MID_OAM => {
-            pass_oam(&mut cursor, hook)?;
-            (ControlFacts::Unhandled, None)
-        }
-        _ => {
-            return Ok((
-                ControlRead {
-                    facts: ControlFacts::Unread(core::marker::PhantomData),
-                    chain: ReadChain::EMPTY,
-                },
-                0,
-            ))
-        }
+        unnamed: None,
+        #[cfg(any(feature = "codec-init-body", feature = "codec-join"))]
+        role: wz_codecs::whatami::WhatAmI::Router.to_wire(),
     };
+    let Some((facts, list)) = hook.judged(&mut cursor, |cursor, hook| {
+        wz_codecs::transport_message::TransportMessageView::dispatch_with(cursor, hook, &mut visit)
+    })??
+    else {
+        return Ok(unread_control());
+    };
+    #[cfg(feature = "codec-init-body")]
+    let unnamed = visit.unnamed;
+    #[cfg(any(feature = "codec-init-body", feature = "codec-join"))]
+    let role = visit.role;
     // What the hook holds of the chain the message showed it is asked here alone: the refusal of
     // keeping an entry, and what the readers of an Init's or an Open's chain take of it.
     #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
@@ -2573,30 +2457,295 @@ fn read_control_by<'a>(
     ))
 }
 
-/// Read the KeepAlive at `cursor` to its end where it lies, its chain shown to `hook`, the one
-/// [`read_control`] builds for the message, and nothing of it kept: the admission `hook` then
-/// answers of the chain is all [`read_control`] answers of it.
-///
-/// Out of line so that `codec-keep-alive` owns a symbol in a build whose receive is in place: the
-/// message has no body, and inlined into `read_control` its read leaves no name that exists with
-/// the feature and not without it. `CODEC_ELISION_WITNESS[codec-keep-alive]` in
-/// `scripts/measure-codec-footprint.sh` names it, because this read, not [`decode_keep_alive`],
-/// is the one such a build links (`drive::control_unit`).
+/// Whether [`read_control`] reads a message of the transport id `id`: every transport message this
+/// build reads but the two the unit's walk reads (a Frame and a Fragment), and no id that names
+/// none. Asked of this crate's features, as the codec crate may hold an arm by another consumer's.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+const fn reads_as_control(id: u8) -> bool {
+    id == wire_const::T_MID_OAM
+        || (cfg!(feature = "codec-init-body") && id == wire_const::T_MID_INIT)
+        || (cfg!(feature = "codec-open-body") && id == wire_const::T_MID_OPEN)
+        || (cfg!(feature = "codec-close") && id == wire_const::T_MID_CLOSE)
+        || (cfg!(feature = "codec-keep-alive") && id == wire_const::T_MID_KEEP_ALIVE)
+        || (cfg!(feature = "codec-join") && id == wire_const::T_MID_JOIN)
+}
+
+/// What [`read_control`] answers for a message it does not read: unread, of an extent it cannot
+/// know.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+fn unread_control<'a>() -> (ControlRead<'a>, usize) {
+    (
+        ControlRead {
+            facts: ControlFacts::Unread(core::marker::PhantomData),
+            chain: ReadChain::EMPTY,
+        },
+        0,
+    )
+}
+
+/// What [`read_control`] makes of the arm the transport message's dispatch reads: the facts the
+/// judgement reads and the chain beside them, an Init's or an Open's, or none for a message of an
+/// arm this build does not read. A refusal a reader adds to its codec's (a cookie past the bound, a
+/// reserved encoding) is answered as the read's.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+type Visited<'a> = Result<Option<(ControlFacts<'a>, ReadList<'a>)>, InboundParseError>;
+
+/// The visitor [`read_control`] hands the transport message's dispatch. Each arm's method is
+/// written under the codec crate's feature of that arm (`wz_codecs::when_codec_*`), which is on
+/// wherever this crate's is and may be on where it is off; such a method is not reached
+/// (`reads_as_control`) and answers none.
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+struct ControlVisit {
+    /// Why an Init's zid is no zid, refused once its chain's own refusal has been asked.
+    #[cfg(feature = "codec-init-body")]
+    unnamed: Option<crate::session_zid::ZidError>,
+    /// The role bits of an Init or a JOIN, judged behind the zid: bits that name a role for a
+    /// message that states none.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-join"))]
+    role: u8,
+}
+
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+impl<'a>
+    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ChainAdmission<'a>>
+    for ControlVisit
+{
+    type Out = Visited<'a>;
+
+    // A transport OAM: its encoding and its chain are judged as the decoder judges them, and
+    // nothing of it is kept.
+    fn visit_codec_zenoh_transport_oam(
+        &mut self,
+        view: wz_codecs::transport_oam::TransportOamView<'a>,
+        _: &mut crate::ext_admit::ChainAdmission<'a>,
+    ) -> Visited<'a> {
+        refuse_reserved_oam(&view)?;
+        Ok(Some((ControlFacts::Unhandled, None)))
+    }
+
+    wz_codecs::when_codec_init_body! {
+        fn visit_codec_zenoh_transport_init(
+            &mut self,
+            view: wz_codecs::transport_init::TransportInitView<'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
+        ) -> Visited<'a> {
+            #[cfg(feature = "codec-init-body")]
+            {
+                self.init(view)
+            }
+            #[cfg(not(feature = "codec-init-body"))]
+            {
+                let _ = view;
+                Ok(None)
+            }
+        }
+    }
+
+    wz_codecs::when_codec_open_body! {
+        fn visit_codec_zenoh_transport_open(
+            &mut self,
+            view: wz_codecs::transport_open::TransportOpenView<'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
+        ) -> Visited<'a> {
+            #[cfg(feature = "codec-open-body")]
+            {
+                open_facts(view)
+            }
+            #[cfg(not(feature = "codec-open-body"))]
+            {
+                let _ = view;
+                Ok(None)
+            }
+        }
+    }
+
+    // A Close's and a KeepAlive's chains are judged for their admission and handed to no reader.
+    wz_codecs::when_codec_close! {
+        fn visit_codec_zenoh_transport_close(
+            &mut self,
+            view: wz_codecs::transport_close::TransportCloseView<'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
+        ) -> Visited<'a> {
+            #[cfg(feature = "codec-close")]
+            {
+                Ok(Some((
+                    ControlFacts::Close {
+                        reason: view.body.reason,
+                        session: (view.header & wire_const::FLAG_T_CLOSE_S) != 0,
+                    },
+                    None,
+                )))
+            }
+            #[cfg(not(feature = "codec-close"))]
+            {
+                let _ = view;
+                Ok(None)
+            }
+        }
+    }
+
+    // Out of line so that `codec-keep-alive` owns a symbol in a build whose receive is in place:
+    // the message has no body, and inlined its read leaves no name that exists with the feature and
+    // not without it. `CODEC_ELISION_WITNESS[codec-keep-alive]` in
+    // `scripts/measure-codec-footprint.sh` names it.
+    wz_codecs::when_codec_keep_alive! {
+        #[inline(never)]
+        fn visit_codec_zenoh_transport_keep_alive(
+            &mut self,
+            view: wz_codecs::transport_keep_alive::TransportKeepAliveView<'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
+        ) -> Visited<'a> {
+            let _ = view;
+            #[cfg(feature = "codec-keep-alive")]
+            {
+                Ok(Some((ControlFacts::KeepAlive, None)))
+            }
+            #[cfg(not(feature = "codec-keep-alive"))]
+            {
+                Ok(None)
+            }
+        }
+    }
+
+    // A Frame and a Fragment are not handed to this reader (`reads_as_control`).
+    fn visit_codec_zenoh_transport_frame_header(
+        &mut self,
+        _: wz_codecs::transport_frame_header::TransportFrameHeaderView<'a>,
+        _: &mut crate::ext_admit::ChainAdmission<'a>,
+    ) -> Visited<'a> {
+        Ok(None)
+    }
+
+    wz_codecs::when_codec_fragment! {
+        fn visit_codec_zenoh_transport_fragment_header(
+            &mut self,
+            _: wz_codecs::transport_fragment_header::TransportFragmentHeaderView<'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
+        ) -> Visited<'a> {
+            Ok(None)
+        }
+    }
+
+    // A JOIN is acted on in nothing it says, but it is read to its end with the decoder's refusals,
+    // in the decoder's order (the message, its chain, its zid, its role), so the walk of the unit
+    // steps over it as the decoder's reading does. Nothing of it is kept: the zid is judged where
+    // it lies, the role where an Init's is and the chain by its admission alone.
+    wz_codecs::when_codec_join! {
+        fn visit_codec_zenoh_transport_join(
+            &mut self,
+            view: wz_codecs::transport_join::TransportJoinView<'a>,
+            _: &mut crate::ext_admit::ChainAdmission<'a>,
+        ) -> Visited<'a> {
+            #[cfg(feature = "codec-join")]
+            {
+                self.role = join_role(&view)?;
+                Ok(Some((ControlFacts::Unhandled, None)))
+            }
+            #[cfg(not(feature = "codec-join"))]
+            {
+                let _ = view;
+                Ok(None)
+            }
+        }
+    }
+
+    // Not reached: `reads_as_control` answers every id no arm names before the dispatch.
+    fn other(
+        &mut self,
+        _: wz_codecs::transport_message::TransportMessageUnknownTag,
+        _: wz_codecs::transport_oam::TransportOamView<'a>,
+        _: &mut crate::ext_admit::ChainAdmission<'a>,
+    ) -> Visited<'a> {
+        Ok(None)
+    }
+
+    // Not reached: `reads_as_control` answers an id of an arm this build does not read first.
+    fn unbuilt(&mut self, _: u8) -> Result<Visited<'a>, sce_forge_runtime::codec::CodecError> {
+        Ok(Ok(None))
+    }
+}
+
+#[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
+impl ControlVisit {
+    /// An Init's facts, read off its view, and its zid and role kept for the refusals asked once
+    /// its chain's own refusal has been.
+    #[cfg(feature = "codec-init-body")]
+    fn init<'a>(&mut self, view: TransportInitView<'a>) -> Visited<'a> {
+        // The fixed profile refuses a body its storage cannot hold, the cookie past its
+        // capacity; the view holds any, so the decoder's storing is asked for its verdict.
+        #[cfg(feature = "session-slot")]
+        view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
+        // A cookie past the build's bound is refused as the slot profile's storing refuses it,
+        // and not read only to be left out of the Open that echoes it.
+        #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
+        refuse_unkept_cookie(
+            view.body
+                .cookie
+                .as_option()
+                .map(|cookie| cookie.inner().as_slice()),
+        )?;
+        self.role = view.body.whatami();
+        let zid = match crate::session_zid::SessionZid::new(view.body.zid.inner()) {
+            Ok(zid) => Some(zid),
+            Err(refused) => {
+                self.unnamed = Some(refused);
+                None
+            }
+        };
+        Ok(Some((
+            ControlFacts::Init(InitFacts {
+                is_ack: (view.header & wire_const::FLAG_T_INIT_A) != 0,
+                version: view.body.version,
+                whatami: view.body.whatami(),
+                zid,
+                s: view.body.s,
+                cookie: view
+                    .body
+                    .cookie
+                    .as_option()
+                    .map(|cookie| cookie.inner().as_slice()),
+            }),
+            view.extensions.as_option().map(|list| *list.inner()),
+        )))
+    }
+}
+
+/// An Open's facts, read off its view.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-unicast",
-    feature = "codec-keep-alive"
+    feature = "codec-open-body"
 ))]
-#[inline(never)]
-fn read_keep_alive<'a>(
-    cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'a>,
-) -> Result<(), InboundParseError> {
-    let mut view = TransportKeepAliveView::default();
-    hook.judged(cursor, |cursor, hook| {
-        TransportKeepAliveView::decode_with(cursor, &mut view, hook)
-    })?;
-    Ok(())
+fn open_facts(view: TransportOpenView<'_>) -> Visited<'_> {
+    #[cfg(feature = "session-slot")]
+    view.body.clone().try_into_owned_in::<HandshakeStorage>()?;
+    // A cookie past the build's bound is refused as the slot profile's storing refuses it, and
+    // not read only to be left out of the Open that echoes it.
+    #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
+    refuse_unkept_cookie(
+        view.body
+            .cookie
+            .as_option()
+            .map(|cookie| cookie.inner().as_slice()),
+    )?;
+    Ok(Some((
+        ControlFacts::Open(OpenFacts {
+            is_ack: (view.header & wire_const::FLAG_T_OPEN_A) != 0,
+            // R311ku — the seconds form is projected back to milliseconds at the wire boundary,
+            // as the decoded Open's lease is.
+            lease: crate::lease::lease_from_wire(
+                (view.header & wire_const::FLAG_T_OPEN_T) != 0,
+                view.body.lease,
+            ),
+            initial_sn: view.body.initial_sn,
+            cookie: view
+                .body
+                .cookie
+                .as_option()
+                .map(|cookie| cookie.inner().as_slice()),
+        }),
+        view.extensions.as_option().map(|list| *list.inner()),
+    )))
 }
 
 /// A participant's refusal of an Init, a JOIN or a Hello whose role, in its 2-bit wire form, is
@@ -2632,6 +2781,16 @@ pub(crate) fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError
 /// read's: an entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and
 /// the owned decode stores it on the heap, which refuses no body, so a second walk of it refuses
 /// nothing.
+#[cfg(all(feature = "codec-join", feature = "alloc"))]
+fn pass_join<'a>(
+    cursor: &mut SceCursor<'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'a>,
+) -> Result<u8, InboundParseError> {
+    join_role(&crate::join_decode::join_at(cursor, Some(hook))?)
+}
+
+/// A JOIN's role bits, once the zid it names is judged one: the refusals a participant adds to the
+/// read of a JOIN, whichever read it ([`pass_join`], [`read_control`]).
 #[cfg(all(
     feature = "codec-join",
     any(
@@ -2639,13 +2798,10 @@ pub(crate) fn refuse_undefined_role(whatami: u8) -> Result<(), InboundParseError
         all(feature = "codec-frame", feature = "session-unicast")
     )
 ))]
-fn pass_join<'a>(
-    cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'a>,
+fn join_role(
+    view: &wz_codecs::transport_join::TransportJoinView<'_>,
 ) -> Result<u8, InboundParseError> {
-    let view = crate::join_decode::join_at(cursor, Some(hook))?;
-    if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner().as_slice())
-    {
+    if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.inner().as_slice()) {
         return Err(InboundParseError::InvalidZid(refused));
     }
     Ok(view.body.whatami())
@@ -2654,20 +2810,31 @@ fn pass_join<'a>(
 /// Read the transport OAM at `cursor` to its end with the refusals its decode answers (its chain
 /// as read, the reserved encoding), keeping nothing: neither its body nor a ZBuf extension of its
 /// chain is copied. The chain's refusals are its read's, as `pass_join`'s are.
-#[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-unicast")
-))]
+#[cfg(feature = "alloc")]
 fn pass_oam<'a>(
     cursor: &mut SceCursor<'a>,
     hook: &mut crate::ext_admit::ChainAdmission<'a>,
 ) -> Result<(), InboundParseError> {
-    use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
+    use wz_codecs::transport_oam::TransportOamView;
     // The view built as its read returns it, with no default of it made first.
-    let view = hook.judged(cursor, |cursor, hook| {
+    refuse_reserved_oam(&hook.judged(cursor, |cursor, hook| {
         cursor.read_frame(|reader| TransportOamView::read_with(reader, hook))
-    })?;
-    if matches!(view.body, TransportOamViewVariant::Default { .. }) {
+    })?)
+}
+
+/// The refusal of a transport OAM whose encoding is the reserved one, which a participant adds to
+/// the read of an OAM, whichever read it ([`pass_oam`], [`read_control`]).
+#[cfg(any(
+    feature = "alloc",
+    all(feature = "codec-frame", feature = "session-unicast")
+))]
+fn refuse_reserved_oam(
+    view: &wz_codecs::transport_oam::TransportOamView<'_>,
+) -> Result<(), InboundParseError> {
+    if matches!(
+        view.body,
+        wz_codecs::transport_oam::TransportOamViewVariant::Default { .. }
+    ) {
         return Err(InboundParseError::ReservedEncoding);
     }
     Ok(())
@@ -2828,9 +2995,9 @@ fn extent_of<'a>(
 /// only through `parse_unit_into`: one with no allocator, whose receive
 /// decodes each message into its slot, or the observer's read. Behind this
 /// boundary it is one symbol that exists with `codec-keep-alive` and not
-/// without it. A build whose receive is in place links `read_keep_alive`
-/// instead, which is the witness the footprint gate names, since its
-/// measurement binary (`wz-ap-demo`) is such a build.
+/// without it. A build whose receive is in place links the KeepAlive method of
+/// [`read_control`]'s visitor instead, which is the witness the footprint gate
+/// names, since its measurement binary (`wz-ap-demo`) is such a build.
 #[cfg(feature = "codec-keep-alive")]
 #[inline(never)]
 fn decode_keep_alive(
@@ -4351,6 +4518,45 @@ mod control_read_tests {
         assert_eq!(used, 2);
         let (message, used) =
             read_control(crate::ext_admit::ChainRules::BUILD, &[0x1F]).expect("an unread id");
+        assert!(matches!(message.facts(), ControlFacts::Unread(_)));
+        assert_eq!(used, 0);
+    }
+
+    /// A Frame, a Fragment and an id of no transport message are answered unread, of an extent
+    /// the reader cannot know, whatever bytes follow their header: none is read by the transport
+    /// message's dispatch, whose default arm would read an unnamed id as an OAM and whose Frame
+    /// arm would refuse a head cut short. Turned red by a reader that hands any of them to the
+    /// dispatch.
+    #[test]
+    fn a_frame_a_fragment_and_an_unnamed_id_are_answered_unread_with_no_extent() {
+        for unit in [
+            &[wire_const::T_MID_FRAME][..],
+            &[wire_const::T_MID_FRAME, 0x01, 0x1D][..],
+            &[wire_const::T_MID_FRAGMENT][..],
+            &[0x08, 0x01][..],
+            &[0x1F][..],
+        ] {
+            let (message, used) = read_control(crate::ext_admit::ChainRules::BUILD, unit)
+                .unwrap_or_else(|refused| panic!("{unit:02x?}: {refused:?}"));
+            assert!(
+                matches!(message.facts(), ControlFacts::Unread(_)),
+                "{unit:02x?}"
+            );
+            assert_eq!(used, 0, "{unit:02x?}");
+        }
+    }
+
+    /// A build that reads no Init answers one unread, of no extent, as it answers an id of no
+    /// transport message, whether the codec crate leaves the Init's arm out or holds it by another
+    /// consumer's feature. Turned red by an arm a build does not read refused as not built.
+    #[cfg(not(feature = "codec-init-body"))]
+    #[test]
+    fn a_build_that_reads_no_init_answers_one_unread() {
+        let (message, used) = read_control(
+            crate::ext_admit::ChainRules::BUILD,
+            &[wire_const::T_MID_INIT, 0x09],
+        )
+        .expect("an Init this build does not read");
         assert!(matches!(message.facts(), ControlFacts::Unread(_)));
         assert_eq!(used, 0);
     }

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The transport message: one of the eight kinds, told by the id in the low
+     five bits of its first byte. A batch is these laid one after the other.
+
+     Mirrors upstream zenoh `TransportMessage` (`commons/zenoh-codec/src/
+     transport/mod.rs`) and zenoh-pico `_z_transport_message_decode`
+     (`src/protocol/codec/transport.c`).
+
+     The byte is peeked and not consumed: each kind's document declares it as
+     its own header, its flags included. The message has no field of its own,
+     which is what makes the generated code read one by its dispatch (SCE ADR
+     0202): the view of the arm its id names, handed to that arm's method. A
+     Frame and a Fragment are their headers here; the payload after a header is
+     not of this document.
+
+     An arm is compiled under the build feature its codec is. The OAM and the
+     Frame header are in every build.
+
+     The eight ids leave the five bits' range open, so the variant needs a
+     default arm (SCE ADR 0100), and only an arm every build has may be it
+     (SCE ADR 0072): the OAM. A reader that answers an id of no transport
+     message otherwise tests the id before it dispatches. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="transport_message">
+  <sce:import src="transport_oam.scxml"             kind="codec" as="codec_zenoh_transport_oam"/>
+  <sce:import src="transport_init.scxml"            kind="codec" as="codec_zenoh_transport_init"/>
+  <sce:import src="transport_open.scxml"            kind="codec" as="codec_zenoh_transport_open"/>
+  <sce:import src="transport_close.scxml"           kind="codec" as="codec_zenoh_transport_close"/>
+  <sce:import src="transport_keep_alive.scxml"      kind="codec" as="codec_zenoh_transport_keep_alive"/>
+  <sce:import src="transport_frame_header.scxml"    kind="codec" as="codec_zenoh_transport_frame_header"/>
+  <sce:import src="transport_fragment_header.scxml" kind="codec" as="codec_zenoh_transport_fragment_header"/>
+  <sce:import src="transport_join.scxml"            kind="codec" as="codec_zenoh_transport_join"/>
+  <datamodel>
+    <sce:variant tag="peek.mid">
+      <sce:peek-byte id="peek" sce:type="uint8">
+        <sce:flag name="mid" bit="0" width="5"/>
+      </sce:peek-byte>
+      <sce:arm value="0x00" type="codec_zenoh_transport_oam" default="true"/>
+      <sce:arm value="0x01" type="codec_zenoh_transport_init" feature="codec-init-body"/>
+      <sce:arm value="0x02" type="codec_zenoh_transport_open" feature="codec-open-body"/>
+      <sce:arm value="0x03" type="codec_zenoh_transport_close" feature="codec-close"/>
+      <sce:arm value="0x04" type="codec_zenoh_transport_keep_alive" feature="codec-keep-alive"/>
+      <sce:arm value="0x05" type="codec_zenoh_transport_frame_header"/>
+      <sce:arm value="0x06" type="codec_zenoh_transport_fragment_header" feature="codec-fragment"/>
+      <sce:arm value="0x07" type="codec_zenoh_transport_join" feature="codec-join"/>
+      <sce:default type="codec_zenoh_transport_oam"/>
+    </sce:variant>
+  </datamodel>
+</scxml>

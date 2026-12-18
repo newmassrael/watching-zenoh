@@ -4,7 +4,9 @@ section = "2.8"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # group_turn 267 B whole at 7fa31a59d7 and group_step's frame (483 whole); the step itself,
 # Session::group_step, becomes walk's arm in G0-f, which follows.
 estimate = [300, 750]

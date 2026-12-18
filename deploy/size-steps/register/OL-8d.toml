@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd"]
-owner = "perf-tx"
+# A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [8606, 8742]
 deletes = ["push_within", "chain_from", "publish_verdicts_at"]
 after = ["OL-3a"]

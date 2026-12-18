@@ -8,7 +8,8 @@
 //! table's life, so a handle on it stays good while the session stands.
 //!
 //! The rows lie in a store of the build's ([`RowStore`]): inline, where the dial role's face is
-//! the only one; lent from the session's arena at the open; or counted at the open and each made
+//! the only one; in the blocks of the face table's span, each beside its place's part under the
+//! session's lock ([`crate::once_rows::BlockRows`]); or counted at the open and each made
 //! at its first use ([`OnceRows`]). A read walks them up to the last row that holds a face or a
 //! group ([`PumpRows::walked`]), a bound the table keeps beside its rows ([`RowBound`]), so the
 //! rows past the last face cost a walk nothing.
@@ -210,9 +211,11 @@ impl<R, const N: usize> RowStore for OnceRows<R, N> {
     }
 }
 
-/// The rows lent from the session's arena at the open, each made where it lies at its place's
-/// first use.
-impl<R, const N: usize> RowStore for crate::once_rows::LentOnceRows<R, N> {
+/// The rows in the blocks of the face table's span, each made where it lies at its place's first
+/// use.
+impl<R: crate::once_rows::MarkedRow, const N: usize> RowStore
+    for crate::once_rows::BlockRows<R, N>
+{
     type Row = R;
     type Bound = HeldRows;
 

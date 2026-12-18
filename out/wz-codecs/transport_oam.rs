@@ -383,6 +383,7 @@ impl<S: TransportOamStorage> TransportOamIn<S> {
     /// through its own reader, so one frame has one verdict, and through this
     /// one function, out of line where the set reads it from two sites or more
     /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    #[inline(never)]
     pub fn read_into<'f>(cursor: &mut SceReader<'f>, _out: &mut Self) where S: TransportOamFrom<'f> {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via
@@ -805,6 +806,7 @@ impl TransportOamWire {
 
     /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn write_printed<S: TransportOamForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = src.body().tag();
@@ -1381,6 +1383,7 @@ impl<'a> TransportOamView<'a> {
     /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
+    #[inline(never)]
     pub fn read_into_with<H: TransportOamHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         // RFC §synth-5-B peek-byte / streaming-prefix:
         // streaming prefix decode (variable-length fields supported via

@@ -665,9 +665,10 @@ impl<S: FaceSession> LentLink<'_, S> {
         }
     }
 
-    /// [`FaceWire::write_owed_now`]. The link writes what it owes first: the session's kept
-    /// batches wait behind it.
-    fn write_owed_now(&self) -> Result<(), LostCause> {
+    /// [`FaceWire::write_owed_now`], by a holder of the place: what a step of a batch window
+    /// that holds each face's place alone writes of the link's debt under that hold. The link
+    /// writes what it owes first: the session's kept batches wait behind it.
+    pub fn write_owed_now(&self) -> Result<(), LostCause> {
         let wrote = self.facts.fact_write_owed_now();
         self.session.offer_kept();
         wrote

@@ -177,25 +177,63 @@ section 11.4), and AX-6 follows it.
 
 ## 6. AX-8: a transport message read by its view alone
 
-**Cause.** The transport message read is 4,953 B against the reference's 1,893 (+3,060). Its bodies
-(api receipt of 2026-12-15): `inbound::read_control` 2,289, `InPlaceExtChain::read_folded` 558,
-`fragment_head_in_place` 290, `read_keep_alive` 137: 3,274 B. `read_control` dispatches on the
-transport id by hand and copies each view it reads into a second form (`ControlFacts`: `InitFacts`,
-`OpenFacts`, a Close's reason) that the judgement then reads; it is AX-2b's cause on the transport
-messages.
+**Cause.** A transport message that carries no data is read by `inbound::read_control`, which
+dispatches on the id by hand, reads the message's view and copies what the judgement reads into a
+second form, `ControlFacts` (`InitFacts`, `OpenFacts`, a Close's reason and scope). The judgement
+(`drive::read_control_in_place` and what it inlines) then matches that copy again by kind. A message
+decoded into an `InboundFrame` is projected into the same copy (`InboundFrame::control_facts`,
+`SessionLinkActions::observe_inbound`), which is why the copy exists: one judgement serves two reads.
 
-**R.** The transport envelope is a document's variant on the peeked id, as the network one is (C8),
-and the read is its generated dispatch (SCE ADR 0202: one method an arm, handed the arm's view read
-whole with the session's hook). The judgement reads the view's fields through the accessors it reads
-`ControlFacts` by today (`is_ack`, `zid`, `lease`, `initial_sn`, `cookie`); `ControlFacts`'s copy
-and the hand dispatch go. `read_folded` is C6b's and is not counted here.
+**What the bytes are** (frames of the api case's wz library, 2026-12-17, read by the inlined calls
+of `read_control`, whose call lines are those of main at that date):
 
-**Deletes.** `read_control`'s dispatch and copies, `read_keep_alive`, `fragment_head_in_place`'s
-own read. Estimate -1,000 to -2,000 B. **Holds:** `inbound`'s control-read tests (the reading
-`parse_inbound_consuming_into` gives the same bytes, refusals and extents included), the handshake
-tests. No delivery changes, so no test turns red by behaviour; the holding tests are written first.
+| part of `read_control` | bytes |
+|---|---|
+| its own code: the hand dispatch, the facts made of each view, the cookie, zid and role refusals, the answer for an unread id | 884 |
+| the Init's read (`TransportInitView::decode_with`) | 316 |
+| the Open's read | 247 |
+| the Close's read | 105 |
+| the transport OAM's pass (`pass_oam`) | 214 |
+| the JOIN's pass (`pass_join`; its read `join_at`, 490, is out of line and shared) | 98 |
+| the hook made (`ChainAdmission::new`) and the cursor | 135 |
+| the hook's finish, `lease_from_wire` | 72 |
+| `Option`/`Result` glue (`as_option`, `?`, `saturating_sub`) | 218 |
+| **`read_control`** | **2,289** |
+| `read_keep_alive`, out of line | 137 |
 
-**Order.** After C8, whose document pattern it repeats, and after C6b.
+The client and peer cases read 2,141 and 137. The judgement that reads the copy,
+`read_control_in_place`, is 2,427 in the api case: `decide_admitted` 1,663, its own 401,
+`observe_control` 187, `control_event` 56; each matches `ControlFacts` by kind again.
+
+**R.** `sources/codecs/transport_message.scxml` states the transport message as a variant on the
+peeked id, as `network_message.scxml` states the network one: eight arms, the OAM the default every
+build has, each other arm under the build feature of its codec. Its read is the generated dispatch
+(SCE ADR 0202): one method an arm, handed the arm's view read whole under the session's hook.
+
+**Step 1/2 (AX-8a).** `read_control` reads by that dispatch through one visitor whose methods make what
+the judgement reads today. An id the reader does not take (a Frame, a Fragment, an id of no
+transport message) is answered as today, unread with extent 0, by one test of the id ahead of the
+dispatch: the default arm would otherwise read it as an OAM and refuse it. A build without an
+arm's codec answers that id unread from the visitor's `unbuilt`. Deletes the hand dispatch and
+`read_keep_alive`, whose read is the KeepAlive arm's. Target: `read_control` with the KeepAlive's
+read at or under 2,426 B, the same reads made by one dispatch.
+
+**Step 2/2 (AX-8b).** The decoded read leaves the judgement: `InboundFrame::control_facts`,
+`observe_inbound` and the reads that hand a decoded message to the judgement go, and the tests that
+drive the judgement with a decoded message (`wz-runtime-tokio`, `wz-session-lwip`) drive it with
+the message's bytes through the read in place. The judgement then reads the arm's view through the
+visitor (`is_ack`, `zid`, `lease`, `initial_sn`, `cookie` as the view's accessors), and
+`ControlFacts`, `InitFacts` and `OpenFacts` go. Target: the facts' construction in
+`read_control`'s own 884 B and the matches by kind in the judgement's 2,427 B. Its note states the
+stack bytes of the judgement's frame with the view against the copy, before the code.
+
+**Holds:** `inbound`'s control-read tests (`read_control` gives the reading
+`parse_inbound_consuming_into` gives, refusals and extents included), the handshake tests, and a
+test that an id of no transport message and a Frame are answered unread with extent 0. No delivery
+changes, so no test turns red by behaviour.
+
+**Order.** The document repeats C8's pattern, which is in the tree. `read_folded` is C6b's and is
+not counted here.
 
 ## 7. The unread bytes
 
@@ -216,7 +254,7 @@ the bytes left after that reading get a structure of their own. Estimate 0 to -4
 |  |  | F: a reply is a publication | ax-form | -500 / -1,200 |
 | extensions | +3,582 | C9a, C9b | codec | -2,500 / -4,000 |
 | transport message write | +1,554 | heads over `Layout` | ax-form | -300 / -800 |
-| transport message read | +3,060 | AX-8: the view alone | ax-form | -1,000 / -2,000 |
+| transport message read | +3,060 | AX-8a, AX-8b: one dispatch, then the view alone | tls-ext | 0 / -1,021 |
 | unread | +4,430 | AX-9: named in C8's walk | ax-form | 0 / -4,430 |
 | primitives and scouting | +395 | none | - | 0 |
 | definitions of a message | -11,475 | - | - | - |
@@ -232,7 +270,8 @@ At the low side short by 10,997 B; the high side covers it. Every job over its b
 | AX-5 (W1) | the layout sink line, AX-2b-2, SR18 in the pin | the four writers' parts trees |
 | AX-6 (R1) | codec-C8, and L3-4 of `docs/design/l3-sessions-1215.md` | `lend_view` a kind, `LentView`, `RecordView`, `take_record_apart` |
 | AX-7 (F) | codec-C6 | `reply::in_place`'s body readers and `LentBody` |
-| AX-8 | codec-C8, codec-C6 | `read_control`'s dispatch and `ControlFacts`, `read_keep_alive` |
+| AX-8a | codec-C8, codec-C6 | `read_control`'s dispatch, `read_keep_alive` |
+| AX-8b | AX-8a | `ControlFacts`, `InitFacts`, `OpenFacts`, `InboundFrame::control_facts`, `observe_inbound` |
 | AX-9 | codec-C8 | the unread bodies the reading on C8's tip names |
 
 Each is measured on its tip against its merge base by the size verdict's four images (nostd, pdef, api,

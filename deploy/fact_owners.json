@@ -205,7 +205,7 @@
       "at": "crates/wz-runtime-coop/src/once_rows.rs"
     },
     {
-      "name": "LentOnceRows",
+      "name": "BlockRows",
       "at": "crates/wz-runtime-coop/src/once_rows.rs"
     },
     {

@@ -4,6 +4,8 @@ section = "5.4"
 status = "not-started"
 families = ["publish-tx", "rest"]
 cases = ["pico-peer-coop"]
-owner = "perf-tx-struct-1215"
+# A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [1500, 2900]
 deletes = ["Session::put_on_links", "Session::wait_links_room", "Session::send_by_passes"]

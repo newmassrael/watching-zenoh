@@ -4,6 +4,8 @@ section = "4.1"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "l3-readturn"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 120]
 deletes = ["Takes::before_placing_wait"]

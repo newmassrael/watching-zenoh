@@ -52,9 +52,10 @@ pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
 /// the crate's one chain hook: `hook`, the one a unit's read holds for the message its header
 /// names, or, for a caller that holds none, one made here (`ext_admit::transport_read_hook`).
 /// The view is built as its read returns it, with no default of it made first; on a refusal the
-/// cursor does not move. The one read of a JOIN the crate makes: out of line, so a datagram's read
-/// ([`read_join`]) and a unit's (`crate::inbound::read_control`) share its body rather than each
-/// holding a copy, and so is the making of the hook, which is a value of some hundreds of bytes.
+/// cursor does not move. Out of line, so a datagram's read ([`read_join`]) and the owned decode of
+/// a unit (`crate::inbound::pass_join`) share its body rather than each holding a copy, and so is
+/// the making of the hook, which is a value of some hundreds of bytes. A unit's read in place reads
+/// a JOIN by the transport message's dispatch (`crate::inbound::read_control`).
 #[inline(never)]
 pub(crate) fn join_at<'a>(
     cursor: &mut SceCursor<'a>,

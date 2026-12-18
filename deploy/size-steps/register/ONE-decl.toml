@@ -1,0 +1,12 @@
+title = "one owner of a declared entity: the relation's row, the door's block its handle"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [18162, 32205]
+deletes = ["SessionTables::declare", "Session::declare_row", "SessionTables::undeclare", "SlotObserverOf::dispatch_declare_record", "admit_to", "SessionTables::admit_listener", "DirectSink::declare", "Session::undeclare_row_as", "EntityHandle", "RowRecord"]

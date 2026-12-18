@@ -17,7 +17,7 @@
 //! (`_z_query`/`_z_trigger_query_reply_final`, and `_z_drop_handler_execute`
 //! directly when `remaining_finals == 0`, `src/net/primitives.c:560-562`). Here
 //! the engine is handed the get's one callback, which it drops once, when the
-//! get is over (`wz_capi_port::SessionApi::get`): once its last leg ended and its
+//! get is over (`wz_capi_port::SessionApi::issue_get`): once its last leg ended and its
 //! issue returned, or within the call for a get that reached nobody or was
 //! refused. The cooperative engine is handed the get's C closure's own parts
 //! (`reply_callback`), whose drop is the C `drop(context)`, with how its end is
@@ -1607,7 +1607,7 @@ pub(crate) unsafe fn order_get(
     let order = wz_capi_port::GetOrder {
         keyexpr,
         canon,
-        wire,
+        wire: &wire,
         of,
         links: order_links,
         filter,

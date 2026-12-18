@@ -50,12 +50,12 @@ fn ask(sim: &Sim, session: &wz_capi_port::PortEngine, opts: &QueryOptions) -> (u
     let end = End(ended.clone());
     let into = replies.clone();
     let issued = session
-        .get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/t/*",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts.ask()),
-            },
+        .issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/t/*",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&opts.ask()),
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;

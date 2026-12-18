@@ -4,7 +4,9 @@ section = "6"
 status = "not-started"
 families = ["platform", "matching"]
 cases = ["pico-peer-coop", "pico-client-coop-nostd", "pico-api-coop-nostd"]
-owner = "driver-links"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [150, 250]
 deletes = ["VerdictInputs", "PlanInputs", "Declarations::verdict_inputs", "Declarations::verdicts_unmoved", "EngineHalf::republish", "SessionTables::declared_epoch"]
 # Before it starts: the experiment of the design's section 5, measured on nostd, pdef and api;
