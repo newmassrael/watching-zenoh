@@ -1,7 +1,9 @@
 title = "the get's callback leaving by one door, a cancelled token's get ended by the retirement"
 design = "docs/size/steps/get-issue.md"
 section = "6.2"
-status = "not-started"
+status = "branch"
+branch = "gi1-1218"
+change = "Ic3184c42dae0d6170052fab92b45219ffb0df7f3"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "door-query"
