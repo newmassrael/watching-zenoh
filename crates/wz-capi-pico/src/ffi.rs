@@ -59,7 +59,7 @@ pub(crate) struct CClosure<C> {
 
 /// The owner a closure is counted in: the count of the closures it answers for, which lies in the
 /// owner's place, and how that place is given back. The place goes back once its owner has let go
-/// of it ([`OpenClosures::retire`]) and no closure counted in it is held, by whichever of the two
+/// of it (`OpenClosures::retire`) and no closure counted in it is held, by whichever of the two
 /// comes last, so a closure let go of after its owner (an undeclare or a close made from inside the
 /// closure's own callback, which cannot wait for it) still finds its count, and nothing is
 /// allocated for any closure.
@@ -84,6 +84,8 @@ impl CountIn {
     /// `open` lies in `place` and stands until `give_back(place)` runs. The owner calls
     /// [`OpenClosures::retire`] once and, when it answers `true`, gives the place back itself;
     /// otherwise the place is the last closure's to give back, and nothing else gives it back.
+    // Counts are made by the advanced plane's answering places and the tests alone.
+    #[cfg(any(feature = "advanced", test))]
     pub(crate) unsafe fn new(
         open: &OpenClosures,
         place: core::ptr::NonNull<core::ffi::c_void>,
@@ -104,6 +106,7 @@ impl CountIn {
 
     /// Hold one open in this owner until the hold is dropped: a closure's, or a background
     /// entity's place, which the owner's close waits for as it waits for a closure.
+    #[cfg(any(feature = "advanced", test))]
     pub(crate) fn hold(self) -> HeldIn {
         self.open().count_one(false);
         HeldIn(self)
@@ -153,8 +156,7 @@ impl Drop for KeptIn {
 #[cfg(feature = "advanced")]
 impl KeptIn {
     /// The place this keep is counted in, the keep left counted: what lets it go is kept apart
-    /// from this value, by one pointer ([`Self::adopt`] takes it back), as a hold's is
-    /// ([`HeldIn::into_place`]).
+    /// from this value, by one pointer ([`Self::adopt`] takes it back).
     pub(crate) fn into_place(self) -> core::ptr::NonNull<core::ffi::c_void> {
         let place = self.0.place;
         core::mem::forget(self);
@@ -172,29 +174,9 @@ impl KeptIn {
     }
 }
 
-/// One held open in an owner's count ([`CountIn::hold`]): dropped, it tells the count, and the
+/// One held open in an owner's count (`CountIn::hold`): dropped, it tells the count, and the
 /// last one let go of after the owner let go of its place gives the place back.
 pub(crate) struct HeldIn(CountIn);
-
-impl HeldIn {
-    /// The place this hold is counted in, the hold left counted: what lets it go is kept apart
-    /// from this value, by one pointer ([`Self::adopt`] takes it back).
-    pub(crate) fn into_place(self) -> core::ptr::NonNull<core::ffi::c_void> {
-        let place = self.0.place;
-        core::mem::forget(self);
-        place
-    }
-
-    /// A hold of `count` parted from its value by [`Self::into_place`], taken back to be let go
-    /// of.
-    ///
-    /// # Safety
-    /// `count` is the count a hold parted by [`Self::into_place`] was counted in, and that hold
-    /// is taken back once, here.
-    pub(crate) unsafe fn adopt(count: CountIn) -> Self {
-        Self(count)
-    }
-}
 
 impl Drop for HeldIn {
     fn drop(&mut self) {
@@ -323,9 +305,9 @@ impl OpenClosures {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The count is not moved from `at` until it is dropped there.
-    // Built where a caller is: the cooperative engine's session tail, the answering places of
-    // `object_slot` (`write_at`, `write_parts`) and this module's tests. A tokio-engine build
-    // with none of those features makes no count in place.
+    // Built where a caller is: the answering places of `object_slot` (`write_at`, `write_parts`)
+    // and this module's tests.
+    #[cfg(any(feature = "advanced", test))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
@@ -342,6 +324,7 @@ impl OpenClosures {
     /// or a keep counted before does (a background listener's place, which the session's table of
     /// listeners holds and its fan holds again for each call). One body, out of line, as every
     /// hold and keep reaches it, as every let-go reaches `CountIn::let_go`'s.
+    #[cfg(any(feature = "advanced", test))]
     #[inline(never)]
     fn count_one(&self, kept: bool) {
         let mut state = self.state.lock();
@@ -377,6 +360,7 @@ impl OpenClosures {
     /// The owner lets go of its place: `true` when no closure counted here is held and no keep
     /// ([`KeptIn`]) is, so the owner gives the place back now; otherwise the last of them gives it
     /// back.
+    #[cfg(any(feature = "advanced", test))]
     pub(crate) fn retire(&self) -> bool {
         let mut state = self.state.lock();
         debug_assert!(!state.retired, "an owner lets go of its place once");
