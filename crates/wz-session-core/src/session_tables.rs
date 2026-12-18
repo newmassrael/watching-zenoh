@@ -82,11 +82,11 @@ use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
 use crate::policy_binding::{Bound, PolicyValue};
-use crate::publish_options::QosLevels;
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
 };
+use crate::qos::QosLevels;
 #[cfg(all(
     feature = "alloc",
     feature = "declare-queryable",
@@ -1661,6 +1661,7 @@ impl FilterFacts {
     /// not plain on the node, and what a door's own options start from. A build that carries no
     /// encoding in a publish (`pubsub-encoding`) sends none.
     // Out of line: every door and every engine that sends a write of the facts reads them by it.
+    #[cfg(feature = "alloc")]
     #[inline(never)]
     pub fn options<'s>(
         &self,
@@ -1685,6 +1686,7 @@ impl FilterFacts {
     }
 
     /// Keep `levels` in the word, its other bits as they are.
+    #[cfg(feature = "alloc")]
     fn keep_levels(&self, levels: QosLevels) {
         let bits = levels.to_bits();
         // The closure always answers a word, so the update cannot fail.
