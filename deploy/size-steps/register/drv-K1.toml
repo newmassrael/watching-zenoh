@@ -1,0 +1,8 @@
+title = "the named interface bound from its entry"
+design = "docs/size/steps/driver-links.md"
+section = "7.4"
+status = "folded"
+into = ["edge-PX1"]
+families = ["links"]
+cases = ["*"]
+owner = "driver-links"

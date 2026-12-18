@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design: a dialled datagram link connects its socket, as upstream zenoh does, so a build without udp-listen keeps only the peer and the kernel judges the source.
+'''
+changes = '''
+- driver-links.md section 7: K3a connect, K3b binding narrowed, K3c named bind; drv-K1 folded into edge-PX1, drv-K2 withdrawn.
+- Register rows rem-E3, E5, E6, drv-F1, edge-LK3 carry their change; edge-PX1 owner moved.
+'''
+verification = '''
+- Static gates rc0; docs and register only.
+- Kind: structural replacement design note (edge-PX1 step 0).
+'''
+carry = '''
+- K3a and K3b spike for the completion proof.
+'''

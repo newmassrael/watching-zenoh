@@ -379,6 +379,10 @@ path = "docs/size/steps/core-inline.md"
 about = "the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell"
 
 [[document]]
+path = "docs/size/steps/driver-links.md"
+about = "the driver's links by job against zenoh-pico's: the flow's excess is its contract, the open's is its form (K1 to K3 proposed)"
+
+[[document]]
 path = "docs/size/steps/face-site-lends.md"
 about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
