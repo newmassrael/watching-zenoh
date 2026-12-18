@@ -957,7 +957,7 @@ mod tests {
         .is_err()
         {
             wz_codecs::push::PushView::decode_with(
-                &mut SceCursor::new(wire),
+                &mut SceCursor::new(wire).observing(),
                 view,
                 &mut wz_codecs::Observer,
             )

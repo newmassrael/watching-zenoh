@@ -265,25 +265,29 @@ impl<S: LinkstateListStorage> LinkstateListIn<S> {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// The forms of `LinkstateList` its printed body writes, each read through these
-/// accessors and written by the form the build gives the codec. A length,
-/// a count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`LinkstateListSource`], by filling the
-/// parts ([`LinkstateListParts::of`]).
-#[doc(hidden)]
-pub trait LinkstateListForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `LinkstateList` says: its presented fields.
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait LinkstateListSource {
     /// The `link_states` field.
     fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        LinkstateListWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::LinkstateListSource as LinkstateListForm;
 
 impl<T: LinkstateListForm + ?Sized> LinkstateListForm for &T {
     fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
@@ -295,23 +299,12 @@ impl<T: LinkstateListForm + ?Sized> LinkstateListForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `LinkstateList` says: its presented fields, each in the type
-/// its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`LinkstateListParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait LinkstateListSource {
-    /// The `link_states` field.
-    fn link_states(&self) -> ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::linkstate::LinkstateParts<'_>>, { usize::MAX }>;
-}
-
 /// A value of `LinkstateList` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -320,29 +313,14 @@ pub struct LinkstateListParts<'a> {
     pub link_states: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::linkstate::LinkstateParts<'a>>, { usize::MAX }>,
 }
 
-impl<'a> ::sce_forge_runtime::__private::Form for LinkstateListParts<'a> {}
-
 impl<'a> LinkstateListForm for LinkstateListParts<'a> {
     fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.iter()
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        LinkstateListWire::write_printed(self, w)
     }
 }
 
 #[allow(dead_code)]
 impl<'a> LinkstateListParts<'a> {
-    /// The parts of what `src` says, each accessor of [`LinkstateListSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: LinkstateListSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            link_states: src.link_states(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
@@ -365,27 +343,15 @@ impl<'a> LinkstateListParts<'a> {
     };
 }
 
-impl<S: LinkstateListWrite> ::sce_forge_runtime::__private::Form for LinkstateListOwned<S> {}
-
 impl<S: LinkstateListWrite> LinkstateListForm for LinkstateListOwned<S> {
     fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.list_iter()
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        LinkstateListWire::write_printed(self, w)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for LinkstateListView<'a> {}
 
 impl<'a> LinkstateListForm for LinkstateListView<'a> {
     fn link_states(&self) -> ::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::linkstate::LinkstateForm> + Clone, { usize::MAX }> {
         self.link_states.iter()
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        LinkstateListWire::write_printed(self, w)
     }
 }
 
@@ -479,17 +445,6 @@ impl LinkstateListWire {
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait LinkstateListHook<'f>: super::linkstate::LinkstateHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::linkstate::LinkstateHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -505,50 +460,17 @@ pub trait LinkstateListHook<'f>: super::linkstate::LinkstateHook<'f> {
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::linkstate::LinkstateHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::linkstate::LinkstateHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> LinkstateListHook<'f> for H where H: super::linkstate::LinkstateHook<'f> {}
 
 /// A `LinkstateListHook` as the hook the table of `LinkstateListView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct LinkstateListTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + LinkstateListHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for LinkstateListTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as LinkstateListHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -556,24 +478,6 @@ impl<'f, H: ?Sized + LinkstateListHook<'f>> ::sce_forge_runtime::table::TableHoo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as LinkstateListHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as LinkstateListHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as LinkstateListHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
