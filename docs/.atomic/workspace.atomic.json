@@ -8923,6 +8923,40 @@
       "carry_forward_bullets": [
         "Z2 lend_peer_pools; OI-R2 offsets."
       ]
+    },
+    "Round 6258": {
+      "decision_summary": "Defect fix: payload block tests no longer hold the process pool's blocks, so tests running beside them cannot run out of room.",
+      "changes_bullets": [
+        "A refused block is refused on the test's own thread; the largest-room test takes its own heap blocks.",
+        "Test-only changes in bytes.rs and process_pool.rs."
+      ],
+      "verification_bullets": [
+        "20 runs with different thread counts, each ran=53 passed=53; clippy rc0; static gates rc0.",
+        "Kind: defect fix (flake), image bytes 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6259": {
+      "decision_summary": "Structural replacement step G0-f6: a group's row steps by one walk of its own reads; the hold is let go before what it read is handed out.",
+      "changes_bullets": [
+        "Deleted the group arms of LinkRx FaceRx, RxCall and its calls, HeldLend and its lend bodies, GroupPump::session_step.",
+        "Note sections 0.5 and 2.6 with the probe and the measurement; register G0-f6."
+      ],
+      "verification_bullets": [
+        "capi-coop clippy rc0 in three forms; group tests 125, engine::group 36, host_group 10 passed; static gates rc0.",
+        "Kind: structural replacement step (G0-f6); api -480, pdef -480, nostd 0, row RAM -8 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-g: the member table as the face's peer."
+      ]
     }
   },
   "inventory_entries": {
