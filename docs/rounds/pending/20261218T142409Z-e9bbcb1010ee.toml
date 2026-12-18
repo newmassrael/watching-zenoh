@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE (one owner per entity state): each step deletes an entity state holder from every layer it leaves; order link, decl, put, session, group, query, sub, interest.
+'''
+changes = '''
+docs/size/steps/one-owner.md; register rows ONE-link, ONE-decl, ONE-put, ONE-session, ONE-group, ONE-query, ONE-sub, ONE-interest; size_register document entry.
+'''
+verification = '''
+Docs only; size_register_gate ok; 14 static gates rc 0.
+'''
+carry = '''
+ONE-link-1 spike on the client nostd image next; the folded rows are judged at each entity completion.
+'''
