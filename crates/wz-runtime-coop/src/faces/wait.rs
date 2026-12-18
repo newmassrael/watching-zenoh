@@ -466,7 +466,9 @@ impl Default for SeatHead {
 /// keeps none: its entries go straight into the wait's buffer ([`LinkSupervisor::seat_into`]).
 pub struct SeatWaits {
     /// The entries, each naming its face's row where it has one (a dial's answer).
-    waits: Vec<LinkWait>,
+    waits: WaitRows,
+    /// The block of the heap the entries lie in, held as long as the seat.
+    _rows: wz_heap::Block<[LinkWait]>,
     /// What the entries add beside them.
     head: SeatHead,
     /// Whether a session's turn wrote the entries since the seat was made.
