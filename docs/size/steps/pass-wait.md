@@ -82,25 +82,31 @@ Each step deletes what it names and keeps every test green; the measured deltas 
   `Session::holds_input`, what a program reads to know a step has work. The lent rows' due walk
   (`unlent_due_us`) is linked in no image (`concurrent-reads` is off in each) and stays. Target **R**:
   that walk's copy, **M**.
-- **PW-2, the seat kept in every form.** `ReaderOwn::seat` is kept in every build, and written
-  only where its entries move, under the lock that moves them: the open, the session's turn, a port
-  held or let go of as a handshake begins or ends (the hold owed, `hold_owed`, is written where it
-  arises, not read by the pass), a group joined or left. A group's socket is an entry of the seat as
-  a port's is; what a group holds is told as held input of its row, as a face's is, so a session that
-  joins groups keeps its seat as any other. The pass reads the seat and one due word of the session
-  (`SessionDue`), kept in every build, with nothing held, and takes the lock only where that due came
-  (`session_came`) or its wait found a session entry. Deletes: `Session::seat_wait`'s lock path (its
-  `live` take, `hold_ports_while_handshaking` as the pass's read, the `counts_moved` bound, the
-  `Timing::dues` and `until_due_us` reads, the `anew` branch, `group_receive_most_us`'s read in the
-  pass), `SeatTarget` and its `Anew`, `LinkSupervisor::seat_into`, `head_wait`, `SeatHead`, and
-  the runtime's test form of the anew wait (`LinkSupervisor::wait_anew`). The client form's pass
-  takes no lock to wait, as zenoh-pico's client takes none. Target **R**: `seat_wait` to the kept
-  seat's path, about a third of it; on the client, the gather now in its pass, **M**.
-- **PW-3, the found entries marked by the wait.** `IdleWait::wait` writes each found entry where its
-  reader reads it, as `_set_ready` writes `_pending`: a face's row in the pass's set (`ReadyRows`),
-  a port's row in the seat. Deletes: `pass_reading`'s walk of the found entries, `Session::end_wait`
-  and its take, and `FoundPorts`. The face part of `tell_found` is the look's (l3-W1), which reads
-  the same marks.
+- **PW-2a, the threaded pass with no lock** (`threads` with `listen` or `group`: `pico-default`,
+  `pico-api-coop-nostd`, the release's DLL). The seat is written only where its entries move, under
+  the lock that moves them: the open, the session's turn, a port held or let go of as a handshake
+  begins or ends, a group joined or left. A session that joins groups keeps its seat as any other:
+  its groups' inputs are entries of the seat, and what a group holds is told as held input of its
+  row, as a face's is. The pass reads the seat and the session's entries of its due with nothing
+  held; it needs three things apart that the one due word merges today (section 6), which RD-1's
+  entries of the session's own work give, so PW-2a lands after them (main session, 2026-12-18). The
+  group's wait in its own receive stays, one system call a datagram (section 6). Deletes:
+  `Session::seat_wait`'s lock path (its `live` take, `hold_ports_while_handshaking` as the pass's
+  read, the `counts_moved` bound, the `Timing::dues` and `until_due_us` reads, the `anew` branch,
+  `group_receive_most_us` read under the lock), the `SeatTarget::Anew` arm in these images. Target
+  **R**: `seat_wait` to the kept seat's path, about a third of it, **M**.
+- **PW-2b, the single-threaded forms** (`pico-client-coop-nostd`, `pico-peer-coop`). Their pass
+  takes the lock to wait today, and the seat's own due would bring the let-go's reading of it
+  (`quiet_dues`, `due_inputs`, `left_dues`) into images that link none of it now. It starts only
+  where a spike measures the new shape at or under the bodies it deletes in each image (the
+  completion table, owner 2026-12-18). Once both are in, `SeatTarget`, `LinkSupervisor::seat_into`,
+  `head_wait`, `SeatHead` and `LinkSupervisor::wait_anew` have no user and go.
+- **PW-3, the found entries marked by the wait.** The wait's own walk of what the stack answered
+  writes each found entry where its reader reads it, as `_set_ready` writes `_pending`: a face's
+  row in the pass's set (`ReadyRows`), a port's row and the scouting socket in the reader's own
+  marks (section 7). Deletes: `pass_reading`'s walk of the found entries, `Session::end_wait` and its
+  take, `FoundPorts`, `tell_found`'s walk of the dials, and the turn's `back` and `told`
+  arguments. The face part of `tell_found` is the look's (l3-W1), which reads the same marks.
 
 What stays, and why **R**: the bound of the wait by the rows' and the session's dues. zenoh-pico
 bounds its wait by a fixed timeout because each timer is a task of its executor; wz's session has
@@ -121,8 +127,88 @@ The figures of each step are **M** until the main session reads them on its tip.
 
 ## 5. Order, and what the steps touch beside this lane
 
-PW-1 first: it is inside the pass alone. PW-2 changes who writes the seat and the session's due
-word, which the session's turn writes today: RD-1 (lane unit-receive) replaces that turn, so the
-writes PW-2 names are stated to RD-1 before either changes `session_turn`, and the turn's `back` and
-`told` arguments stay this lane's. PW-3 changes the marks the look reads, which l3-W1 is told of
-before it lands.
+PW-1 first: it is inside the pass alone. PW-2a changes who writes the seat, and reads the session's
+due by its kinds, which RD-1 (lane unit-receive) makes entries of the session's own work: PW-2a
+follows RD-1's entries. The seat's one writer (`Timing::seat_waits`, from the open and the session's
+turn) is where RD-1's seat entry is let go of, at the line that sets `seat_at`; RD-1 arms it where
+the links' entries move and where the ports' hold is asked (`read-life-by-events.md` 8.4.3).
+PW-2b follows its measurement. PW-3 needs neither: its port and scouting marks are the reader's
+own, not the seat's, and its face marks are the pass's set. It changes the turn's `back` and
+`told` arguments, which stay this lane's, and the condition that asks the ports takes RD-1's form
+(`entries.came(Entry::Ports, ..)`) with the port marks beside it; it changes the marks the look
+reads, which l3-W1 is told of before it lands.
+
+## 6. PW-2a in detail
+
+**What the pass reads, with nothing held.** The seat's entries and what they add beside them, as the
+last turn that moved them wrote them; the faces' rows (PW-1); and the session's own due, which must
+tell three things apart that `DUE_READ_ANEW` merges today **R**:
+
+| what the due says | what the pass does | today, by the lock path |
+|---|---|---|
+| the seat no longer holds the entries as they stand (a port or dial moved, a hold owed) | looks with no time at its faces alone; the turn at the pass's end writes the seat | writes the seat under the lock, then waits on it |
+| a turn is owed now (a count a step moved with no look) | looks with no time; the turn serves it | waits with no time (`counts_moved` bound 0) |
+| a turn is owed at the pass's end, its timers bounding the wait (a port asked at every step, a clock the program moves with no wake, the ledger owed) | waits on the seat, bounded by the timers' due and the faces' | waits on the seat written anew, bounded by `Timing::dues` |
+
+A pass that read only the one word would either look with no time at every pass where the third
+kind lasts (a port asked at every step keeps it for the session's life) or wait on entries the
+first kind made stale. RD-1's entries are these kinds, each armed where it arises; the pass reads
+which came.
+
+**The group's own receive.** A read that would wait on one group's input, with nothing beside it but
+the session's wake, waits in that group's receive instead (`group::awaited_alone`,
+`GroupStep::waits_until`): one receive a datagram, which waits, where a wait on the socket and a
+receive after it would be two, as zenoh-pico's read task makes one receive a datagram
+(`vendor/zenoh-pico/src/transport/multicast/read.c` @ `ret = _z_transport_message_decode(&t_msg, &zbuf);`).
+PW-2a keeps it. The seat records, where its turn writes the group's entry, whether that group's
+receive waits (`GroupFace::awaits_receive`, `GroupFace::awaits`), read under the lock at every
+pass today (`Timing::group_receive_most_us`); the pass reads the record off the seat. Where the
+faces' half is empty and the seat's one input is that group's, the pass waits in its receive for the
+bound it reads off the faces and the session's due, at most the config's bound of a wait for input,
+and at most `WAKE_LEFT_MOST_MS` where it leaves the wake out, as today. The record moves with the
+group's join, leave and end, each a move of the seat's entries, so a turn writes it again.
+
+System calls a pass and a datagram make on the group's path **R** (a take of the session's lock is no
+system call uncontended, a futex wait contended):
+
+| case | now | after PW-2a |
+|---|---|---|
+| the group is the session's transport and its receive waits | a pass: a take of the lock, a reading of the clock; a datagram: one receive, which waits; `setsockopt(SO_RCVTIMEO)` at most once in two milliseconds of a wait (`arms_again`) | a pass: no take, a reading of the clock; a datagram: one receive, which waits; the same `setsockopt` |
+| the group beside unicast links, its input and the wake alone gathered | a pass: a take, the wait written anew; a datagram: one receive in the group's receive | a pass: no take, the seat's wait; a datagram: one receive in the group's receive |
+| the group beside faces or ports that give entries | a pass: a take, one `poll` over every entry; a burst: one receive of up to `GROUP_READS_PER_MOVE` datagrams | a pass: no take, one `poll`; a burst: one receive |
+| the group took a burst to its bound (input held) | a pass: a take, no wait | a pass: no take; the row's held input ends the gather, no wait |
+
+No case makes a system call more; each pass takes the lock once less. The bytes of each case are
+**M**.
+
+## 7. PW-3 in detail
+
+**Where a found entry is written.** Each entry names its reader already: a face's row
+(`LinkWait::face_row`, a link's input or room, or a dial's answer), a port's row
+(`LinkWait::port_row`), or neither (the wake, the scouting socket, a group's input). The stack's
+walk of what `poll` answered (`front_the_ready` on POSIX; the Windows and Zephyr waits and the test
+stacks' each have their own) marks each one it found, instead of moving it to the front of the
+buffer for the readers to walk again:
+
+| entry | its mark | read by | walk it deletes |
+|---|---|---|---|
+| a face's input or room | the face's bit in the pass's set (`ReadyRows`) | the pass's turns (`step_owed`) | `pass_reading`'s walk of `found()` |
+| a dial's answer | the dialling face's bit in the same set | the face's look (l3-W1) | `tell_found`'s `dials_answered` (every placed face against every found entry) |
+| a port | the port's bit in the reader's own marks (`ReaderOwn`, a bit for each port row) | the turn's accept, those ports first | `FoundPorts`'s walk of `found()` |
+| the scouting socket | a flag in the reader's own marks | the turn's answer to Scouts | `answer_scouts`'s read of `found()` |
+| the wake, a group's input | none: their wait ends the pass, and the group's step reads its socket | | |
+
+The marks are handed to the wait as a generic parameter of `LinkWaits::wait_ready`, monomorphic
+(no `LinkWaits` is used as `dyn`), and the wait answers how many it marked, which `spent` reads
+as it reads `found_any` now. Every implementation of `wait_ready` changes in the one commit:
+`wz-runtime-posix` (`net.rs`, `windows/mod.rs`), `wz-runtime-zephyr` (`fd.rs`),
+`wz-runtime-coop` (`session_drive.rs`, `either_links.rs`, the tests' in `faces.rs`) and
+`wz-capi-coop`'s tests (`tests.rs`, `tests/sim.rs`, `tests/redial_heap.rs`).
+
+**What the turn no longer carries.** With the marks written by the wait, the buffer goes back to
+the reader's room at the pass's end with nothing held, and the turn takes no wait: no `back`, no
+`told`, no `end_wait` and its take where no look told the wait. A build without ports, dials that
+name their answers or a scouting socket writes no reader's marks.
+
+System calls: none changes; the marks are written by the walk the stack already makes of what
+`poll` answered.
