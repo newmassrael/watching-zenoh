@@ -952,15 +952,16 @@ impl TypeGraph {
 
     /// Where the owner of an entity is placed: each field, of a type that is none of `owner`'s,
     /// that holds one of its outermost types by value, or one of its rows in a collection (the
-    /// table of them), by the type and the field's index. One place is the entity's; a second is
-    /// its state kept twice.
+    /// table of them), by the type and the field's index; or a generic table that keeps the rows
+    /// its user gives it (`SlotRows<WriteFilterRow, N>`), by the type and no field. One place is
+    /// the entity's; a second is its state kept twice.
     pub fn placements(
         &self,
         holdings: &[Vec<Holding>],
         owner: &BTreeSet<DefId>,
-    ) -> Vec<(DefId, usize)> {
+    ) -> Vec<(DefId, Option<usize>)> {
         let (tops, rows) = self.tops(holdings, owner);
-        let mut out: Vec<(DefId, usize)> = Vec::new();
+        let mut out: Vec<(DefId, Option<usize>)> = Vec::new();
         for (id, held) in holdings.iter().enumerate() {
             // A transparent type is the owner under another name, read through its place.
             if owner.contains(&id)
@@ -974,9 +975,10 @@ impl TypeGraph {
                     Mode::Value => tops.contains(&h.held) && !rows.contains(&h.held),
                     Mode::Collection => rows.contains(&h.held),
                 };
-                match h.field {
-                    Some(field) if places && !out.contains(&(id, field)) => out.push((id, field)),
-                    _ => {}
+                // A generic type holds by value only what a field of its own names, so what it
+                // holds of no field is kept in its own collection.
+                if places && !out.contains(&(id, h.field)) {
+                    out.push((id, h.field));
                 }
             }
         }
@@ -1843,7 +1845,10 @@ mod tests {
         let placed: Vec<String> = g
             .placements(&holdings, &owner)
             .iter()
-            .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
+            .map(|&(t, f)| match f {
+                Some(f) => format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name),
+                None => g.defs[t].key(),
+            })
             .collect();
         assert_eq!(
             placed,
@@ -1865,6 +1870,8 @@ mod tests {
              pub struct Slot { common: Common, n: u8 }\n\
              pub struct Row { common: Common }\n\
              pub struct Dispatcher { members: Vec<Slot> }\n\
+             pub struct Rows<T, const N: usize> { rows: [Option<T>; N] }\n\
+             pub struct Slots { rows: Rows<Slot, 4> }\n\
              pub struct Kept { slot: Slot }\n\
              pub struct Other { common: Common }\n",
         )]);
@@ -1882,9 +1889,12 @@ mod tests {
         let placed: Vec<String> = g
             .placements(&holdings, &owner)
             .iter()
-            .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
+            .map(|&(t, f)| match f {
+                Some(f) => format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name),
+                None => g.defs[t].key(),
+            })
             .collect();
-        assert_eq!(placed, ["a::Dispatcher.members"]);
+        assert_eq!(placed, ["a::Dispatcher.members", "a::Rows"]);
     }
 
     #[test]

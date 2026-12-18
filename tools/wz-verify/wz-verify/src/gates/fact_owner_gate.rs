@@ -1310,7 +1310,10 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                 .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
                 .map(|(id, field)| {
                     let def = &graph.defs[id];
-                    format!("{}.{}", def.key(), def.fields[field].name)
+                    match field {
+                        Some(field) => format!("{}.{}", def.key(), def.fields[field].name),
+                        None => def.key(),
+                    }
                 })
                 .collect(),
             EntityKind::Value => Vec::new(),
