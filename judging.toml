@@ -1,10 +1,15 @@
 value = "cc769bff7eee87b7f8260015930a4a0fb57a606c"
-at = 1797600914
+at = 1797600923
 
 [[prefixes]]
 items = [2931]
 verdict = "derive-failed"
 said = "the actions abi-file file-round: the judge ended with status 2"
+
+[[prefixes]]
+items = [2932]
+verdict = "derive-failed"
+said = "the actions wz-config-write abi-file file-round size-file size-view regen-codegen: the judge ended with status 2"
 
 [[prefixes]]
 items = [2931, 2932]
