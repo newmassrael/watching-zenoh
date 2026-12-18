@@ -278,6 +278,9 @@ a row's ask: work of one kind each, which one door keeps as one arm each.
   cut's copies in `declare_row` (268), `SessionTables::declare` (312), `name_key` (156) and
   `declare_filtered` (84), 820 on nostd, against one copy in `order_of` (at most the largest, 312)
   and the order's more words where it is written: estimate 400 to 550 on nostd, the same on api.
+  Measured on nostd against `347a64e75e`: flash -288, RAM +0 (`order_of` +509 for the one cut and
+  the order's words; `declare_row` -262, `name_key` -189, `declare_filtered` -177,
+  `SessionTables::declare` -173).
 - **DT-5, the answer written in place (D7).** As `declare_own` writes what it tells where its
   caller keeps it (`own_key.rs:642-643`), `SessionTables::declare` writes `Made` into a slot its
   caller hands, the key step answers only the refusal, the take's answer carries the key's lending
@@ -326,8 +329,62 @@ that holds it, named below.
 | DT-6 | the key held once, the row numbered once | `number_and_hold`, `take_holds`, `admit_key`'s second finds, `KeyForm::handed`, `own_at`, `owning`, the key step's `take_entity_id`; `declare_own` and `declare_keyexpr_on` one key step | `spent_entity_ids_refuse_a_declaration_rather_than_wrap`, `an_entity_whose_declaration_has_no_room_for_a_holder_is_refused`, `a_refused_id_retires_a_revived_declaration_again` |
 | DT-R | a row's room judged once, by the take of its slot | the admission's `is_full` before the key, the kind's room's second read of it | `an_entity_whose_declaration_has_no_room_for_a_holder_is_refused`, `spent_entity_ids_refuse_a_declaration_rather_than_wrap` and the full tables' tests of `session_tables::tests` |
 | DT-7 | the engine one door each; the refusal taken back one way; closed read once | `order_of`, the prologue's closed refusal, the after-lock take-back of `declare_row` | the doors' declaration tests of `wz-capi-pico` |
+| DT-U1 | the undeclaration's answer written in place (section 7) | the moves of `RowGone` and `Undone` out of the tables, `undo` and the take | the undeclaration tests of `session_tables::tests` and `engine` |
 
-The rows in `deploy/size-steps/register/`: `DT-1` to `DT-7` and `DT-R`. OL-8a and L3-1 are folded into
+The rows in `deploy/size-steps/register/`: `DT-1` to `DT-7`, `DT-R` and `DT-U1`. OL-8a and L3-1 are folded into
 them; `registry::admit_to`, which OL-8a named, is the get's (OL-8e). The replacement is judged when
 DT-7 lands: the declaration's bodies down by the sum of section 5's estimates, no old body beside
 its new one, RAM not grown.
+
+## 7. The undeclaration by line
+
+DT-3, the undeclaration through the sink, went with DT-1 (section 3); the undeclaration had no
+step left. Read as the declaration was (section 5), on the same line table (main `40e52bfc6e`):
+its bodies are `SessionTables::undeclare` (2,132 nostd / 2,522 api), `Session::undeclare_row_as`
+(361 / 979, and its closure 263 on api), `Declarations::tell_gone` (334 / 813), `Declarations::undo`
+(275 / 421), `entity_call_ended` (api 665), `release_entity` (api 295), `TakenRow::of_listener`
+(78 / 251), both `release_keyexpr` (261 and 218 / 261 and 251), `undeclare_entity_as` (221),
+`let_go_of_keyexpr` (115 / 118), `tell_key_gone` (48 / 107) and `undeclare_write_filter` (16):
+4,059 nostd, 4,037 peer, 7,183 api, against zenoh-pico's undeclarations (`_z_undeclare_*`,
+`_z_unregister_*`, `_z_write_filter_session_unregister`, `_z_send_undeclare` and their kin) of
+1,718 nostd and 3,667 api: over by 2,341 and 3,516.
+
+| what the lines do | nostd | peer | api |
+|---|---:|---:|---:|
+| the answer handed on by value: `RowGone` built and `Undone` returned (`session_tables.rs:6069-6070`, `6122`, `6127-6136`), out of `undo` (`engine.rs:13179-13181`, `13203`) and of the take (`20086`, `20105`, `20114-20115`) | 408 | 408 | 991 |
+| the slot's work: the lend, the pin, the take out, the discard | 623 | 622 | 879 |
+| the tables' own lines: `end_entity`, `undeclare`, `end_filter` | 661 | 661 | 705 |
+| the retraction's names, read while the row's holds stand | 313 | 307 | 403 |
+| the door and the take: `undeclare_row_as`, the two calls of `undo` (the live session's and the ended one's), the join | 438 | 417 | 1,005 |
+| letting the row and its callback go, a call of it running past the lock (P11) | 400 | 390 | 1,413 |
+| the telling: `tell_gone`, `retract`, `tell_key_gone` | 214 | 198 | 508 |
+| code of no line, and the rest | 1,002 | 1,034 | 1,279 |
+
+**The step the lines draw.** The answer handed on by value is the declaration's D7 again, the
+undeclaration's record moved out of the tables, out of `undo` and out of the take:
+
+- **DT-U1, the undeclaration's answer written in place**, as DT-5 writes the declaration's: the
+  tables write `RowGone` where `undo` keeps it, and `undo` answers the take what the door lets go
+  of. It deletes the moves above (408 nostd, 991 api): estimate 200 to 300 on nostd, 400 to 700 on
+  api. It follows DT-5, whose measurement says whether an answer written in place pays.
+
+**What the lines do not draw.** Letting go (1,413 api) is the row kept for a call running on
+another thread until that call ends (P11), which zenoh-pico, whose callbacks end under its lock,
+does not have: a semantic of the session, no duplication. The slot's work is one small body per
+slot operation, inlined in each of the undeclaration's bodies, as the room is in the declaration's
+(DT-R). The telling is the declaration writer's.
+
+## 8. The doors' declaration, read by body
+
+The doors' share of the declaration job (`docs/size/readings/doors-by-job.md` section 3.3) is three
+layers of the door before the engine: its entry (`door::declare` 642 api, `declare_by` 513), the
+kind's own declare (`PlainPublisher::declare` 894, `declare_publisher_into` 536,
+`declare_querier_into` 645, `PublisherQos::declared_by` 241) and the write filter's door
+(`write_filter::declare_filtered` 632, `door_entity` 117, `matching::declare_on_filter` 212), with
+`EntityHandle::declared` (282): 4,741 api, 2,368 nostd and peer, against zenoh-pico's 2,767 and 1,815
+(bound -1,974 api, -553 nostd). By the line table, 2,754 B of the api bodies are each body's own
+lines; the helpers each two kinds call are inlined twice (`with_sent_key` 112, the encoding's
+`is_constant` and `take_moved_encoding` 166, `declared_on` and `held_on` 106, `write_row_loan`
+138, `declared_of` 41: about 560, of which one copy each stays). The structure that bound counts
+(one engine declare with the kind as data, the door writing the handle, `left-doors-small` D5)
+deletes the kinds' own lines, which the next reading takes line by line before its step is drawn.

@@ -6,6 +6,8 @@ branch = "l3-decl-c"
 change = "Icd0407d13938894ae2c45ce76824cdd46a434516"
 families = ["declare", "matching"]
 cases = ["*"]
-owner = "l3-decl"
+owner = "decl-table-1218"
 estimate = [500, 1500]
 deletes = ["Session::declare_matching"]
+# Moved 2026-12-18 to the declaration's replacement (docs/size/steps/one-declaration-table.md),
+# which owns the declaration job whole; its earlier owner's branch had stood since 2026-12-16.
