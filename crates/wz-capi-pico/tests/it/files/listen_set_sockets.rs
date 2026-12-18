@@ -34,8 +34,8 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 use super::listen_set_peers::{
-    config_of, one_entry, peers, put, subscribe, two_entries, Heard, DOWN, MAX_LISTENS, UP,
-    UP_FIRST, UP_SECOND,
+    config_admitted, one_entry, peers, put, subscribe, two_entries, Heard, DOWN, UP, UP_FIRST,
+    UP_SECOND,
 };
 
 /// How long the sessions are given to open, find each other and carry a put.
@@ -106,17 +106,9 @@ fn until(what: &str, mut act: impl FnMut(), done: impl Fn() -> bool) {
 /// listen list and a peer dialling each of `first` and `second`.
 unsafe fn two_peers_exchange(document: &str, first: &str, second: &str) {
     let _program = crate::programs::admit();
-    let cfg = match config_of(document) {
-        Ok(cfg) => cfg,
-        Err(refused) => {
-            assert!(MAX_LISTENS < 2, "the document is refused: {refused}");
-            return;
-        }
+    let Some(cfg) = config_admitted(document) else {
+        return;
     };
-    assert!(
-        MAX_LISTENS >= 2,
-        "a build of one address refuses the document"
-    );
     let listener = open(cfg);
     let up = Heard::default();
     let mut up_subscriber = subscribe(&listener.0, UP, &up);

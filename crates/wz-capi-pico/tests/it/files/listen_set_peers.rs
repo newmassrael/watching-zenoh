@@ -48,11 +48,10 @@ use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
     z_config_loan_mut, z_declare_subscriber, z_keyexpr_as_view_string, z_loaned_sample_t,
     z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put, z_sample_keyexpr,
-    z_session_loan, z_string_data, z_string_len, z_subscriber_move, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
-    z_view_string_t, ZResult, Z_OK,
+    z_session_loan, z_string_data, z_string_len, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, z_view_string_loan, z_view_string_t, ZResult, Z_OK,
 };
-pub(super) use wz_session_core::caps::MAX_LISTENS;
+use wz_session_core::caps::MAX_LISTENS;
 
 /// The key each peer puts on, which the listener's subscriber hears, and the one the listener
 /// puts on, which each peer's hears.
@@ -176,7 +175,7 @@ pub(super) unsafe fn peers(session: &z_owned_session_t) -> usize {
 
 /// A config at its defaults that `document` states, or the code the document door refused it
 /// with.
-pub(super) unsafe fn config_of(document: &str) -> Result<z_owned_config_t, ZResult> {
+unsafe fn config_of(document: &str) -> Result<z_owned_config_t, ZResult> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let text = CString::new(document).expect("no NUL in a document");
@@ -187,6 +186,19 @@ pub(super) unsafe fn config_of(document: &str) -> Result<z_owned_config_t, ZResu
             Err(refused)
         }
     }
+}
+
+/// The config `document` states, where the build's `MAX_LISTENS` admits two listen addresses,
+/// and `None` where it admits one, the document door having refused the document there.
+pub(super) unsafe fn config_admitted(document: &str) -> Option<z_owned_config_t> {
+    let applied = config_of(document);
+    assert_eq!(
+        applied.is_ok(),
+        MAX_LISTENS >= 2,
+        "a document of two listen addresses is applied where MAX_LISTENS admits two: {:?}",
+        applied.as_ref().err()
+    );
+    applied.ok()
 }
 
 /// The listen list `first` and `second`, each an entry of its own, as zenoh's document states
@@ -217,7 +229,7 @@ mod world {
     use super::*;
     use crate::streams::Streams;
     use crate::world::{Node, World};
-    use wz_capi_pico::Z_CONFIG_CONNECT_KEY;
+    use wz_capi_pico::{z_subscriber_move, z_undeclare_subscriber, Z_CONFIG_CONNECT_KEY};
 
     /// A peer of `world` that dials `locator` over `streams`.
     unsafe fn dialler(world: &World, streams: &std::sync::Arc<Streams>, locator: &CStr) -> Node {
@@ -255,17 +267,9 @@ mod world {
         let _program = crate::programs::admit();
         let world = World::new();
         let streams = Streams::new();
-        let mut cfg = match config_of(document) {
-            Ok(cfg) => cfg,
-            Err(refused) => {
-                assert!(MAX_LISTENS < 2, "the document is refused: {refused}");
-                return;
-            }
+        let Some(mut cfg) = config_admitted(document) else {
+            return;
         };
-        assert!(
-            MAX_LISTENS >= 2,
-            "a build of one address refuses the document"
-        );
         streams.carry(&mut cfg);
         let listener = world
             .open(&mut cfg)
