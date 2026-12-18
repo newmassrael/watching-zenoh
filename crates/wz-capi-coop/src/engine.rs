@@ -6650,6 +6650,15 @@ fn built_ask<Abi: EngineCallbacks>(
 /// the session's lock; or a write filter ([`filter_row`]).
 type BuiltRow<'k, 'p, Abi> = RowAsk<'k, 'p, (WireKey, BuiltCallback<Abi>)>;
 
+/// What a door hands [`Session::declare_row`] beside an entity's key: the entity's order with the
+/// key the caller handed, which its row keeps, or a write filter's row, `None` where this build
+/// keeps no such filter ([`filter_row`]), with the key the caller handed. The key the caller
+/// handed is read for what it names (`DeclareOrder::new`) in the one body that declares.
+enum RowOrder<'k, 'w, Abi: EngineCallbacks> {
+    Entity(wz_capi_port::EntityOrder<Abi>, WireKey),
+    Filter(Option<BuiltRow<'k, 'static, Abi>>, &'w WireKey),
+}
+
 /// How the router hosts an entity whose row keeps `facts` once it stands (`Session::host_in_router`):
 /// a subscriber and a queryable by their origin, a token and a liveliness subscriber by none, as
 /// the router holds each; `None` for a kind it hosts not.
@@ -19806,31 +19815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.tell_let_go();
     }
 
-    /// The order a door hands the tables' one declaration for an entity on `key`, its key named
-    /// as `stated` says, and limited to `links`: what the key the caller handed, `wire`, names,
-    /// read here, and the links as any, which the take reads as the session's table of sets
-    /// holds them (`Self::declare_row`).
-    // Out of line: every door's order is this one body.
-    #[inline(never)]
-    fn order_of<'k>(
-        &self,
-        key: &'k str,
-        stated: KeyStated,
-        wire: &WireKey,
-        links: EntityLinks,
-    ) -> DeclareOrder<'k> {
-        DeclareOrder::new(
-            key,
-            stated,
-            self.longest_key,
-            wire.declared(),
-            wire.own_declared(),
-            wire.hands_own(),
-            links.is_restricted(),
-        )
-    }
-
-    /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire and in
+    /// Declare the entity `row` orders on `key`, of any kind, its key named on the wire and in
     /// its retraction as `stated` says, the retraction as the tables read its kind: the one
     /// body of every kind's declaration, a write filter's too. A key the request names by its own
     /// declaration is declared, or the declaration that names it already held once more, under the
@@ -19849,28 +19834,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn declare_row<'k>(
         &self,
-        // What the key step is asked, as the door made it (`Self::order_of`): the take below adds
-        // to it the links as the session's table of sets holds them, and the tables read it where
-        // it lies.
-        mut ask: DeclareOrder<'k>,
+        key: &'k str,
+        stated: KeyStated,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
         // declaration names is declared on them, the row made of them once, with the rule they are
         // read by (`EngineHalf::entity_links`).
         links: EntityLinks,
-        // The tables take an entity's ask from the door's place into the row; what they refuse the
-        // door lets go of, past the lock.
-        entity: BuiltRow<'k, '_, Abi>,
+        row: RowOrder<'k, '_, Abi>,
         // The dialect whose canonical form of the key the entity is declared on, kept first under
-        // the take below; `None` for the key as `ask` names it.
+        // the take below; `None` for the key as `key` names it.
         canon: Option<KeyexprDialect>,
     ) -> Result<(Declared<EntityRow>, Made<'static>), DeclareRefusal> {
+        // What the key step is asked: the take below adds to it the links as the session's table
+        // of sets holds them, and the tables read it where it lies.
+        let order = |wire: &WireKey| {
+            DeclareOrder::new(
+                key,
+                stated,
+                self.longest_key,
+                wire.declared(),
+                wire.own_declared(),
+                wire.hands_own(),
+                links.is_restricted(),
+            )
+        };
+        // An entity's ask lies here for the take: the tables take it into the row, and what they
+        // refuse is let go of past the lock.
+        let mut place: Option<BuiltAsk<Abi>>;
+        let (mut ask, entity) = match row {
+            RowOrder::Entity(door, wire) => {
+                let ask = order(&wire);
+                place = built_ask(door, wire);
+                let entity = if place.is_some() {
+                    Some(RowAsk::Listener(&mut place))
+                } else {
+                    None
+                };
+                (ask, entity)
+            }
+            RowOrder::Filter(filter, wire) => (order(wire), filter),
+        };
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port, is refused at the entity, a key the session cannot hold at the key first, as the
         // key step reads the key before the entity.
-        if matches!(&entity, RowAsk::Listener(place) if place.is_none()) {
+        let Some(entity) = entity else {
             return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
-        }
+        };
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
@@ -23188,9 +23198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             gate: order.gated_kind().filter(|_| CLOSED_BUILT),
         };
         let wire = announced_on.unwrap_or_default();
-        let ask = self.order_of(keyexpr, stated, &wire, links);
-        let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
+        self.declare_row(keyexpr, stated, links, RowOrder::Entity(order, wire), None)
             .map(|(declared, _)| declared)
     }
 
@@ -23229,12 +23237,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Its Interest names the key by the literal, which the key step names by the filter's own
         // declaration (`DeclareOrder::interest_name`).
         let literal = WireKey::literal();
-        let ask = self.order_of(keyexpr, stated, &literal, links);
         let asks = match interest {
             wz_capi_port::InterestRule::Aggregated => Asking::Always,
             wz_capi_port::InterestRule::WhileRouterPeer => Asking::WhileRouterPeer,
         };
-        let Some(filter) = filter_row(
+        let filter = filter_row(
             plane,
             destination,
             named_by(
@@ -23247,10 +23254,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A filter addressed to one node below lets go of it: the plain way writes to every
             // face (`SessionTables::address_write_filter`).
             plain,
-        ) else {
-            return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
-        };
-        let (declared, stepped) = self.declare_row(ask, links, filter, canon)?;
+        );
+        let (declared, stepped) = self.declare_row(
+            keyexpr,
+            stated,
+            links,
+            RowOrder::Filter(filter, &literal),
+            canon,
+        )?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
@@ -23314,11 +23325,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        let ask = self.order_of(keyexpr, KeyStated::Given { retraction }, &wire, links);
-        let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
-            .map(|(declared, _)| declared)
-            .map_err(declined)
+        self.declare_row(
+            keyexpr,
+            KeyStated::Given { retraction },
+            links,
+            RowOrder::Entity(order, wire),
+            None,
+        )
+        .map(|(declared, _)| declared)
+        .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].
@@ -23616,8 +23631,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             destination,
             schema,
         } = filter;
-        // Its Interest's end names no key: its id alone does.
-        let order = self.order_of(keyexpr, KeyStated::Given { retraction: None }, wire, links);
         // Its Interest names the key as the wire does, to the faces and to the groups alike: `ask`
         // says whether one is asked and whether its answer is aggregated.
         let asks = match ask {
@@ -23626,11 +23639,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let aggregate = ask.is_some_and(|ask| ask.aggregate);
         let name = named_by(wire, keyexpr, aggregate);
-        let Some(filter) = filter_row(plane, destination, name, asks, schema, None) else {
-            return Err(Declined::NotBuilt);
-        };
+        let filter = filter_row(plane, destination, name, asks, schema, None);
+        // Its Interest's end names no key: its id alone does.
         let (declared, _) = self
-            .declare_row(order, links, filter, None)
+            .declare_row(
+                keyexpr,
+                KeyStated::Given { retraction: None },
+                links,
+                RowOrder::Filter(filter, wire),
+                None,
+            )
             .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
