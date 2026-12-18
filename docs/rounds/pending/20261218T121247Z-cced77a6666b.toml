@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OL-6a design: completion proof by job against pico transport bodies; thirteen modules move to transport, a place with no image change.
+'''
+changes = '''
+docs sessions-one-layer.md section 4 OL-6a read again; register OL-6a estimate [3183, 6295], deletes none.
+'''
+verification = '''
+Docs only; 14 of 16 static gates rc 0, two refused by hook C4.
+'''
+carry = '''
+Rule commit joined with OL-6c in one transition and one rebased reading; J1 and J3 cells; OL-3b.
+'''
