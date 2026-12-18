@@ -6,3 +6,9 @@ commit = "67dd52dffd58946ee9de9846c3821bb7c043aa7d"
 base = "a19b7941352c8ef801df50e64016e06202bfcf83"
 machine = "mf977c53d872e"
 at = 1797556179
+
+[return]
+reason = "conflict"
+detail = "docs/zenoh-logic-as-sce-kinds/S9.md: the repository's merge `doc-rows` refused it (status 1): doc_rows: FAIL docs/zenoh-logic-as-sce-kinds/S9.md: 1 conflict(s) stay as git's: line 245: the row 'ownership-kernel' was added on both sides, differently"
+report = "m4ebcafa55b94:0000002781-5374e7f57669/attempt-2.log"
+at = 1797556687
