@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement codec AX-8a (1 of 2): transport control messages are read by the generated TransportMessageView::dispatch_with and one visitor; Frame, Fragment and unnamed ids answer unread before the dispatch.
+'''
+changes = '''
+wz-session-core inbound and control read; out/wz-codecs regenerated; register AX-8a/8b owner and pending record. Deleted: inbound::read_keep_alive and the hand id match dispatch of read_control.
+'''
+verification = '''
+check wz-codecs and wz-session-core; control_read_tests 7 and 10 in two forms; clippy -D warnings per crate and form; 14 static gates rc 0.
+'''
+carry = '''
+AX-8b and the receive chain fold into the one-owner design; size verdict by the coordinator.
+'''
