@@ -20579,20 +20579,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        let filtered = order.filter.and_then(|filter| {
+        // A querier's get goes out on the links its filter's row keeps, read by their rule as the
+        // querier was declared, and is asked by what the row counts under `link`; a row the
+        // tables hold no more leaves the get to the links it states, as a get of the session.
+        let kept = order.filter.and_then(|filter| {
             let core = self.live()?;
-            if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
-                return None;
-            }
-            Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
+            let row = Self::filter_row(&core.0, Some(filter))?;
+            let filtered = (core.0.engine.policy.write_filter_scope() == WriteFilterScope::Link)
+                .then(|| row.plane());
+            Some((filtered, row.links()))
         });
         let asked_for = match order.of {
             wz_capi_port::GetOf::Query(query) => GetAsked {
-                filtered,
+                filtered: kept.and_then(|(filtered, _)| filtered),
                 #[cfg(feature = "transport-shm")]
                 shm,
-                #[cfg(feature = "entity-link-rules")]
-                links: self.ruled_legs(query),
+                links: match kept {
+                    Some((_, links)) => links,
+                    #[cfg(feature = "entity-link-rules")]
+                    None => self.ruled_legs(query),
+                    #[cfg(not(feature = "entity-link-rules"))]
+                    None => link_sets::of_set(query.links),
+                },
                 ..GetAsked::query(query)
             },
             #[cfg(feature = "liveliness-get")]

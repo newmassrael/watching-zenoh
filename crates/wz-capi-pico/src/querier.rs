@@ -36,9 +36,9 @@
 //! `z_owned_querier_t` is 184 B in pico's header — measured, not guessed — and a
 //! C program stack-allocates that. wz writes the querier's handle whole into it
 //! (`QuerierHandle`): a weak hold of the session's engine, the querier's write filter,
-//! whose row in the engine keeps the key and its declaration, the shape and the encoding
-//! every get through it inherits, and the loan of the key in that row's words, and the
-//! links every get through it inherits. No place of the session's is taken beside the filter's
+//! whose row in the engine keeps the key and its declaration, the shape, the encoding and the
+//! links every get through it inherits, and the loan of the key in that row's words. No place
+//! of the session's is taken beside the filter's
 //! row; the size is what has to match, not the contents, because every field is
 //! reached through an exported accessor.
 
@@ -189,27 +189,12 @@ pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_g
 
 // --- handle ----------------------------------------------------------------
 
-/// A copy of `T` kept at the alignment of a byte and read back whole: what lets the querier's
-/// handle hold a value aligned past a word (a set of links) in a block a C program aligns to its
-/// word on a 32-bit target.
-#[cfg(feature = "switch-doors")]
-#[repr(C, packed)]
-struct Unaligned<T: Copy>(T);
-
-#[cfg(feature = "switch-doors")]
-impl<T: Copy> Unaligned<T> {
-    /// The value, copied out of wherever it lies.
-    fn get(&self) -> T {
-        self.0
-    }
-}
-
 /// What a querier's owned C block holds: a weak hold of its session's engine, first, so the
 /// block's first word is never null while the querier stands and a block of zero bits is null; its
 /// write filter, whose row in the engine keeps the querier's key and the whole-key declaration pico
 /// makes for it, its id, its set of links, and the shape and the encoding every get through it
-/// asks with; the loan of the key, in the words of that row, beside which the row keeps the shape;
-/// and the links every get through it is limited to. No place of the session's arena is taken for the querier
+/// asks with; and the loan of the key, in the words of that row, beside which the row keeps the
+/// shape. No place of the session's arena is taken for the querier
 /// beside its filter's row, as none is for a publisher. The block keeps the engine standing no
 /// longer than the session's own holders do, as zenoh-pico's querier holds its session
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -225,14 +210,6 @@ pub(crate) struct QuerierHandle {
     /// declaration: a row stays where it was put while it stands under every storage policy, so
     /// the address holds while the filter does, which is while the querier does.
     loan: NonNull<[usize; KEY_LOAN_WORDS]>,
-    /// The links every get through it is limited to (`zext_declare_querier`'s `links`), which its
-    /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
-    #[cfg(feature = "switch-doors")]
-    links: Unaligned<wz_session_core::link_restriction::LinkRestriction>,
-    /// The rule `links` is read by (`zext_querier_options_t`'s `link_rule`): a byte of its own
-    /// beside the set, so a build that states rules grows the handle by it alone.
-    #[cfg(feature = "entity-link-rules")]
-    rule: wz_session_core::link_restriction::LinkRule,
 }
 
 const _: () = assert!(
@@ -268,18 +245,6 @@ impl QuerierHandle {
     /// whose id no other entity of the session holds while the querier stands.
     pub(crate) fn owner(&self) -> GetsOwner {
         GetsOwner::of_filter(self.filter.id())
-    }
-
-    /// The set every get through it is limited to, read by the rule its door stated: every link,
-    /// read with no rule, in a build whose doors state none.
-    pub(crate) fn links(&self) -> wz_session_core::link_restriction::EntityLinks {
-        #[cfg(not(feature = "switch-doors"))]
-        let links = wz_session_core::link_restriction::EntityLinks::ANY;
-        #[cfg(feature = "switch-doors")]
-        let links = wz_session_core::link_restriction::EntityLinks::of(self.links.get());
-        #[cfg(feature = "entity-link-rules")]
-        let links = wz_session_core::link_restriction::EntityLinks::ruled(links.set(), self.rule);
-        links
     }
 
     /// The querier's key, as the loan in the filter's row names it: valid while the querier
@@ -600,8 +565,6 @@ unsafe fn declare_querier_into(
     // SAFETY: the loan is the new filter's row's, which stands until the querier's release; no
     // one reads its facts before the handle is answered.
     unsafe { FilterFacts::beside_loan(declared.loan) }.keep_query(word, asked.parts.timeout_ms);
-    #[cfg(feature = "switch-doors")]
-    let links = entity.links;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {
@@ -609,10 +572,6 @@ unsafe fn declare_querier_into(
             engine: EngineHold::weak(engine),
             filter,
             loan: declared.loan,
-            #[cfg(feature = "switch-doors")]
-            links: Unaligned(links.set()),
-            #[cfg(feature = "entity-link-rules")]
-            rule: links.rule(),
         });
     }
     Ok(())

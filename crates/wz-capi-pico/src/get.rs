@@ -1520,7 +1520,9 @@ pub(crate) unsafe fn order_get(
             then = None;
             owner = Some(handle.owner());
             filter = Some(handle.filter_id());
-            links = handle.links();
+            // The links its gets go out on are its filter's row's, which the engine reads by
+            // `filter`: the get itself states none.
+            links = EntityLinks::ANY;
             handle.ask_into(engine, &mut query);
             // A get's own encoding wins; without one the value is sent with the encoding the
             // querier was declared with.

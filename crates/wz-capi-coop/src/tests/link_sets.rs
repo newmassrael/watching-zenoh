@@ -931,6 +931,68 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
     });
 }
 
+/// A querier's get goes out on the set its filter's row keeps, the get itself stating none:
+/// through a filter declared on a port's slot it asks no face, through one declared on slot 0 the
+/// dial role's. The CONTROL is the same get of the session, asked of the router. Turned red by a
+/// get through a filter that goes by the links its query states (`Session::issue_order`).
+#[cfg(all(feature = "link-sets", feature = "query"))]
+#[test]
+fn a_queriers_get_goes_on_the_set_its_filters_row_keeps() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::{FilterId, FilterOrder, FilterPlane, ReplyCallback};
+        use wz_session_core::link_restriction::EntityLinks;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let filter_on = |links: LinkRestriction| {
+            engine
+                .declare_write_filter_on_links(
+                    FilterOrder {
+                        plane: FilterPlane::Queryables {
+                            complete_required: false,
+                        },
+                        keyexpr: "demo/sets/q",
+                        wire: &WireKey::literal(),
+                        ask: None,
+                        destination: Locality::Remote,
+                        schema: None,
+                    },
+                    EntityLinks::of(links),
+                )
+                .expect("a session that honours a set declares the filter")
+                .id
+        };
+        let ask = |filter: Option<FilterId>| {
+            engine.issue_get(
+                &wz_capi_port::GetOrder {
+                    filter,
+                    ..wz_capi_port::GetOrder::plain(
+                        "demo/sets/q",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
+                    )
+                },
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            )
+        };
+        let away = filter_on(slots([AWAY]));
+        let dialled = filter_on(slots([DIALLED]));
+        assert_eq!(ask(Some(away)), Ok(0), "no face of a port's slot is asked");
+        assert_eq!(ask(Some(dialled)), Ok(1), "the dial role's face is asked");
+        assert_eq!(
+            ask(None),
+            Ok(1),
+            "CONTROL: a get of the session asks the router"
+        );
+        sim.reads_until(&engine, "the router to see both queries", || {
+            router.seen(|s| s.queries) == 2
+        });
+    });
+}
+
 /// A session opened with `entity-link-restriction` on carries a set where one with it off refuses
 /// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry,
 /// its `publisher-admission-retry` off, and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
