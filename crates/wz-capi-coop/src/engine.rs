@@ -140,9 +140,9 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
-    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, KeyAnchor,
-    KeyHold, MatchId, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, SessionApi,
-    SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
+    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, KeyHold, MatchId,
+    PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, SessionApi, SessionClosed,
+    SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
@@ -6450,7 +6450,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// found under the session's lock and owed in the row; the delivery after the lock begins a call
 /// of the callback while none runs (`PinReach::Verdict`), and the last call of a
 /// row undeclared meanwhile lets it go (`Session::entity_call_ended`).
-pub(crate) type ListenerRow<M> = RowRecord<M, (), ()>;
+pub(crate) type ListenerRow<M> = RowRecord<M>;
 
 /// What the tables answer a matching listener's declaration: the row and the Interest it opened,
 /// or the refusal, which hands its callback back.
@@ -9273,14 +9273,10 @@ fn sleep_idle(us: u64) {
 /// after it, and an undeclared row is let go of by whoever sees its last call end. One record for
 /// every kind, which is the callback it keeps (`S`) and what that callback is shown beside what it
 /// is handed (`A`): a subscriber's ([`SubscriberRow`]), a queryable's, a liveliness subscriber's,
-/// a matching listener's. What it keeps of the ABI's key (`K`) is a [`KeyAnchor`] for a declared
-/// entity and nothing for a matching listener, which keeps no key of its own. A get's row keeps its
-/// callback as a column of its own (`get::GetSink`).
-pub(crate) struct RowRecord<S, A = (), K = KeyAnchor> {
-    /// What the ABI's key kept alive (an object of the ABI's), let go of with the row, with no
-    /// lock of the session held: the declarations the key and the retraction name are the tables'
-    /// row's to hold.
-    _anchor: K,
+/// a matching listener's. A get's row keeps its callback as a column of its own (`get::GetSink`).
+/// The declarations its key and its retraction name are the tables' row's to hold, so it keeps
+/// nothing of the ABI's key.
+pub(crate) struct RowRecord<S, A = ()> {
     /// The program's callback, called where the row lies: the tables lend their rows from the
     /// session's arena and never move one.
     sink: S,
@@ -9305,11 +9301,10 @@ pub(crate) type LivelinessShown = ();
 
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
 impl<S, A: PlainShown> RowRecord<S, A> {
-    /// An entity keeping `anchor`, calling `sink`: a queryable's or a liveliness subscriber's.
+    /// An entity calling `sink`: a queryable's or a liveliness subscriber's.
     #[cfg(any(feature = "queryable", feature = "liveliness"))]
-    pub(crate) fn new(anchor: KeyAnchor, sink: S) -> Self {
+    pub(crate) fn new(sink: S) -> Self {
         Self {
-            _anchor: anchor,
             sink,
             shown: A::default(),
         }
@@ -9329,20 +9324,15 @@ pub(crate) type SubscriberRow<Abi> =
     RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Sample, SubscriberShown>;
 
 impl<S: PortSample> RowRecord<S, SubscriberShown> {
-    /// A subscriber keeping `anchor`, handing what it hears to `sink`, the timestamp shown when
-    /// `expose`.
+    /// A subscriber handing what it hears to `sink`, the timestamp shown when `expose`.
     // Out of line: measured smaller apart from the declaration that builds the row.
     #[inline(never)]
-    pub(crate) fn new(anchor: KeyAnchor, sink: S, expose: bool) -> Self {
+    pub(crate) fn new(sink: S, expose: bool) -> Self {
         #[cfg(feature = "advanced")]
         let shown = SubscriberShown::new(expose);
         #[cfg(not(feature = "advanced"))]
         let shown = expose;
-        Self {
-            _anchor: anchor,
-            sink,
-            shown,
-        }
+        Self { sink, shown }
     }
 
     /// Whether the callback sees each sample's timestamp.
@@ -9454,11 +9444,7 @@ unsafe fn finish<Row: wz_session_core::row_callback::LatchedRow<Latch = Latch>>(
 impl<M: MatchingCallback> ListenerRow<M> {
     /// A matching listener calling `sink`: its row keeps nothing of a key, as it has none.
     fn listening(sink: M) -> Self {
-        Self {
-            _anchor: (),
-            sink,
-            shown: (),
-        }
+        Self { sink, shown: () }
     }
 }
 
@@ -9483,7 +9469,7 @@ impl RowShown for bool {}
 
 // Every kind's record is called where its row lies; what it is shown is told as the row is
 // retired and numbered. The latch is the row's (`Latched`).
-impl<S, A: RowShown, K> RowCallback for RowRecord<S, A, K> {
+impl<S, A: RowShown> RowCallback for RowRecord<S, A> {
     const CALLED: bool = true;
 
     #[inline]
@@ -9596,13 +9582,7 @@ fn names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     keyexpr: &'k str,
     own: (ExprId, Option<&'k str>),
 ) -> (ExprId, Option<&'k str>) {
-    use wz_session_core::shared_key_ids::KeyWire;
-    match actions.key_wire_on_link(keyexpr) {
-        KeyWire::Declared => own,
-        KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
-        // A rest of none is the entry that names the whole key.
-        KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
-    }
+    wz_capi_port::names_on_link(actions.key_wire_on_link(keyexpr), keyexpr, own)
 }
 
 /// A build without the shared key ids names a key on every link as the session names it.
@@ -19916,10 +19896,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The row of a declaration that failed whole once made, the program's callback with it:
         // let go of as this call ends, past the lock, where the take wrote it.
         let mut refused = None;
-        // A token's key the ABI named it by, which the token's row does not keep: held to the end
-        // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
-        #[cfg(feature = "liveliness")]
-        let mut unkept: Option<WireKey> = None;
         // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
         let mut matched = false;
         // The id of the session's own token this declares, told to its own liveliness subscribers
@@ -19968,35 +19944,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // made it: its row's callback is made of it by `make` where the tables write the row,
                 // and a refusal leaves it in the door's place whole, nothing made.
                 // The row's callback of the program's, by its kind: the key it names keeps nothing
-                // the row needs but what the key kept alive, its anchor. The declaration states no
+                // the row needs. The declaration states no
                 // choice about the timestamp, so a subscriber takes the session's
                 // `entity-timestamp-opt-in`, as the policy the session was opened under resolves
                 // it.
-                let make =
-                    |(wire, callback): (WireKey, BuiltCallback<Abi>)| match callback {
-                        EntityCallback::Samples(sink) => Listener::Samples(
-                            SubscriberRow::<Abi>::new(wire.into_anchor(), sink, exposed),
-                        ),
-                        #[cfg(feature = "liveliness")]
-                        EntityCallback::Tokens(sink) => {
-                            Listener::Tokens(LivelinessRow::<Abi>::new(wire.into_anchor(), sink))
-                        }
-                        // The token's row holds the declaration its key is named by, so the key the
-                        // ABI named it by is not kept.
-                        #[cfg(feature = "liveliness")]
-                        EntityCallback::Token(()) => {
-                            unkept = Some(wire);
-                            Listener::Token(())
-                        }
-                        #[cfg(not(feature = "liveliness"))]
-                        EntityCallback::Tokens(none) | EntityCallback::Token(none) => match none {},
-                        #[cfg(feature = "queryable")]
-                        EntityCallback::Queries(sink) => {
-                            Listener::Queries(QueryableRow::<Abi>::new(wire.into_anchor(), sink))
-                        }
-                        #[cfg(not(feature = "queryable"))]
-                        EntityCallback::Queries(none) => match none {},
-                    };
+                let make = |(_wire, callback): (WireKey, BuiltCallback<Abi>)| match callback {
+                    EntityCallback::Samples(sink) => {
+                        Listener::Samples(SubscriberRow::<Abi>::new(sink, exposed))
+                    }
+                    #[cfg(feature = "liveliness")]
+                    EntityCallback::Tokens(sink) => {
+                        Listener::Tokens(LivelinessRow::<Abi>::new(sink))
+                    }
+                    // The token's row holds the declaration its key is named by, so the key the
+                    // ABI named it by is not kept.
+                    #[cfg(feature = "liveliness")]
+                    EntityCallback::Token(()) => Listener::Token(()),
+                    #[cfg(not(feature = "liveliness"))]
+                    EntityCallback::Tokens(none) | EntityCallback::Token(none) => match none {},
+                    #[cfg(feature = "queryable")]
+                    EntityCallback::Queries(sink) => {
+                        Listener::Queries(QueryableRow::<Abi>::new(sink))
+                    }
+                    #[cfg(not(feature = "queryable"))]
+                    EntityCallback::Queries(none) => match none {},
+                };
                 // The key step and the row in one take of the tables, every kind written by the
                 // tables' one declaration, judged whole before anything is kept: refused at
                 // either, nothing of the tables changed, and what the order handed is let go of

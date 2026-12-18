@@ -53,7 +53,7 @@ fn share(engine: &SimEngine, key: &HeldKey) -> HeldKey {
 fn copied(hold: &KeyHold) -> Option<KeyHold> {
     // SAFETY: the engine `hold` was taken of stands for each test that copies it.
     let Some((row, count)) = hold.row().zip(unsafe { hold.head() }) else {
-        return Some(hold.unheld());
+        return Some(KeyHold::NONE);
     };
     match count.retain(row) {
         Ok(_) => {
@@ -61,7 +61,7 @@ fn copied(hold: &KeyHold) -> Option<KeyHold> {
             Some(unsafe { KeyHold::taken(row, count) })
         }
         Err(RowHoldRefused::Full) => None,
-        Err(RowHoldRefused::Released) => Some(hold.unheld()),
+        Err(RowHoldRefused::Released) => Some(KeyHold::NONE),
     }
 }
 

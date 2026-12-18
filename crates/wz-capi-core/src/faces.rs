@@ -1370,11 +1370,11 @@ impl QueryLeg<'_> {
         on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
     ) -> Result<ReplyHandle, QueryAliasError> {
         // A face's link names the key as its own key-wire form says.
-        let linked = match self {
-            QueryLeg::Face(session) => on_link(session, keyexpr, wire),
-            _ => wz_capi_port::LinkKey::Lent(wire),
+        let names = match self {
+            QueryLeg::Face(session) => names_on_link(session, keyexpr, wire),
+            _ => wire.names_in(keyexpr),
         };
-        match (self, linked.names_in(keyexpr)) {
+        match (self, names) {
             (QueryLeg::Face(session), (mapping_id, suffix)) if mapping_id != 0 => session
                 .query_aliased(
                     mapping_id,
@@ -1611,9 +1611,7 @@ fn announce_subscriber_on(
     keyexpr: &str,
     wire: &WireKey,
 ) -> Option<FaceSub> {
-    // The link's naming of the key outlives the announcement that borrows its suffix.
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let (mapping_id, suffix) = names_on_link(session, keyexpr, wire);
     let announced = session
         .announce_subscriber_row(row, mapping_id, suffix)
         .ok()?;
@@ -1629,29 +1627,30 @@ struct FaceSub {
     _announced: SubscriberAnnouncement<TokioRuntime>,
 }
 
-/// `wire` as the link of `session` names the key `keyexpr`: the link's key-wire form decides,
-/// and the declared form keeps `wire` as the ABI made it (`shared-key-ids`).
+/// The id and the rest the key `keyexpr` goes by on the link of `session`: the link's key-wire
+/// form decides, and the declared form names it as `wire`, the ABI's, does (`shared-key-ids`).
 #[cfg(feature = "shared-key-ids")]
-fn on_link<'w>(
+fn names_on_link<'k>(
     session: &TokioSession,
-    keyexpr: &str,
-    wire: &'w WireKey,
-) -> wz_capi_port::LinkKey<'w> {
-    match wz_capi_port::wire_on_link(session.actions().key_wire_on_link(keyexpr)) {
-        Some(linked) => wz_capi_port::LinkKey::Made(linked),
-        None => wz_capi_port::LinkKey::Lent(wire),
-    }
+    keyexpr: &'k str,
+    wire: &'k WireKey,
+) -> (ExprId, Option<&'k str>) {
+    wz_capi_port::names_on_link(
+        session.actions().key_wire_on_link(keyexpr),
+        keyexpr,
+        wire.names_in(keyexpr),
+    )
 }
 
 /// A build without the shared key ids names every key on every face as the ABI made it.
 #[cfg(not(feature = "shared-key-ids"))]
 #[inline(always)]
-fn on_link<'w>(
+fn names_on_link<'k>(
     _session: &TokioSession,
-    _keyexpr: &str,
-    wire: &'w WireKey,
-) -> wz_capi_port::LinkKey<'w> {
-    wz_capi_port::LinkKey::Lent(wire)
+    keyexpr: &'k str,
+    wire: &'k WireKey,
+) -> (ExprId, Option<&'k str>) {
+    wire.names_in(keyexpr)
 }
 
 /// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
@@ -1663,8 +1662,7 @@ fn announce_queryable_on(
     keyexpr: &str,
     wire: &WireKey,
 ) -> Option<FaceQbl> {
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let (mapping_id, suffix) = names_on_link(session, keyexpr, wire);
     let announced = session
         .announce_queryable_row(row, mapping_id, suffix)
         .ok()?;
@@ -1688,8 +1686,7 @@ fn announce_token_on(
     keyexpr: &str,
     wire: &WireKey,
 ) -> Option<FaceToken> {
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let (mapping_id, suffix) = names_on_link(session, keyexpr, wire);
     let announced = session.announce_token_row(row, mapping_id, suffix).ok()?;
     Some(FaceToken {
         _announced: announced,
@@ -1712,8 +1709,7 @@ fn announce_liveliness_subscriber_on(
     keyexpr: &str,
     wire: &WireKey,
 ) -> Option<FaceLiveSub> {
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
+    let (mapping_id, suffix) = names_on_link(session, keyexpr, wire);
     let announced = session
         .announce_liveliness_subscriber_row(row, mapping_id, suffix)
         .ok()?;
@@ -2283,12 +2279,7 @@ unsafe fn lend_entry_key(
         .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| !row.links().restriction().is_restricted())
         .filter(|(_, row)| key.as_bytes().starts_with(row.key().as_bytes()))
-        .map(
-            |(handle, row)| wz_session_core::session_tables::LentDeclaration {
-                handle,
-                count: row.head().count(),
-            },
-        );
+        .map(|(handle, row)| (handle, row.head().count()));
     // SAFETY: the caller's for the loan and the text; the growable table keeps its rows in chunks
     // that are only ever added (`Chunked`), so a row stays where it was put while it stands, and
     // the entry holds the declaration until the entity is retracted.
@@ -5989,7 +5980,7 @@ impl SharedSession {
             payload,
             // A declaration the link does not hold names the key whole there, as on a node
             // without the ids (`Session::publish_aliased`).
-            |session, leg| match on_link(session, keyexpr, wire).names_in(keyexpr) {
+            |session, leg| match names_on_link(session, keyexpr, wire) {
                 (0, _) => Leg::of_publish(session.publish(keyexpr, payload, leg)),
                 (mapping_id, suffix) => Leg::of_alias(
                     session
@@ -5998,21 +5989,17 @@ impl SharedSession {
                 ),
             },
             WireCalls {
-                probe: |session: &TokioSession, leg: PublishOptions| match on_link(
+                probe: |session: &TokioSession, leg: PublishOptions| match names_on_link(
                     session, keyexpr, wire,
-                )
-                .names_in(keyexpr)
-                {
+                ) {
                     (0, _) => Leg::of_probe(session.publish_probe(keyexpr, payload, leg)),
                     (mapping_id, suffix) => Leg::of_probe(
                         session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
-                reserve: |session: &TokioSession, leg: &PublishOptions| match on_link(
+                reserve: |session: &TokioSession, leg: &PublishOptions| match names_on_link(
                     session, keyexpr, wire,
-                )
-                .names_in(keyexpr)
-                {
+                ) {
                     (0, _) => {
                         Reserved::of_reserve(session.reserve_wire_chain(keyexpr, payload, leg))
                     }
@@ -6024,7 +6011,7 @@ impl SharedSession {
                 reserved: |session: &TokioSession,
                            leg: PublishOptions,
                            reservation: WireReservation| {
-                    match on_link(session, keyexpr, wire).names_in(keyexpr) {
+                    match names_on_link(session, keyexpr, wire) {
                         (0, _) => Leg::of_probe(
                             session
                                 .publish_reserved(keyexpr, payload, leg, reservation)
@@ -6799,10 +6786,9 @@ impl SharedSession {
             }
             let mut reply = leg();
             let on_reply = move |view: &wz_session_core::reply_sink::ReplyRef<'_>| reply(view);
-            let linked = on_link(&session, keyexpr, wire);
             // Completion is the pending entry's sink being DROPPED, which covers a real final,
             // a timeout sweep and a face death alike, so the final needs no body.
-            let got = match linked.names_in(keyexpr) {
+            let got = match names_on_link(&session, keyexpr, wire) {
                 (mapping_id, suffix) if mapping_id != 0 => session.liveliness_get_aliased(
                     mapping_id,
                     suffix,

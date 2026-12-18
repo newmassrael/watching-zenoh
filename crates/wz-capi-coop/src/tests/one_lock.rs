@@ -188,7 +188,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
 mod rows {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SubscriberSink, WireKey};
+    use wz_capi_port::SubscriberSink;
     use wz_session_core::key_arena::{KeyArena, KeyRef, KeySpace};
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::reliability::Reliability;
@@ -199,11 +199,7 @@ mod rows {
 
     /// A subscriber's row handing what it hears to `sink`, the timestamp shown when `expose`.
     fn row(sink: SubscriberSink, expose: bool) -> SubscriberRow<wz_capi_port::PortCallbacks> {
-        SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-            WireKey::literal().into_anchor(),
-            sink,
-            expose,
-        )
+        SubscriberRow::<wz_capi_port::PortCallbacks>::new(sink, expose)
     }
 
     /// Hand `sample` to `row` as the session's dispatch hands it to a subscriber's row.

@@ -889,12 +889,10 @@ impl CoopSession {
             links,
             callback,
             notifier,
-            keeps,
             #[cfg(feature = "unstable")]
             timestamps,
         } = subscription;
-        let wire =
-            port_glue::wire_key_of(scope, suffix).keeping(wz_capi_port::lodge::Kept::shared(keeps));
+        let wire = port_glue::wire_key_of(scope, suffix);
         let declared = SessionApi::declare_entity_on_link_set(
             self.drive.engine_ref(),
             key,
@@ -1039,7 +1037,6 @@ impl CoopSession {
             links,
             callback,
             notifier,
-            keeps,
             zid,
             #[cfg(feature = "unstable")]
             timestamps,
@@ -1047,8 +1044,7 @@ impl CoopSession {
             shm_promoter,
             ..
         } = queryable;
-        let wire =
-            port_glue::wire_key_of(scope, suffix).keeping(wz_capi_port::lodge::Kept::shared(keeps));
+        let wire = port_glue::wire_key_of(scope, suffix);
         #[cfg(all(feature = "unstable", feature = "shared-memory"))]
         let promotion = shm_promoter.map(|promoter| {
             query_glue::ReplyPromotion::of_held(promoter, self.drive.engine_hold())
@@ -1187,10 +1183,8 @@ impl CoopSession {
             links,
             callback,
             notifier,
-            keeps,
         } = subscription;
-        let wire =
-            port_glue::wire_key_of(scope, suffix).keeping(wz_capi_port::lodge::Kept::shared(keeps));
+        let wire = port_glue::wire_key_of(scope, suffix);
         let declared = SessionApi::declare_entity_on_link_set(
             self.drive.engine_ref(),
             key,

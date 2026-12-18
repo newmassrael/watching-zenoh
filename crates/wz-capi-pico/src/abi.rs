@@ -318,9 +318,9 @@ pub struct z_view_keyexpr_t {
 /// compiler against pico's headers, same size as the view because pico wraps
 /// the same `_z_declared_keyexpr_t`).
 ///
-/// Its six words are the key itself (`crate::keyexpr::DeclaredKeyexpr`): its text,
-/// its declaration and the engine its text lies in, with nothing on the heap or in a
-/// pool. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
+/// Its first five words are the key itself (`crate::keyexpr::DeclaredKeyexpr`): its
+/// text, its declaration and the engine its text lies in, with nothing on the heap or
+/// in a pool; the sixth is written zero with the key. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
 /// `z_keyexpr_loan` is a pointer reinterpretation, matching every other type in this
 /// module.
 #[repr(C)]

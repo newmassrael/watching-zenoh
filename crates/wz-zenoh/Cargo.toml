@@ -496,9 +496,8 @@ wz-capi-core = { path = "../wz-capi-core", optional = true, features = ["transpo
 wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm", "original-zenoh"] }
 # The vocabulary of the port the engine is run through: the query a queryable keeps and answers
 # later, which the engine's crate does not re-export. `shared-sinks`: a matching listener's
-# callback is the program's closure. `key-anchors`: an entity's key keeps what the program's
-# declaration of it holds. `owned-key-rests`: a publication's rest is a copy of its own.
-wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests", "admission-retry"] }
+# callback is the program's closure. `owned-key-rests`: a publication's rest is a copy of its own.
+wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "owned-key-rests", "admission-retry"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
 # The set of peer keys a session's public-key authentication admits (`engine-coop`).
