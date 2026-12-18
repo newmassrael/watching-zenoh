@@ -2156,6 +2156,12 @@ impl TransportRows {
         self.group_rx.0
     }
 
+    /// The rows the plan counts for the texts of the endpoints the session dials, and of those it
+    /// listens on: what the open admits the texts against before it takes anything.
+    pub(crate) const fn endpoint_rows(&self) -> (usize, usize) {
+        self.endpoint_rows
+    }
+
     /// The rows of the ports the plan counts, one for each endpoint the session listens on
     /// (`ArenaPlan::lay_port_rows`): what the open's lend takes them by, before any endpoint's
     /// text is written in its row.
