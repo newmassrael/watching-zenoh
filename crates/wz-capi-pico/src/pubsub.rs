@@ -3405,6 +3405,7 @@ impl SendParts {
         Stated {
             timestamp: self.timestamp(),
             source_info: self.source_info(),
+            #[cfg(feature = "queryable")]
             is_express,
             levels: self.levels_beside(is_express),
         }
@@ -3543,7 +3544,9 @@ pub(crate) struct Stated {
     pub(crate) timestamp: Option<wz_session_core::sample::TimestampHint>,
     /// The source info; none without the field.
     pub(crate) source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The express flag: `false` where the struct has none.
+    /// The express flag: `false` where the struct has none. Read apart from the levels by a reply
+    /// alone, whose levels are the query's.
+    #[cfg(feature = "queryable")]
     pub(crate) is_express: bool,
     /// The levels, where the row reads them.
     pub(crate) levels: Option<QosLevels>,
@@ -3816,12 +3819,8 @@ mod put_options_tests {
             );
             let stated = parts.stated();
             assert_eq!(
-                (
-                    stated.timestamp.map(|ts| ts.time),
-                    stated.is_express,
-                    stated.levels
-                ),
-                (Some(11), true, parts.levels()),
+                (stated.timestamp.map(|ts| ts.time), stated.levels),
+                (Some(11), parts.levels()),
                 "the one read of what the options state reads as each reader does"
             );
             #[cfg(feature = "unstable-api")]
