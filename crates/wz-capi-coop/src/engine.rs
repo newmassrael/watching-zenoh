@@ -13461,12 +13461,15 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// config's bound of a wait for input, and a group's tick where a group's stack gives no wait.
     /// Where the seat `stands` across reads, the count it is written at is kept
     /// (`EngineHalf::seat_at`), which the session's due reads (`Self::seat_moved`); a seat
-    /// written anew at each wait keeps none. Under the session's lock, by the reader in the seat.
+    /// written anew at each wait keeps none. `at_us`: the session's clock the seat is written at,
+    /// which a stack's timer it keeps is read against. Under the session's lock, by the reader in
+    /// the seat.
     fn seat_waits(
         &mut self,
         seat: &mut SeatWaits,
         #[cfg(feature = "group")] lent: impl RowsLent,
         stands: bool,
+        at_us: u64,
     );
 
     /// Whether the reader's seat no longer holds the session's own entries as they stand: written
@@ -13754,6 +13757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         seat: &mut SeatWaits,
         #[cfg(feature = "group")] lent: impl RowsLent,
         stands: bool,
+        at_us: u64,
     ) {
         #[cfg(feature = "listen")]
         self.hold_ports_while_handshaking();
@@ -13793,11 +13797,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .as_ref()
                 .and_then(crate::scout_answer::ScoutAnswer::input),
         );
-        let now_us = self.now_us();
         self.engine
             .transport
             .links
-            .seat_waits(seat, &self.faces, others, beside, most_us, now_us);
+            .seat_waits(seat, &self.faces, others, beside, most_us, at_us);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             self.engine.seat_at = stands.then(|| self.engine.transport.links.entries_moves());

@@ -10380,10 +10380,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Marked as a holder that holds no send, so a droppable publish that finds the session
         // held for the wait tries it again at once (`LinkRooms::for_held`).
-        let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
+        let waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
         let core = &mut held.0;
-        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        let now_us = core.now_us();
         // A count a step with no look moved is settled by the look after this wait.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let bound_us = if core.engine.ledger.counts_moved(core.seen()) {
@@ -10424,11 +10422,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Some((IdleWait::None, u64::MAX));
             }
         }
+        // A seat written for this wait alone is read at the instant it is written at, so it
+        // reads no clock for its stack's timer: it is written at 0 and read at 0.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let (at_us, seat_now_us) = if anew {
+            (0, 0)
+        } else {
+            (core.now_us(), now_us)
+        };
+        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+        let (at_us, seat_now_us) = (0, 0);
         core.seat_waits(
             &mut own.seat,
             #[cfg(feature = "group")]
             lent,
             !anew,
+            at_us,
         );
         let dues = core.dues(
             faces_due_us,
@@ -10442,6 +10451,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some((IdleWait::None, u64::MAX));
         }
         let left_us = core.until_due_us(bound_us, dues.due_us);
+        // The groups' awaits are read under the lock after the gather; elsewhere the lock and the
+        // mark of the wait go before it, as the faces' half and the seat need neither.
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        let held = anew.then_some((held, waiting));
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
+        drop((held, waiting));
         // Bounded at nothing, the wait is still made where a step reads only what a wait found
         // ready, as a look of no time: a port is asked for a connection once a wait found it
         // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
@@ -10451,13 +10466,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some((IdleWait::None, u64::MAX));
         }
         let faces = wz_runtime_coop::faces::face_waits(&mut own.room, self.face_entries(lent));
-        let wait = wz_runtime_coop::faces::seat_wait(faces, &own.seat, lent, left_us, now_us);
+        let wait = wz_runtime_coop::faces::seat_wait(faces, &own.seat, lent, left_us, seat_now_us);
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut wait = wait;
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        if let IdleWait::Input { on, us, .. } = &mut wait {
+        if let (Some((held, _)), IdleWait::Input { on, us, .. }) = (&held, &mut wait) {
             let core = &held.0;
             if let Some(most_us) =
                 super::group::awaited_alone(on, *us, core.wake_left_to_groups(), |only| {
