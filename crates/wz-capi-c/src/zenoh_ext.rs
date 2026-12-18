@@ -87,7 +87,7 @@ use crate::abi::{
     z_moved_closure_sample_t, z_owned_bytes_t, z_owned_closure_sample_t, Handle,
 };
 use crate::ffi::{guard_val, guarded};
-use crate::keyexpr::{keyexpr_str, DeclaredKeyexpr};
+use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{zc_locality_default, zc_locality_t};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
@@ -327,9 +327,10 @@ struct PubCacheState {
     /// which declaration is torn down last, which is not a lifetime anyone
     /// could reason about.
     _core: Arc<CacheCore>,
+    /// Its subscriber, on the publication's key, whose record keeps the key the cache answers
+    /// for ([`ze_publication_cache_keyexpr`]).
     sub: crate::abi::z_owned_subscriber_t,
     qbl: crate::abi::z_owned_queryable_t,
-    keyexpr: DeclaredKeyexpr,
 }
 
 impl Drop for PubCacheState {
@@ -638,14 +639,13 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
         let Some(ke) = (unsafe { keyexpr_str(key_expr) }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
 
         // SAFETY: the caller's contract for the options struct.
         let (suffix, queryable_origin, queryable_complete, history, resources_limit) =
             unsafe { publication_cache_params(options) };
         let queryable_ke = match &suffix {
             Some(s) => format!("{ke}/{s}"),
-            None => ke.clone(),
+            None => ke.to_owned(),
         };
         if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&queryable_ke).is_err()
         {
@@ -752,16 +752,13 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
             return rc;
         }
 
-        let mut boxed = Box::new(PubCacheState {
+        let state = Box::new(PubCacheState {
             _core: core,
             sub,
             qbl,
-            keyexpr: DeclaredKeyexpr::new(ke),
         });
-        // Bind AFTER boxing — the state is at its final address only here.
-        boxed.keyexpr.bind();
         // SAFETY: `pub_cache` was checked non-null above.
-        unsafe { (*pub_cache).handle = Box::into_raw(boxed) as Handle };
+        unsafe { (*pub_cache).handle = Box::into_raw(state) as Handle };
         Z_OK
     })
 }
@@ -828,7 +825,10 @@ pub unsafe extern "C" fn ze_publication_cache_keyexpr(
     guard_val(std::ptr::null(), || {
         // SAFETY: the caller's contract, delegated.
         match unsafe { pub_cache_state(this_) } {
-            Some(state) => state.keyexpr.as_loaned(),
+            // SAFETY: the cache's own subscriber, live while the cache is.
+            Some(state) => unsafe {
+                crate::sub::z_subscriber_keyexpr(crate::sub::z_subscriber_loan(&state.sub))
+            },
             None => std::ptr::null(),
         }
     })
@@ -917,13 +917,13 @@ pub unsafe extern "C" fn ze_publication_cache_drop(this_: *mut ze_moved_publicat
 /// The owned side: the subscriber, plus what a later
 /// [`ze_querying_subscriber_get`] needs to issue another query.
 struct QueryingSubState {
+    /// The live subscriber, whose record keeps the key a get with no selector of its own asks on.
     sub: crate::abi::z_owned_subscriber_t,
     /// The user callback and the merge in front of it, shared between the live
     /// subscriber and every query's reply forwarding. `Arc` because all of them
     /// reach it and none owns it.
     fetching: Arc<Fetching>,
     session: *const z_loaned_session_t,
-    keyexpr: DeclaredKeyexpr,
 }
 
 // SAFETY: `session` is a borrowed loaned-session pointer whose target outlives
@@ -1086,10 +1086,9 @@ pub unsafe extern "C" fn ze_declare_querying_subscriber(
         let fetching = Arc::new(Fetching::new(user, zid));
 
         // SAFETY: the caller's contract.
-        let Some(ke) = (unsafe { keyexpr_str(key_expr) }) else {
+        if unsafe { keyexpr_str(key_expr) }.is_none() {
             return Z_ENULL;
-        };
-        let ke = ke.to_owned();
+        }
 
         // Upstream raises the count of queries in flight BEFORE it declares the
         // subscriber (`register_handler`, then `declare_subscriber`), so a sample
@@ -1130,14 +1129,11 @@ pub unsafe extern "C" fn ze_declare_querying_subscriber(
             return rc;
         }
 
-        let mut boxed = Box::new(QueryingSubState {
+        let handle = Box::into_raw(Box::new(QueryingSubState {
             sub,
             fetching: fetching.clone(),
             session,
-            keyexpr: DeclaredKeyexpr::new(ke),
-        });
-        boxed.keyexpr.bind();
-        let handle = Box::into_raw(boxed);
+        }));
         // SAFETY: checked non-null above.
         unsafe { (*querying_subscriber).handle = handle as Handle };
 
@@ -1269,7 +1265,8 @@ pub unsafe extern "C" fn ze_querying_subscriber_get(
             return Z_ENULL;
         };
         let target = if selector.is_null() {
-            state.keyexpr.as_loaned()
+            // SAFETY: the subscriber's own, live while the state is.
+            unsafe { crate::sub::z_subscriber_keyexpr(crate::sub::z_subscriber_loan(&state.sub)) }
         } else {
             selector
         };

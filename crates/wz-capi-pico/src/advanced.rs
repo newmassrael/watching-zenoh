@@ -3403,8 +3403,8 @@ mod tests {
     ///
     /// # Control
     ///
-    /// A cache key, an answer's text or a lender that counts the engine (`PlacedKey::of` keeping
-    /// its hold) reds the first assertion; a queryable whose keep of the place is never let go of
+    /// A cache's hold, an answer's text or a lender that counts the engine (`PlacedHold::of` or
+    /// `PlacedKey::of` keeping its count) reds the first assertion; a queryable whose keep of the place is never let go of
     /// reds the second.
     #[cfg(feature = "peer")]
     #[test]

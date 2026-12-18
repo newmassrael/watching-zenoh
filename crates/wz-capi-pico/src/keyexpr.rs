@@ -691,14 +691,6 @@ impl DeclaredKeyexpr {
         Self::made_of(Some(self), self.literal())
     }
 
-    /// Another key sharing this one's literal and holding none of its declaration: what reads the
-    /// key's text alone keeps, so the declaration goes when its own holders let it go. Refused,
-    /// making nothing, as the literal's share is.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn text_share(&self) -> Result<Self, ZResult> {
-        Self::keeping(self.engine.as_ref(), Declaration::NONE, self.literal())
-    }
-
     /// The set of links the key's declaration was told to ([`Self::declare_on`]), every link for
     /// one on no set; `None` for a key that holds no declaration. The set is kept wherever
     /// `switch-doors` is built: the cooperative engine keeps sets in the session core's rows
@@ -871,59 +863,112 @@ impl DeclaredKeyexpr {
         if at_row {
             return;
         }
-        // SAFETY: the text is taken here, once, and the field is not read again.
-        let text = unsafe { core::ptr::read(&self.text) };
-        match engine {
-            Some(engine) => {
-                let _ = SessionKeys::key(engine, KeyAsk::Release(text));
-            }
-            // SAFETY: with no engine the text is a copy of its own (`Self::keeping`), freed here once.
-            None => unsafe { text.free_own() },
-        }
+        // SAFETY: the text is taken here, once, and the field is not read again; with no engine it
+        // is a copy of its own (`Self::keeping`).
+        unsafe { release_text(core::ptr::read(&self.text), engine) }
     }
 }
 
-/// A key that lies in a place of its session's own (an advanced publisher's, or a sample its cache
-/// keeps), which reaches its engine without counting it, as everything in those places does: the
-/// place is retired before the engine goes (invariant I12 of docs/design/own-kernel.md), and the
-/// key gives its hold and its text back to the engine it reaches as it goes.
+/// Give back `text`, a key's text that is not its declaration's row's key, to `engine`, the engine
+/// of the session it was kept on, or free it as a copy of its own with none.
+///
+/// # Safety
+/// Called once for the text, read no more after; `engine` is the engine it was kept on, standing
+/// for the call, `None` for a copy of its own.
+unsafe fn release_text(text: HeldKey, engine: Option<&Engine>) {
+    match engine {
+        Some(engine) => {
+            let _ = SessionKeys::key(engine, KeyAsk::Release(text));
+        }
+        // SAFETY: the caller's: a copy of its own, freed here once.
+        None => unsafe { text.free_own() },
+    }
+}
+
+/// The text of a key that lies in a place of its session's own (what an advanced publisher's cache
+/// names its samples with), which reaches its engine without counting it, as everything in those
+/// places does: the place is retired before the engine goes (invariant I12 of
+/// docs/design/own-kernel.md), and the text goes back to the engine it reaches as it goes. A share
+/// of the key's block of its session's key arena that holds none of its declaration, or a copy of
+/// its own for a key of no open session.
 #[cfg(feature = "advanced")]
 pub(crate) struct PlacedKey {
-    key: core::mem::ManuallyDrop<DeclaredKeyexpr>,
+    text: HeldKey,
     engine: Option<crate::session::EngineUnder>,
 }
 
 #[cfg(feature = "advanced")]
 impl PlacedKey {
-    /// `key`, placed: its count of its engine given back, the engine reached uncounted.
+    /// The text of `key`, placed, or an empty text of its own for none: refused, making nothing,
+    /// as a key's share of its session's arena is ([`DeclaredKeyexpr::keeping`]).
     ///
     /// # Safety
-    /// The key lies in a place of its engine's session's own from here on, which its owner gives
-    /// back, or the engine's last holder retires, before the engine goes.
-    pub(crate) unsafe fn of(mut key: DeclaredKeyexpr) -> Self {
+    /// The text lies in a place of `key`'s engine's session's own from here on, which its owner
+    /// gives back, or the engine's last holder retires, before the engine goes.
+    pub(crate) unsafe fn of(key: Option<&DeclaredKeyexpr>) -> Result<Self, ZResult> {
+        let made = DeclaredKeyexpr::keeping(
+            key.and_then(|key| key.engine.as_ref()),
+            Declaration::NONE,
+            key.map_or("", DeclaredKeyexpr::literal),
+        )?;
+        let mut made = core::mem::ManuallyDrop::new(made);
         // SAFETY: the caller's.
-        let engine = key
+        let engine = made
             .engine
             .take()
             .map(|hold| unsafe { crate::session::under(&hold) });
-        Self {
-            key: core::mem::ManuallyDrop::new(key),
-            engine,
-        }
+        // SAFETY: a key kept with no declaration keeps its text alone, taken here once from a key
+        // whose drop never runs.
+        let text = unsafe { core::ptr::read(&made.text) };
+        Ok(Self { text, engine })
     }
 
     /// The key's text.
     pub(crate) fn literal(&self) -> &str {
-        self.key.literal()
+        self.text.as_str()
     }
 }
 
 #[cfg(feature = "advanced")]
 impl Drop for PlacedKey {
     fn drop(&mut self) {
-        // SAFETY: the key is let go of once, here, its engine standing while its place does
-        // (`Self::of`), and the key's own drop never runs.
-        unsafe { self.key.let_go(self.engine.as_deref()) }
+        // SAFETY: the text is given back once, here, to the engine it was kept on, which stands
+        // while its place does (`Self::of`), and the field is not read again.
+        unsafe { release_text(core::ptr::read(&self.text), self.engine.as_deref()) }
+    }
+}
+
+/// A hold of a key's declaration that lies in a place of its session's own (what a cached sample
+/// keeps, as zenoh-pico's copies its publisher's declaration), reaching its engine without counting
+/// it, as a [`PlacedKey`] does, and given back to it as it goes.
+#[cfg(feature = "advanced")]
+pub(crate) struct PlacedHold {
+    held: Declaration,
+    engine: Option<crate::session::EngineUnder>,
+}
+
+#[cfg(feature = "advanced")]
+impl PlacedHold {
+    /// One more hold of `key`'s declaration, placed: refused, holding nothing, as a key made of
+    /// `key` is (`DeclaredKeyexpr::take`).
+    ///
+    /// # Safety
+    /// As [`PlacedKey::of`].
+    pub(crate) unsafe fn of(key: &DeclaredKeyexpr) -> Result<Self, ZResult> {
+        let held = key.take()?;
+        // SAFETY: the caller's.
+        let engine = key
+            .engine
+            .as_ref()
+            .map(|hold| unsafe { crate::session::under(hold) });
+        Ok(Self { held, engine })
+    }
+}
+
+#[cfg(feature = "advanced")]
+impl Drop for PlacedHold {
+    fn drop(&mut self) {
+        self.held.give_back(self.engine.as_deref());
     }
 }
 
@@ -4231,6 +4276,53 @@ mod arena_key_tests {
             "the copy holds the row"
         );
         drop((copy, key));
+        close(session);
+    }
+
+    /// A key placed in a session's own memory keeps its text alone, a share of the arena's block
+    /// that holds none of its declaration, and a placed hold keeps one count of the declaration
+    /// and no text; each gives back what it holds as it goes, and neither counts the engine. A key
+    /// of no session is placed as an empty text of its own.
+    ///
+    /// Turned red by a placed key that takes a hold of the declaration (a count past the
+    /// key's), a placed hold that takes none or keeps it past its drop, or either counting the
+    /// engine.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_placed_key_keeps_its_text_and_a_placed_hold_its_declaration() {
+        use crate::session::EngineHold;
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let (session, engine) = listening();
+        let key = DeclaredKeyexpr::declare(&engine, "demo/placed", None).expect("declared");
+        // SAFETY: the declaration's row stands while `key` holds it, to the end of the test.
+        let count = unsafe { &*(key.row_address() as *const KeyexprCount) };
+        let holds = count.holds();
+        let engines = EngineHold::holders(&engine);
+        // SAFETY: let go of below, before the engine `engine` holds goes.
+        let text = unsafe { PlacedKey::of(Some(&key)) }.expect("a placed text");
+        assert_eq!(text.literal(), "demo/placed");
+        assert_eq!(count.holds(), holds, "the text holds no declaration");
+        // SAFETY: as above.
+        let hold = unsafe { PlacedHold::of(&key) }.expect("a placed hold");
+        assert_eq!(
+            Some(count.holds()),
+            holds.checked_add(1),
+            "the hold holds one"
+        );
+        assert_eq!(
+            EngineHold::holders(&engine),
+            engines,
+            "neither counts the engine"
+        );
+        drop(hold);
+        assert_eq!(count.holds(), holds, "the hold went back");
+        drop(text);
+        assert_eq!(count.holds(), holds);
+        // SAFETY: a text of no session reaches no engine.
+        let none = unsafe { PlacedKey::of(None) }.expect("an empty text");
+        assert_eq!(none.literal(), "");
+        drop((none, key));
         close(session);
     }
 

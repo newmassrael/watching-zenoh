@@ -71,62 +71,37 @@ impl KeyexprState {
     }
 }
 
-/// R311y568 — the keyexpr a DECLARATION was made under, plus the loaned view its
-/// accessor hands back.
+/// The key a declaration of this ABI answers its accessor with (`z_subscriber_keyexpr` and the
+/// rest), where the engine's record of the declaration keeps it: a loaned keyexpr that aliases the
+/// text the record's words `words` lend
+/// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), so the declaration's state keeps no
+/// copy of its key, and the gravestone for a record that lends none. Kept by value in the boxed
+/// state, so the address an accessor hands out lives as long as the declaration, which is
+/// upstream's contract for those accessors.
 ///
-/// `z_subscriber_keyexpr` / `z_queryable_keyexpr` / `z_querier_keyexpr` all
-/// answer the same question — "what did I declare?" — and all three need the
-/// same two things: the state, and a `z_loaned_keyexpr_t` VALUE whose address
-/// they can return. Writing that pair into three declaration-state structs
-/// would be three copies of the bind discipline
-/// (`crate::sample::SampleMarshal::bind`'s: never bind before the final
-/// address), which is the shape that gets one of them wrong.
-///
-/// Held by value inside a BOXED declaration state, so the address it hands out
-/// lives exactly as long as the declaration — which is upstream's contract for
-/// these accessors (the borrow is valid while the subscriber / queryable /
-/// querier is).
-pub(crate) struct DeclaredKeyexpr {
-    state: KeyexprState,
-    loaned: z_loaned_keyexpr_t,
+/// # Safety
+/// `words`, when some, are a loan the engine wrote in a record that stands while the value is read.
+pub(crate) unsafe fn lent_key(
+    words: Option<std::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>,
+) -> z_loaned_keyexpr_t {
+    match words {
+        // SAFETY: the caller's: the engine wrote the loan, whose text stays where the record keeps
+        // it while the record stands.
+        Some(words) => z_loaned_keyexpr_t::alias(unsafe {
+            wz_session_core::session_tables::KeyLoan::lent_text(words)
+        }),
+        None => z_loaned_keyexpr_t::null_value(),
+    }
 }
 
-impl DeclaredKeyexpr {
-    /// Build it UNBOUND. [`Self::bind`] must run once the owner is boxed.
-    pub(crate) fn new(keyexpr: String) -> Self {
-        Self {
-            state: KeyexprState::new(keyexpr),
-            loaned: z_loaned_keyexpr_t::null_value(),
-        }
+/// The address an accessor hands out for `key`, a declaration's lent key ([`lent_key`]), while
+/// its record stands (`standing`); null for the gravestone and for a record its session's close
+/// let go of, whose text the key no longer reaches.
+pub(crate) fn lent_key_at(key: &z_loaned_keyexpr_t, standing: bool) -> *const z_loaned_keyexpr_t {
+    if !standing || key.handle.is_null() {
+        return std::ptr::null();
     }
-
-    /// Aim the cached view at this value's own state. MUST run only once the
-    /// owner sits at its FINAL address.
-    pub(crate) fn bind(&mut self) {
-        self.loaned = z_loaned_keyexpr_t::from_handle(
-            &self.state as *const KeyexprState as *mut std::ffi::c_void,
-        );
-    }
-
-    /// The keyexpr LITERAL, for the wire paths that publish against it.
-    ///
-    /// One holder rather than two: a declaration that kept its own `String`
-    /// beside this value could answer the accessor with a keyexpr it does not
-    /// actually use.
-    #[cfg(feature = "query")]
-    pub(crate) fn literal(&self) -> &str {
-        &self.state.keyexpr
-    }
-
-    /// The borrowed keyexpr an accessor returns, or NULL if [`Self::bind`] has
-    /// not run — a null rather than a dangling pointer, so a missed bind is a
-    /// visible NULL instead of a use-after-free.
-    pub(crate) fn as_loaned(&self) -> *const z_loaned_keyexpr_t {
-        if self.loaned.handle.is_null() {
-            return std::ptr::null();
-        }
-        &self.loaned as *const z_loaned_keyexpr_t
-    }
+    key
 }
 
 /// Read the keyexpr behind a loaned handle.

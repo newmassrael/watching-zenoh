@@ -2555,29 +2555,13 @@ impl PlainPublisher {
     /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
     /// keeps is ([`crate::keyexpr::declared_of`]); `None` once its session closed.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    fn key<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a DeclaredKeyexpr> {
+    pub(crate) fn key<'a>(
+        &'a self,
+        engine: &crate::session::EngineHold,
+    ) -> Option<&'a DeclaredKeyexpr> {
         // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
         // the declaration (`crate::keyexpr::write_row_owner`); null once the session closed.
         unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
-    }
-
-    /// A key of its own made of the publisher's, holding the declaration the filter's row holds on
-    /// `engine`, the publisher's session, as a copy of the publisher's loan is
-    /// ([`DeclaredKeyexpr::share`]), or with `text_alone` the text and no declaration
-    /// ([`DeclaredKeyexpr::text_share`]); an empty key of its own once the session closed.
-    // Out of line: an advanced publisher's cache asks for both.
-    #[cfg(feature = "advanced")]
-    #[inline(never)]
-    pub(crate) fn key_copy(
-        &self,
-        engine: &crate::session::EngineHold,
-        text_alone: bool,
-    ) -> Result<DeclaredKeyexpr, ZResult> {
-        match self.key(engine) {
-            Some(key) if text_alone => key.text_share(),
-            Some(key) => key.share(),
-            None => DeclaredKeyexpr::made_of(None, ""),
-        }
     }
 
     /// The loan of the publisher's key, in the words of the filter's row, written as it was
