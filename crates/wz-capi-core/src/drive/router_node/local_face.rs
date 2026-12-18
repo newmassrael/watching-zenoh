@@ -1145,18 +1145,26 @@ mod tests {
     }
 
     /// The face's queries end by the node's `held-replies-at-deadline` policy, the value it was
-    /// started with: `deliver` hands the held reply ahead of the timeout, `discard` lets it go
-    /// unread. Red on a face that builds its queries' sinks over the build's value.
+    /// started with, as the build can hold it: `deliver` hands the held reply ahead of the
+    /// timeout, `discard` lets it go unread. The default build holds `discard` alone; the leg
+    /// that allows `deliver` runs both. Red on a face that builds its queries' sinks over the
+    /// build's value.
     #[test]
     fn a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says() {
-        assert_eq!(
-            told_at_the_deadline_of_a_latest_query(HeldRepliesAtDeadline::Deliver),
-            ["Put", "Err", "final"]
-        );
-        assert_eq!(
-            told_at_the_deadline_of_a_latest_query(HeldRepliesAtDeadline::Discard),
-            ["Err", "final"]
-        );
+        for at_deadline in [
+            HeldRepliesAtDeadline::Deliver,
+            HeldRepliesAtDeadline::Discard,
+        ] {
+            let told: &[&str] = match wz_session_core::policy_binding::in_build(at_deadline) {
+                HeldRepliesAtDeadline::Deliver => &["Put", "Err", "final"],
+                HeldRepliesAtDeadline::Discard => &["Err", "final"],
+            };
+            assert_eq!(
+                told_at_the_deadline_of_a_latest_query(at_deadline),
+                told,
+                "{at_deadline:?}"
+            );
+        }
     }
 
     /// Wait for the face's thread to have read what it was sent so far.

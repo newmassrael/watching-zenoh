@@ -3593,6 +3593,14 @@
 "wz-capi-core:drive::router_node:::896e84c3 access-acl-multicast" = ""
 "wz-capi-core:drive::router_node:::896e84c3 router-node" = ""
 
+# A router node's local face ends its queries by the node's `held-replies-at-deadline`, in a
+# build whose domain allows `deliver` (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on`):
+# the default build holds `discard` alone, so only this leg judges a face that hands what it
+# held. Scope `lane`, as the session's leg of the same policy.
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383" = "wz-capi-core|lane|drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says|"
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on" = ""
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 router-node" = ""
+
 # Two multicast groups over the program's transport (`app-transport` beside the default `peer`
 # and `multicast-transport`).
 "wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused|"
