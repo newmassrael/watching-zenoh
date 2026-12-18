@@ -1422,7 +1422,7 @@ impl ProgramDrive {
 }
 
 /// The words of a session's life as they lie ([`Session::life_words`]), each read on its own.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LifeWords {
     /// The close ended ([`Session::is_closed`]).
@@ -2866,7 +2866,7 @@ impl From<ArenaRefused> for OpenError {
 #[cfg(any(
     wz_leaders,
     wz_on_use,
-    test,
+    all(test, feature = "std"),
     all(feature = "threads", any(feature = "listen", feature = "group"))
 ))]
 #[inline(always)]
@@ -3709,14 +3709,14 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(crate) plans: core::sync::atomic::AtomicUsize,
     /// Of those, the puts sent from the put their plan prepared, with nothing of the session taken
     /// (`Session::prepared_of`).
     #[cfg(wz_prepared_puts)]
     pub(crate) prepared: core::sync::atomic::AtomicUsize,
     /// The keys the session's tables named for a plain put through a write filter.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(crate) namings: core::sync::atomic::AtomicUsize,
     /// The reads of a put's way in its write filter's word, with nothing of the session taken
     /// (`Session::way_of`).
@@ -23905,7 +23905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Each word of the session's life as it lies now ([`LifeWords`]).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn life_words(&self) -> LifeWords {
         LifeWords {
             closed: self.closed.load(Ordering::Acquire),
@@ -23919,7 +23919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Each value the open copied beside the state from the state's config, policy or zid
     /// ([`Self::engine_of`]), named, with whether it reads as its source does. `None` for a
     /// closed session, whose state is not read.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn copies_of_the_state(&self) -> Option<alloc::vec::Vec<(&'static str, bool)>> {
         let core = self.live()?;
         let state = &core.0.engine;
