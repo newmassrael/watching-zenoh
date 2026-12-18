@@ -5769,7 +5769,13 @@ mod tests {
                 Z_OK
             );
             assert!(
-                keyexpr_mapping(z_keyexpr_loan(&declared)).is_some(),
+                keyexpr_mapping(
+                    z_keyexpr_loan(&declared),
+                    crate::session::session_handle(z_session_loan(&client))
+                        .expect("an open session")
+                        .engine_ref()
+                )
+                .is_some(),
                 "the declaration binds an id"
             );
             assert!(
@@ -5874,6 +5880,137 @@ mod tests {
             assert!(!z_internal_keyexpr_check(&kept), "a gravestone");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A key declared on one session names nothing on another: a put on another session names it
+    /// by its text, as upstream names a key by its declaration only on the session that declared it
+    /// (`zenoh/src/api/key_expr.rs` @ `Some(d) if d.session == *session => WireExpr {`). The client
+    /// declares a key of its own first, numbered as the other session numbered the put's key, so a
+    /// put that carried the other session's id would name the client's own key at the peer. Turned
+    /// red by a put that names its key by another session's declaration (`KeyexprState::mapping`).
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_key_declared_on_another_session_is_put_by_its_text() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_keyexpr_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_keyexpr_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{
+            keyexpr_mapping, z_declare_keyexpr, z_keyexpr_loan, z_undeclare_keyexpr,
+            z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        };
+
+        let moved = |key: &mut z_owned_keyexpr_t| {
+            (key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
+        };
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let apart = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let heard: &'static Heard = Box::leak(Box::default());
+        let misnamed: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let (code, mut other) =
+                open_stating(&[("mode", "\"peer\"".to_owned()), ("listen/endpoints", apart)]);
+            assert_eq!(code, Z_OK, "a session apart from both");
+
+            let key = CString::new("wz/coop/elsewhere").unwrap();
+            let mine = CString::new("wz/coop/mine").unwrap();
+            let mut key_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key_view, key.as_ptr()), Z_OK);
+            let mut mine_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut mine_view, mine.as_ptr()), Z_OK);
+            let mut subscriber = subscribe(&peer, z_view_keyexpr_loan(&key_view), heard);
+            let mut wrong = subscribe(&peer, z_view_keyexpr_loan(&mine_view), misnamed);
+
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&other),
+                    &mut declared,
+                    z_view_keyexpr_loan(&key_view)
+                ),
+                Z_OK
+            );
+            let mut own: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut own,
+                    z_view_keyexpr_loan(&mine_view)
+                ),
+                Z_OK
+            );
+            let other_engine = crate::session::session_handle(z_session_loan(&other))
+                .expect("an open session")
+                .engine_ref();
+            let client_engine = crate::session::session_handle(z_session_loan(&client))
+                .expect("an open session")
+                .engine_ref();
+            let other_id = keyexpr_mapping(z_keyexpr_loan(&declared), other_engine);
+            assert!(
+                other_id.is_some(),
+                "the other session names the key by its declaration"
+            );
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&own), client_engine),
+                other_id,
+                "CONTROL: the client numbers its own key as the other session numbered the put's"
+            );
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&declared), client_engine),
+                None,
+                "the client names the other session's key by its text"
+            );
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(5);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        z_keyexpr_loan(&declared),
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the put reached the subscriber of its key"
+            );
+            assert_eq!(
+                misnamed.samples.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "no put named the client's own key"
+            );
+
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&other), moved(&mut declared)),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut own)),
+                Z_OK
+            );
+            for entity in [&mut subscriber, &mut wrong] {
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (entity as *mut crate::abi::z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            for session in [&mut client, &mut other, &mut peer] {
+                z_session_drop((session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
         }
     }
 
