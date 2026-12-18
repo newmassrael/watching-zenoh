@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step codec-tx S2: a get's request is written from its fields in zenoh-pico's order, its extensions counted down for Z, refused before the first byte.
+'''
+changes = '''
+- RequestWriter::write_layout writes the envelope and Query from the description; the entry slots leave the request path.
+- Deleted RequestWire::write_envelope, QueryWire::write_printed, vle_width on this path and the parts assembly.
+'''
+verification = '''
+- clippy --all-targets rc0 in four session-core forms; api image check rc0; lent_request 10 passed; static gates rc0.
+- Kind: structural replacement step (codec-tx S2); api -2128, pdef -2128, nostd 0, RAM 0.
+'''
+carry = '''
+- S3 response; SR30 replaces the hand writer.
+'''
