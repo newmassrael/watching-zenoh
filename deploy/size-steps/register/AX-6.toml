@@ -10,3 +10,4 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 # for 23 hours. No codec-C8 edge: the one hand-over is built on today's walk (lend_next).
 owner = "codec-rx-sr31"
 estimate = [300, 700]
+# The spike a5fc7a61d1 read api -80 B, RAM 0, against its merge-base (pdef unread, nostd unmeasured).

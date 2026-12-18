@@ -125,10 +125,13 @@ What can go: the inlined `take_record` and the part of each copy's shell that wa
 branches; *est.* -300 to -700 B a case. Not here: the `PushRead`, `RequestRead` and `ResponseRead`
 defaults (203, 204, 263 B), a view with an arm read in place, which is SR31's cell (section 3, C1).
 
-**(b) The new shape, measured**: the spike `a5fc7a61d1` (branch `codec-rx-c3`), measured by the
-coordination session; its figures are entered here and in the row when read.
+**(b) The new shape, measured**: the spike `a5fc7a61d1` (branch `codec-rx-c3`) against its
+merge-base, read by the coordination session: api -80 B, RAM 0; pdef not read (the two builds'
+fingerprints differed), nostd not measured.
 
-**(c)** pending (b). **Holds:** the pull's walk tests and the in-place dispatch tests of each plane,
+**(c)** -80 B in api, below the estimate: the inlined `take_record` and the shells were mostly the
+calls that stay. The step is folded into the receive-side structure of the codec-tx lane (merging
+the `lend_view` instances), which takes `hand_over` as its base rather than landing it alone. **Holds:** the pull's walk tests and the in-place dispatch tests of each plane,
 unchanged; no byte on the wire and no record handed changes.
 
 ## Not in this note
