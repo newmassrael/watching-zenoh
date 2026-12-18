@@ -414,12 +414,11 @@ impl<'k> KeyPieces<'k> {
 }
 
 /// The `M` bit of a declaration body's header: its key is in the sender's space (the `Local` arm),
-/// as every key a [`LentDeclaration`] writes is. A keyexpr's declaration has no such bit.
+/// as every key a [`LentDeclaration`] writes is. A keyexpr's declaration has no such bit, so a
+/// build that declares keyexprs alone writes none.
 #[cfg(all(
     feature = "codec-declare",
     any(
-        all(feature = "session-multicast", feature = "alloc"),
-        feature = "declare-keyexpr",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
