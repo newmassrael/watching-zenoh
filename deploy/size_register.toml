@@ -383,6 +383,10 @@ path = "docs/size/steps/remote-one-relation.md"
 about = "Lane RXD, its REMOTE part: what a peer declares, held and read, against zenoh-pico's one list of declarations"
 
 [[document]]
+path = "docs/size/steps/deliver-one-hand-out.md"
+about = "Lane RXD, its DELIVER part: a received sample handed to the subscribers, against zenoh-pico's one trigger of its subscriptions"
+
+[[document]]
 path = "docs/size/steps/core-inline.md"
 about = "the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell"
 
