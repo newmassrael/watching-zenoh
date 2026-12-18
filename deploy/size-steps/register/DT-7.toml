@@ -5,8 +5,9 @@ status = "not-started"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-table-1218"
-estimate = [1000, 2000]
-deletes = ["Session::declare_filtered", "Session::order_of"]
-after = ["DT-6"]
+estimate = [200, 500]
+deletes = ["Session::order_of"]
+after = ["DT-R"]
 # The replacement is judged when this step lands (the design's section 6). Its lines on
-# 40e52bfc6e (section 5, D2 and D4): the refusal taken back 407 B nostd and give_back 325.
+# 40e52bfc6e (section 5, D2 and D4): the refusal taken back 407 B nostd and give_back 325;
+# the doors' own lines are each kind's request, which one door keeps.
