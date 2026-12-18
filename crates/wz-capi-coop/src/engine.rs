@@ -161,9 +161,6 @@ use wz_runtime_coop::faces::{
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
 use wz_runtime_coop::faces::ListenRows;
-use wz_runtime_core::error::SpawnRefusal;
-// A link is its own gate, read by a reference on it (`LinkCalls::Gate`).
-use wz_runtime_coop::link_cells::CellRef;
 #[cfg(feature = "reassembly-router")]
 use wz_runtime_coop::reassembly_rx::session_reassembly;
 use wz_runtime_coop::reassembly_rx::ChainStore;
@@ -182,6 +179,7 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -10918,8 +10916,8 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
 }
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
-/// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
-/// no cell, and its actions lie in the face's row (`direct::RowRoom`).
+/// holds, whatever the clock and the sink. The link is read by the pump's reference on it, which
+/// takes no cell, and its actions lie in the face's row (`direct::RowRoom`).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
     links.link_cell_bytes()
@@ -11321,13 +11319,11 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
     }
 }
 
-/// Each record is handed out as it is read, so nothing holds the link back: the link is its own
-/// gate, read as the stack's links are, by a reference on it, and takes no cell of the gates.
+/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
+/// stack's links are, by the pump's reference on it.
 impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
     LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
 {
-    type Gate = CellRef<L, LinkCount>;
-    type Link = L;
     type Dispatch = direct::LinkRecords<C, D, Abi>;
     type Session = LinkSession<C, D>;
 
@@ -11340,23 +11336,10 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         self.tell_made(actions, key_form);
     }
 
-    fn gate(
-        &self,
-        pump: CellRef<L, LinkCount>,
-        _actions: &LinkHandle<C, D>,
-    ) -> CellRef<L, LinkCount> {
-        pump
-    }
-
-    fn gated_link(gate: &CellRef<L, LinkCount>) -> CellRef<L, LinkCount> {
-        *gate
-    }
-
     fn wire_parts(
         &self,
         _face: FaceId,
         actions: LinkHandle<C, D>,
-        _gate: &Self::Gate,
     ) -> (Self::Dispatch, LinkSession<C, D>) {
         self.link_parts(actions)
     }
