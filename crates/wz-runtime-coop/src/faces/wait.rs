@@ -121,9 +121,13 @@ impl From<Vec<LinkWait>> for WaitRows {
 #[cfg(feature = "listen")]
 const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::PORT_ROWS);
 
+/// The rows of the ports one word of [`PortsFound`] marks.
+#[cfg(feature = "listen")]
+const WORD_ROWS: usize = u64::BITS as usize;
+
 /// The words of [`PortsFound`], a bit for each row of the ports.
 #[cfg(feature = "listen")]
-const PORT_WORDS: usize = ENDPOINT_TEXT_ROWS.div_ceil(u64::BITS as usize);
+const PORT_WORDS: usize = ENDPOINT_TEXT_ROWS.div_ceil(WORD_ROWS);
 
 /// The ports a read's wait found ready (`LinkWait::port_row`), a bit a row, marked by the reader
 /// as the wait ends and kept to the session's turn: asked by the read's accept before the ports it
@@ -140,22 +144,24 @@ impl PortsFound {
 
     /// Mark the port of row `row` found. A row past the ports' rows names none.
     pub fn mark(&mut self, row: usize) {
-        let bits = u64::BITS as usize;
-        if let Some(word) = self.0.get_mut(row / bits) {
-            *word |= 1 << (row % bits);
+        let word = row.checked_div(WORD_ROWS).and_then(|at| self.0.get_mut(at));
+        if let (Some(word), Some(bit)) = (word, row.checked_rem(WORD_ROWS)) {
+            *word |= 1u64.wrapping_shl(bit as u32);
         }
     }
 
     /// The row of the next port to ask, the lowest marked.
     pub fn row(&self) -> Option<usize> {
         let (at, word) = self.0.iter().enumerate().find(|(_, word)| **word != 0)?;
-        Some(at * u64::BITS as usize + word.trailing_zeros() as usize)
+        at.checked_mul(WORD_ROWS)?
+            .checked_add(word.trailing_zeros() as usize)
     }
 
     /// Pass the port [`Self::row`] named: it holds no connection now.
     pub fn pass(&mut self) {
         if let Some(word) = self.0.iter_mut().find(|word| **word != 0) {
-            *word &= *word - 1;
+            // The lowest bit set cleared: a word not clear less one clears it and sets those below.
+            *word &= word.wrapping_sub(1);
         }
     }
 }
