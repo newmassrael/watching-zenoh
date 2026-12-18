@@ -152,52 +152,72 @@ impl OpenEndpoints<'_> {
     /// has a row of `rows`, the rows the plan counts for each role (dials, listens), and states
     /// nothing its reader refuses; or answer the refusal of the first that does not, by the role
     /// it is written as and its row of the list. What [`Self::write_into`] writes afterwards is
-    /// refused nothing but memory an allocator had no room for. Out of line and generic over
-    /// nothing: the one body of every ABI and every engine the open is made over.
-    #[inline(never)]
+    /// refused nothing but memory an allocator had no room for.
     pub(crate) fn admit(
         &self,
         rows: (usize, usize),
         #[cfg(feature = "link-settings")] batch: u16,
     ) -> Result<(), OpenError> {
-        let lists = [
-            (EndpointRole::Dial, self.dial, rows.0),
-            (EndpointRole::Listen, self.listen, rows.1),
-        ];
-        for (role, list, room) in lists {
-            for (row, endpoint) in list.texts().enumerate() {
-                admit_text(
-                    role,
-                    row,
-                    endpoint,
-                    #[cfg(feature = "link-settings")]
-                    batch,
-                )?;
-                if row >= room {
-                    return Err(OpenError::Arena(ArenaRefused::TooLarge));
-                }
+        self.walk(&mut |role, row, endpoint| {
+            admit_text(
+                role,
+                row,
+                endpoint,
+                #[cfg(feature = "link-settings")]
+                batch,
+            )?;
+            let room = match role {
+                EndpointRole::Dial => rows.0,
+                EndpointRole::Listen => rows.1,
+            };
+            if row >= room {
+                return Err(OpenError::Arena(ArenaRefused::TooLarge));
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Read each text the open admitted ([`Self::admit`]) and write it into `rows`, the rows the
     /// open lent, every one to dial and then every one to listen on. Refused nothing where the
     /// rows lie in the session's arena; where they are taken of the allocator at the first text
-    /// of their role, refused as the memory that had none to give. Out of line and generic over
-    /// nothing, as `admit` is.
-    #[inline(never)]
+    /// of their role, refused as the memory that had none to give.
     pub(crate) fn write_into(
         &self,
         rows: &mut EndpointTexts<crate::StatePolicy>,
     ) -> Result<(), Unwritten> {
+        #[cfg(not(wz_on_use))]
+        {
+            let walked = self.walk(&mut |role, _, endpoint| {
+                let Ok(()) = write_text(rows, role, endpoint);
+                Ok(())
+            });
+            debug_assert!(
+                walked.is_ok(),
+                "a write of admitted texts is refused nothing"
+            );
+            Ok(())
+        }
+        #[cfg(wz_on_use)]
+        self.walk(&mut |role, _, endpoint| write_text(rows, role, endpoint))
+    }
+
+    /// Hand `visit` each text, every one to dial and then every one to listen on, with its role
+    /// and its row of its role's list, until `visit` answers a refusal, which this answers. The
+    /// one walk of the two roles' lists, each over the texts held as views and then those held as
+    /// strings, that the open's admission and its write each make: out of line and generic over
+    /// nothing, the one body of every ABI and every engine the open is made over.
+    #[inline(never)]
+    fn walk(
+        &self,
+        visit: &mut dyn FnMut(EndpointRole, usize, &str) -> Result<(), OpenError>,
+    ) -> Result<(), OpenError> {
         let lists = [
             (EndpointRole::Dial, self.dial),
             (EndpointRole::Listen, self.listen),
         ];
         for (role, list) in lists {
-            for endpoint in list.texts() {
-                write_text(rows, role, endpoint)?;
+            for (row, endpoint) in list.texts().enumerate() {
+                visit(role, row, endpoint)?;
             }
         }
         Ok(())
@@ -205,7 +225,7 @@ impl OpenEndpoints<'_> {
 
     /// Hand `read` each text to listen on, in the list's order, read as [`Self::write_into`] writes
     /// it into its row: what the open reads of them before it takes the rows. Out of line and
-    /// generic over nothing, as `write_into` is.
+    /// generic over nothing, as `walk` is.
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen.texts() {
@@ -230,9 +250,7 @@ pub(crate) type Unwritten = OpenError;
 
 /// Judge `endpoint`, the config's in row `row` of the list of `role`, as its row will hold it
 /// ([`row_text`]): a text longer than a row is refused as the role it is written as, and so is a
-/// text that states a value its reader refuses. Out of line: the walks over the two roles' lists,
-/// each over the texts held as views and those held as strings, are each a call of this one body.
-#[inline(never)]
+/// text that states a value its reader refuses.
 fn admit_text(
     role: EndpointRole,
     row: usize,
@@ -259,9 +277,7 @@ fn admit_text(
 
 /// Write `endpoint`, an admitted text of `role`, as far as the driver's one reading of it reads
 /// (`wz_runtime_coop::locator_text::endpoint_extent`), into the next row of `role` in `rows`: a
-/// text whose form the reading refuses is written whole, for the open to refuse by name. Out of
-/// line, as [`admit_text`] is.
-#[inline(never)]
+/// text whose form the reading refuses is written whole, for the open to refuse by name.
 fn write_text(
     rows: &mut EndpointTexts<crate::StatePolicy>,
     role: EndpointRole,
