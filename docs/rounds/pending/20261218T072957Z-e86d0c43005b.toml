@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Operations (owner directive relayed 12-18: the workstation keeps verdicts and summaries, not heavy outputs): one table of byte budgets and one pruner (scripts/lib/cache_budget.py) that every local cache store calls on write, least recently taken first, never what was written in the last 6 hours, held, or locked; size receipts are kept at the site (bx product) and only the per-symbol diff stays local; docs/design/workstation-cache-placement.md says per store where it stays and why.
+'''
+changes = '''
+scripts/lib/cache_budget.py and its budget table; pruning on write in the zenohd, fixtures, sce-codegen, codec-gen, tree_root, plan_store, rocksdb and perf stores; size_verdict receipts to the site; bx.toml action inputs; docs/design/workstation-cache-placement.md.
+'''
+verification = '''
+Lane: provenance prune tests 2 passed; clippy wz-codegen-build rc 0; selftests of cache_budget, tree_root, size_verdict, plan_store, fixtures, offline_build, perf_landings; 16 static gates rc 0. Coordinator: oracle_store selftest rc 0; cache_budget report on the real caches rc 0; size_register_gate --check rc 0 on the merged tree.
+'''
+carry = '''
+prune-all once after landing (expected 18 to 21 GiB).
+'''
