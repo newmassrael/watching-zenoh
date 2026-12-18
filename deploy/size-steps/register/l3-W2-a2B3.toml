@@ -1,0 +1,13 @@
+title = "W2 (a)2B3: a wait written anew in the wait's own buffer, no seat beside it"
+design = "docs/design/read-life-by-events.md"
+section = "5.1"
+status = "branch"
+branch = "l3-w2b-b2r"
+change = "I3735eb646fe6cbcb6ff55a76b6e4e7fb3933a4d5"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+after = ["l3-W2-a2B2"]
+# The seat (a)2B2 gave every form is kept only where a read keeps it across reads; a wait
+# written for one read puts the session's half after the faces' in the room's buffer, so the
+# replacement is judged whole at no RAM more than before it.
