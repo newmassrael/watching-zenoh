@@ -753,7 +753,7 @@ fn block_start(block: &Block) -> NonNull<u8> {
 
 impl ByteBuf {
     /// An empty payload, of no piece, which holds no block.
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             start: NonNull::dangling(),
             extent: 0,
@@ -1895,6 +1895,20 @@ unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) 
     }
 }
 
+/// Refuse a call that makes an owned payload, slice or string at `dst` for a null argument it
+/// needs: `Z_ERR_NULL`, and `dst` left null, so its drop is a no-op and a check reads it as
+/// gone. An owned slice and an owned string lie as an owned payload does (the assertions below).
+///
+/// # Safety
+/// `dst` is valid and writable as an owned payload, slice or string.
+// Out of line: each door that refuses one ends in it, as a call rather than a copy of the value.
+#[cold]
+#[inline(never)]
+unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
+    *dst = z_owned_bytes_t::null_value();
+    Z_ERR_NULL
+}
+
 /// Fill `dst` with a payload holding each of `parts` one after another
 /// ([`ByteBuf::copy_of_parts`]). `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there
 /// was no room for its bytes.
@@ -1980,10 +1994,17 @@ unsafe fn copy_run(
     terminated: bool,
     take: bool,
 ) -> ZResult {
-    if dst.is_null() || src.is_null() || (*src)._start.is_null() {
+    if dst.is_null() {
         return Z_ERR_NULL;
     }
-    let bytes = core::slice::from_raw_parts((*src)._start, (*src)._len);
+    // A slice of no bytes, one that starts nowhere among them, is copied empty, as zenoh-pico copies it
+    // whatever its start (`vendor/zenoh-pico/src/collections/slice.c` @
+    // `assert(src->len == 0 || src->start != NULL);`); one that counts bytes at no start is refused.
+    let bytes: &[u8] = match src.as_ref() {
+        Some(view) if !view._start.is_null() => core::slice::from_raw_parts(view._start, view._len),
+        Some(view) if view._len == 0 => &[],
+        _ => return refuse_owned(dst.cast()),
+    };
     let made = if terminated {
         ByteBuf::text_of(&[bytes])
     } else {
@@ -2096,9 +2117,7 @@ const _: () = assert!(
 /// When [`slice_from`] refuses a null source.
 #[derive(Clone, Copy)]
 enum NullSource {
-    /// Never: a null source is an empty value.
-    Empty,
-    /// Unless the length is zero.
+    /// Unless the length is zero: a null buffer of no bytes is an empty value.
     Counted,
     /// Always.
     Refused,
@@ -2132,16 +2151,19 @@ impl SliceMode {
         }
     }
 
-    /// `z_bytes_copy_from_buf`: a null source is an empty payload.
-    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Empty, false);
+    /// `z_bytes_copy_from_buf`: a null buffer of some length is refused, as zenoh-pico holds a
+    /// slice it copies to have bytes where it has a length
+    /// (`vendor/zenoh-pico/src/collections/slice.c` @
+    /// `assert(src->len == 0 || src->start != NULL);`).
+    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Counted, false);
     /// `z_bytes_copy_from_str`.
     const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused, false);
     /// `z_bytes_from_static_buf`: the payload describes the source and never frees it; a null
-    /// source is an empty payload.
-    const BYTES_STATIC: Self = Self::row(Makes::Bytes, false, false, NullSource::Empty, false);
+    /// buffer of some length is refused, as a payload that describes no bytes it counts.
+    const BYTES_STATIC: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, false);
     /// `z_bytes_from_buf`: the payload describes the source, its deleter owed on every path; a
-    /// null source is an empty payload.
-    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Empty, true);
+    /// null buffer of some length is refused, as `z_bytes_from_static_buf` refuses it.
+    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, true);
     /// `z_bytes_from_static_str`: the payload describes the source and never frees it.
     const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused, false);
     /// `z_bytes_from_str`: the payload describes the source, its deleter owed on every path.
@@ -2154,8 +2176,10 @@ impl SliceMode {
     const SLICE_VIEW: Self = Self::row(Makes::SliceView, false, false, NullSource::Refused, false);
     /// `z_string_copy_from_substr`.
     const STRING_COPY: Self = Self::row(Makes::String, true, false, NullSource::Counted, false);
-    /// `z_string_copy_from_str`: a null source is an empty string.
-    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Counted, false);
+    /// `z_string_copy_from_str`: a null text is refused, as zenoh-pico measures it with `strlen`
+    /// (`vendor/zenoh-pico/src/collections/string.c` @
+    /// `s._slice = _z_slice_copy_from_buf((uint8_t *)value, strlen(value));`).
+    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Refused, false);
     /// `z_string_from_str`: the string describes the source, its deleter owed once it is made.
     const STRING_TAKE_STR: Self = Self::row(Makes::String, false, true, NullSource::Refused, false);
     /// `z_view_string_from_substr`.
@@ -2198,23 +2222,19 @@ unsafe fn slice_from(
         } else {
             len
         };
-        // What an export leaves in `out` when it refuses: an owned value null, a string's view
-        // empty, and a payload or a slice's view as the caller had them.
-        match mode.makes {
-            Makes::Slice => *out.cast::<z_owned_slice_t>() = z_owned_slice_t::null_value(),
-            Makes::String => *out.cast::<z_owned_string_t>() = z_owned_string_t::null_value(),
-            Makes::StringView => z_view_string_empty(out.cast()),
-            Makes::Bytes | Makes::SliceView => {}
-        }
         let refused = match mode.null {
-            NullSource::Empty => false,
             NullSource::Counted => data.is_null() && len != 0,
             NullSource::Refused => data.is_null(),
         };
         if refused {
-            return Z_ERR_NULL;
+            // An owned value is left null, and a view as the caller had it.
+            return match mode.makes {
+                Makes::Bytes | Makes::Slice | Makes::String => refuse_owned(out.cast()),
+                Makes::SliceView | Makes::StringView => Z_ERR_NULL,
+            };
         }
-        let bytes: &[u8] = if data.is_null() || len == 0 {
+        // A null source left here counts no bytes.
+        let bytes: &[u8] = if data.is_null() {
             &[]
         } else {
             core::slice::from_raw_parts(data, len)
@@ -2266,6 +2286,21 @@ pub(crate) unsafe fn bytes_ref<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a B
         return None;
     }
     Some(&*ptr.cast::<ByteBuf>())
+}
+
+/// The payload a null bytes value reads as.
+static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
+
+/// Read the payload a loaned bytes value holds for a door that only reads it: a null value reads
+/// as the empty payload, as zenoh-pico's null payload is one of no slice
+/// (`vendor/zenoh-pico/include/zenoh-pico/collections/bytes.h` @
+/// `static inline _z_bytes_t _z_bytes_null(void) { return (_z_bytes_t){0}; }`), and only a
+/// null pointer is refused, which zenoh-pico reads unchecked.
+unsafe fn bytes_read<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a ByteBuf> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(bytes_ref(ptr).unwrap_or(&NULL_PAYLOAD))
 }
 
 // --- bytes constructors ---------------------------------------------------
@@ -2384,11 +2419,11 @@ pub unsafe extern "C" fn z_bytes_to_slice(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        match bytes_ref(bytes) {
+        match bytes_read(bytes) {
             // A COPY, as pico's is: the slice this hands back owns storage
             // of its own and outlives the payload it was read from.
             Some(buf) => store_slice(dst, buf.copied()),
-            None => Z_ERR_NULL,
+            None => refuse_owned(dst.cast()),
         }
     })
 }
@@ -2403,12 +2438,12 @@ pub unsafe extern "C" fn z_bytes_to_string(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        match bytes_ref(bytes) {
+        match bytes_read(bytes) {
             Some(buf) => match buf.joined(0, buf.len()) {
                 Ok(bytes) => store_string(dst, ByteBuf::text_of(&[&bytes])),
                 Err(no_room) => store_string(dst, Err(no_room)),
             },
-            None => Z_ERR_NULL,
+            None => refuse_owned(dst.cast()),
         }
     })
 }
@@ -2539,9 +2574,9 @@ pub unsafe extern "C" fn z_bytes_clone(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        match bytes_ref(src) {
+        match bytes_read(src) {
             Some(buf) => store_bytes(dst, buf.try_clone()),
-            None => Z_ERR_NULL,
+            None => refuse_owned(dst),
         }
     })
 }
@@ -2868,7 +2903,8 @@ pub unsafe extern "C" fn z_bytes_from_str(
 /// upstream's contract and not a limitation of this implementation: the export
 /// exists precisely so a caller can distinguish "I can read this in place" from
 /// "I must gather it", and returning a view over a copy would answer the
-/// question wrongly while looking like it worked.
+/// question wrongly while looking like it worked. An empty payload's view
+/// starts at null, and a refused call leaves `view` as it was.
 ///
 /// # Safety
 /// `bytes` must be null or a live loaned payload; `view` must be valid and
@@ -2883,14 +2919,28 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         if view.is_null() {
             return Z_ERR_NULL;
         }
-        z_view_slice_empty(view);
-        let Some(buf) = bytes_ref(bytes) else {
+        // A refusal leaves the view as the caller had it, as zenoh-pico writes it only on its
+        // answers of one slice and of none.
+        let Some(buf) = bytes_read(bytes) else {
             return Z_ERR_NULL;
         };
         let Some(bytes) = buf.flat() else {
             return crate::result::Z_EINVAL;
         };
-        z_view_slice_from_buf(view, bytes.as_ptr(), bytes.len())
+        // A payload of no bytes is one of no slice, whose view zenoh-pico empties to start nowhere
+        // (`vendor/zenoh-pico/src/api/api.c` @ `z_view_slice_empty(view);`), where an empty
+        // slice of this crate's starts at a dangling address.
+        let start = if bytes.is_empty() {
+            core::ptr::null()
+        } else {
+            bytes.as_ptr()
+        };
+        *view = z_view_slice_t {
+            _start: start,
+            _len: bytes.len(),
+            _pad: [0usize; 2],
+        };
+        Z_OK
     })
 }
 
@@ -4215,7 +4265,7 @@ mod block_tests {
         // SAFETY: values this test owns, each dropped once; the view does not outlive its payload.
         unsafe {
             for (buf, answer, len) in [
-                (chain.finish(), crate::result::Z_EINVAL, 0),
+                (chain.finish(), crate::result::Z_EINVAL, 7),
                 (ByteBuf::copy_of(b"one").expect("room"), Z_OK, 3),
                 (ByteBuf::new(), Z_OK, 0),
             ] {
@@ -4225,6 +4275,158 @@ mod block_tests {
                 assert_eq!((rc, view._len), (answer, len));
                 z_bytes_drop(z_bytes_move(&mut owned));
             }
+        }
+    }
+
+    /// An empty payload's contiguous view starts at null, as zenoh-pico empties the view of a
+    /// payload of no slice, for a payload made empty and for a null one; the CONTROL, a payload of
+    /// one piece, is viewed where it lies. Turned red by the view handed the empty slice's dangling
+    /// start (`bytes.as_ptr()` of no bytes).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn an_empty_payloads_contiguous_view_starts_at_null() {
+        let mark = b"x";
+        // SAFETY: values this test owns, each dropped once; the view does not outlive its payload.
+        unsafe {
+            for (buf, len) in [
+                (ByteBuf::copy_of(b"one").expect("room"), 3),
+                (ByteBuf::new(), 0),
+            ] {
+                let mut owned = z_owned_bytes_t::null_value();
+                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+                let mut view = z_view_slice_t {
+                    _start: mark.as_ptr(),
+                    _len: 7,
+                    _pad: [0; 2],
+                };
+                assert_eq!(
+                    z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view),
+                    Z_OK
+                );
+                assert_eq!(view._len, len);
+                assert_eq!(
+                    view._start.is_null(),
+                    len == 0,
+                    "CONTROL: one piece is viewed"
+                );
+                z_bytes_drop(z_bytes_move(&mut owned));
+            }
+            let null = z_owned_bytes_t::null_value();
+            let mut view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(
+                z_bytes_get_contiguous_view(z_bytes_loan(&null), &mut view),
+                Z_OK
+            );
+            assert_eq!(
+                (view._start, view._len),
+                (core::ptr::null(), 0),
+                "a null payload"
+            );
+        }
+    }
+
+    /// A refused contiguous view leaves the view as the caller had it, as zenoh-pico's refusal of a
+    /// payload of more than one slice writes nothing: a chain is refused with `Z_EINVAL` and a
+    /// null payload pointer with `Z_ERR_NULL`, the view's start and length untouched. Turned red
+    /// by the view emptied before the refusals (`z_view_slice_empty` first).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_refused_contiguous_view_leaves_the_view_as_it_was() {
+        let mark = b"x";
+        let mut chain = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
+        chain
+            .append(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        // SAFETY: values this test owns, each dropped once.
+        unsafe {
+            let mut owned = z_owned_bytes_t::null_value();
+            assert_eq!(store_bytes(&mut owned, Ok(chain.finish())), Z_OK);
+            let mut view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(
+                z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view),
+                crate::result::Z_EINVAL
+            );
+            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "a chain");
+            assert_eq!(
+                z_bytes_get_contiguous_view(core::ptr::null(), &mut view),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                (view._start, view._len),
+                (mark.as_ptr(), 7),
+                "a null pointer"
+            );
+            z_bytes_drop(z_bytes_move(&mut owned));
+        }
+    }
+
+    /// A null payload, one never made or moved from, reads as an empty one to every door that only
+    /// reads it, as zenoh-pico's null payload is one of no slice: its view is empty, and its slice,
+    /// string and clone are made empty. A null pointer is refused by each, which zenoh-pico reads
+    /// unchecked. The CONTROL is a payload of one piece, read where it lies. Turned red by a door
+    /// that refuses a null value with `Z_ERR_NULL` (`bytes_read` reading it as `bytes_ref` does).
+    #[test]
+    fn a_null_payload_reads_as_an_empty_one() {
+        // SAFETY: values this test owns, each dropped once; nothing outlives its payload.
+        unsafe {
+            let mut one = z_owned_bytes_t::null_value();
+            assert_eq!(z_bytes_copy_from_buf(&mut one, b"one".as_ptr(), 3), Z_OK);
+            let null = z_owned_bytes_t::null_value();
+            for (owned, len) in [(&one, 3), (&null, 0)] {
+                let loaned = z_bytes_loan(owned);
+                #[cfg(feature = "unstable-api")]
+                {
+                    let mut view = z_view_slice_t {
+                        _start: core::ptr::null(),
+                        _len: 7,
+                        _pad: [0; 2],
+                    };
+                    assert_eq!(z_bytes_get_contiguous_view(loaned, &mut view), Z_OK);
+                    assert_eq!(view._len, len, "the view");
+                }
+                let mut slice = z_owned_slice_t::null_value();
+                assert_eq!(z_bytes_to_slice(loaned, &mut slice), Z_OK);
+                assert_eq!(z_slice_len(z_slice_loan(&slice)), len, "the slice");
+                z_slice_drop(z_slice_move(&mut slice));
+                let mut string = z_owned_string_t::null_value();
+                assert_eq!(z_bytes_to_string(loaned, &mut string), Z_OK);
+                assert_eq!(z_string_len(z_string_loan(&string)), len, "the string");
+                z_string_drop(z_string_move(&mut string));
+                let mut clone = z_owned_bytes_t::null_value();
+                assert_eq!(z_bytes_clone(&mut clone, loaned), Z_OK);
+                assert_eq!(z_bytes_len(z_bytes_loan(&clone)), len, "the clone");
+                z_bytes_drop(z_bytes_move(&mut clone));
+            }
+            #[cfg(feature = "unstable-api")]
+            {
+                let mut view = z_view_slice_t {
+                    _start: core::ptr::null(),
+                    _len: 7,
+                    _pad: [0; 2],
+                };
+                assert_eq!(
+                    z_bytes_get_contiguous_view(core::ptr::null(), &mut view),
+                    Z_ERR_NULL
+                );
+            }
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(z_bytes_to_slice(core::ptr::null(), &mut slice), Z_ERR_NULL);
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_bytes_to_string(core::ptr::null(), &mut string),
+                Z_ERR_NULL
+            );
+            let mut clone = z_owned_bytes_t::null_value();
+            assert_eq!(z_bytes_clone(&mut clone, core::ptr::null()), Z_ERR_NULL);
+            z_bytes_drop(z_bytes_move(&mut one));
         }
     }
 
@@ -4895,13 +5097,12 @@ mod slice_from_tests {
         }
     }
 
-    /// What each constructor answers for a null source and for no place to write in, as its
-    /// export answered as a body of its own: a payload copied from a null buffer is empty, a
-    /// string copied from a null text is empty, a slice or a string copied from a null buffer of
-    /// some length is refused, every other null source is refused; a payload or a slice that
-    /// takes a buffer runs its deleter when refused, and a string does not; a payload described
-    /// over a null buffer is empty. Turned red by one mode's rule read as another's, such as
-    /// `SliceMode::BYTES_STATIC` refusing a null source.
+    /// What each constructor answers for a null source and for no place to write in: a payload,
+    /// a slice or a string made from a null buffer of some length is refused and one of no bytes
+    /// is empty, every other null source, a string copied from a null text among them, is
+    /// refused; a payload or a slice that takes a buffer runs its deleter when refused, and a
+    /// string does not. Turned red by one mode's rule read as another's, such as
+    /// `SliceMode::BYTES_STATIC` refusing a null buffer of no bytes.
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.
@@ -4909,13 +5110,18 @@ mod slice_from_tests {
             let null = core::ptr::null::<u8>();
             let text = core::ptr::null::<c_char>();
             let mut bytes = z_owned_bytes_t::null_value();
-            assert_eq!(z_bytes_copy_from_buf(&mut bytes, null, 3), Z_OK);
+            assert_eq!(z_bytes_copy_from_buf(&mut bytes, null, 3), Z_ERR_NULL);
+            assert_eq!(z_bytes_copy_from_buf(&mut bytes, null, 0), Z_OK);
             assert_eq!(payload_of(&bytes), b"", "an empty payload");
             z_bytes_drop(z_bytes_move(&mut bytes));
             assert_eq!(z_bytes_copy_from_str(&mut bytes, text), Z_ERR_NULL);
             assert_eq!(z_bytes_from_static_str(&mut bytes, text), Z_ERR_NULL);
             assert_eq!(
                 crate::platform::z_bytes_from_static_buf(&mut bytes, null, 3),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut bytes, null, 0),
                 Z_OK
             );
             assert_eq!(payload_of(&bytes), b"", "an empty payload");
@@ -4933,15 +5139,19 @@ mod slice_from_tests {
             let mut string = z_owned_string_t::null_value();
             assert_eq!(z_string_copy_from_substr(&mut string, text, 3), Z_ERR_NULL);
             assert!(string.handle.is_null(), "a refused string is left null");
-            assert_eq!(z_string_copy_from_str(&mut string, text), Z_OK);
-            assert_eq!(string_of(&string), b"", "an empty string");
-            z_string_drop(z_string_move(&mut string));
-            let mut view_string = core::mem::MaybeUninit::<z_view_string_t>::uninit();
+            assert_eq!(z_string_copy_from_str(&mut string, text), Z_ERR_NULL);
+            assert!(string.handle.is_null(), "a refused string is left null");
+            let mark = b"x";
+            let mut view_string = z_view_string_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
             assert_eq!(
-                z_view_string_from_substr(view_string.as_mut_ptr(), text, 0),
+                z_view_string_from_substr(&mut view_string, text, 0),
                 Z_ERR_NULL
             );
-            assert_eq!(view_string.assume_init()._len, 0, "left empty");
+            assert_eq!(view_string._len, 7, "left as it was");
 
             let runs = AtomicUsize::new(0);
             let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
@@ -4988,6 +5198,229 @@ mod slice_from_tests {
                 Z_ERR_NULL,
                 "no place to write in"
             );
+        }
+    }
+
+    /// A string copied from a null text is refused with `Z_ERR_NULL` and left null, as zenoh-pico
+    /// measures the text with `strlen`; the CONTROL, a text of no bytes, is copied empty. Turned
+    /// red by `SliceMode::STRING_COPY_STR` reading a null text as one of no length (`Z_OK`).
+    #[test]
+    fn a_string_copied_from_a_null_text_is_refused_and_left_null() {
+        // SAFETY: values this test owns, each dropped once; the refused one is never read as live.
+        unsafe {
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_string_copy_from_str(&mut string, c"".as_ptr()),
+                Z_OK,
+                "CONTROL"
+            );
+            assert_eq!(string_of(&string), b"");
+            z_string_drop(z_string_move(&mut string));
+            let mut refused = core::mem::MaybeUninit::<z_owned_string_t>::uninit();
+            core::ptr::write_bytes(refused.as_mut_ptr(), 0xa5, 1);
+            assert_eq!(
+                z_string_copy_from_str(refused.as_mut_ptr(), core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert!(
+                (*refused.as_ptr()).handle.is_null(),
+                "a refused string is left null"
+            );
+        }
+    }
+
+    /// Every door that makes an owned payload, slice or string and refuses a null argument it
+    /// needs answers `Z_ERR_NULL` and leaves the owned value null, so its drop is a no-op: the
+    /// payload constructors of a null text, the copies of a null payload pointer, and the clones of
+    /// a null slice or string. Each is handed a value of garbage words, which a door that writes
+    /// nothing leaves standing. Turned red by a payload refusal that leaves `out` as the caller had
+    /// it (`Makes::Bytes` written nothing), or by a copy or clone answering `Z_ERR_NULL` alone.
+    #[test]
+    fn a_refused_owned_value_is_left_null() {
+        // SAFETY: each value is garbage until a door writes it, and is never read as live.
+        unsafe {
+            let text = core::ptr::null::<c_char>();
+            let garbage = |at: *mut z_owned_bytes_t| core::ptr::write_bytes(at, 0xa5, 1);
+            let mut owned = core::mem::MaybeUninit::<z_owned_bytes_t>::uninit();
+            let at = owned.as_mut_ptr();
+            let refusals: [(&str, &dyn Fn() -> ZResult); 9] = [
+                ("z_bytes_copy_from_str", &|| z_bytes_copy_from_str(at, text)),
+                ("z_bytes_from_static_str", &|| {
+                    z_bytes_from_static_str(at, text)
+                }),
+                ("z_bytes_from_str", &|| {
+                    z_bytes_from_str(at, core::ptr::null_mut(), None, core::ptr::null_mut())
+                }),
+                ("z_bytes_to_slice", &|| {
+                    z_bytes_to_slice(core::ptr::null(), at.cast())
+                }),
+                ("z_bytes_to_string", &|| {
+                    z_bytes_to_string(core::ptr::null(), at.cast())
+                }),
+                ("z_bytes_clone", &|| z_bytes_clone(at, core::ptr::null())),
+                ("z_slice_clone", &|| {
+                    z_slice_clone(at.cast(), core::ptr::null())
+                }),
+                ("z_string_clone", &|| {
+                    z_string_clone(at.cast(), core::ptr::null())
+                }),
+                ("z_string_copy_from_substr", &|| {
+                    z_string_copy_from_substr(at.cast(), text, 3)
+                }),
+            ];
+            for (door, refuse) in refusals {
+                garbage(at);
+                assert_eq!(refuse(), Z_ERR_NULL, "{door}");
+                assert!((*at).handle.is_null(), "{door} leaves its owned value null");
+            }
+        }
+    }
+
+    /// A view string refused a null text is left as the caller had it, as a slice's view is: a
+    /// view is a plain out argument, which no refusal writes. Turned red by the string's view
+    /// emptied on the refusal (`z_view_string_empty` before the null test).
+    #[test]
+    fn a_refused_view_string_is_left_as_it_was() {
+        let mark = b"x";
+        // SAFETY: views this test owns, read only as the words they hold.
+        unsafe {
+            let text = core::ptr::null::<c_char>();
+            let mut view = z_view_string_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(z_view_string_from_str(&mut view, text), Z_ERR_NULL);
+            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "from_str");
+            assert_eq!(z_view_string_from_substr(&mut view, text, 3), Z_ERR_NULL);
+            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "from_substr");
+            let mut slice_view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(
+                z_view_slice_from_buf(&mut slice_view, core::ptr::null(), 3),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                (slice_view._start, slice_view._len),
+                (mark.as_ptr(), 7),
+                "CONTROL: a slice's view"
+            );
+        }
+    }
+
+    /// Every payload constructor of a counted buffer refuses a null buffer of some length with
+    /// `Z_ERR_NULL`, its owned value left null and a taken buffer's deleter run once, as
+    /// zenoh-pico holds a buffer to have bytes where it has a length; the CONTROL, a null buffer
+    /// of no bytes, is an empty payload. Turned red by a payload mode that reads every null buffer
+    /// as an empty one (a null source answered `Z_OK` whatever its length).
+    #[test]
+    fn a_null_buffer_of_some_length_is_refused_by_every_payload_constructor() {
+        // SAFETY: values this test owns, each dropped once; the refused ones are never read live.
+        unsafe {
+            let null = core::ptr::null::<u8>();
+            let runs = AtomicUsize::new(0);
+            let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
+            let mut bytes = z_owned_bytes_t::null_value();
+            let at: *mut z_owned_bytes_t = &mut bytes;
+            let doors: [(&str, &dyn Fn(usize) -> ZResult); 3] = [
+                ("z_bytes_copy_from_buf", &|len| {
+                    z_bytes_copy_from_buf(at, null, len)
+                }),
+                ("z_bytes_from_static_buf", &|len| {
+                    crate::platform::z_bytes_from_static_buf(at, null, len)
+                }),
+                ("z_bytes_from_buf", &|len| {
+                    crate::platform::z_bytes_from_buf(
+                        at,
+                        null.cast_mut(),
+                        len,
+                        Some(counted),
+                        context,
+                    )
+                }),
+            ];
+            for (door, make) in doors {
+                assert_eq!(make(0), Z_OK, "CONTROL: {door} of no bytes");
+                assert_eq!(payload_of(&*at), b"", "{door}");
+                z_bytes_drop(z_bytes_move(at));
+                core::ptr::write_bytes(at, 0xa5, 1);
+                assert_eq!(make(3), Z_ERR_NULL, "{door}");
+                assert!((*at).handle.is_null(), "{door} leaves its payload null");
+            }
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                2,
+                "the taken buffer's deleter, once a call"
+            );
+        }
+    }
+
+    /// A slice or a string of no bytes that starts nowhere clones as an empty one, as zenoh-pico
+    /// copies a slice of no bytes whatever its start, and so does a take from it; a slice that
+    /// counts bytes at no start is refused and its clone left null. The CONTROL is a clone of
+    /// three bytes. Turned red by a clone that refuses any null start (`copy_run` testing
+    /// `_start` alone).
+    #[test]
+    fn a_slice_or_string_of_no_bytes_clones_empty() {
+        // SAFETY: values this test owns, each dropped once.
+        unsafe {
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(z_slice_copy_from_buf(&mut slice, b"abc".as_ptr(), 3), Z_OK);
+            let mut copy = z_owned_slice_t::null_value();
+            assert_eq!(
+                z_slice_clone(&mut copy, z_slice_loan(&slice)),
+                Z_OK,
+                "CONTROL"
+            );
+            assert_eq!(slice_of(&copy), b"abc");
+            z_slice_drop(z_slice_move(&mut copy));
+            z_slice_drop(z_slice_move(&mut slice));
+
+            // A slice and a string of no bytes that start nowhere, as zenoh-pico's empty view is.
+            let mut nowhere = z_view_slice_t {
+                _start: core::ptr::null(),
+                _len: 0,
+                _pad: [0; 2],
+            };
+            assert_eq!(z_slice_clone(&mut copy, z_view_slice_loan(&nowhere)), Z_OK);
+            assert_eq!(z_slice_len(z_slice_loan(&copy)), 0);
+            z_slice_drop(z_slice_move(&mut copy));
+            let text_nowhere = z_view_string_t {
+                _start: core::ptr::null(),
+                _len: 0,
+                _pad: [0; 2],
+            };
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_string_clone(
+                    &mut string,
+                    crate::keyexpr::z_view_string_loan(&text_nowhere)
+                ),
+                Z_OK
+            );
+            assert_eq!(string_of(&string), b"");
+            z_string_drop(z_string_move(&mut string));
+            assert_eq!(
+                z_slice_take_from_loaned(&mut copy, z_view_slice_loan_mut(&mut nowhere)),
+                Z_OK
+            );
+            assert_eq!(z_slice_len(z_slice_loan(&copy)), 0, "a take of no bytes");
+            z_slice_drop(z_slice_move(&mut copy));
+
+            let counted = z_view_slice_t {
+                _start: core::ptr::null(),
+                _len: 3,
+                _pad: [0; 2],
+            };
+            core::ptr::write_bytes(&mut copy, 0xa5, 1);
+            assert_eq!(
+                z_slice_clone(&mut copy, z_view_slice_loan(&counted)),
+                Z_ERR_NULL
+            );
+            assert!(copy.handle.is_null(), "a refused clone is left null");
         }
     }
 }

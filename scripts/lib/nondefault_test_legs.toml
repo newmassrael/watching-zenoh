@@ -1307,6 +1307,13 @@
 "wz-capi-coop:engine::replay::tests:::92baa355" = "wz-capi-coop|hook|engine::replay::tests::|"
 "wz-capi-coop:engine::replay::tests:::92baa355 link-sets" = ""
 "wz-capi-coop:engine::replay::tests:::92baa355 liveliness" = ""
+
+# The replay's unit tests where groups are joined and the peers' Interests answered: what a plan's
+# entry tells the groups, and a link and a group member asked one Interest answered the same rows
+# in order (`group`, `interest-answer`), which no other leg compiles.
+"wz-capi-coop:engine::replay::tests:::b47091e0" = "wz-capi-coop|hook|engine::replay::tests::|"
+"wz-capi-coop:engine::replay::tests:::b47091e0 group" = ""
+"wz-capi-coop:engine::replay::tests:::b47091e0 interest-answer" = ""
 "wz-capi-coop:engine::seat::tests:::0eda59a7" = "wz-capi-coop|hook|engine::seat::tests::|"
 "wz-capi-coop:engine::seat::tests:::0eda59a7 listen" = ""
 "wz-capi-coop:engine::seat::tests:::0eda59a7 query" = ""
@@ -1926,6 +1933,32 @@
 "wz-capi-coop:tests::entity_tables:::7ccedec6 query" = ""
 "wz-capi-coop:tests::entity_tables:::7ccedec6 queryable" = ""
 
+# The tables of the session's own declarations in the pico C library's form, where each change is
+# told as it is made (`wz_told_at_once`, `wz_in_place`) and a refusal excludes
+# (`declaration-refusal-excludes`): a declaration and a retraction a link refuses end a peer's
+# link there (`at_once::excluded`), which no other leg of that form reaches.
+"wz-capi-coop:tests::entity_tables:::e0f31c71" = "wz-capi-coop|hook|tests::entity_tables::|"
+"wz-capi-coop:tests::entity_tables:::e0f31c71 -default" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 c-library-form" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 group-host" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 host-pages" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 host-sys" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 lease-expiry-close" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 link-loss-detail" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 listen" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 liveliness" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 liveliness-get" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 lookup-walk" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 push" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 query" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 queryable" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 request-put-del" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 scout" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 std" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 tables-on-use" = ""
+"wz-capi-coop:tests::entity_tables:::e0f31c71 threads" = ""
+
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
 # listener declared on a key is refused as not built, its sink let go of, while one on an
 # entity's filter is taken. No other row builds without it, so this one runs the refusal.
@@ -2495,6 +2528,31 @@
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
 
+# A link lost before a turn of the declarations was made over it is not counted among those whose
+# peer was being told, in the pico C library's form, where the turn that marks it is the one that
+# tells each row as it is made (`at_once::transfer`).
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71" = "wz-capi-coop|hook|tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told|"
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 -default" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 c-library-form" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 group-host" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 host-pages" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 host-sys" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 lease-expiry-close" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 link-loss-detail" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 listen" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 liveliness" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 liveliness-get" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 lookup-walk" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 push" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 query" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 queryable" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 request-put-del" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 scout" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 std" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 tables-on-use" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 threads" = ""
+
 # The same two ends over loopback, each stepped by its read task on a thread of its own
 # (`tests::link_facts_host::`, which a default's `threads` compiles), without the detail of a loss.
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
@@ -2854,6 +2912,35 @@
 "wz-capi-coop:tests::plain_put:::511e2576 queryable" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 std" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 threads" = ""
+
+# The plain put's tests in the client image's form of the engine (the features the release client
+# turns on, and `std` for the simulated world): the one thread on the dial role's one face
+# (`wz_one_link`), whose put is decided by its one leg's take.
+"wz-capi-coop:tests::plain_put:::ac59aa7f" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::ac59aa7f -default" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f c-library-form" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f host-pages" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f host-sys" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f push" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f request-put-del" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f std" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f tx-lend-only" = ""
+
+# The plain put's tests in the peer image's form of the engine (its features and `std`): one
+# thread that listens, each put fanned out in place (`wz_in_place`).
+"wz-capi-coop:tests::plain_put:::cd900643" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::cd900643 -default" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 c-library-form" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 host-pages" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 host-sys" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 listen" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 lookup-walk" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 push" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 request-put-del" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 scout" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 scout-datagram" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 std" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 tx-lend-only" = ""
 
 # A put of a batch window that states a report (`link-report`), in the form of each face's own
 # send place: the put the window's open frame takes settles its entry by its send.
@@ -3318,13 +3405,51 @@
 "wz-capi-coop:tests::told_at_once:::34d2097d std" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d threads" = ""
 
-# The same to the one link of one thread.
+# What a session that keeps nothing of what its peers were told tells them where the reader waits
+# for no room (`reader-never-waits`), on the dial role's one link: a change waits for its link's
+# room in its own send (`at_once::send`), and a replay's turn with no room waits and keeps the
+# link where a change of the reader's own ends it (`at_once::resynced`).
+"wz-capi-coop:tests::told_at_once:::44e96b1d" = "wz-capi-coop|hook|tests::told_at_once::|"
+"wz-capi-coop:tests::told_at_once:::44e96b1d -default" = ""
+"wz-capi-coop:tests::told_at_once:::44e96b1d c-library-form" = ""
+"wz-capi-coop:tests::told_at_once:::44e96b1d connectivity" = ""
+"wz-capi-coop:tests::told_at_once:::44e96b1d push" = ""
+"wz-capi-coop:tests::told_at_once:::44e96b1d queryable" = ""
+"wz-capi-coop:tests::told_at_once:::44e96b1d reader-never-waits" = ""
+"wz-capi-coop:tests::told_at_once:::44e96b1d std" = ""
+
+# The told-at-once suite on the one link of one thread, whose sends end in their call.
 "wz-capi-coop:tests::told_at_once:::688f24e7" = "wz-capi-coop|hook|tests::told_at_once::|"
 "wz-capi-coop:tests::told_at_once:::688f24e7 -default" = ""
 "wz-capi-coop:tests::told_at_once:::688f24e7 connectivity" = ""
 "wz-capi-coop:tests::told_at_once:::688f24e7 push" = ""
 "wz-capi-coop:tests::told_at_once:::688f24e7 queryable" = ""
 "wz-capi-coop:tests::told_at_once:::688f24e7 std" = ""
+
+# What a session that keeps nothing of what its peers were told tells them, in the pico C
+# library's form: faces of its own ports and a group beside a read task (`wz_in_place`, `threads`,
+# `group-host`), its tables taken on use.
+"wz-capi-coop:tests::told_at_once:::e0f31c71" = "wz-capi-coop|hook|tests::told_at_once::|"
+"wz-capi-coop:tests::told_at_once:::e0f31c71 -default" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 c-library-form" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 group-host" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 host-pages" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 host-sys" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 lease-expiry-close" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 link-loss-detail" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 listen" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 liveliness" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 liveliness-get" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 lookup-walk" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 push" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 query" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 queryable" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 request-put-del" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 scout" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 std" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 tables-on-use" = ""
+"wz-capi-coop:tests::told_at_once:::e0f31c71 threads" = ""
 
 # The rate and size limits and the QoS overwrite of a session's traffic policy
 # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
@@ -3467,6 +3592,14 @@
 "wz-capi-core:drive::router_node:::896e84c3" = "wz-capi-core|hook|drive::router_node::|"
 "wz-capi-core:drive::router_node:::896e84c3 access-acl-multicast" = ""
 "wz-capi-core:drive::router_node:::896e84c3 router-node" = ""
+
+# A router node's local face ends its queries by the node's `held-replies-at-deadline`, in a
+# build whose domain allows `deliver` (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on`):
+# the default build holds `discard` alone, so only this leg judges a face that hands what it
+# held. Scope `lane`, as the session's leg of the same policy.
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383" = "wz-capi-core|lane|drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says|"
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on" = ""
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 router-node" = ""
 
 # Two multicast groups over the program's transport (`app-transport` beside the default `peer`
 # and `multicast-transport`).
@@ -8467,6 +8600,19 @@
 "wz-session-core:reply::in_place:::794a5576 rx-push" = ""
 "wz-session-core:reply::in_place:::794a5576 rx-response" = ""
 
+# The hold of a consolidating get keeps of a tie the reply its get's `consolidation-tie` names,
+# in a build whose domain allows `last` (`WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on`): the
+# default build holds `first` alone, so only this leg runs both rules. Scope `lane`: the
+# environment builds the session core again; its seconds are not measured on a build host yet.
+"wz-session-core:reply_hold::tests::an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps:c412d79b" = "wz-session-core|lane|reply_hold::tests::an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps|"
+"wz-session-core:reply_hold::tests::an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
+
+# The heap sink of a get keeps of a tie the reply its session's `consolidation-tie` names, in a
+# build whose domain allows `last`: only this leg has a session select `last`. Scope `lane`, as
+# the hold's leg.
+"wz-session-core:reply_sink::consolidating_sink_tests::unstamped_replies_tie_and_the_sessions_rule_names_the_one_kept:c412d79b" = "wz-session-core|lane|reply_sink::consolidating_sink_tests::unstamped_replies_tie_and_the_sessions_rule_names_the_one_kept|"
+"wz-session-core:reply_sink::consolidating_sink_tests::unstamped_replies_tie_and_the_sessions_rule_names_the_one_kept:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
+
 # A reply that mirrors its query's key, built and read back in either key space
 # (`response_build`'s aliased response, `shared-key-ids` beside `codec-response`). The build
 # of the row above, on the module path.
@@ -9242,6 +9388,12 @@
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other|"
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 filter-listeners" = ""
+
+# The tables a session's open rules keep of a tie the reply its `consolidation-tie` names, in a
+# build whose domain allows `last`: only this leg has a session select `last`. Scope `lane`, as
+# the hold's leg.
+"wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b" = "wz-session-core|lane|session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names|"
+"wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
 
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"

@@ -118,7 +118,7 @@ DRIVE
  "outside": [], "primitives": [],
  "facts": [{"id": "places", "what": "the places", "owner": "L4", "modules": ["wz-capi-demo::places"],
             "basis": {"at": "docs/design.md:1", "quote": "the places"}}],
- "repay": [], "paid": []}
+ "repay": [], "paid": [], "entities": [], "duplicates": [], "carried": []}
 REGISTER
     printf '[workspace]\nmembers = ["crates/wz-capi-demo"]\n' >Cargo.toml
     printf '[package]\nname = "wz-capi-demo"\n' >crates/wz-capi-demo/Cargo.toml

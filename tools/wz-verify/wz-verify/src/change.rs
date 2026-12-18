@@ -179,7 +179,10 @@ mod tests {
     const REGISTERED: &str = r#"{"layers": [{"crate": "wz-capi-demo", "layer": "L4",
  "basis": {"at": "docs/design.md:1", "quote": "The doors"}}], "outside": [], "primitives": [],
  "facts": [{"id": "places", "what": "the places", "owner": "L4", "modules": ["wz-capi-demo::places"],
- "basis": {"at": "docs/design.md:1", "quote": "the places"}}], "repay": [], "paid": []}"#;
+ "basis": {"at": "docs/design.md:1", "quote": "the places"}}], "repay": [], "paid": [],
+ "entities": [], "duplicates": [], "carried": []}"#;
+    const LAYERS: &str = "deploy/crate_layers.toml";
+    const FORMS: &str = "deploy/image_forms.toml";
 
     /// A repository each of the three gates can judge; `scripts/lib/old.py` keeps its row.
     fn repository() -> (Fixture, String) {
@@ -196,6 +199,11 @@ mod tests {
                 ("scripts/run-ci.sh", Some(LANES)),
                 ("docs/design.md", Some("The doors keep the places.\n")),
                 (REGISTER, Some(REGISTERED)),
+                (
+                    LAYERS,
+                    Some("[[layer]]\nname = \"abi\"\nmembers = [\"wz-capi-demo\"]\n"),
+                ),
+                (FORMS, Some("# The forms of the images.\n")),
                 (
                     "Cargo.toml",
                     Some("[workspace]\nmembers = [\"crates/wz-capi-demo\"]\n"),
@@ -224,6 +232,22 @@ mod tests {
             .map(str::to_string)
             .collect();
         command(fx.root(), crate::gates::ALL, &args)
+    }
+
+    /// The lock file cargo writes for the workspace of `fx`, so a run with `--locked` takes it as
+    /// it is.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a fixture's lock file is cargo's own, written once by it"
+    )]
+    fn lock_file(fx: &Fixture) -> String {
+        let made = std::process::Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(fx.root())
+            .output()
+            .expect("cargo starts");
+        assert!(made.status.success(), "{made:?}");
+        std::fs::read_to_string(fx.root().join("Cargo.lock")).expect("the lock file")
     }
 
     /// The lines of `text`, the time each gate took taken off.
@@ -436,6 +460,46 @@ mod tests {
             report
                 .stderr
                 .contains("wz-capi-demo::places::Places.rows keeps rows"),
+            "{}",
+            report.stderr
+        );
+    }
+
+    #[test]
+    fn change_lists_what_each_form_of_the_tree_links() {
+        let (fx, _) = repository();
+        let lock = lock_file(&fx);
+        let form = |feature: &str| {
+            format!(
+                "[[form]]\nname = \"demo\"\npackage = \"wz-capi-demo\"\nfeatures = [\"{feature}\"]\n"
+            )
+        };
+        let before = fx.commit(
+            &[("Cargo.lock", Some(&lock)), (FORMS, Some(&form("std")))],
+            &[],
+        );
+        // A register that owns the places no more: the screen finds their rows, so the whole
+        // grade runs, its entity stage too, over the tree object the commit carries.
+        let moved = REGISTERED.replace("wz-capi-demo::places\"", "wz-capi-demo::gone\"");
+        let after = fx.commit(&[(REGISTER, Some(&moved))], &[]);
+        let report = judged(&fx, &after, &[&before]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        // Red when the forms of a tree object are refused for want of a work tree.
+        assert!(!report.stderr.contains("cannot judge"), "{}", report.stderr);
+        assert!(
+            report
+                .stderr
+                .contains("wz-capi-demo::places::Places.rows keeps rows"),
+            "{}",
+            report.stderr
+        );
+        // Red when what cargo lists of the tree's form is not read: a feature its package lacks.
+        let broken = fx.commit(&[(FORMS, Some(&form("gone")))], &[]);
+        let report = judged(&fx, &broken, &[&before]);
+        assert!(
+            report
+                .stderr
+                .contains("  - form demo: cargo tree cannot list what it links: "),
             "{}",
             report.stderr
         );

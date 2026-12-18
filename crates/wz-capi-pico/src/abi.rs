@@ -383,6 +383,9 @@ pub struct z_moved_string_t {
 }
 
 impl z_owned_string_t {
+    // A refused string door writes its null value through `crate::bytes`, which writes every
+    // owned value's alike, so only these doors and the tests name it.
+    #[cfg(any(test, feature = "connectivity", feature = "device-requires"))]
     #[inline]
     pub(crate) fn null_value() -> Self {
         Self {

@@ -2,10 +2,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The attributes the readers act on: `cfg` predicates that hold only in a test build, a
-//! derived `Default`, a module's `path`.
+//! derived trait (`Default`, `Copy`), a module's `path`.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{Attribute, Expr, ExprLit, Lit, Meta};
+
+use crate::shapes::Cfg;
 
 /// Whether `attrs` hold a `#[cfg(..)]` (outer or inner) whose predicate holds only in a test
 /// build ([`predicate_requires_test`]).
@@ -22,6 +24,54 @@ pub(crate) fn requires_test(attrs: &[Attribute]) -> bool {
             _ => false,
         }
     })
+}
+
+/// The predicates of the `#[cfg(..)]` attributes among `attrs`, each as [`Cfg`] reads it.
+pub(crate) fn predicates(attrs: &[Attribute]) -> Vec<Cfg> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .filter_map(|attr| match &attr.meta {
+            Meta::List(list) => match split_top(list.tokens.clone()).as_slice() {
+                [predicate] => Some(predicate_of(predicate)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// One `cfg` predicate read by its structure.
+fn predicate_of(predicate: &[TokenTree]) -> Cfg {
+    match predicate {
+        [TokenTree::Ident(ident)] if ident == "test" => Cfg::Test,
+        [TokenTree::Ident(ident), TokenTree::Punct(eq), TokenTree::Literal(value)]
+            if ident == "feature" && eq.as_char() == '=' =>
+        {
+            match syn::parse_str::<syn::LitStr>(&value.to_string()) {
+                Ok(name) => Cfg::Feature(name.value()),
+                Err(_) => Cfg::Other,
+            }
+        }
+        [TokenTree::Ident(ident), TokenTree::Group(group)]
+            if group.delimiter() == Delimiter::Parenthesis =>
+        {
+            let args: Vec<Cfg> = split_top(group.stream())
+                .iter()
+                .map(|arg| predicate_of(arg))
+                .collect();
+            if ident == "all" {
+                Cfg::All(args)
+            } else if ident == "any" {
+                Cfg::Any(args)
+            } else if ident == "not" && args.len() == 1 {
+                Cfg::Not(Box::new(args.into_iter().next().unwrap_or(Cfg::Other)))
+            } else {
+                Cfg::Other
+            }
+        }
+        _ => Cfg::Other,
+    }
 }
 
 /// Whether a `cfg` predicate holds ONLY in a test build: `test` itself, an `all(..)` one of
@@ -51,12 +101,30 @@ pub(crate) fn predicate_requires_test(predicate: &[TokenTree]) -> bool {
 /// `#[derive(.., Default, ..)]`, or a `#[cfg_attr(P, .., derive(.., Default, ..))]` whose
 /// predicate does not require a test build.
 pub(crate) fn derives_default(attrs: &[Attribute]) -> bool {
+    derives(attrs, "Default")
+}
+
+/// Whether `attrs` mark the type `#[repr(transparent)]`: its one field under another name.
+pub(crate) fn repr_transparent(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| match &attr.meta {
+        Meta::List(list) if attr.path().is_ident("repr") => list
+            .tokens
+            .clone()
+            .into_iter()
+            .any(|t| matches!(t, TokenTree::Ident(ident) if ident == "transparent")),
+        _ => false,
+    })
+}
+
+/// Whether `attrs` derive the trait `name` in some build that is not a test build, read as
+/// [`derives_default`] reads `Default`.
+pub(crate) fn derives(attrs: &[Attribute], name: &str) -> bool {
     attrs.iter().any(|attr| {
         let Meta::List(list) = &attr.meta else {
             return false;
         };
         if attr.path().is_ident("derive") {
-            return names_default(list.tokens.clone());
+            return names_trait(list.tokens.clone(), name);
         }
         if !attr.path().is_ident("cfg_attr") {
             return false;
@@ -68,7 +136,7 @@ pub(crate) fn derives_default(attrs: &[Attribute]) -> bool {
         !predicate_requires_test(predicate)
             && applied.iter().any(|part| match part.as_slice() {
                 [TokenTree::Ident(ident), TokenTree::Group(group)] => {
-                    ident == "derive" && names_default(group.stream())
+                    ident == "derive" && names_trait(group.stream(), name)
                 }
                 _ => false,
             })
@@ -88,11 +156,11 @@ pub(crate) fn path_attr(attrs: &[Attribute]) -> Option<String> {
     })
 }
 
-/// Whether a derive list names `Default` (bare or as a path's last segment).
-fn names_default(tokens: TokenStream) -> bool {
+/// Whether a derive list names the trait `name` (bare or as a path's last segment).
+fn names_trait(tokens: TokenStream, name: &str) -> bool {
     tokens
         .into_iter()
-        .any(|tt| matches!(&tt, TokenTree::Ident(ident) if ident == "Default"))
+        .any(|tt| matches!(&tt, TokenTree::Ident(ident) if ident == name))
 }
 
 /// `tokens` split at their top-level commas, empty parts left out.

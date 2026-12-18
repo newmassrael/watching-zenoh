@@ -1763,7 +1763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // Named in the session's tables by this leg alone, a plain put that reaches a face up
             // is counted for the tests, as the face places' leg counts one.
-            #[cfg(test)]
+            #[cfg(all(test, feature = "std"))]
             if planned.is_some() {
                 self.takes.plans.fetch_add(1, Ordering::Relaxed);
             } else if matches!(put.by, PutBy::Plain { .. }) && core.0.up_wires_at().next().is_some()
@@ -2018,7 +2018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Named in the session's tables by a face's leg alone (`publish_through`), a plain put that
         // reaches a face up is counted for the tests, as the face places' leg counts one.
-        #[cfg(test)]
+        #[cfg(all(test, feature = "std"))]
         let plain_named = matches!(put.by, PutBy::Plain { .. })
             && decided.planned.is_none()
             && core.0.up_wires_at().next().is_some();
@@ -2071,7 +2071,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         asked.answer_first(Answer::Through(keyexpr));
-        #[cfg(test)]
+        #[cfg(all(test, feature = "std"))]
         if planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
         } else if plain_named {
@@ -2258,6 +2258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sent = self.send_prepared(&leg, prepared.reached());
         #[cfg(test)]
         {
+            #[cfg(feature = "std")]
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
             self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         }
@@ -2344,6 +2345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(test)]
         {
+            #[cfg(feature = "std")]
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
             self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         }
@@ -2633,7 +2635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
-        #[cfg(test)]
+        #[cfg(all(test, feature = "std"))]
         if decided.planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
         } else if matches!(put.by, PutBy::Plain { .. }) && faces_awake {
@@ -2928,7 +2930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
         // counted for the tests.
-        #[cfg(test)]
+        #[cfg(all(test, feature = "std"))]
         if decided.planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
         } else if matches!(put.by, PutBy::Plain { .. }) && core.0.up_wires_at().next().is_some() {

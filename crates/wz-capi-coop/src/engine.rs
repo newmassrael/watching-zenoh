@@ -1425,6 +1425,22 @@ impl ProgramDrive {
     }
 }
 
+/// The words of a session's life as they lie ([`Session::life_words`]), each read on its own.
+#[cfg(all(test, feature = "std"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LifeWords {
+    /// The close ended ([`Session::is_closed`]).
+    pub(crate) closed: bool,
+    /// The close began.
+    pub(crate) closing: bool,
+    /// The dial role's walk opened its link, or has none to open.
+    pub(crate) dial_opened: bool,
+    /// The links are held back, to the program's start or the read task's first run.
+    pub(crate) links_held: bool,
+    /// The program drives the session ([`OpenUntil::DialBegun`]).
+    pub(crate) program_drives: bool,
+}
+
 /// What the start of a prepared session does with its links ([`Session::hold_links_to_start`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterStart {
@@ -2854,7 +2870,7 @@ impl From<ArenaRefused> for OpenError {
 #[cfg(any(
     wz_leaders,
     wz_on_use,
-    test,
+    all(test, feature = "std"),
     all(feature = "threads", any(feature = "listen", feature = "group"))
 ))]
 #[inline(always)]
@@ -3424,6 +3440,12 @@ pub struct Session<
     /// off drops an Interest with the session not taken, as a build without the answer does.
     #[cfg(feature = "interest-answer")]
     answers_link_interests: bool,
+    /// Whether a face of the session answers an Interest's id once while its answer is owed, as
+    /// the `repeated-current-interest` policy it opened under says (`answer-once`): read with no
+    /// take of its lock. In no byte where the build's domain leaves `answer-once` out, whose
+    /// answer is then no ([`Self::answers_current_once`]).
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -3697,14 +3719,14 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(crate) plans: core::sync::atomic::AtomicUsize,
     /// Of those, the puts sent from the put their plan prepared, with nothing of the session taken
     /// (`Session::prepared_of`).
     #[cfg(wz_prepared_puts)]
     pub(crate) prepared: core::sync::atomic::AtomicUsize,
     /// The keys the session's tables named for a plain put through a write filter.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", feature = "std"))]
     pub(crate) namings: core::sync::atomic::AtomicUsize,
     /// The reads of a put's way in its write filter's word, with nothing of the session taken
     /// (`Session::way_of`).
@@ -16263,6 +16285,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let local_queryables = core.engine.policy.local_queryable();
         #[cfg(feature = "interest-answer")]
         let answers_link_interests = core.engine.policy.interest_answer();
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
+        let answers_current_once = [core.engine.policy.repeated_current_interest()
+            == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
+            replay::ANSWER_ONCE_ALLOWED as usize];
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -16381,6 +16407,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(feature = "interest-answer")]
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
+            #[cfg(any(feature = "interest-answer", feature = "group"))]
+            addr_of_mut!((*at).answers_current_once).write(answers_current_once);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(feature = "sample-verdict")]
@@ -16562,6 +16590,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     local_queryables: _,
                 #[cfg(feature = "interest-answer")]
                     answers_link_interests: _,
+                #[cfg(any(feature = "interest-answer", feature = "group"))]
+                    answers_current_once: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
                 #[cfg(feature = "sample-verdict")]
@@ -17527,6 +17557,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.link_polls.get()
     }
 
+    /// Whether a read of the session waits on its wake now (`direct::RowWake::reader_waits`):
+    /// what a test that has a put meet a waiting read waits for, rather than a time it guesses
+    /// the read takes to reach its wait. Built where that test is (`tests::group`).
+    #[cfg(all(
+        test,
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads",
+        wz_tx_coalesce
+    ))]
+    pub(crate) fn a_read_waits_on_the_wake(&self) -> bool {
+        self.readers_waiting.load(Ordering::Acquire) > 0
+    }
+
     /// How often the faces' tables were handed out to a write since the open
     /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts,
     /// and one of what a peer's declaration moves. Read under the lock, uncounted as a take.
@@ -17919,6 +17963,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// about whether a session exists.
     pub fn declarations_synced(&self) -> bool {
         self.live().is_none_or(|core| core.0.told_every_link())
+    }
+
+    /// Whether a face of the session answers an Interest's id once while its answer is owed, its
+    /// CURRENT answers put off to the end of their frame, as the session's
+    /// `repeated-current-interest` says (`answer-once`): always no where the build's domain leaves
+    /// that value out.
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    #[inline]
+    fn answers_current_once(&self) -> bool {
+        self.answers_current_once.contains(&true)
     }
 
     /// Whether a link of the session answers its peer's Interest: in a build with this crate's
@@ -23740,6 +23794,116 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::is_closed`].
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Each word of the session's life as it lies now ([`LifeWords`]).
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn life_words(&self) -> LifeWords {
+        LifeWords {
+            closed: self.closed.load(Ordering::Acquire),
+            closing: self.closing.load(Ordering::Acquire),
+            dial_opened: self.dial_opened.load(Ordering::Acquire),
+            links_held: self.links_held.load(Ordering::Acquire) != held::NONE,
+            program_drives: self.program_drive.drives.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Each value the open copied beside the state from the state's config, policy or zid
+    /// ([`Self::engine_of`]), named, with whether it reads as its source does. `None` for a
+    /// closed session, whose state is not read.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn copies_of_the_state(&self) -> Option<alloc::vec::Vec<(&'static str, bool)>> {
+        let core = self.live()?;
+        let state = &core.0.engine;
+        let copies = [
+            ("zid", self.zid == state.transport.wire_zid),
+            (
+                "wait_before_drop_us",
+                self.wait_before_drop_us == state.config.tx_queue.wait_before_drop_us,
+            ),
+            (
+                "held_drop",
+                self.held_drop == state.config.tx_queue.held_drop,
+            ),
+            (
+                "longest_key",
+                self.longest_key == resolve_limits(&state.config).max_keyexpr_bytes(),
+            ),
+        ]
+        .into_iter();
+        #[cfg(wz_drops_whole)]
+        let copies = copies.chain([(
+            "drops_whole",
+            self.drops_whole
+                == [state.policy.held_publish_drop()
+                    == wz_session_core::policy::HeldPublishDrop::EveryFace;
+                    EVERY_FACE_ALLOWED as usize],
+        )]);
+        #[cfg(feature = "push")]
+        let copies = copies.chain([(
+            "droppable",
+            self.droppable == state.config.tx_queue.droppable,
+        )]);
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        let copies = copies.chain([
+            ("reply_keys", self.reply_keys == state.config.reply_keys),
+            (
+                "wire_dialect",
+                self.wire_dialect == state.config.wire_dialect,
+            ),
+        ]);
+        #[cfg(feature = "query")]
+        let copies = copies.chain([(
+            "query_form",
+            self.query_form == wz_session_core::policy::QueryForm::of(&state.policy),
+        )]);
+        #[cfg(feature = "local-subscriber")]
+        let copies = copies.chain([(
+            "local_subscribers",
+            self.local_subscribers == state.policy.local_subscriber(),
+        )]);
+        #[cfg(feature = "local-queryable")]
+        let copies = copies.chain([(
+            "local_queryables",
+            self.local_queryables == state.policy.local_queryable(),
+        )]);
+        #[cfg(feature = "interest-answer")]
+        let copies = copies.chain([(
+            "answers_link_interests",
+            self.answers_link_interests == state.policy.interest_answer(),
+        )]);
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
+        let copies = copies.chain([(
+            "answers_current_once",
+            self.answers_current_once()
+                == (state.policy.repeated_current_interest()
+                    == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce),
+        )]);
+        #[cfg(wz_leaders)]
+        let copies = copies.chain([(
+            "sole_reader",
+            self.sole_reader == !state.policy.concurrent_reads(),
+        )]);
+        #[cfg(feature = "group")]
+        let copies = copies.chain([(
+            "joins_groups",
+            self.joins_groups == !state.config.groups.is_empty(),
+        )]);
+        #[cfg(wz_blocking_waits)]
+        let copies = copies.chain([(
+            "waits_written",
+            self.waits_written == (state.config.whatami == WhatAmI::Client),
+        )]);
+        #[cfg(wz_owes_answers)]
+        let copies = copies.chain([(
+            "owed_wait_us",
+            self.owed_wait_us
+                == blocking_wait_us(
+                    state.config.tx_queue.wait_before_close_us,
+                    state.config.lease_ms,
+                ),
+        )]);
+        Some(copies.collect())
     }
 
     /// Where the session is in its life ([`SessionPhase`]): closed, closing, and otherwise as

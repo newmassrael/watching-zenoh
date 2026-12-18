@@ -11335,6 +11335,397 @@
       "carry_forward_bullets": [
         "Decision 7 is visible but not machine-held: the gate reads one tree, so a commit that adds a not-compared line is seen only in its diff. Next: read the base commit (as abi_register --added BASE..HEAD does) and allow a new line only when the commit moves the vendor/zenoh-pico gitlink and the base inventory lacks that function. Then the cell lane itself (stock pico oracle build, first cells for the functions where differences were found on 12-17/18), postsubmit."
       ]
+    },
+    "Round 6417": {
+      "decision_summary": "The pico differential gets its first runnable cells and its pin-move rule is held by machine. Owner decision 7 of 2026-12-18 (a pico pin move may add not-compared lines) is now enforced by reading the base commit: a new not-compared line is refused unless the range moves the vendor/zenoh-pico gitlink and the base did not export that function. The cell runner writes one C program per named function set from the same tables the gate counts, so what runs is what is counted.",
+      "changes_bullets": [
+        "scripts/lib/capi_pico_differential.py: --added BASE..HEAD (pure added_findings: 0 pass, 1 refuse, 2 unreadable range) wired as the pico-diff gate of scripts/lib/land_preflight.py TIP_GATES, reading not-compared.toml; --program OUT FUNCTION... writes the cell program (each cell forked and alarmed, one field per line: return code, returned pointer position, owned check and read, move source check, out value and view untouched, signal); --compare REF WZ judges compared / stronger / pico-defect rows and prints cells without a row. crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs (ignored; needs the oracle libzenohpico) runs ten functions. docs/capi-pico-differential.md sections 5.2, 9.3, 9.4; docs/deterministic-tests/system-layer.tsv one process row."
+      ],
+      "verification_bullets": [
+        "capi_pico_differential --selftest and --check rc 0; land_preflight --selftest rc 0; the --added selftest kills two mutants (pin comparison removed, base list comparison removed); the runner selftest kills four (stronger judgement disarmed, length role removed, empty payload not made, last line ignored). bx cargo test -p wz-integration-tests --test wz_integration_tests_it cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico -- --ignored: rc 0, ran 1, 88 cells: 45 equal, 25 differ, 18 unmade or skipped. clippy of wz-integration-tests -D warnings rc 0; 14 static gates plus prose_feature, facade_forward and deterministic_test_layer rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Write the cell rows of the ten functions from the first run: the NULL cells where pico faults are stronger rows (owner ruling 2); the zero-length copies where pico answers -78 are pico-defect rows; z_string_copy_from_str of a 65536-byte string is OK on pico and -78 on wz, a wz defect to fix; the empty contiguous view gives data NULL on pico and non-null on wz. Then take those functions off the not-compared list."
+      ]
+    },
+    "Round 6418": {
+      "decision_summary": "Defect fix in the gate tools: the entity-image gate judges each entity against zenoh-pico's layer shape (wz layers held <= pico parts held, each part's bytes <= pico's part plus named wz-only allowances), judges an inlined deletion by the bytes attributed to the deleted definition's lines, identifies a reading's tree by a code-tree hash shared with the size ledger, shows bytes that moved between entities in their own column, and no longer reads a crate name as an entity.",
+      "changes_bullets": [
+        "scripts/lib/entity_image_gate.py (new, with a selftest leg in scripts/run-ci.sh); deploy/entity_image.toml (59 entities, 15 axis rows); scripts/lib/size_ledger_gate.py code_tree() and measured_source.code_tree; scripts/lib/size_register_gate.py adds key; docs/size/steps/one-owner.md."
+      ],
+      "verification_bullets": [
+        "entity_image_gate --selftest rc 0 (44 checks); size_ledger_gate --selftest rc 0 (258); size_register_gate --selftest and --check rc 0; 16 static gates rc 0. Unclassified residue on the main 2075c50226 line reading: api 493 B (0.10%), client 0.20%, peer 0.17%. Step 1a re-judged by line attribution: seat_wait, pump_wait, turn_rows, direct::walk_rows, IdleWait::wait, FacesWaited gone; link -807, session +313 of which 395 B moved from link."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate reads a line reading of the exact tree it judges; steps record their deletes in the size register to be judged by it."
+      ]
+    },
+    "Round 6419": {
+      "decision_summary": "Defect fix: since c8fcc2f912 a publisher's plain way was read off its QoS levels alone, so a publisher declared with an encoding took the plain way and its bare put (NULL or default options) went out without the declared encoding. The plain way now also requires no declared encoding.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub.rs PublisherQos::plain_way; a unit test in put_options_tests (default lane) and an interop-file test in tests/it/files/encoding_absent_reads_as_default.rs that runs in the hook's send_lock api lane."
+      ],
+      "verification_bullets": [
+        "bx on the commit: default --lib 3 ran ok; it forms 80ccec16 ran=5, a33780ce ran=5, 5a1be054 ran=3, all ok; clippy -D warnings default and 5a1be054 forms --all-targets rc 0; 14 static gates rc 0. The red on main is from reading the code; the tree without the fix was not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6420": {
+      "decision_summary": "Test only: a get left to another thread past its deadline was handed out by no engine test; one now pins that each such get ends TimedOut exactly once and not after the session drops.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/listen_host.rs: gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to (cfg wz_owners), run by the existing listen_host leg."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --features listen,query,queryable,read-team,wz-session-core/limits-zenoh by name: ran 1 passed; clippy -D warnings in that form rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6421": {
+      "decision_summary": "A build error on main is repaired and two pico C ABI preset differences are taken back to zenoh-pico's behaviour (the core default is pico, owner 12-14). The build error: the config-e2e feature, which the ship image turns on, did not compile since the in_canon_form signature changed to impl FnOnce returning Option (517887f793); the one caller behind that feature still passed &mut |form| {..}, whose argument lifetime the compiler cannot generalise behind the reference. The default and the forms the changing commits checked do not enable the feature, so only the ship image showed it. Preset differences found by running one program on stock pico and on wz: a null (slice-less) payload read as Z_ERR_NULL where pico reads it as an empty payload; a session listed its nodes by each remote's whatami where pico lists by the session's own mode (client: every unicast link is a router, peers empty).",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/pubsub.rs: the protected key's canon form goes through in_canon_form's answer (.unwrap_or(Z_EINVAL)), the shape the API change gave every other caller. bytes.rs: bytes_read reads a null value as an empty payload for z_bytes_get_contiguous_view, to_slice, to_string and clone; a NULL pointer stays Z_ERR_NULL (pico dereferences it, the stronger guarantee of owner ruling 2 of 12-18). zid.rs: routers and peers lists by the session's own mode, returning before the node walk for the list that does not apply. Helpers in tests and C examples that assumed a client lists its link as a peer count both lists."
+      ],
+      "verification_bullets": [
+        "Reproduced on origin/main 2075c50226: bx cargo check -p wz-capi-pico --features config-e2e rc 101, error at pubsub.rs:5477 (FnMut not general enough), the same line and text as the failed ship build log. After: bx cargo clippy -p wz-capi-pico --features config-e2e --all-targets -D warnings rc 0. bx cargo test -p wz-capi-pico --lib a_null_payload_reads_as_an_empty_one a_session_lists_its_nodes_by_its_own_role: ran 2, pass; each fails when its fix is undone. Integration tests a_client_session_opens_over_the_programs_transport_on_the_builds_engine, a_scouted_open_dials_the_node_that_answered_and_no_other, a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to, a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery, a_datagram_pair_carries_a_put_and_a_get (with udp-listen): pass. Size merge-base to tip: nostd +16, pdef +24, api +16 flash, RAM 0. Not run: the ship size (refused to the sub-agent; the base ship does not build), the four C programs, which their lanes compile after the landing."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "Measure the ship image at this tip (the base has none to compare). The lanes that compile crates/wz-capi-pico/examples/c/transports.c, redial.c, tests/c/pico_app_transport.c and pico_no_heap_after_open.c run after the landing. Why a feature-gated caller of a changed signature escaped every check before the ship image: a change to a pub fn's signature should check the crate under every feature that gates a caller."
+      ]
+    },
+    "Round 6422": {
+      "decision_summary": "Test only: pins what each session holder holds and passes on before the session's holders are folded into one: an open handed no session or config, a counted closure keeping its place and engine, the session place's handle, tail and word, each copy the open makes beside the state, and the one-way life words.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session_holder_tests (3 tests); crates/wz-capi-coop tests::session_holders (2 tests) with #[cfg(test)] readers in engine.rs; logic census rows."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-pico session_holder_tests ran 3 ok; -p wz-capi-coop session_holders ran 2 ok; clippy -D warnings --all-targets and check rc 0 on both crates; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6423": {
+      "decision_summary": "Test only: pins the interest arms the told-at-once fold deletes in the api form: a retraction a link refuses, the group's retraction of a member's subscriber, and five legs that run the existing excluded, resynced replay-turn and link-loss-detail tests and three replay unit tests no leg ran.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests (entity_tables, host_group); scripts/lib/nondefault_test_legs.toml five legs."
+      ],
+      "verification_bullets": [
+        "bx on pc6: entity_tables api form 40 passed; link_facts 1; told_at_once api form 7 and reader-never-waits form 5; engine::replay::tests group+interest-answer 24 passed; clippy -D warnings wz-capi-coop in 3 forms green; 13 static gates pass. host_group tests are ignored (Layer M) and fail at the open on pc6 like the existing control."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No leg runs host_group in the api form (told-at-once + threads + group)."
+      ]
+    },
+    "Round 6424": {
+      "decision_summary": "Defect fix: in the pico client form (os-host, link-udp, link-tcp, single-thread) the lib tests failed to build with dead_code on write_filter.rs key_loan and facts, whose cfg named a wider set than the tests that use them; each now carries the cfg of its users.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/write_filter.rs cfg attributes only; no shipped body moves."
+      ],
+      "verification_bullets": [
+        "bx: that form's a_publishers_bits_read_back ran 1 ok; default form's three users (pubsub lent_key, querier lent_key, write_filter filtered_key) ran 3 ok; clippy -p wz-capi-pico --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6425": {
+      "decision_summary": "Test only: pins the put paths the publisher fold deletes (a put on a deleted filter, the plan step, the publisher id) and runs plain_put in the client and peer image forms; one one-link test expected Ok after its link was lost while the code, like pico, refuses a send without a link since c764d68fb2, and now expects the refusal.",
+      "changes_bullets": [
+        "crates/wz-capi-coop and wz-capi-pico tests (G3, G4, G8, one-link link-lost answer); two plain_put legs in scripts/lib/nondefault_test_legs.toml for the client and peer image forms plus std."
+      ],
+      "verification_bullets": [
+        "bx on the commits: G4+G8 coop default 2/2 and send_lock form 2/2; plain_put client form 25/25, peer form 24/24; G3 pico unstable-api form 1/1; the one-link test was red on origin/main 4d96c52a2a (Err(LinkLost) != Ok(0)); clippy -D warnings rc 0 in five forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The coop lib tests do not compile in the image forms without std (client and peer dead_code, api E0599); the new legs add std."
+      ]
+    },
+    "Round 6426": {
+      "decision_summary": "Defect fix in the gate tools: fact_owner_gate missed the holders of an entity's state because it counted row collections only, did not follow field types, left session-core and layers L2/L3 out and judged ownership by module prefix. It now reads holders from the type graph (one reader in wz-corpus) and lists, per entity, every type that holds its record by value; --check refuses a new holder, --entities reports each entity RED until its holders are its owner set.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs (new) and shapes.rs; tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs (Entities section); deploy/fact_owners.json entities and duplicates keys."
+      ],
+      "verification_bullets": [
+        "On the tip: wz-verify fact_owner_gate --check rc 0; --entities rc 1 (RED, 0 of 10 entities in one place; holders link 33, decl 31, session 21, interest 15, publisher 9, scout 7, query 6, group 5, sub 4; value 12 forms; 38 duplicate groups); wz-corpus tests 12 passed; fact_owner_gate tests 8 passed 3 ignored with 42 selftest cases; clippy -D warnings rc 0 on both crates; 14 static gates rc 0. The pico citations it adds are written path @ needle."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Owners of link and group (a placeholder type), scout and value are set by their structural replacement rows as they land."
+      ]
+    },
+    "Round 6427": {
+      "decision_summary": "Draw the pico C ABI differential's inventory from the pinned zenoh-pico itself (owner, 12-18): the functions a program can bind against the release build of zenoh-pico, as the linker resolves them, not a name-prefix filter. A pico export wz lacks is a red «missing» cell; the not-compared list may grow only where the drawn list grew in the same range.",
+      "changes_bullets": [
+        "scripts/lib/capi_pico_differential.py: --draw/--drawn, missing cells, --added generalised to the drawn list",
+        "deploy/capi-pico-differential/reference.json drawn from the release build (794 functions, 0 missing, 4 unlinkable)",
+        "not-compared.toml: 80 header-body lines out, 126 drawn lines in; Zpu lane leg pico-reference"
+      ],
+      "verification_bullets": [
+        "capi_pico_differential.py --check rc 0 and --selftest OK; module mutations 17/17 killed",
+        "elf_facts.py and land_preflight.py --selftest OK; lanes_gate.py --check rc 0",
+        "--draw ran through bx on the release profile build, rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "791 of 794 functions still have no compared cells; the cell rows grow lane by lane",
+        "the pico-reference leg has not yet run in a lane; its byte-identity with the committed file is unproven"
+      ]
+    },
+    "Round 6428": {
+      "decision_summary": "Defect fix: the wz-capi-coop lib tests did not compile in the shipped image forms (client: dead_code; pdef and api: E0599 up_wires_at), because test helpers used only by the std-gated tests module carried a plain cfg(test). Each helper now carries the cfg of its users; only cfg(test) attributes narrow, no shipped body moves.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: cfg attributes of LifeWords, life_words, copies_of_the_state, the dial-role test helpers, lend_exhausted, put.rs test counters and Takes.plans/namings, Reach::every, NoChildren."
+      ],
+      "verification_bullets": [
+        "check --lib --profile test and check --tests rc 0 in the client, pdef and api image forms (first errors before: client 4 dead_code, pdef and api E0599); clippy --all-targets -D warnings rc 0 in those three forms and the default; 14 static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Legs that run these forms' lib tests come in a following item; in no-std forms only the inline unit tests compile, the simulated suite needs std."
+      ]
+    },
+    "Round 6429": {
+      "decision_summary": "Required static gate: a census of the second places a fact is kept (same-named types, second value forms, duplicate tables, hand-written twins of generated code, defaults declared twice), each row marked with the shipped images it links into and the entity fold that deletes it, held by a ratchet that refuses a rise and a fall not written down in the same commit.",
+      "changes_bullets": [
+        "tools/wz-verify ssot gates (kinds 2 to 6) on the wz-corpus reader with the type graph; deploy/ssot_census.toml with totals, image columns, fold names and reasoned allows; Layer C0 legs in run-ci.sh and PORTING.md rows. No image moves."
+      ],
+      "verification_bullets": [
+        "bx test ssot --include-ignored 15 passed; --selftest and --no-new rc 0 on origin/main 2eb84825c2 merged; clippy -D warnings wz-corpus and wz-verify rc 0; 14 static gates plus prose_feature and facade_forward rc 0. Sample of 20 per kind read by hand; reader defects found there fixed. Two moves on the merged main recorded: BlockRows~UnmadeBlockRows allowed as a typestate, PassReading~QuietPass grew 240 B (one-link steps) and its total is written up."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Linked-symbol matching does not separate same-named types inside one crate; Region and LinkBody rows may be overstated."
+      ]
+    },
+    "Round 6430": {
+      "decision_summary": "Defect fix (tests): two group tests padded an endpoint with keys the pico build rule stops at, so after the one endpoint reader (9abc9f6f23) kept only the read extent the padding vanished and the refusals they pin were never reached. They now pad with a key every rule reads and the group socket ignores; no code moves.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/group.rs: padded() and the shared-port endpoint pad with the tout key."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --features group,app-transport --lib on the two tests: ran 2 passed 2 (both failed on origin/main 418b3d4bd6, ran 3 failed 3 with the unicast read test); clippy --all-targets -D warnings in that form clean; 14 static gates and deterministic_test_layer_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The unicast read test the_read_that_hands_what_one_receive_took_moves_the_links_once stays red on main; its repair is a separate item."
+      ]
+    },
+    "Round 6431": {
+      "decision_summary": "Defect fix (test premise): since 7608ff6d3d a router-side session sends its opening KeepAlive in the walk that establishes it; the one-read test ended its setup before the session read that KeepAlive, so its one read took the KeepAlive unit and left the batch datagram for the next read. The test now has the router send one Push and waits until it is delivered before the batch, so the stream's KeepAlive is read first. The engine's one-read-per-receive contract is unchanged.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests.rs: the_read_that_hands_what_one_receive_took_moves_the_links_once drains the stream with one delivered Push before its batch."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --lib on the test in four forms (group,app-transport; listen; group; default): ran 1 passed 1 each (red on origin/main 418b3d4bd6 in the group,app-transport form: left [] right [[0]..[7]]); clippy --features group,app-transport --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6432": {
+      "decision_summary": "Answer the C ABI's refusals as zenoh-pico does (owner rulings 12-18): a required NULL is refused with -127, an owned out-parameter refused is left null, a plain out-parameter refused is left untouched, an empty payload views at NULL, and a null buffer of some length is refused by every payload constructor. A reply tie keeps the first reply by default (zenoh-pico), the later one under the policy consolidation-tie=last (zenoh, zenoh-c), and the session's value reaches the hold.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/bytes.rs: null-source rows, refuse_owned, contiguous view, clone of no bytes",
+        "crates/wz-session-core: policy consolidation-tie, HoldRules carries the session's value to the hold",
+        "crates/wz-capi-core: the deadline policy test judged as the build holds it (main red since 12-15)"
+      ],
+      "verification_bullets": [
+        "size-verdict.sh: nostd -32, pdef -96, api -160, ship -32 flash; RAM +0 on all four",
+        "named tests of wz-capi-pico, wz-session-core (default, original-zenoh, ALLOWS_LAST) and wz-capi-core router-node pass; clippy per crate rc 0",
+        "test_sets.py --census-shards --write reproduces C1cn at 53"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "the new nondefault test legs run first in their lanes after this landing"
+      ]
+    },
+    "Round 6433": {
+      "decision_summary": "Defect fix (test timing): three woken tests slept 300 ms and assumed the other thread had reached its wait; under load the read arrived late, the put sent its own frame and the thread assertion went red. Each now waits until the state it assumes is read: the session's waiting readers, or the read's input polls.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: woken tests wait on state instead of sleeping; a cfg(test, wz_tx_coalesce) accessor Session::a_read_waits_on_the_wake."
+      ],
+      "verification_bullets": [
+        "Cause reproduced with an injected 400 ms read start: the old test failed on the reported assertion every run, the new one passed. The three tests by exact name in the group,app-transport form: ran 3 passed 3; clippy --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6434": {
+      "decision_summary": "Defect fix: the test accessor Session::a_read_waits_on_the_wake was built under all(test, wz_tx_coalesce), but its one caller, tests::group, builds only with group, app-transport and threads. The access-acl-multicast,router form turns wz_tx_coalesce on without app-transport, so the accessor alone was built and clippy -D warnings failed with dead_code. Its cfg is now the caller's predicate.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the accessor's cfg matches tests::group's."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-capi-coop --all-targets -D warnings rc 0 in the access-acl-multicast,router form and in the group,app-transport form; the three woken tests by exact name: ran 3 passed 3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6435": {
+      "decision_summary": "Defect fix (test): the held-publish-drop default moved to every-face (zenoh-pico's value, 99dc861e6f, 12-12), and the coop test sessions open at the build default. The listen test that expects a held face alone to drop the put, with another face taking it, therefore read HeldConduit. The behaviour change was intended; the test now names held-faces, the value it asserts, as its neighbours do.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests::listen: the session of a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans states held-publish-drop = held-faces."
+      ],
+      "verification_bullets": [
+        "In the listen,threads,query,queryable,shared-key-ids form: the test 1/1 (red on origin/main before); clippy --all-targets -D warnings rc 0; the other 434 tests of that form were green on the run that found it. Static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6436": {
+      "decision_summary": "Defect fix (landing derive inputs): the wz-config-write action resolves session profiles, but its inputs named neither configs/profiles nor the session-profile files a profile points at, so a landing copy that holds only the declared inputs could not resolve a profile. The action now takes configs/profiles/** and configs/session-profiles/**.",
+      "changes_bullets": [
+        "bx.toml: wz-config-write inputs."
+      ],
+      "verification_bullets": [
+        "A scratch copy holding only the action's declared inputs and the zenoh-pico submodule files: wz_config.py --write rc 1 with main's inputs (\"no registered profile\"), rc 0 with these, and its 22 derived files byte-equal to the tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No gate checks that a generator reads only its inputs and first-stage outputs; the landing's own derive is the check. Item 2973 returned on this."
+      ]
+    },
+    "Round 6437": {
+      "decision_summary": "Gate: the entity-holders gate counts an owner's places per shipped image form. The forms come from one derived table, deploy/image_forms.toml, written by wz_config from its declared literal rows and resolved profiles (pico client, pico default, pico api, the release DLL, zenoh default and zenoh coop); capability_cost_gate and size_image read the same table instead of their own copies. A Drop that frees a raw pointer field makes it holding; a policy's associated-type storage alternatives count as one place when each impl keeps the rows in one; a register \"carried\" list bounds which types may hold a value by value.",
+      "changes_bullets": [
+        "tools/wz-verify (wz-corpus cfg, shapes, syntax, type_graph; fact_owner_gate); scripts/lib/wz_config.py, capability_cost_gate.py, size_image.py; deploy/image_forms.toml (derived), deploy/fact_owners.json; bx.toml wz-config-write and size-ship inputs, land.merge.derived; .gitattributes. Resubmitted after item 2973 returned: wz-config-write also takes configs/session-profiles/**."
+      ],
+      "verification_bullets": [
+        "On the tip merged with origin/main: fact_owner_gate --check rc 0; prose_feature_gate rc 0; facade_forward_gate rc 0; upstream_citation_anchor_gate rc 0; derived_merge --check PASS; wz_config --check rc 0. Lane: fact_owner_gate tests 16 passed with --include-ignored, findings 0; wz_config selftest 1027/1027; capability_cost_gate selftest 263/263; size_image selftest ok; the 29 cost cases keep package, features and target; the DLL form resolves the same profile and 128 features. After the return: an inputs-only copy runs wz_config --write rc 0 with byte-equal outputs; wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size-ship action's first run is the first proof that its copy reads deploy/image_forms.toml. Entities stay RED until one holder remains; the session lane adds the CoopConfig carried row when it merges this."
+      ]
+    },
+    "Round 6438": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check ended in a stack overflow on the real tree as soon as the register named one carried row, because the walk of an impl's associated type that projects itself or another projection recursed with no mark. The carriers are now answered to a fixpoint on a work list and a field's shape is walked from a list, each alias once, so the depth no longer follows the tree's size and a cycle carries nothing.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: carriers computes what each impl associated type carries on a work list with askers edges; carried_in walks (holder, suffix, field) from an explicit list instead of recursing. New test a_projection_that_comes_back_to_itself_ends_and_carries_nothing (self projection, mutual projection, a chain that carries only its tail). Meaning of who is a carrier is unchanged."
+      ],
+      "verification_bullets": [
+        "On the tip (based on origin/main 3a0dd0cf41): fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests 4 passed; clippy wz-corpus --all-targets -D warnings rc 0; on a throwaway merge with a register carrying two rows, fact_owner_gate_lists_the_entities_of_this_repository --include-ignored passed in 22.9 s and over_this_repository ended in 31 s with no overflow."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A field that projects an impl associated alias whose body names a generic carrier (type Cfg = Head<Value>) is not marked as carrying by the old or the new walk; that hole is the gate lane's next item."
+      ]
+    },
+    "Round 6439": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check now marks the generic carriers inside an impl associated type a field projects (type Cfg = Head<Value> carries through Head), and counts a generic as carrying its parameter only when it keeps that parameter by value under the same rules the holders follow: a pointer, a borrow, a shared count or a marker keeps nothing, and a NonNull a Drop frees keeps.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: each impl associated type is walked once for whether it carries, the generics its body gives a value and what it projects; the projections a field reaches are gathered on a work list and their generics become carriers. params_kept computes which parameters a generic keeps by value to a fixpoint; carried_in follows only those arguments. Tests for both, positive and negative."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests pass; clippy wz-corpus -D warnings rc 0; on a throwaway merge with a register carrying two rows, the entity listing passed with carried findings 0 (the pointer handle that was counted as carrying a row is no longer)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Counting a place nested in another place once, and counting an owner's parts by part, are the gate lane's next items."
+      ]
+    },
+    "Round 6440": {
+      "decision_summary": "A gate that asks cargo of a tree read from git answers from the repository's work tree when every file cargo reads there holds the blob the tree holds (each Cargo.toml, Cargo.lock, rust-toolchain, .cargo/config) and the same target files exist; otherwise it names the first path that parts. The commit hook judges the tree a commit carries, so the fact-owner entity stage, which lists each image form with cargo tree, could judge no commit that moved a crate.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/tree.rs: cargo on a git tree corpus runs in the work tree once the files cargo reads are the tree's",
+        "tools/wz-verify/wz-verify/src/change.rs, scripts/lib/change-gates.sh: the fixtures' register lists entities, duplicates and carriers, with crate layers and image forms"
+      ],
+      "verification_bullets": [
+        "wz-corpus cargo_ tests 7 pass (4 new), wz-verify change::tests 13 pass; clippy -D warnings of each crate rc 0",
+        "change-gates.sh --selftest 17/17; wz-verify change on a merge of this fix and a crate-moving commit: fact_owner_gate OK, where it refused before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "a commit that moves a manifest cannot have its parent judged by the entity stage, so a finding its parent already had is charged to it",
+        "the entity stage takes about 20 s on a whole-register change"
+      ]
+    },
+    "Round 6441": {
+      "decision_summary": "A peer that asks a CURRENT Interest again under the same id is answered as the session's policy repeated-current-interest says: answer-each (the default, zenoh-pico and zenoh 1.10.2) answers every Interest as read; answer-once answers once while the same (id, kind, aggregate, key) is still owed, and a later Interest of that id on another key replaces the owed one, so the last is answered; the answers of a frame are put off to its end. The bound is the existing owed-answer rows; no approximation.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: policy repeated-current-interest (answer-each, answer-once), generated tables",
+        "crates/wz-session-core/src/pubsub.rs: one Interest read body shared by both answers; owe keys a FUTURE row by its key",
+        "crates/wz-capi-coop: link and group answers put off to the frame's end out of line"
+      ],
+      "verification_bullets": [
+        "size-verdict.sh: nostd +0, pdef +0, api +0 (the policy off); ship +5832 flash, the release DLL holds answer-once in its domain; RAM +0 on all four",
+        "link 3 and group 3 tests pass under both values; clippy of wz-session-core and wz-capi-coop in six forms rc 0"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "the package's reference-comparison profile selects answer-once after the next pin move",
+        "the answer-once read keeps one instance of the shared read body in the images that allow it"
+      ]
     }
   },
   "inventory_entries": {
