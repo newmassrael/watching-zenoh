@@ -904,8 +904,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     true => Asking::Always,
                     false => Asking::Never,
                 };
-                let asked = interest.filter(|_| asks.asks(|| side.router_peer()));
-                self.put_entity_filter(filter, asked, form, order.links)
+                // The groups are asked by the name whether the faces are asked it or not.
+                let number = match interest {
+                    Some(name) if asks.asks(|| side.router_peer()) => {
+                        super::FilterNumber::Asks(name)
+                    }
+                    name => super::FilterNumber::Spends(name),
+                };
+                self.put_entity_filter(filter, number, form, order.links)
                     .map_err(|why| (why, (None, None)))
             }
         };

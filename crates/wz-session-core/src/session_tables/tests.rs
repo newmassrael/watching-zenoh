@@ -15737,9 +15737,11 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 /// A write filter whose rule asks while some peer is a router asks the faces its Interest only
 /// where one is, the router read for that rule alone; whatever its rule, each group is asked by
 /// the name the declaration answers, which an entity of another kind is not answered, nor any
-/// filter under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
-/// are, the router read for a rule that does not ask it, or a name answered where none is asked
-/// (`Asking::asks`, `SessionTables::declare`).
+/// filter under `write-filter-scope = off`, and its row keeps that name and the id it spent for
+/// the groups' ask whether the faces are asked or not. Turned red by a filter that asks whatever
+/// its peers are, the router read for a rule that does not ask it, a name answered where none is
+/// asked (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the
+/// faces are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
 #[test]
 fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
     use crate::link_restriction::RowLinks;
@@ -15777,15 +15779,22 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 "a write filter keeps no listener's facts"
             );
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
-            let faces = tables
-                .write_filters()
-                .get(handle)
-                .unwrap()
-                .interest()
-                .is_some();
+            let row = tables.write_filters().get(handle).unwrap();
+            let faces = row.interest().is_some();
             let groups = made
                 .interest
                 .map(|name| (name.mapping_id, name.suffix.map(KeyText::as_str)));
+            let kept = row.group_ask();
+            assert_eq!(
+                kept.map(|ask| (ask.mapping_id, ask.suffix)),
+                groups,
+                "{key}: the row keeps the name its groups are asked by"
+            );
+            assert_eq!(
+                kept.map(|ask| ask.id),
+                groups.map(|_| made.id),
+                "{key}: by the id the filter spent"
+            );
             (faces, groups)
         };
     let whole = |key| Some((0, Some(key)));

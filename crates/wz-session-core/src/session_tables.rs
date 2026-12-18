@@ -1794,11 +1794,14 @@ struct HeldInterest {
 
 /// What names a write filter on the wire, kept in its row ([`FilterNumber`] at its declaration):
 /// the id a filter spent is the one the session's groups are asked by, so its row keeps it until
-/// the filter goes, whether or not the peers were asked an Interest by it.
+/// the filter goes, whether or not the peers were asked an Interest by it, and with it the name
+/// its Interest names its key by wherever the groups are asked by that name.
 #[derive(Clone, Copy, Debug)]
 enum FilterName {
     /// The Interest it asks the peers, numbered by the id it spent.
     Asks(HeldInterest),
+    /// No Interest of the peers, and the name and id the session's groups are asked by.
+    Names(HeldInterest),
     /// No Interest, and the id it spent all the same.
     Spent(EntityId),
     /// No Interest and no id.
@@ -1809,7 +1812,7 @@ impl FilterName {
     /// The id the filter spent, `None` for one that spent none.
     fn spent(self) -> Option<EntityId> {
         match self {
-            Self::Asks(held) => Some(held.id),
+            Self::Asks(held) | Self::Names(held) => Some(held.id),
             Self::Spent(id) => Some(id),
             Self::Quiet => None,
         }
@@ -2134,8 +2137,9 @@ enum FilterNumber<'a> {
     Asks(InterestName<'a>),
     /// No Interest, and an id spent all the same, as zenoh-pico's `_z_add_interest` takes one
     /// before it decides whether to send: an entity's filter, which the session's groups are
-    /// asked for their members' declarations by.
-    Spends,
+    /// asked for their members' declarations by, by the name its Interest would name its key by
+    /// where it holds one, and by none under `write-filter-scope = off`.
+    Spends(Option<InterestName<'a>>),
     /// No Interest and no id: nothing names the filter on the wire.
     Quiet,
 }
@@ -2275,8 +2279,25 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         let FilterName::Asks(held) = self.named else {
             return None;
         };
+        Some(self.asked_by(held))
+    }
+
+    /// What the session's groups are asked by for their members' declarations on what it counts:
+    /// the id it spent and the name its Interest names its key by, whether the peers are asked
+    /// that Interest or not. `None` for a filter that asks no group: one under
+    /// `write-filter-scope = off`, which names nothing, and one a matching listener or an
+    /// aggregate owns (`Self::group_ask_id`).
+    pub fn group_ask(&self) -> Option<FilterInterest<'_>> {
+        let (FilterName::Asks(held) | FilterName::Names(held)) = self.named else {
+            return None;
+        };
+        self.is_entitys().then(|| self.asked_by(held))
+    }
+
+    /// The Interest `held` names, of its key and of what it counts.
+    fn asked_by(&self, held: HeldInterest) -> FilterInterest<'_> {
         let key = self.key.as_str();
-        Some(FilterInterest {
+        FilterInterest {
             id: held.id,
             kind: self.plane.interest_kind(),
             key,
@@ -2286,7 +2307,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
                 let at = usize::from(at);
                 key.get(at..at.checked_add(usize::from(len))?)
             }),
-        })
+        }
     }
 
     /// Whether its Interest asked the peers for an aggregated answer.
@@ -5890,7 +5911,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     plain: None,
                 };
                 return self
-                    .put_entity_filter(filter, ask, form, links)
+                    .put_entity_filter(
+                        filter,
+                        ask.map_or(FilterNumber::Spends(None), FilterNumber::Asks),
+                        form,
+                        links,
+                    )
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
         };
@@ -5903,19 +5929,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The write filter `filter` put as an entity's ([`EntityAsk::WriteFilter`]), its Interest
-    /// named as `ask` says, numbered by an id it spends where it asks none, its key named by the
+    /// The write filter `filter` put as an entity's ([`EntityAsk::WriteFilter`]), numbered as
+    /// `number` says, by an id it spends where it asks no Interest, its key named by the
     /// declaration `form` names, whose hold is the caller's where the caller hands that one.
     fn put_entity_filter(
         &mut self,
         filter: FilterAsk<'_>,
-        ask: Option<InterestName<'_>>,
+        number: FilterNumber<'_>,
         form: KeyForm,
         links: RowLinks,
     ) -> Result<DeclaredEntity, RegisterError> {
         self.put_filter(
             filter,
-            ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
+            number,
             form.prefix.map(|prefix| OwnDeclaration {
                 handle: prefix,
                 handed: form.handed() == Some(prefix),
@@ -6311,7 +6337,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let row = self.kept_write_filter(filter)?;
             let interest = match row.named {
                 FilterName::Asks(held) => Some(held.id),
-                FilterName::Spent(_) | FilterName::Quiet => None,
+                FilterName::Names(_) | FilterName::Spent(_) | FilterName::Quiet => None,
             };
             let ended = InterestEnded {
                 filter,
@@ -6521,12 +6547,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
         // keeps it.
         let spends = !matches!(number, FilterNumber::Quiet);
+        let asks = matches!(number, FilterNumber::Asks(_));
         // The Interest's name is read off the key before the admission, which takes the id last.
         let name = match number {
-            FilterNumber::Asks(name) => {
+            FilterNumber::Asks(name) | FilterNumber::Spends(Some(name)) => {
                 Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?)
             }
-            FilterNumber::Spends | FilterNumber::Quiet => None,
+            FilterNumber::Spends(None) | FilterNumber::Quiet => None,
         };
         // The schema is kept where the keys are before the admission, which then cannot take back
         // what it took; a refused admission lets it go with the closure that would have kept it.
@@ -6556,13 +6583,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let plain = plain.map(|(params, named)| PlainWay::of(params, named, key));
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
-            named: match name {
-                Some(name) => FilterName::Asks(HeldInterest {
-                    id,
-                    mapping_id: name.mapping_id,
-                    aggregate: name.aggregate,
-                    suffix: name.suffix,
-                }),
+            named: match name.map(|name| HeldInterest {
+                id,
+                mapping_id: name.mapping_id,
+                aggregate: name.aggregate,
+                suffix: name.suffix,
+            }) {
+                Some(held) if asks => FilterName::Asks(held),
+                Some(held) => FilterName::Names(held),
                 None if spends => FilterName::Spent(id),
                 None => FilterName::Quiet,
             },

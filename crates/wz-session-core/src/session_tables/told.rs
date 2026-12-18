@@ -56,7 +56,7 @@ use crate::row_callback::ListenerKind;
 use crate::slot_map::{RawHandle, RawSlots};
 
 use super::{
-    DeclaredRow, DeclaredTable, FilterInterest, Retracting, RowCallbacks, SessionTables,
+    DeclaredRow, DeclaredTable, FilterInterest, Plane, Retracting, RowCallbacks, SessionTables,
     Subscriber, SubscriberRow, WireForm, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
@@ -1284,9 +1284,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let mut at = from.saturating_sub(FILTERS);
             let (handle, row) = filters.next_from(&mut at)?;
             *from = FILTERS.saturating_add(at);
-            if let Some(interest) = row.interest() {
+            // A face is told a filter's Interest alone: its ask of the groups is no face's.
+            if let Some(told) = row
+                .interest()
+                .and_then(|interest| X::filter(row.plane(), Some(interest), None))
+            {
                 if reaches(row.links()) && wanted(ToldTable::Filters, handle.erase()) {
-                    *said = Some(X::interest(interest));
+                    *said = Some(told);
                     return Some(DeclaredRow::of(handle));
                 }
             }
@@ -1317,7 +1321,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             ToldTable::Filters => {
                 let filters = self.kept_write_filters()?;
                 let found = filters.get(super::WriteFilterHandle::from_bits(row.row)?)?;
-                found.interest().map(X::interest)
+                X::filter(found.plane(), found.interest(), found.group_ask())
             }
         }
     }
@@ -1689,8 +1693,15 @@ pub trait OwedAs<'t>: Sized {
     /// alive now when `history`.
     fn ask(id: EntityId, key: &'t str, form: WireForm<'t>, history: bool) -> Self;
 
-    /// A write filter's Interest.
-    fn interest(interest: FilterInterest<'t>) -> Self;
+    /// A write filter's asks of what it counts (`plane`): its Interest of the links (`links`),
+    /// where it holds one, and its ask of the groups' members' declarations by the id and name it
+    /// keeps for them (`groups`), where its reader hands it ([`SessionTables::declared_as`]).
+    /// `None` for one that asks neither, which tells nothing.
+    fn filter(
+        plane: Plane,
+        links: Option<FilterInterest<'t>>,
+        groups: Option<FilterInterest<'t>>,
+    ) -> Option<Self>;
 
     /// The key expression declaration of `id` is retracted.
     fn keyexpr_gone(id: ExprId) -> Self;
