@@ -5301,6 +5301,12 @@ impl<'a, F: RowCallbacks, P: Storage> EntityParts<'a, F, P> {
             .map(|bytes| KeyMaker::bytes(self.keys, bytes))
             .transpose()
             .map_err(unkept)?;
+        #[cfg(feature = "alloc")]
+        let levels = plain.map_or(0, |(levels, _)| levels.to_bits());
+        #[cfg(feature = "alloc")]
+        let plain = plain.and_then(|(levels, named)| PlainWay::of(levels, named, key));
+        #[cfg(not(feature = "alloc"))]
+        let levels = 0;
         let filters =
             <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(self.write_filters)
                 .ok_or(RegisterError::TableFull)?;
@@ -5326,8 +5332,9 @@ impl<'a, F: RowCallbacks, P: Storage> EntityParts<'a, F, P> {
             owner,
             entity,
             schema,
+            levels,
             #[cfg(feature = "alloc")]
-            plain: plain.map(|(params, named)| PlainWay::of(params, named, key)),
+            plain,
             links,
             declared_epoch: self.declared_epoch,
             filter_moves: self.filter_moves,
@@ -5352,6 +5359,8 @@ struct FilterPlace<'a, P: Storage> {
     owner: FilterOwner,
     entity: EntityId,
     schema: Option<<P::Key as KeyBacking>::Bytes>,
+    /// The bits of the levels its entity's writes are sent with, which its facts' word keeps.
+    levels: u32,
     #[cfg(feature = "alloc")]
     plain: Option<PlainWay>,
     links: RowLinks,
@@ -5378,6 +5387,7 @@ impl<P: Storage> FilterPlace<'_, P> {
             owner,
             entity,
             schema,
+            levels,
             #[cfg(feature = "alloc")]
             plain,
             links,
@@ -5407,8 +5417,10 @@ impl<P: Storage> FilterPlace<'_, P> {
             count_peers: Cell::new(count_peers),
             owner,
             listeners: 0,
-            loan: KeyLoan::zero(),
-            facts: FilterFacts::of(entity),
+            words: FilterWords {
+                loan: KeyLoan::zero(),
+                facts: FilterFacts::of(entity, levels),
+            },
             schema,
             #[cfg(feature = "filter-room")]
             room: FilterRoom::none(),
