@@ -3163,8 +3163,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the runtime's span out");
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
-    #[cfg(not(wz_on_use))]
-    plan.lay_direct_faces(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -4697,15 +4695,8 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
 
 /// Each face is read where it lies, and each face's Router stages its chains in
 /// the session's one pool, which holds what its links claim at once up to the session's
-/// `REASSEMBLY_CHAINS`, and the faces are laid out a row each, of one face's read slot and send
-/// place, the dial role's among them. The table of read slots is lent wherever the face table has
-/// places past the dial role's (`TAKES_FACES`), a group's among them, whose row holds the group's
-/// session; a build of the dial role's face alone keeps its one row inline in the engine's place.
-/// Turned red by a pool that grows with the faces (`ArenaPlan::lay_out`), by a build with groups
-/// and no `listen` that lends no table, or, where the table is lent, by a table without a row for
-/// each place (`ArenaPlan::lay_direct_faces`). A session whose tables take their memory on use
-/// lays out no such row, each face being made at its place's first face, and no pool: turned red
-/// there by a row laid out for them (`DIRECT_FACE_ROWS`).
+/// `REASSEMBLY_CHAINS`. Turned red by a pool that grows with the faces (`ArenaPlan::lay_out`). A
+/// session whose tables take their memory on use, or whose chains grow, lays out no pool.
 #[test]
 fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
     let config = CoopConfig {
@@ -4728,30 +4719,14 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
     assert_eq!(row(&plan, "reassembly buffers").count, chains_of(links));
     #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
     assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));
-    let direct = plan.rows().find(|row| row.part() == "direct faces");
-    #[cfg(not(wz_on_use))]
-    if crate::arena::TAKES_FACES {
-        let direct = direct.expect("a row of the faces' table, the dial role's among them");
-        assert_eq!(
-            direct.count, sets,
-            "a row for each place, a group's among them"
-        );
-        assert_eq!(direct.entry_bytes, SimEngine::DIRECT_FACE_BYTES);
-        return;
-    }
-    // The table of one row lies in the engine's place, and on use each face is made at its
-    // place's first face.
-    assert!(
-        direct.is_none(),
-        "no row is laid out for a face's read slot"
-    );
 }
 
-/// Where the arena lends the tables, the session's table of faces is lent a place for each place of
-/// the table, the dial role's among them, each of the bytes of the engine's place: the face's row,
-/// its told column and the engine's record of the face beside them. Turned red by a plan
-/// that lays out no such row (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of
-/// another count than the places or of other bytes than the engine's place.
+/// Where the arena lends the tables, the session's table of faces is lent a block for each place of
+/// the table, the dial role's among them, each of the bytes of the engine's block: the face's row,
+/// its told column and the engine's record of the face, then the face's read slot and send place
+/// (`direct::FaceSlots`), a group's among them. Turned red by a plan that lays out no such row
+/// (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of another count than the places
+/// or of other bytes than the engine's block, or by a block with no room for the read slot.
 #[cfg(wz_face_spans)]
 #[test]
 fn the_face_table_is_lent_the_engines_place_for_each_place() {
@@ -4765,6 +4740,12 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
+    const {
+        assert!(
+            SimEngine::FACE_ROW_AT < SimEngine::FACE_ROW_BYTES,
+            "the block holds the face's read slot past its place"
+        )
+    };
 }
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every
