@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: in the pico client form (os-host, link-udp, link-tcp, single-thread) the lib tests failed to build with dead_code on write_filter.rs key_loan and facts, whose cfg named a wider set than the tests that use them; each now carries the cfg of its users.
+'''
+changes = '''
+crates/wz-capi-pico/src/write_filter.rs cfg attributes only; no shipped body moves.
+'''
+verification = '''
+bx: that form's a_publishers_bits_read_back ran 1 ok; default form's three users (pubsub lent_key, querier lent_key, write_filter filtered_key) ran 3 ok; clippy -p wz-capi-pico --all-targets -D warnings rc 0.
+'''
+carry = '''
+None.
+'''
