@@ -71,34 +71,6 @@ pub trait HeldKind: SessionDatagramLink + BoxedLinkDriver + 'static {}
 
 impl<X: SessionDatagramLink + BoxedLinkDriver + 'static> HeldKind for X {}
 
-/// The link `make` writes in `place`, the place its holder handed the open, refused
-/// [`LinkOpenError::Unsupported`] when `fits` says the rows of the build do not name both its
-/// ends ([`crate::stream_link::stream_ends_fit`], [`crate::udp_link::datagram_ends_fit`]), so a
-/// session never stands on a link its faces' rows would have to hold on the heap. The place is had
-/// before `make` is built, so what `make` captures is gathered after it and written there from
-/// where it lies: a maker built first holds it across the ask, and it is copied once more on the
-/// way, every word of it for a socket held in its words. A link refused is never made, and what
-/// `make` would have made it of is let go of where it lies.
-#[inline]
-pub(crate) fn open_link<B>(
-    place: &mut dyn BodyPlace<B>,
-    fits: bool,
-    make: impl FnOnce(&mut MaybeUninit<B>) -> &mut B,
-) -> Result<(), LinkOpenError> {
-    if !fits {
-        return Err(LinkOpenError::Unsupported);
-    }
-    let at = place.place()?;
-    let into = at.as_mut_ptr();
-    let made: *mut B = make(at);
-    // A maker that left the link elsewhere wrote nothing in the place, which stays the holder's,
-    // unread.
-    if !core::ptr::eq(made, into) {
-        return Err(LinkOpenError::Exhausted);
-    }
-    Ok(())
-}
-
 /// Where the field of a variant of the `repr(u8)` enum `whole` points at lies, a `V`
 /// (`write_tagged`).
 ///
