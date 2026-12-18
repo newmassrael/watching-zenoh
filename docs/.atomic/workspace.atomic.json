@@ -11550,6 +11550,21 @@
       "carry_forward_bullets": [
         "The unicast read test the_read_that_hands_what_one_receive_took_moves_the_links_once stays red on main; its repair is a separate item."
       ]
+    },
+    "Round 6431": {
+      "decision_summary": "Defect fix (test premise): since 7608ff6d3d a router-side session sends its opening KeepAlive in the walk that establishes it; the one-read test ended its setup before the session read that KeepAlive, so its one read took the KeepAlive unit and left the batch datagram for the next read. The test now has the router send one Push and waits until it is delivered before the batch, so the stream's KeepAlive is read first. The engine's one-read-per-receive contract is unchanged.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests.rs: the_read_that_hands_what_one_receive_took_moves_the_links_once drains the stream with one delivered Push before its batch."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --lib on the test in four forms (group,app-transport; listen; group; default): ran 1 passed 1 each (red on origin/main 418b3d4bd6 in the group,app-transport form: left [] right [[0]..[7]]); clippy --features group,app-transport --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
