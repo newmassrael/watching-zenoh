@@ -30,34 +30,56 @@ use crate::abi::{
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 
-/// The owned copy behind a keyexpr handle — view, owned or declared.
-///
-/// One state type for all three shapes, because they differ in OWNERSHIP rather
-/// than in content: a view is never freed by this crate's drop path, an owned
-/// keyexpr is, and a declared one additionally carries the wire alias its
-/// `z_declare_keyexpr` bound.
-pub(crate) struct KeyexprState {
-    pub(crate) keyexpr: String,
-    /// The wire alias id a `z_declare_keyexpr` bound to this keyexpr, or
-    /// `None` for an undeclared view.
-    ///
-    /// The publish path consults it to choose between an aliased Push — the
-    /// bandwidth saving a declaration exists to enable — and a literal one.
-    pub(crate) mapping: Option<wz_session_core::wire_id::ExprId>,
-    /// The hold `z_declare_keyexpr` took of the cooperative engine's declaration, with the engine
-    /// it was taken of: what `z_undeclare_keyexpr` gives back, to that engine alone.
+/// What an owned keyexpr's handle holds (a view holds none): a key no declaration of this library
+/// holds, with its own text, or a key `z_declare_keyexpr` declared, which holds the declaration's
+/// row and reads its text and its id there, as upstream's key keeps its text beside the declaration
+/// it may carry (`zenoh/src/api/key_expr.rs` @ `pub(crate) enum KeyExprInner<'a> {`). No key holds
+/// both a text of its own and a declaration.
+pub(crate) enum KeyexprState {
+    /// A key no declaration of this library holds: its own text, sent literal.
+    Own(String),
+    /// A key `z_declare_keyexpr` declared on `engine`'s session, the session it holds, and the
+    /// hold of the declaration, which `z_undeclare_keyexpr` gives back to that session alone. The
+    /// declaration's row keeps the key whole, and stands while the hold counts it: the session's
+    /// close leaves its rows where they lie
+    /// ([`SessionTables::close_keyexpr_counts`](wz_session_core::session_tables::SessionTables::close_keyexpr_counts)).
     #[cfg(feature = "os-host")]
-    hold: Option<(crate::session::EngineHold, wz_capi_port::KeyHold)>,
+    Declared {
+        engine: crate::session::EngineHold,
+        hold: wz_capi_port::KeyHold,
+    },
 }
 
 impl KeyexprState {
-    /// An UNDECLARED keyexpr: a literal with no wire alias behind it.
+    /// A key no declaration of this library holds.
     pub(crate) fn new(keyexpr: String) -> Self {
-        Self {
-            keyexpr,
-            mapping: None,
+        Self::Own(keyexpr)
+    }
+
+    /// The key's text: its own, or its declaration's row's key.
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Own(text) => text,
             #[cfg(feature = "os-host")]
-            hold: None,
+            Self::Declared { hold, .. } => {
+                // SAFETY: the hold was taken of `engine`'s session, which the key keeps standing.
+                let count = unsafe { hold.head() };
+                // SAFETY: the count is a row's of a session of the build's engine type, and the hold
+                // counted there is given back only as the key goes.
+                count.map_or("", |count| unsafe {
+                    crate::session::Engine::key_held(count)
+                })
+            }
+        }
+    }
+
+    /// The id a put on the key names it by: its declaration's, `None` for a key of its own.
+    pub(crate) fn mapping(&self) -> Option<wz_session_core::wire_id::ExprId> {
+        match self {
+            Self::Own(_) => None,
+            #[cfg(feature = "os-host")]
+            // SAFETY: the hold was taken of `engine`'s session, which the key keeps standing.
+            Self::Declared { hold, .. } => Some(unsafe { hold.mapping_id() }),
         }
     }
 }
@@ -113,7 +135,7 @@ pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
         return unsafe { (*ke).alias_text() };
     }
     // SAFETY: a live `Box<KeyexprState>` this crate leaked.
-    Some(&unsafe { &*(handle as *const KeyexprState) }.keyexpr)
+    Some(unsafe { &*(handle as *const KeyexprState) }.text())
 }
 
 /// Construct a view keyexpr from a NUL-terminated string (zenoh-c
@@ -988,7 +1010,7 @@ pub(crate) unsafe fn keyexpr_mapping(
         return None;
     }
     // SAFETY: a live `KeyexprState` this crate leaked.
-    unsafe { &*(handle as *const KeyexprState) }.mapping
+    unsafe { &*(handle as *const KeyexprState) }.mapping()
 }
 
 /// The declaration `z_declare_keyexpr` bound the key `ke` lends, as a request that declares an
@@ -1014,7 +1036,13 @@ pub(crate) unsafe fn held_declaration(
     }
     // SAFETY: a live `KeyexprState` this crate leaked.
     let state = unsafe { &*(handle as *const KeyexprState) };
-    let (declared_on, hold) = state.hold.as_ref()?;
+    let KeyexprState::Declared {
+        engine: declared_on,
+        hold,
+    } = state
+    else {
+        return None;
+    };
     if !std::ptr::eq::<crate::session::Engine>(&**declared_on, engine) {
         return None;
     }
@@ -1024,7 +1052,7 @@ pub(crate) unsafe fn held_declaration(
             id: unsafe { hold.mapping_id() },
             row: hold.row(),
         },
-        prefix_len: state.keyexpr.len(),
+        prefix_len: state.text().len(),
     })
 }
 
@@ -1062,7 +1090,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
         else {
             return Z_ENULL;
         };
-        let state = match declared_on(held, literal.to_owned()) {
+        let state = match declared_on(held, literal) {
             Ok(state) => state,
             Err(code) => return code,
         };
@@ -1079,18 +1107,12 @@ pub unsafe extern "C" fn z_declare_keyexpr(
 #[cfg(feature = "os-host")]
 fn declared_on(
     held: &crate::session::SessionHandle,
-    literal: String,
+    literal: &str,
 ) -> Result<KeyexprState, ZResult> {
     use wz_capi_port::SessionApi;
     let engine = held.engine();
-    let hold = engine.acquire_keyexpr(&literal).map_err(|_| Z_EINVAL)?;
-    // SAFETY: the hold was taken of `engine`, held here for the call.
-    let mapping = unsafe { hold.mapping_id() };
-    Ok(KeyexprState {
-        keyexpr: literal,
-        mapping: Some(mapping),
-        hold: Some((engine, hold)),
-    })
+    let hold = engine.acquire_keyexpr(literal).map_err(|_| Z_EINVAL)?;
+    Ok(KeyexprState::Declared { engine, hold })
 }
 
 /// Retract a keyexpr declaration (zenoh-c `z_undeclare_keyexpr`).
@@ -1157,7 +1179,7 @@ fn undeclared_on(
     held: &crate::session::SessionHandle,
     state: Option<Box<KeyexprState>>,
 ) -> ZResult {
-    let Some((engine, hold)) = state.and_then(|state| state.hold) else {
+    let Some(KeyexprState::Declared { engine, hold }) = state.map(|state| *state) else {
         return crate::result::Z_EGENERIC;
     };
     if !std::ptr::eq(&*engine, held.engine_ref()) {
@@ -1320,6 +1342,101 @@ mod tests {
             assert!(!z_keyexpr_intersects(w, o));
             assert!(!z_keyexpr_intersects(std::ptr::null(), c));
             assert!(!z_keyexpr_intersects(c, std::ptr::null()));
+        }
+    }
+
+    /// A key `z_declare_keyexpr` declared holds its declaration and no text of its own: its text
+    /// and its id are read at the declaration's row, the one the session names the key by, and its
+    /// text still is once the session is closed, whose close leaves the row where it lies. A key no
+    /// declaration made holds its own text and names no id, and a declaration the closed session
+    /// refuses leaves a gravestone. Turned red by a declared key read as no text or no id
+    /// (`KeyexprState::text`, `KeyexprState::mapping`), or one that keeps a copy of its own.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_declared_key_reads_its_text_and_id_at_its_row_and_an_own_key_its_own() {
+        use crate::session::quiet_peer::{close, engine_of, open};
+        use crate::session::{z_close, z_session_loan, z_session_loan_mut};
+        use wz_capi_port::KeyHolds;
+
+        const KEY: &str = "wz/keyexpr/declared";
+        let moved = |key: &mut z_owned_keyexpr_t| {
+            (key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
+        };
+        // SAFETY: a session and keys this test makes, each a local, loaned for each call.
+        unsafe {
+            let mut session = open();
+            let engine = engine_of(&session);
+            let mut view = z_view_keyexpr_t::null_value();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, c"wz/keyexpr/declared".as_ptr()),
+                Z_OK
+            );
+            let mut declared = z_owned_keyexpr_t::null_value();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&session),
+                    &mut declared,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_OK
+            );
+            let KeyexprState::Declared { hold, .. } = &*(declared.handle as *const KeyexprState)
+            else {
+                panic!("a declared key holds its declaration and no text of its own");
+            };
+            let row = hold.row().expect("a hold of an open session names its row");
+            let id = engine.declared_prefix(row, KEY).map(|(id, _)| id);
+            assert!(id.is_some(), "the session declares the key in the row");
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&declared)),
+                id,
+                "the key names the row's id"
+            );
+            assert_eq!(keyexpr_str(z_keyexpr_loan(&declared)), Some(KEY));
+
+            let mut own = z_owned_keyexpr_t::null_value();
+            assert_eq!(
+                z_keyexpr_from_str(&mut own, c"wz/keyexpr/declared".as_ptr()),
+                Z_OK
+            );
+            assert!(
+                matches!(&*(own.handle as *const KeyexprState), KeyexprState::Own(_)),
+                "a key no declaration made holds its own text"
+            );
+            assert_eq!(keyexpr_str(z_keyexpr_loan(&own)), Some(KEY));
+            assert_eq!(
+                keyexpr_mapping(z_keyexpr_loan(&own)),
+                None,
+                "and names no id"
+            );
+
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                keyexpr_str(z_keyexpr_loan(&declared)),
+                Some(KEY),
+                "the closed session's row still keeps the key"
+            );
+            let mut refused = z_owned_keyexpr_t::null_value();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&session),
+                    &mut refused,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_EINVAL,
+                "a closed session declares nothing"
+            );
+            assert!(!z_internal_keyexpr_check(&refused), "a gravestone");
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&session), moved(&mut declared)),
+                crate::result::Z_EGENERIC,
+                "the session's own key once the session is closed"
+            );
+            z_keyexpr_drop(moved(&mut own));
+            close(session);
         }
     }
 }
