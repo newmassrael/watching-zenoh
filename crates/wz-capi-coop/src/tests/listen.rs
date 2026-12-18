@@ -3164,6 +3164,144 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
     }
 }
 
+/// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
+/// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
+/// is: heard by no client and its caller told (`FanoutError::HeldConduit`), with its filter's
+/// word not read (`Session::put_prepared` asks for the prepared put first). Where sends end in
+/// their calls the waiting put holds the send lock, and the prepared put is dropped as it finds it
+/// held, before anything kept is read; elsewhere it takes the lock and is dropped behind the
+/// waiters. CONTROL: of the three bare puts before the wait the first plans, the second prepares
+/// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
+/// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
+/// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
+/// session handed to the world.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+#[test]
+fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
+    use super::sim::room_again;
+    use wz_capi_port::{BareWrite, FanoutError, FilteredPut, FilteredWrite};
+
+    const KEY: &str = "demo/behind/prepared";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 4;
+            // As `behind_a_wait_on`'s: a link whose room is withheld owes its stream and a
+            // blocking put waits on that stream's room.
+            config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
+            config.tx_queue.batching = false;
+            config.tx_queue.no_progress_us = None;
+            config.tx_queue.expiry_keeps_session = true;
+        });
+        let clients: Vec<HandedSession> = (0..4u8)
+            .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
+            .collect();
+        let heard: Vec<Arc<AtomicUsize>> =
+            clients.iter().map(|client| counting(client, KEY)).collect();
+        let heard_each =
+            || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+        sim.turns_until("four faces", || listener.faces_up() == 4);
+        let hold = listener
+            .acquire_keyexpr(KEY)
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &wire,
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the filter to open", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Drop)
+            .plain_put_params()
+            .expect("a plain put");
+        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.turns_to_rest();
+        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
+        let ways = || listener.takes.ways.load(Ordering::SeqCst);
+
+        let ready = prepared();
+        for _ in 0..3 {
+            assert_eq!(
+                listener.publish_filtered(filter, b"v", bare),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            prepared() - ready,
+            1,
+            "CONTROL: the third is sent as prepared"
+        );
+        sim.turns_until("CONTROL: every client to hear the three", || {
+            heard_each() == [3; 4]
+        });
+        sim.turns_to_rest();
+
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let waited: Vec<SocketAddr> = (0..4u8)
+            .map(|n| {
+                sim.dialled_from(host(3 + n), at)
+                    .expect("the client dialled the listener")
+            })
+            .collect();
+        for &peer in &waited {
+            sim.withhold_room(peer);
+        }
+        let (ready, read) = (prepared(), ways());
+        let answer = Arc::new(Mutex::new(None));
+        {
+            let answer = Arc::clone(&answer);
+            let publisher = EngineHold::clone(listener.holder());
+            sim.beside_withheld_room(move || {
+                let dropped = publisher.publish_filtered(filter, b"v", bare);
+                *answer.lock().unwrap() = Some(dropped);
+                for peer in waited {
+                    room_again(peer);
+                }
+            });
+        }
+        for n in 0..FILL_AT_MOST {
+            let key = format!("demo/behind/fill/{n}");
+            let _ = listener.publish_on_wire_all(
+                &key,
+                &WireKey::literal(),
+                b"blocking",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            if answer.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            answer.lock().unwrap().take(),
+            Some(FilteredPut::Sent(Err(FanoutError::HeldConduit))),
+            "dropped on every face and told"
+        );
+        assert_eq!(heard_each(), [3; 4], "heard by no client");
+        assert_eq!(ways(), read, "its filter's word is not read");
+        assert_eq!(
+            prepared() - ready,
+            usize::from(!cfg!(wz_in_place)),
+            "read as prepared only where it takes the lock"
+        );
+    });
+}
+
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face
 /// holds the session is dropped on that face alone, under the pico profile the tests' sessions
 /// open with, and kept for the other face (`held-publish-drop = held-faces`,

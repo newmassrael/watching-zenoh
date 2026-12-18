@@ -19106,9 +19106,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::own_after_take`). A leg names only what its face's link was told
     /// (`Replays::names_everywhere`, `GetSend::to_face`), so it waits for none of them.
     #[cfg(all(wz_send_legs, wz_send_lock, not(wz_in_place)))]
-    fn legs_after_take(
+    fn legs_after_take<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
-        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        leg: &G,
         mut fan: Fan<'_>,
         to: &DroppedOn,
     ) -> Result<usize, FanoutError> {
@@ -19207,9 +19207,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is the leg's to answer (`LegAfterTake::on_no_link`).
     /// What the last leg that failed came to, else `Ok(0)`; `wait` is told which links took it.
     #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
-    fn legs_after_take(
+    fn legs_after_take<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
-        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        leg: &G,
         to: &DroppedOn,
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
@@ -19285,11 +19285,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for no room (`Self::waits_for_no_room`) is refused by a face that had none
     /// (`FanoutError::NoRoom`). A session closed while the send waited ended it: no face is sent it
     /// or told.
+    // Generic over the leg, not a trait object: a put's walk is a copy of its own with the leg's
+    // send inlined in it, and a get's request has the other.
     #[cfg(all(wz_send_legs, wz_send_lock, not(wz_in_place)))]
     #[inline(never)]
-    fn send_by_passes(
+    fn send_by_passes<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
-        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        leg: &G,
         to: &DroppedOn,
         wait: &SendWait,
         held: SendHeld<'_>,
@@ -19345,11 +19347,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lock, whose hold `held` its caller took, each link's room waited for there
     /// (`Self::legs_after_take`), as zenoh-pico's put writes the message it encoded once to each
     /// peer under its transmit lock. What the last leg that failed came to, else `Ok(0)`.
+    // Generic over the leg, as the form with passes is.
     #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
     #[inline(never)]
-    fn send_by_passes(
+    fn send_by_passes<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
-        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        leg: &G,
         to: &DroppedOn,
         wait: &SendWait,
         held: SendHeld<'_>,

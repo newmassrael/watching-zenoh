@@ -1319,11 +1319,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // A bare put whose plan a take found standing is sent as that take prepared it, under each
-        // face's own place alone (`Self::put_prepared`), asked for before the put's way: one its
-        // filter holds back, or that is not plain, has no prepared put. A plain put is the links'
-        // alone: one a subscriber of the session wants is not plain. Where every face shares the
-        // send lock it is asked for under that lock (`Self::put_on_faces`).
-        #[cfg(wz_face_places)]
+        // face's own place alone or under the send lock every face shares (`Self::put_prepared`),
+        // asked for before the put's way: one its filter holds back, or that is not plain, has no
+        // prepared put. A plain put is the links' alone: one a subscriber of the session wants is
+        // not plain.
+        #[cfg(any(wz_face_places, wz_send_lock))]
         if let Some(sent) = self.put_prepared(put) {
             return FilteredPut::Sent(sent);
         }
@@ -2282,6 +2282,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
+    /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`) where every face shares
+    /// the session's send lock: that lock taken as a take's put takes it (`Self::send_to_publish`)
+    /// and nothing of the session beside it, the faces the take that kept the put reached sent it
+    /// under the lock, as zenoh-pico's put takes its transmit lock alone. A put of a row no plan
+    /// stands for takes no lock here (`HeldPuts::marked`). `None` where none stands, on a closed
+    /// session and for a session that joins a group; a take sends it (`Self::put_on_faces`).
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    pub(in crate::engine) fn put_prepared(
+        &self,
+        put: &PutOn<'_>,
+    ) -> Option<Result<usize, FanoutError>> {
+        let PutBy::Plain { given: None, .. } = put.by else {
+            return None;
+        };
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            return None;
+        }
+        if !self.prepared.marked(row_of(put.filter()?)?) {
+            return None;
+        }
+        let droppable = self.drops_put(&put.by);
+        let wait = SendWait::of(droppable);
+        let send = match self.send_to_publish(droppable) {
+            ToPublish::Live(send) => send,
+            ToPublish::Closed => return None,
+            // Dropped before anything of the put was read, as a take's put is dropped.
+            ToPublish::DroppedOn { told, .. } => {
+                self.count_unsent_drop();
+                return Some(if told {
+                    Err(FanoutError::HeldConduit)
+                } else {
+                    Ok(0)
+                });
+            }
+        };
+        // SAFETY: the send lock is held. One forgotten since the mark was read lets the lock go,
+        // and a take sends the put.
+        let prepared = unsafe { self.prepared_of(put) }?;
+        let body = Self::prepared_body(put, &prepared);
+        let leg = LinkLeg {
+            put: &body,
+            named: prepared.key(),
+            planned: true,
+            #[cfg(wz_write_reports)]
+            report: None,
+        };
+        #[cfg(test)]
+        {
+            self.takes.plans.fetch_add(1, Ordering::Relaxed);
+            self.takes.prepared.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(wait.answer(self.put_by_passes(&leg, prepared.reached(), &wait, send)))
+    }
+
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to
     /// every group named it (`PreparedPuts::keep_group`), with nothing of the session taken: the
     /// key, the declaration the groups are told it by and the facts that take read, each group's
@@ -2716,9 +2772,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The faces' part of `put` where every face shares the session's send lock
     /// (`Self::put_on_links`), in one body under one hold of that lock, as zenoh-pico writes its
-    /// transport under its transmit lock: a bare put whose plan a take found standing is sent as
-    /// that take prepared it (`Self::prepared_of`), nothing else of the session taken; any other
-    /// is decided by one take of the session (`Self::decide_put`), which names its leg, reads the
+    /// transport under its transmit lock: a put the door found no prepared put for
+    /// (`Self::put_prepared`) is decided by one take of the session (`Self::decide_put`), which
+    /// names its leg, reads the
     /// faces it goes to that are up and the groups it reaches, and lets the session go with the
     /// send lock kept, under which the groups and then the faces are sent it
     /// (`Self::send_by_passes`), as zenoh-pico writes its transport once its session's lock is let
@@ -2756,27 +2812,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(sent) = self.put_prepared_group(put, &send) {
                 return sent;
             }
-        }
-        // SAFETY: the send lock is held.
-        if let Some(prepared) = unsafe { self.prepared_of(put) } {
-            let body = Self::prepared_body(put, &prepared);
-            let leg = LinkLeg {
-                put: &body,
-                named: prepared.key(),
-                planned: true,
-                #[cfg(wz_write_reports)]
-                report: None,
-            };
-            #[cfg(test)]
-            {
-                self.takes.plans.fetch_add(1, Ordering::Relaxed);
-                self.takes.prepared.fetch_add(1, Ordering::Relaxed);
-            }
-            let sent = self.put_by_passes(&leg, prepared.reached(), wait, send);
-            return (
-                Some(Answer::Through(prepared.key().text())),
-                wait.answer(sent),
-            );
         }
         // The caller's report of the put's sends, which the take notes each face it reaches in and
         // each leg settles, a group's leg noting its group.
