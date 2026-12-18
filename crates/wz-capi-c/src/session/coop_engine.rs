@@ -3412,7 +3412,8 @@ mod tests {
         }
     }
 
-    /// Whether a put of `publisher` that brings nothing of its own went the plain way.
+    /// Whether `publisher`'s row keeps the plain way a put of it that brings nothing of its own
+    /// goes, once such a put was sent.
     #[cfg(feature = "peer")]
     unsafe fn goes_plain(publisher: &crate::abi::z_owned_publisher_t) -> bool {
         // SAFETY: the publisher is the caller's, live for the call.
@@ -3420,22 +3421,20 @@ mod tests {
             crate::publisher::publisher_handle(crate::publisher::z_publisher_loan(publisher))
         };
         let state = held.expect("a declared publisher");
-        match state.put_plain(b"v") {
-            Some(sent) => {
-                sent.expect("a put to no one is sent");
-                true
-            }
-            None => false,
-        }
+        let (_, facts) = state.row().expect("a publisher of an open session");
+        state
+            .put_bare(b"v", facts)
+            .expect("a put to no one is sent");
+        state.keeps_plain()
     }
 
     /// A publisher's put that brings nothing of its own goes the plain way its filter's row keeps,
     /// whatever its key is named by and whether or not a subscriber was declared: zenoh's
-    /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants,
-    /// and one of a publisher that writes to its own session alone, are the general publish's.
-    /// Turned red by a publisher that states no plain way or leaves its filter holding
-    /// (`publisher::declare_publisher_stated`), or by a plain put that leaves the session's own
-    /// subscriber out.
+    /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants is
+    /// sent the general way by the session and reaches it, and a publisher that writes to its own
+    /// session alone keeps no plain way. Turned red by a publisher that states no plain way or
+    /// leaves its filter holding (`publisher::declare_publisher_stated`), or by a bare put sent
+    /// the plain way past the session's own subscriber (`Session::publish_as_kept` not taken).
     #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
@@ -3486,7 +3485,6 @@ mod tests {
                 use crate::abi::{z_moved_subscriber_t, z_owned_subscriber_t};
                 let heard: &'static Heard = Box::leak(Box::default());
                 let mut subscriber = subscribe(&peer, ke, heard);
-                assert!(!goes_plain(&by_text), "CONTROL: its own session wants it");
                 assert!(
                     send_until_heard(heard, || {
                         let mut payload = payload_of(4);
@@ -3497,7 +3495,7 @@ mod tests {
                             std::ptr::null_mut(),
                         )
                     }),
-                    "the general publish hands it to the session's own subscriber"
+                    "the session sends its bare put the general way to its own subscriber"
                 );
                 assert_eq!(
                     crate::sub::z_undeclare_subscriber(

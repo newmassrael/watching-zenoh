@@ -23729,6 +23729,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Self::holds_back_in(&core.0, self.published(), id)
     }
 
+    /// The plain way write filter `id`'s row keeps for a write of its entity that brings nothing
+    /// of its own (`SessionTables::keep_write_filter_plain`), as its row's facts say it rides:
+    /// `None` for a row that keeps none, a filter undeclared and a closed session.
+    #[cfg(feature = "push")]
+    pub fn write_filter_plain(
+        &self,
+        id: FilterId,
+    ) -> Option<wz_session_core::publish_options::PlainPutParams> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.app)
+            .write_filter(handle)
+            .and_then(|row| row.plain_params())
+    }
+
     /// The session's [`SessionApi::undeclare_write_filter`].
     // Out of line: each door that ends a filter calls this one reading of its row.
     #[inline(never)]

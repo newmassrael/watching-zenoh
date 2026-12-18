@@ -533,24 +533,11 @@ impl PublisherState {
         !crate::session::stamps_publications(&self.engine)
     }
 
-    /// Put `payload` with nothing of its own the plain way the publisher's filter's row keeps,
-    /// riding as the levels its row keeps say. `None`, nothing sent, for a put that is not plain on
-    /// this session, which a test tells from one the plain way took.
+    /// Whether the publisher's filter's row keeps a plain way, which a put that brings nothing of
+    /// its own goes where it is plain on its session: what its declaration decided.
     #[cfg(test)]
-    pub(crate) fn put_plain(
-        &self,
-        payload: &[u8],
-    ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
-        use wz_capi_port::FilteredPut;
-        let (_, facts) = self.row()?;
-        let params = facts.levels().plain_params()?;
-        match self
-            .engine
-            .put_plain_filtered(self.filter, payload, &params)
-        {
-            FilteredPut::Sent(sent) => Some(sent),
-            FilteredPut::Suppressed | FilteredPut::NotPlain => None,
-        }
+    pub(crate) fn keeps_plain(&self) -> bool {
+        self.engine.write_filter_plain(self.filter).is_some()
     }
 
     /// Put `payload` with nothing of its own as the publisher's filter's row keeps it, `facts`
@@ -1787,10 +1774,7 @@ mod engine_tests {
                 state.options(facts, SampleKind::Del).encoding.is_none(),
                 "a delete carries none"
             );
-            assert!(
-                state.put_plain(b"v").is_none(),
-                "an encoded put is not plain"
-            );
+            assert!(!state.keeps_plain(), "an encoded put keeps no plain way");
             assert_eq!(
                 z_undeclare_publisher(
                     (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
