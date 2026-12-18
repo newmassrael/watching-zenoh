@@ -180,7 +180,12 @@ fn door_answer<R>(
         };
         return answered(&ErrParts::new(id, schema, payload).into());
     }
-    let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+    let crate::pubsub::Stated {
+        timestamp,
+        source_info,
+        is_express,
+        ..
+    } = parts.stated();
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
     // in one place with the kind beside it.
     let meta = ReplyMeta::new()
@@ -188,7 +193,7 @@ fn door_answer<R>(
         .with_timestamp(timestamp.as_ref())
         .with_source_info(source_info.as_ref())
         .with_attachment(attachment)
-        .with_qos(Some(query_qos.with_express(parts.is_express())));
+        .with_qos(Some(query_qos.with_express(is_express)));
     if kind == ReplyKind::Put {
         answered(&AnswerParts::keyed_meta(keyexpr, payload, meta).into())
     } else {
