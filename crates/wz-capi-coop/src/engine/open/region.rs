@@ -367,13 +367,10 @@ pub(in crate::engine) fn lend_session<
         .program_queues_from(&laid, per_link)
         // SAFETY: the rows' span is the arena's, laid out by its plan.
         .map(|queues| unsafe { arena.keeps_rows(queues) });
-    // A region of the dial role's face alone builds its one set in the place the region keeps.
+    // A region of the dial role's face alone builds its one set in its row's place, which the
+    // engine's place holds.
     #[cfg(not(wz_face_spans))]
     let sets = registry::Sets::region(keys, *resolve_limits(config));
-    // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
-    // reached by the table alone, and the block is held after the table (`StateHolds`).
-    #[cfg(not(wz_face_spans))]
-    let faces = unsafe { RegistryRegion::faces(StateRegion::registry_at(state.as_ptr()), sets) };
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
     // its application's half yet; the block is held after the handle (`StateHolds`).
@@ -439,12 +436,13 @@ pub(in crate::engine) fn lend_session<
             |table| table.write(handed),
         );
         addr_of_mut!((*core).keys).write(keys);
+        // The table is written where the session keeps it, never in this frame, over its faces'
+        // rows: the engine's one row, or a row in each block the open lent.
         #[cfg(not(wz_face_spans))]
-        addr_of_mut!((*core).faces).write(faces);
-        // Where faces come and go, the table is written where the session keeps it, never in this
-        // frame.
+        let rows = direct::inline_face_places(engine_at);
         #[cfg(wz_face_spans)]
-        sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)));
+        let rows = sets.row_places();
+        sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)), rows);
         addr_of_mut!((*core).app).write(app);
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);

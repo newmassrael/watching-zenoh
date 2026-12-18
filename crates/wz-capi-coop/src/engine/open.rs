@@ -107,12 +107,6 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     pub(in crate::engine) clock: &'a C,
 }
 
-/// The dial role's place of the session's face table where the table makes its places at their
-/// first face, made by the lend once the table is written.
-#[cfg(wz_on_use)]
-pub(in crate::engine) type DialPlace<C, L, Abi> =
-    wz_session_core::face_table::MadePlace<registry::FacePlace<FaceRec<C, L, Abi>>>;
-
 /// What the open's lend hands back ([`lend_session`]), the open's last refusal behind it: the
 /// engine's place, its parts the lend wrote there now the open's to finish, what was lent beside
 /// it, what the open fills or keeps, and the parts made in place once the parts they are made over
@@ -135,9 +129,6 @@ pub(in crate::engine) struct Lent<
     /// The table of the groups the config states, each row made where it lies.
     #[cfg(feature = "group")]
     pub(in crate::engine) groups: group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>,
-    /// The dial role's place, which the open fills where nothing may refuse.
-    #[cfg(wz_on_use)]
-    pub(in crate::engine) dial_place: DialPlace<C, L, Abi>,
     /// The place of each face's claim: a read that leads a pass holds what it claims there.
     #[cfg(wz_leaders)]
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,

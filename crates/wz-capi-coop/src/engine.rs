@@ -15526,8 +15526,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 faces: taken,
             #[cfg(feature = "group")]
                 groups: group_rows,
-            #[cfg(wz_on_use)]
-            dial_place,
             #[cfg(wz_leaders)]
             claim_room,
             room,
@@ -15724,15 +15722,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         |row| sets.make_set(0, row),
                     );
                 };
-            // Where the table makes its places at their first face, the place was made before
-            // anything was written (`OpenHold::dial_place`), so its fill asks for no memory.
-            #[cfg(wz_on_use)]
-            (*addr_of_mut!((*at).faces)).fill(dial_place, FaceKind::Dial, make_dial);
-            #[cfg(not(wz_on_use))]
-            {
-                let made = (*addr_of_mut!((*at).faces)).take(0, FaceKind::Dial, make_dial);
-                debug_assert!(made.is_some(), "the dial role's place is free at the open");
-            }
+            // The place is the dial role's row's locked part, which its row holds from the open
+            // on: its take asks for no memory.
+            let made = (*addr_of_mut!((*at).faces)).take(0, FaceKind::Dial, make_dial);
+            debug_assert!(made.is_some(), "the dial role's place is free at the open");
             // A walk that does not look its node up again after a loss goes on without the node,
             // as zenoh's client does where it scouted it (`LinkLife::rest_when_lost`).
             #[cfg(feature = "lookup-walk")]
@@ -27078,6 +27071,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // first: the router, whose faces are handles on the rows; the rows; the reader's waker.
         #[cfg(feature = "router")]
         drop(self.router.take());
+        // Each face's place is its row's locked part, so the faces go before the rows they lie in:
+        // a row made on use gives its memory back with the rows.
+        self.dropping().faces.let_go_all();
         // SAFETY: the rows are let go of once, here, and nothing reads them after.
         unsafe { core::mem::ManuallyDrop::drop(&mut self.direct) };
         #[cfg(feature = "threads")]

@@ -291,6 +291,17 @@ impl<S: RowStore> PumpRows<S> {
         }
     }
 
+    /// Where the store of the table at `at` lies, named before the table is written; nothing is
+    /// read.
+    ///
+    /// # Safety
+    /// `at` points at a place aligned for a table, inside one allocation.
+    pub unsafe fn store_at(at: NonNull<Self>) -> NonNull<S> {
+        // SAFETY: the caller's contract; a field's place is named, not read, and lies inside the
+        // table's place, which is not null.
+        unsafe { NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows)) }
+    }
+
     /// The store the rows lie in.
     pub fn store(&self) -> &S {
         &self.rows

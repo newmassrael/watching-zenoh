@@ -6819,10 +6819,10 @@ unsafe impl Sync for ReadHalf {}
 /// The rows of the read slots' table, where they lie. Where the build takes no face beside the dial
 /// role's, its one row lies inline in the engine's place, so a reach of it is a constant offset of
 /// that place and every bound and index of the table a constant. Where the session has a place past
-/// the dial role's (`crate::arena::TAKES_FACES`), each row lies in its place's block of the face
-/// table's span, past the place's part under the session's lock (`Session::FACE_ROW_AT`), the dial
-/// role's the first of them: a port's connection or an attach takes a row past it, and a group's
-/// row holds the group's session (`Session::row_turn`).
+/// the dial role's (`crate::arena::TAKES_FACES`), each row is a block of the face table's span, the
+/// dial role's the first of them: a port's connection or an attach takes a row past it, and a
+/// group's row holds the group's session (`Session::row_turn`). In every form a row's locked part
+/// is its place of the session's table of faces (`registry::FacePlaceStore`).
 #[cfg(not(any(feature = "listen", feature = "group")))]
 pub(super) type FaceSlots<L, C, Abi> = [DirectFace<L, C, Abi>; 1];
 #[cfg(wz_face_spans)]
@@ -6873,41 +6873,34 @@ pub(super) type UnmadeFaceSlots<L, C, Abi> = wz_runtime_coop::once_rows::UnmadeB
 /// its place by a handle.
 pub(super) type DirectRows<L, C, Abi> = PumpRows<FaceSlots<L, C, Abi>>;
 
-/// A face's read slot lies in its place's block past the place, on the row's alignment, and the
-/// block holds both, so one stride reaches the place and the row. Turned red by a row laid at the
-/// place's start or short of its end (`Session::FACE_ROW_AT`), by padding between them past the
-/// row's alignment, or by a block of the place's bytes alone (`Session::FACE_ROW_BYTES`).
+/// A face's block is its row and nothing else, and the row's locked part, the face's place, lies
+/// inside it: one stride reaches the place and the row. Turned red by a block that lays a place
+/// beside the row again (`Session::FACE_ROW_BYTES` past the row's bytes), or by a place that lies
+/// outside its row (`PeerRow::locked_at`).
 #[cfg(all(test, feature = "std", wz_face_spans))]
 #[test]
-fn a_faces_read_slot_lies_in_its_places_block_past_the_place() {
-    use core::mem::{align_of, size_of};
+fn a_faces_place_lies_in_its_row_and_the_block_is_the_row() {
+    use core::mem::{size_of, MaybeUninit};
     type Links = crate::tests::HostLinks;
     type Clock = wz_runtime_posix::host::Clock;
     type Abi = wz_capi_port::PortCallbacks;
-    type Engine = Session<Links, Clock, Abi>;
+    type Row = DirectFace<Links, Clock, Abi>;
     let place = size_of::<registry::FacePlace<FaceRec<Clock, Links, Abi>>>();
-    let (row, align) = (
-        size_of::<DirectFace<Links, Clock, Abi>>(),
-        align_of::<DirectFace<Links, Clock, Abi>>(),
-    );
-    assert!(
-        place > 0 && row > 0,
-        "CONTROL: a place and a row have bytes"
-    );
-    assert!(Engine::FACE_ROW_AT >= place, "the row lies past the place");
+    let row = size_of::<Row>();
+    assert!(place > 0, "CONTROL: a place has bytes");
     assert_eq!(
-        Engine::FACE_ROW_AT % align,
-        0,
-        "the row lies on its alignment"
+        Session::<Links, Clock, Abi>::FACE_ROW_BYTES,
+        row,
+        "the block is the row"
     );
+    let mut block = std::boxed::Box::<MaybeUninit<Row>>::new_uninit();
+    let at = block.as_mut_ptr().cast::<Row>();
+    // SAFETY: the row's place is the box's, aligned for a row; nothing is read.
+    let locked = unsafe { Row::locked_at(at) } as usize;
+    let start = at as usize;
     assert!(
-        Engine::FACE_ROW_AT < place + align,
-        "no more than the row's alignment lies between them"
-    );
-    assert_eq!(
-        Engine::FACE_ROW_BYTES,
-        Engine::FACE_ROW_AT + row,
-        "the block holds both"
+        locked >= start && locked + place <= start + row,
+        "the place lies inside its row"
     );
 }
 
@@ -6973,14 +6966,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 }
 
-/// The rows of the faces' read slots in the blocks of the face table's places, none made: one in
-/// each of the `count` blocks that lie from `first`, `stride` bytes apart, past its place
-/// (`Session::FACE_ROW_AT`). What the open holds until it makes the dial role's (`with_dial_row`).
+/// The rows of the faces in the blocks of the face table's span, none made: one in each of the
+/// `count` blocks that lie from `first`, `stride` bytes apart. What the open holds until it makes
+/// the dial role's (`with_dial_row`).
 ///
 /// # Safety
-/// The blocks are the places' the open laid out for its plan's sets, each of at least
-/// `Session::FACE_ROW_BYTES` bytes, aligned to the arena and zero where the row lies; the arena
-/// outlives the table made over them, and only that table reaches a row's bytes.
+/// The blocks are the ones the open laid out for its plan's sets, each of at least
+/// `Session::FACE_ROW_BYTES` bytes, aligned to the arena and zero; the arena outlives the table
+/// made over them, and only that table reaches a row's bytes but its locked part, which only the
+/// session's table of faces reaches.
 #[cfg(wz_face_spans)]
 pub(super) unsafe fn placed_face_rows<
     L: CoopLinks + 'static,
@@ -6991,17 +6985,11 @@ pub(super) unsafe fn placed_face_rows<
 ) -> UnmadeFaceSlots<L, C, Abi> {
     debug_assert!(
         stride >= Session::<L, C, Abi>::FACE_ROW_BYTES || count == 0,
-        "a block holds its place and its face's row"
+        "a block holds its face's row"
     );
-    // SAFETY: the caller's contract: each block holds its face's row `FACE_ROW_AT` past its start,
-    // aligned for the row (`Session::FACE_ROW_AT`), apart from the place and from the next block.
-    unsafe {
-        UnmadeFaceSlots::<L, C, Abi>::over(
-            NonNull::new_unchecked(first.as_ptr().add(Session::<L, C, Abi>::FACE_ROW_AT)),
-            stride,
-            count,
-        )
-    }
+    // SAFETY: the caller's contract: each block is its face's row, aligned for the row, apart from
+    // the next block.
+    unsafe { UnmadeFaceSlots::<L, C, Abi>::over(first, stride, count) }
 }
 
 /// The rows in the blocks the open laid out for the face table (`FaceSlots`, one at least), the
@@ -7144,6 +7132,37 @@ pub(super) unsafe fn init_face_rows<
             #[cfg(any(feature = "listen", feature = "group"))]
             store.as_ptr().write(rows);
         });
+    }
+}
+
+/// The places of the session's table of faces where the build holds its dial role's face alone:
+/// the locked part of the one row the engine's place holds inline, named before the row is written
+/// (`init_face_rows`).
+///
+/// # Safety
+/// `engine_at` is the engine's place, aligned for an engine, which stays where it is while the
+/// table stands.
+#[cfg(not(any(feature = "listen", feature = "group")))]
+pub(super) unsafe fn inline_face_places<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    engine_at: *mut Session<L, C, Abi>,
+) -> registry::FacePlaceStore<FaceRec<C, L, Abi>> {
+    // SAFETY: the caller's contract: each place is named, not read, inside the engine's place; the
+    // one row lies there, aligned for a row, for as long as the engine does.
+    unsafe {
+        let rows =
+            PumpRows::store_at(
+                NonNull::new_unchecked(core::ptr::addr_of_mut!((*engine_at).direct))
+                    .cast::<DirectRows<L, C, Abi>>(),
+            );
+        wz_session_core::peer_row::RowPlaces::over(
+            rows.cast(),
+            core::mem::size_of::<DirectFace<L, C, Abi>>(),
+            1,
+        )
     }
 }
 

@@ -58,6 +58,14 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::key_arena::KeySpace;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::limits::SessionLimits;
+#[cfg(any(
+    wz_face_spans,
+    all(wz_on_use, any(feature = "listen", feature = "group")),
+    all(test, wz_on_use, feature = "std")
+))]
+use wz_session_core::peer_row::PeerRow;
+#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
+use wz_session_core::peer_row::RowPlaces;
 use wz_session_core::peer_row::{PeerLocked, PeerParts};
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
@@ -104,7 +112,6 @@ use wz_session_core::session_tables::{PeerDeclarations, Plane};
 use crate::prelude::*;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
-#[cfg(wz_face_spans)]
 use core::ptr::NonNull;
 
 /// A face of the session, named for as long as the session holds it.
@@ -277,32 +284,41 @@ impl Sets {
         self.source.places_at()
     }
 
-    /// Write at `at` the session's table of its faces over the places these sets reserved, none
-    /// held, these sets building each face's set as the face takes a place: written where it lies,
-    /// never in a frame.
-    ///
-    /// # Safety
-    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
-    /// what it held is overwritten without a drop.
+    /// The places of the session's table of faces in the rows of the blocks these sets reserved:
+    /// each the locked part of its block's row (`direct::FaceSlots`).
     #[cfg(wz_face_spans)]
-    pub(super) unsafe fn write_face_table<Rec: PeerParts>(self, at: NonNull<FaceTable<Rec>>) {
+    pub(super) fn row_places<Rec: PeerParts>(&self) -> FacePlaceStore<Rec> {
         const {
             assert!(
-                core::mem::align_of::<FacePlace<Rec>>() <= wz_session_core::bounded::ARENA_ALIGN,
-                "a block's place is aligned for a place"
+                core::mem::align_of::<PeerRow<Rec>>() <= wz_session_core::bounded::ARENA_ALIGN,
+                "a block's row is aligned for a row"
             )
         };
         let (blocks, stride, count) = self.source.places_at();
         debug_assert!(
-            stride >= core::mem::size_of::<FacePlace<Rec>>() || count == 0,
-            "a place's bytes come before the next place"
+            stride >= core::mem::size_of::<PeerRow<Rec>>() || count == 0,
+            "a row's bytes come before the next row"
         );
-        // SAFETY: the places were lent at the open, `count` of them `stride` bytes apart, each on
-        // the arena's alignment and of at least a place's bytes; the arena outlives the table, and
-        // only the table reaches a place.
-        let places = unsafe { wz_session_core::face_table::Strided::over(blocks, stride, count) };
+        // SAFETY: the blocks were lent at the open, `count` of them `stride` bytes apart, each on
+        // the arena's alignment and of at least a row's bytes, each holding its face's row; the
+        // arena outlives the table, and only the table reaches a row's locked part.
+        unsafe { RowPlaces::over(blocks.cast(), stride, count) }
+    }
+
+    /// Write at `at` the session's table of its faces over the places of `store`, the locked parts
+    /// of the faces' rows, none held, these sets building each face's set as the face takes a
+    /// place: written where it lies, never in a frame.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
+    /// what it held is overwritten without a drop.
+    pub(super) unsafe fn write_face_table<Rec: PeerParts>(
+        self,
+        at: NonNull<FaceTable<Rec>>,
+        store: FacePlaceStore<Rec>,
+    ) {
         // SAFETY: the caller's contract.
-        unsafe { FaceTable::write_in(at, places, self) };
+        unsafe { FaceTable::write_in(at, store, self) };
     }
 
     /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
@@ -1021,13 +1037,89 @@ impl PeerParts for NoLink {
     type Group = ();
 }
 
-/// See the lent form: an allocation of its own for each place, made at its first face.
-#[cfg(wz_on_use)]
-pub(super) type FacePlaceStore<Rec> =
-    wz_session_core::face_table::Allocated<FacePlace<Rec>, { crate::arena::MAX_FACE_SETS }>;
-/// See the lent form: the array of places the build's region lays out (`placed`).
-#[cfg(not(wz_on_use))]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
+/// Where the places of the session's table of faces lie: each is the locked part of its face's
+/// row (`PeerRow::locked_at`), so a face's place and its row are one. The rows lie in the blocks
+/// of the face table's span, or inline in the engine's place where the build holds its dial role's
+/// face alone (`direct::FaceSlots`).
+#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
+pub(super) type FacePlaceStore<Rec> = RowPlaces<Rec>;
+/// See the other forms: where the session's tables take their memory on use, each row is made in
+/// an allocation of its own at its place's first face (`direct::FaceSlots`), before the face
+/// takes the place.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+pub(super) type FacePlaceStore<Rec> = OnUsePlaces<Rec>;
+
+/// The places of the face table where each face's row is made on use: a view of the rows, each
+/// place the locked part of a row once the row is made, and none before.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) struct OnUsePlaces<Rec: PeerParts> {
+    rows: wz_runtime_coop::once_rows::OnceView<PeerRow<Rec>>,
+    /// The rows a test's table keeps itself, which the view is of.
+    #[cfg(all(test, feature = "std"))]
+    _kept: Option<OnUseRows<Rec>>,
+}
+
+/// The rows of a session's faces where they are made on use.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) type OnUseRows<Rec> =
+    wz_runtime_coop::once_rows::OnceRows<PeerRow<Rec>, { crate::arena::MAX_FACE_SETS }>;
+
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+impl<Rec: PeerParts> OnUsePlaces<Rec> {
+    /// The places of no row: what the open writes the table over before the rows are counted.
+    pub(in crate::engine) const fn none() -> Self {
+        Self {
+            rows: wz_runtime_coop::once_rows::OnceView::none(),
+            #[cfg(all(test, feature = "std"))]
+            _kept: None,
+        }
+    }
+
+    /// The places of the rows `rows` holds.
+    ///
+    /// # Safety
+    /// The rows stand, unmoved in their column, while the store does, and nothing but the store's
+    /// table reaches a row's locked part.
+    pub(in crate::engine) unsafe fn over(rows: &OnUseRows<Rec>) -> Self {
+        Self {
+            rows: rows.view(),
+            #[cfg(all(test, feature = "std"))]
+            _kept: None,
+        }
+    }
+
+    /// The places of `rows`, which the store keeps: a test's table.
+    #[cfg(all(test, feature = "std"))]
+    pub(in crate::engine) fn keeping(rows: OnUseRows<Rec>) -> Self {
+        Self {
+            rows: rows.view(),
+            _kept: Some(rows),
+        }
+    }
+}
+
+// SAFETY: each place is the locked part of its own row, each row a value in an allocation of its
+// own that stays where it lies while the rows stand (`Self::over`), so no two places overlap.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+unsafe impl<Rec: PeerParts> wz_session_core::face_table::PlaceStore<FacePlace<Rec>>
+    for OnUsePlaces<Rec>
+{
+    fn places(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn place(&mut self, at: usize) -> Option<core::ptr::NonNull<FacePlace<Rec>>> {
+        self.made(at)
+    }
+
+    fn made(&self, at: usize) -> Option<core::ptr::NonNull<FacePlace<Rec>>> {
+        // SAFETY: the rows stand while the store does (`Self::over`); a made row lies in an
+        // allocation of its own, aligned for it.
+        let row = unsafe { self.rows.made(at) }?;
+        // SAFETY: as above.
+        Some(unsafe { core::ptr::NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
+    }
+}
 
 /// The places the face table has at most.
 #[cfg(wz_on_use)]
@@ -3211,6 +3303,10 @@ pub(super) mod test_faces {
     use wz_session_core::face_table::FaceKind;
 
     /// The times the life of a test's face is counted in: nothing steps it.
+    #[cfg(any(
+        wz_face_spans,
+        all(feature = "std", feature = "liveliness", feature = "listen")
+    ))]
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1_000,
         redial_ms: None,
@@ -3351,17 +3447,47 @@ pub(super) mod test_faces {
     /// an on-use face that went keeping its place builds its state over (`counted`).
     #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<NoLink> {
-        let places = sets.face_places();
+        let rows = no_link_rows(sets.face_places());
         let mut table = MaybeUninit::<FaceTable<NoLink>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
         unsafe {
             sets.write_face_table(
                 core::ptr::NonNull::from(&mut table).cast::<FaceTable<NoLink>>(),
-                places,
+                rows,
             );
             table.assume_init()
         }
+    }
+
+    /// The places of a test's table of `places` faces where the build's one row lies inline in the
+    /// engine: a row of its own for each, leaked.
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<NoLink> {
+        let mut rows = Vec::with_capacity(places);
+        rows.resize_with(places, MaybeUninit::<PeerRow<NoLink>>::uninit);
+        let rows: &'static mut [MaybeUninit<PeerRow<NoLink>>] = rows.leak();
+        // SAFETY: the rows are leaked, so they stay where they are; only the table reaches them.
+        unsafe {
+            RowPlaces::over(
+                NonNull::from(rows).cast(),
+                core::mem::size_of::<PeerRow<NoLink>>(),
+                places,
+            )
+        }
+    }
+
+    /// The places of a test's on-use table of `places` faces, each row made and kept by the store.
+    #[cfg(all(wz_on_use, feature = "std", any(feature = "listen", feature = "group")))]
+    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<NoLink> {
+        let rows = OnUseRows::<NoLink>::counted(places).expect("the test allocator answers");
+        for at in 0..places {
+            // SAFETY: every part of a row of `NoLink` but its locked part is of no bytes, and the
+            // locked part holds any bytes until a face takes its place.
+            let made = unsafe { rows.made(at, |_| {}) };
+            assert!(made.is_some(), "the test allocator answers");
+        }
+        OnUsePlaces::keeping(rows)
     }
 
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
@@ -3922,11 +4048,15 @@ mod tests {
                 keys,
                 &peers,
                 limits,
-                core::mem::size_of::<FacePlace<NoLink>>(),
+                core::mem::size_of::<PeerRow<NoLink>>(),
             )?;
             let app = placed::RegistryRegion::bind(registry, &limits, &rows);
             let mut table = MaybeUninit::<FaceTable<NoLink>>::uninit();
-            sets.write_face_table(NonNull::from(&mut table).cast::<FaceTable<NoLink>>());
+            let places = sets.row_places();
+            sets.write_face_table(
+                NonNull::from(&mut table).cast::<FaceTable<NoLink>>(),
+                places,
+            );
             super::test_faces::state_of(
                 app,
                 Departed::default(),
@@ -4020,8 +4150,7 @@ mod tests {
             remote_decls: 16,
             interests: 16,
         };
-        let stride =
-            Arena::span(core::mem::size_of::<FacePlace<NoLink>>()).expect("a place has bytes");
+        let stride = Arena::span(core::mem::size_of::<PeerRow<NoLink>>()).expect("a row has bytes");
         for dial in [true, false] {
             let mut held = held_as(3, pools, dial);
             let peers = test_peers(3, pools, dial);
@@ -4034,10 +4163,15 @@ mod tests {
             assert_eq!(face.at(), last, "CONTROL: the last place");
             let place = held.state.faces.get(last).expect("the place is held")
                 as *const FacePlace<NoLink> as usize;
+            let row = first
+                .as_ptr()
+                .wrapping_add(last * stride)
+                .cast::<PeerRow<NoLink>>();
+            // SAFETY: the row lies in the run; nothing is read.
+            let locked = unsafe { PeerRow::locked_at(row) } as usize;
             assert_eq!(
-                place,
-                first.as_ptr() as usize + last * stride,
-                "the last place lies in the run, dial {dial}"
+                place, locked,
+                "the last place is its row's locked part in the run, dial {dial}"
             );
             holds_no_final(row_in(&mut held.state.faces, 5));
         }
