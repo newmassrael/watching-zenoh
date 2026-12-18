@@ -7270,3 +7270,24 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
         ..sim.config()
     });
 }
+
+/// One peer's row, laid out of the parts the face's holders keep now, takes no more room than
+/// they take: the face's place of the session's table with its record and dial, and the face's
+/// row, over the links of the simulated world and over its IP stack. Turned red by a part the row
+/// keeps twice, or one it adds beside what it folds (`wz_session_core::peer_row::PeerRow`).
+#[test]
+fn a_peer_row_takes_no_more_room_than_the_holders_it_folds() {
+    for (links, (row, holders)) in [
+        (
+            "sim",
+            crate::engine::peer_row_room::<SimLinks, SetClock, wz_capi_port::PortCallbacks>(),
+        ),
+        (
+            "ip",
+            crate::engine::peer_row_room::<SimIpLinks, SetClock, wz_capi_port::PortCallbacks>(),
+        ),
+    ] {
+        std::println!("{links}: peer row {row} B, holders {holders} B");
+        assert!(row <= holders, "{links}: {row} B over {holders} B");
+    }
+}

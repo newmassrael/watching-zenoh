@@ -116,6 +116,7 @@ use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
+use wz_session_core::peer_row::{PeerParts, PeerRow};
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
@@ -5773,6 +5774,117 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     gate: FaceGate,
 }
 
+/// What one peer's row is laid out of in this engine (`wz_session_core::peer_row`): the parts
+/// the face's holders keep now, each named once. The row folds the face's place of the session's
+/// table, its record and the face's row (`DirectFace`) into one value. Named by the read's own
+/// type, whose privacy is the narrowest of the parts', so every part is in reach of the name.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> PeerParts
+    for LinkRx<L, C, Abi>
+{
+    type Storage = crate::FacePolicy;
+    type Replies = super::registry::Replies;
+    type Told = super::registry::Told;
+    #[cfg(feature = "link-facts")]
+    type Up = (super::FaceUp, u64);
+    #[cfg(not(feature = "link-facts"))]
+    type Up = super::FaceUp;
+    type Made = super::MadeLink;
+    type Dial = wz_runtime_coop::faces::Dial<L::Dial>;
+    type Body = L::Body;
+    type Session = RowSession<L, C, Abi>;
+    type Rx = StateLock<Confined<RowRead<L, C, Abi>>>;
+    type Tx = RowSite<L, C, Abi>;
+    type Read = ReadHalf;
+    type Word = LinkWord;
+    type Extra = ();
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The bytes of what a form of the engine keeps of a face beyond the peer's row's own parts:
+    /// the counts, times and handles of its row (`PeerParts::Extra`), each of which the row keeps
+    /// as it is.
+    const PEER_EXTRA_BYTES: usize = {
+        #[allow(unused_mut)]
+        let mut bytes = 0;
+        #[cfg(wz_transmit_hold)]
+        {
+            bytes += core::mem::size_of::<TransmitKept<L, C, Abi>>();
+        }
+        #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+        {
+            bytes += core::mem::size_of::<
+                wz_host_sync::Mutex<
+                    Option<wz_session_core::resource_snapshot::BuildMessageReading>,
+                >,
+            >();
+        }
+        #[cfg(wz_face_joins)]
+        {
+            bytes +=
+                2 * core::mem::size_of::<AtomicUsize>() + core::mem::size_of::<AtomicPtr<Self>>();
+        }
+        #[cfg(all(wz_face_joins, any(wz_pushes_apart, wz_push_runs)))]
+        {
+            bytes += core::mem::size_of::<AtomicUsize>();
+        }
+        #[cfg(any(wz_owners, feature = "udp-listen"))]
+        {
+            bytes += core::mem::size_of::<LinkReader>();
+        }
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        {
+            bytes += core::mem::size_of::<AtomicU64>();
+        }
+        #[cfg(wz_plans)]
+        {
+            bytes += core::mem::size_of::<super::plan::FaceLegs>();
+        }
+        #[cfg(wz_owes_answers)]
+        {
+            bytes += core::mem::size_of::<AtomicU64>();
+        }
+        #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
+        {
+            bytes += core::mem::size_of::<owed::OwesMark>();
+        }
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            bytes += core::mem::size_of::<RowWord>();
+        }
+        #[cfg(wz_runtime_room_promises)]
+        {
+            bytes += core::mem::size_of::<wz_session_core::promise_word::PromiseWord>();
+        }
+        bytes
+    };
+
+    /// That one peer's row (`PeerRow`) with the engine's extras takes no more room than the
+    /// holders it folds take now: the face's place of the session's table with its record and
+    /// dial, and this row. Evaluated in every build that makes a face's row (`Self::init_at`).
+    const PEER_ROW_FITS: () = assert!(
+        core::mem::size_of::<PeerRow<LinkRx<L, C, Abi>>>() + Self::PEER_EXTRA_BYTES
+            <= core::mem::size_of::<super::registry::FacePlace<super::FaceRec<C, L, Abi>>>()
+                + core::mem::size_of::<Self>(),
+        "one peer's row takes more room than the holders it folds"
+    );
+}
+
+/// The bytes of one peer's row with the engine's extras, and of the holders it folds now, over
+/// the links `L` (`DirectFace::PEER_ROW_FITS`): what a test reads the room the fold saves by.
+#[cfg(test)]
+pub(crate) const fn peer_row_room<
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>() -> (usize, usize) {
+    (
+        core::mem::size_of::<PeerRow<LinkRx<L, C, Abi>>>()
+            + DirectFace::<L, C, Abi>::PEER_EXTRA_BYTES,
+        core::mem::size_of::<super::registry::FacePlace<super::FaceRec<C, L, Abi>>>()
+            + core::mem::size_of::<DirectFace<L, C, Abi>>(),
+    )
+}
+
 /// The kernel a face's links share (`wz_face_joins`).
 #[cfg(wz_face_joins)]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
@@ -6346,6 +6458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: usize,
         #[cfg(feature = "reassembly-router")] router: Option<SessionReassembly>,
     ) {
+        let () = Self::PEER_ROW_FITS;
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.

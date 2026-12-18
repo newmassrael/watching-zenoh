@@ -1041,6 +1041,10 @@ pub mod face_row;
 // are still to be told, and the kind of face each place holds, the places laid out by a store of
 // the session's form (arena spans, a region's array, allocations made on use).
 pub mod face_table;
+// One peer's row: everything the session keeps of one face and its link in one value of the
+// table of faces. Gated as the face's row ([`face_row`]) is.
+#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+pub mod peer_row;
 
 // What a subscriber's machine, walked as a column of its row, hands on after the session's lock.
 pub mod column_out;

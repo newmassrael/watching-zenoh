@@ -338,6 +338,8 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+#[cfg(test)]
+pub(crate) use direct::peer_row_room;
 // The judgement of what a face's peer sends by the session's ingress rules.
 #[cfg(feature = "interceptors")]
 mod ingress;
