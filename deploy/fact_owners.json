@@ -1640,5 +1640,6 @@
     {"kind": "name", "types": ["wz-router-core::gossip::rows::FaceRow", "wz-session-core::face_row::FaceRow"]},
     {"kind": "name", "types": ["wz-runtime-coop::sync::FacePlace", "wz-session-core::face_table::FacePlace"]},
     {"kind": "name", "types": ["wz-runtime-tokio::session::subscriber::SubscriberRow", "wz-session-core::session_tables::SubscriberRow"]}
-  ]
+  ],
+  "carried": []
 }

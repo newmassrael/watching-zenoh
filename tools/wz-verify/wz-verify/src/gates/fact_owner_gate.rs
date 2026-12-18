@@ -81,7 +81,9 @@
 //! `SlotColumns`, the lending policy's `Lend`), and the fields of one type of one name (each
 //! under its own `cfg`) are one place; the report names the field, the table or the `cfg` that makes them one.
 //! Places are counted form by form: each program of `deploy/crate_layers.toml`'s `[[form]]` rows
-//! but the `test` and `tool` layers' links the packages its `cargo tree` lists, each with the
+//! and of `deploy/image_forms.toml`'s (the images' forms `scripts/lib/wz_config.py --write`
+//! derives, a profile's resolved) but the `test` and `tool` layers' links the packages its
+//! `cargo tree` lists, each with the
 //! features it lists, and a place is in it when its crate is linked and no `cfg` of its module
 //! declarations, file, type or field is refused by those features. A second place in one form
 //! beside the first is the state kept twice there. A VALUE is carried,
@@ -127,6 +129,7 @@ pub const READS: Reads = Reads {
         "crates",
         "deploy/crate_layers.toml",
         "deploy/fact_owners.json",
+        "deploy/image_forms.toml",
         "docs",
     ],
     env: &[],
@@ -265,6 +268,15 @@ struct Register {
     paid: Vec<String>,
     entities: Vec<Entity>,
     duplicates: Vec<Duplicate>,
+    carried: Vec<Carried>,
+}
+
+/// A value the register bounds: the types that carry it by value are `within` and no other
+/// (`TypeGraph::carriers`).
+#[derive(Clone, Debug)]
+struct Carried {
+    value: String,
+    within: Vec<String>,
 }
 
 /// A holder: a field or a static of a crate above L3 that keeps rows.
@@ -662,6 +674,19 @@ fn read_register(
             lane,
             lane_owner,
             seeds,
+        });
+    }
+    for entry in list_of(root, "carried")? {
+        let value = text_of(entry, "value", "a carried value")?.to_string();
+        let at = format!("carried {value}");
+        if !text_of(entry, "why", &at).is_ok_and(|why| !why.trim().is_empty()) {
+            findings.push(format!(
+                "carried: {value} gives no reason its carriers are those"
+            ));
+        }
+        register.carried.push(Carried {
+            within: texts_of(entry, "within", &at)?,
+            value,
         });
     }
     for entry in list_of(root, "duplicates")? {
@@ -1097,6 +1122,10 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
 /// The layers of the workspace's crates, relative to the root: what an entity's holders are read in.
 pub const LAYERS: &str = "deploy/crate_layers.toml";
 
+/// The forms of the images `scripts/lib/wz_config.py --write` derives, relative to the root:
+/// `[[form]]` rows read as [`LAYERS`]' are.
+pub const IMAGE_FORMS: &str = "deploy/image_forms.toml";
+
 /// The layers of [`LAYERS`] whose crates are in no image, so they keep no entity's state.
 const NO_IMAGE_LAYERS: &[&str] = &["test", "tool"];
 
@@ -1205,7 +1234,9 @@ pub struct Entities {
     pub verdicts: Vec<EntityVerdict>,
     /// Each group of types that keep one state twice, by its kind and its keys.
     pub duplicates: Vec<(String, Vec<String>)>,
-    /// Where the tree and the register's `entities` and `duplicates` differ.
+    /// Each value the register bounds, with each type that carries it and why.
+    pub carried: Vec<(String, String, String)>,
+    /// Where the tree and the register's `entities`, `duplicates` and `carried` differ.
     pub findings: Vec<String>,
 }
 
@@ -1213,9 +1244,10 @@ pub struct Entities {
 /// the features it is built with.
 type Linked = (String, BTreeMap<String, BTreeSet<String>>);
 
-/// The programs of [`LAYERS`]' `[[form]]` rows but those of a package of [`NO_IMAGE_LAYERS`],
-/// each with what it links: the `cargo tree` of its package with its features for its target,
-/// as `scripts/lib/crate_layer_gate.py` reads a form. A form cargo cannot list is a finding.
+/// The programs of the `[[form]]` rows of [`LAYERS`] and [`IMAGE_FORMS`] but those of a package
+/// of [`NO_IMAGE_LAYERS`], each with what it links: the `cargo tree` of its package with its
+/// features for its target, as `scripts/lib/crate_layer_gate.py` reads a form. A form cargo cannot
+/// list is a finding, and so is an absent [`IMAGE_FORMS`].
 fn image_forms(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Vec<Linked>, String> {
     let layers = corpus
         .toml(LAYERS)
@@ -1250,12 +1282,23 @@ fn image_forms(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Vec<Linked
         .get("manifest")
         .and_then(toml::Value::as_str)
         .unwrap_or("Cargo.toml");
+    let generated = corpus.toml(IMAGE_FORMS).map_err(|e| e.to_string())?;
+    if generated.is_none() {
+        findings.push(format!(
+            "no image forms at {IMAGE_FORMS}: `python3 scripts/lib/wz_config.py --write` writes them"
+        ));
+    }
+    let image_rows = generated
+        .and_then(|table| table.get("form"))
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten();
     let mut out = Vec::new();
-    for form in rows("form") {
+    for form in rows("form").chain(image_rows) {
         let text = |key: &str| form.get(key).and_then(toml::Value::as_str);
         let (Some(name), Some(package)) = (text("name"), text("package")) else {
             findings.push(format!(
-                "{LAYERS}: a [[form]] row without its name or its package"
+                "a [[form]] row of {LAYERS} or {IMAGE_FORMS} without its name or its package"
             ));
             continue;
         };
@@ -1607,6 +1650,49 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
         ));
     }
     out.duplicates = computed.into_iter().collect();
+    for bound in &register.carried {
+        let value: BTreeSet<DefId> = graph.find(&bound.value).into_iter().collect();
+        if value.is_empty() {
+            out.findings.push(format!(
+                "carried: {} names no type of the tree: take it off the list",
+                bound.value
+            ));
+            continue;
+        }
+        let carriers: BTreeMap<String, (String, String)> = graph
+            .carriers(&value)
+            .into_iter()
+            .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
+            .map(|(id, why)| {
+                let def = &graph.defs[id];
+                (def.key(), (why, format!("{}:{}", def.file, def.line)))
+            })
+            .collect();
+        for (key, (why, place)) in &carriers {
+            if !bound.within.contains(key) {
+                out.findings.push(format!(
+                    "{place}: carried: {key} carries {} by value and is none of the types it is \
+                     carried within ({why}): hold it in one of them and name it here by a \
+                     borrow, or list it",
+                    bound.value
+                ));
+            }
+        }
+        for key in &bound.within {
+            if !carriers.contains_key(key) {
+                out.findings.push(format!(
+                    "carried: {key} is listed within {} and carries it no more: take it off the \
+                     list",
+                    bound.value
+                ));
+            }
+        }
+        out.carried.extend(
+            carriers
+                .into_iter()
+                .map(|(key, (why, _))| (bound.value.clone(), key, why)),
+        );
+    }
     Ok(out)
 }
 
@@ -1656,6 +1742,9 @@ fn entity_list(corpus: &Corpus) -> Report {
     }
     for (kind, types) in &graded.duplicates {
         report.out(format!("twice\t{kind}\t{}", types.join(",")));
+    }
+    for (value, key, why) in &graded.carried {
+        report.out(format!("carry\t{value}\t{key}\t{why}"));
     }
     for finding in &graded.findings {
         report.out(format!("finding\t{finding}"));
@@ -2112,6 +2201,7 @@ fn fixture() -> BTreeMap<&'static str, String> {
         "crates/wz-runtime-host/Cargo.toml",
         "[package]\n".to_string(),
     );
+    files.insert(IMAGE_FORMS, "# The forms of the images.\n".to_string());
     files.insert(
         LAYERS,
         "[[layer]]\nname = \"core\"\nmembers = [\"wz-core-demo\"]\n\
@@ -2171,7 +2261,8 @@ const FIXTURE_REGISTER: &str = r#"{
      "seeds": ["wz-core-demo::key::Bytes"], "seeds_from": "the value lane's table", "identity": [],
      "holders": ["wz-core-demo::key::Bytes"]}
   ],
-  "duplicates": []
+  "duplicates": [],
+  "carried": []
 }
 "#;
 
@@ -2886,6 +2977,108 @@ mod tests {
         );
         // A table that lists no form leaves the tree as the one build.
         assert!(!verdict(Vec::new()).green());
+    }
+
+    #[test]
+    fn fact_owner_gate_bounds_the_types_that_carry_a_value() {
+        let bounded = |files: &mut BTreeMap<&'static str, String>, within: &str| {
+            edit(
+                files,
+                REGISTER,
+                "\"carried\": []",
+                &format!(
+                    "\"carried\": [{{\"value\": \"wz-core-demo::link::Flow\", \"within\": [{within}], \
+                     \"why\": \"a link's flow is its peer's\"}}]"
+                ),
+            );
+        };
+        let graded = |files: BTreeMap<&'static str, String>| {
+            let corpus = Corpus::in_memory(files);
+            let mut ignored = Vec::new();
+            let register =
+                read_register(&corpus, Scope::Whole, &mut ignored).expect("the register reads");
+            grade_entities(&corpus, &register).expect("the fixture grades")
+        };
+        // The peer keeps the flow by value and the face does too: both listed, no finding.
+        let mut files = fixture();
+        bounded(
+            &mut files,
+            "\"wz-capi-demo::link::Face\", \"wz-core-demo::link::Peer\"",
+        );
+        let both = graded(files);
+        assert_eq!(both.findings, Vec::<String>::new());
+        assert_eq!(
+            both.carried
+                .iter()
+                .map(|(_, key, why)| format!("{key}: {why}"))
+                .collect::<Vec<_>>(),
+            [
+                "wz-capi-demo::link::Face: Face.flow names wz-core-demo::link::Flow",
+                "wz-core-demo::link::Peer: Peer.flow names wz-core-demo::link::Flow",
+            ]
+        );
+        // A carrier the list leaves out is a finding.
+        let mut files = fixture();
+        bounded(&mut files, "\"wz-core-demo::link::Peer\"");
+        assert_eq!(
+            graded(files).findings,
+            [format!(
+                "{CAPI_LINK}:1: carried: wz-capi-demo::link::Face carries \
+                 wz-core-demo::link::Flow by value and is none of the types it is carried within \
+                 (Face.flow names wz-core-demo::link::Flow): hold it in one of them and name it \
+                 here by a borrow, or list it"
+            )]
+        );
+        // A listed type that holds it by a borrow carries it no more (nor holds the link).
+        let mut files = fixture();
+        edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
+        bounded(
+            &mut files,
+            "\"wz-capi-demo::link::Face\", \"wz-core-demo::link::Peer\"",
+        );
+        edit(
+            &mut files,
+            CAPI_LINK,
+            "flow: wz_core_demo::link::Flow",
+            "flow: &'static wz_core_demo::link::Flow",
+        );
+        assert_eq!(
+            graded(files).findings,
+            [
+                "carried: wz-capi-demo::link::Face is listed within wz-core-demo::link::Flow and \
+              carries it no more: take it off the list"
+            ]
+        );
+        // A value the tree defines no more is named.
+        let mut files = fixture();
+        bounded(&mut files, "");
+        edit(
+            &mut files,
+            REGISTER,
+            "wz-core-demo::link::Flow\", \"within",
+            "wz-core-demo::link::Gone\", \"within",
+        );
+        assert_eq!(
+            graded(files).findings,
+            ["carried: wz-core-demo::link::Gone names no type of the tree: take it off the list"]
+        );
+    }
+
+    #[test]
+    fn fact_owner_gate_refuses_a_tree_without_the_images_forms() {
+        let mut files = fixture();
+        files.remove(IMAGE_FORMS);
+        let corpus = Corpus::in_memory(files);
+        let mut ignored = Vec::new();
+        let register =
+            read_register(&corpus, Scope::Whole, &mut ignored).expect("the register reads");
+        let graded = grade_entities(&corpus, &register).expect("the fixture grades");
+        assert_eq!(
+            graded.findings,
+            [format!(
+                "no image forms at {IMAGE_FORMS}: `python3 scripts/lib/wz_config.py --write` writes them"
+            )]
+        );
     }
 
     #[test]

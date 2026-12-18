@@ -1436,6 +1436,123 @@ impl TypeGraph {
             .collect()
     }
 
+    /// The types that carry one of `value` by value, each with why: a type a field of which
+    /// names it, alone or in a container of the language's or the standard library's (`Option`,
+    /// `Box`, a cell, an array); the generic type of the workspace a field gives it to as an
+    /// argument (`Head<Config>`: the generic type keeps it, as its parameter, and the type of the
+    /// field does not); a type a field of which projects an associated type an impl gives as it
+    /// (`E::Config`). A borrow, a pointer, a function pointer and a `PhantomData` carry none,
+    /// and an alias is read where it is named.
+    pub fn carriers(&self, value: &BTreeSet<DefId>) -> BTreeMap<DefId, String> {
+        let mut out = BTreeMap::new();
+        for (id, def) in self.defs.iter().enumerate() {
+            if def.kind == DefKind::Alias {
+                continue;
+            }
+            for field in &def.fields {
+                let named = format!("{}.{}", def.name, field.name);
+                self.carried_in(
+                    id,
+                    id,
+                    &field.shape,
+                    value,
+                    &named,
+                    &mut BTreeSet::new(),
+                    &mut out,
+                );
+            }
+        }
+        out
+    }
+
+    /// What `shape`, written in `at`, carries of `value` into `holder` (`carriers`); `field`
+    /// says where it was written, `aliases` the aliases read through on the way.
+    #[allow(clippy::too_many_arguments)]
+    fn carried_in(
+        &self,
+        at: DefId,
+        holder: DefId,
+        shape: &Shape,
+        value: &BTreeSet<DefId>,
+        field: &str,
+        aliases: &mut BTreeSet<DefId>,
+        out: &mut BTreeMap<DefId, String>,
+    ) {
+        match shape {
+            Shape::Path(segments) => {
+                let def = &self.defs[at];
+                let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+                    return;
+                };
+                if last.ident == "PhantomData" {
+                    return;
+                }
+                let param = def.params.iter().any(|p| p.name == first.ident);
+                if (param && segments.len() > 1) || first.ident == QUALIFIED {
+                    let suffix = format!(">::{}", last.ident);
+                    for (assoc, given) in self.defs.iter().enumerate() {
+                        let Some(alias) = given.alias.as_ref().filter(|_| given.of_impl) else {
+                            continue;
+                        };
+                        if !given.name.ends_with(&suffix) {
+                            continue;
+                        }
+                        let mut found = BTreeMap::new();
+                        self.carried_in(assoc, assoc, alias, value, field, aliases, &mut found);
+                        if found.contains_key(&assoc) {
+                            out.entry(holder).or_insert_with(|| {
+                                format!("{field} projects {}, which carries it", given.key())
+                            });
+                        }
+                    }
+                    return;
+                }
+                if param {
+                    return;
+                }
+                let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
+                let found = self.resolve_at(&def.krate, &def.module, &idents);
+                if let Some(&hit) = found.iter().find(|id| value.contains(id)) {
+                    out.entry(holder)
+                        .or_insert_with(|| format!("{field} names {}", self.defs[hit].key()));
+                    return;
+                }
+                let args = || segments.iter().flat_map(|s| &s.args);
+                if found.is_empty() {
+                    for arg in args() {
+                        self.carried_in(at, holder, arg, value, field, aliases, out);
+                    }
+                }
+                for &given in &found {
+                    let named = &self.defs[given];
+                    if named.kind == DefKind::Alias {
+                        if let Some(alias) = named.alias.as_ref().filter(|_| aliases.insert(given))
+                        {
+                            self.carried_in(given, holder, alias, value, field, aliases, out);
+                        }
+                        for arg in args() {
+                            self.carried_in(at, holder, arg, value, field, aliases, out);
+                        }
+                    } else {
+                        let through = format!("a parameter of {} given by {field}", named.name);
+                        for arg in args() {
+                            self.carried_in(at, given, arg, value, &through, aliases, out);
+                        }
+                    }
+                }
+            }
+            Shape::Array(elem) | Shape::Slice(elem) => {
+                self.carried_in(at, holder, elem, value, field, aliases, out)
+            }
+            Shape::Tuple(elems) => {
+                for elem in elems {
+                    self.carried_in(at, holder, elem, value, field, aliases, out);
+                }
+            }
+            Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
+        }
+    }
+
     fn because(&self, id: DefId, holding: &Holding, how: &str) -> String {
         let def = &self.defs[id];
         let held = self.defs[holding.held].key();
@@ -2626,6 +2743,56 @@ mod tests {
         assert_eq!(
             live(&["x"]),
             ["a::Both.first", "a::Both.second", "a::tok::Inner.tables"]
+        );
+    }
+
+    #[test]
+    fn a_value_is_carried_by_the_type_whose_field_or_parameter_keeps_it() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Config { port: u16 }\n\
+             pub struct Place<F> { f: F }\n\
+             pub struct Head<F> { place: Place<F> }\n\
+             pub struct Session { head: Head<Config>, by: &'static Config, at: *const Config, \
+             kind: core::marker::PhantomData<Config> }\n\
+             pub struct Input { config: Option<Box<Config>> }\n\
+             pub trait Engine { type Cfg; type Other; }\n\
+             pub struct Coop;\n\
+             impl Engine for Coop { type Cfg = core::cell::Cell<Config>; type Other = u8; }\n\
+             pub struct Half<E: Engine> { cfg: E::Cfg, other: E::Other }\n\
+             pub type Named = Config;\n\
+             pub struct Planned { all: [Named; 2] }\n\
+             pub struct Handle { id: u32 }\n",
+        )]);
+        let value: BTreeSet<usize> = [id(&g, "a::Config")].into_iter().collect();
+        let mut found: Vec<(String, String)> = g
+            .carriers(&value)
+            .into_iter()
+            .map(|(d, why)| (g.defs[d].key(), why))
+            .collect();
+        found.sort();
+        // Head keeps it as its parameter, and Place only as Head's: no field of Session names it
+        // but as Head's argument, and a borrow, a pointer and a marker carry none.
+        assert_eq!(
+            found,
+            [
+                (
+                    "a::Half".to_string(),
+                    "Half.cfg projects a::<Coop as Engine>::Cfg, which carries it".to_string()
+                ),
+                (
+                    "a::Head".to_string(),
+                    "a parameter of Head given by Session.head names a::Config".to_string()
+                ),
+                (
+                    "a::Input".to_string(),
+                    "Input.config names a::Config".to_string()
+                ),
+                (
+                    "a::Planned".to_string(),
+                    "Planned.all names a::Config".to_string()
+                ),
+            ]
         );
     }
 
