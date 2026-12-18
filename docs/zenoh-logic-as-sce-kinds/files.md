@@ -1617,6 +1617,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/change.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/get_end.rs` | S2 | |
+| `crates/wz-session-core/src/session_tables/get_row.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/own_key.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/plans.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/row_fact.rs` | S7 | |
