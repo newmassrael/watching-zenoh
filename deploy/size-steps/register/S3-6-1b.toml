@@ -1,6 +1,6 @@
 title = "a put's lane kept in its row in the form it is sent in"
 design = "docs/size/steps/s3-6-put-lane.md"
-section = "7.2"
+section = "8.3"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["*"]

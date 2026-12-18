@@ -284,7 +284,7 @@ Each is a row of the size register:
 
 | row | step | what it is | where |
 |---|---|---|---|
-| `S3-6-1b` | 1b | the lane in the row | section 7.2, in both forms below |
+| `S3-6-1b` | 1b | the lane in the row | sections 7.2 and 8.3, in both forms below |
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
 | `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4, 7.2 and 8.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
@@ -384,3 +384,42 @@ off a put of the window, and no byte of RAM: the place's word replaces two words
 The step lands in parts, each green: the place's word first (the take, the let-go and the leave,
 with the model checker's schedules of a leaver against a holder), then the stream's writes under
 the place and the owed write read under it, then the conduit's lock.
+
+### 8.3 The lane's front (1b)
+
+Read at step 2 of 1c (`3e7c41acd2`, the default arm, `PICO_CMP_OPPROF_INCLUSIVE=150`, a put of 8 B
+on one link). The front is what a put runs in `put.rs` between the door's `publish_filtered` and
+the face's one send: `put_on_links`'s own lines 111 a put and the `Option` lines inlined into it
+38, about 150, beside the hold of section 8.2 and the send below. zenoh-pico's `_z_write` reads
+its publisher's key and its options from the publisher and writes; it builds nothing a put
+before it built.
+
+| body | what a put makes again | form |
+|---|---|---|
+| `put_on_links`, `put_prepared` | the `PutBy` matched twice, the row's handle decoded twice (`row_of`), the mark read before the lock and the slot's mark again under it (`HeldPuts::marked`, `HeldPuts::kept`) | both |
+| `HeldPuts::read` | the kept put copied out whole: the faces' set (`FaceSlots`, its words and its mark), the head and the facts | send lock |
+| `PreparedPuts::read` | the slot's fifteen words read between two counts and decoded (`PutHead::from_words`, `way_of`, `FaceSlots::of_words`) | face places |
+| `PreparedPut::of` | the key named again from the head (`NamedKey::by_head`: the text checked, the declaration's id checked) | both |
+| `prepared_body`, `LinkLeg` | a `PutBody` made from the facts (`SendAs`, `PushMetadata`, the head) and a leg around it | both |
+| `send_prepared`, `SendWait` | the drop flag and the congestion read again from the facts | face places |
+
+**The step.** The slot keeps the lane in the form it is sent in, made once by the take that keeps
+it: the key already named (its declaration's id checked as it is kept), the head, the send's facts
+as the one send reads them (`SendAs` and the QoS of `PushMetadata`), whether it may be dropped,
+and the faces' set. A put reads the slot once, under the lock where every face shares the send lock
+and between the slot's two counts where each face's place is apart, and hands the face's one send
+the lane by reference with its payload beside it: no `PreparedPut`, no `PutBody` made for a
+put, no copy of the faces' set. The lane is valid while the version it was kept at stands: the
+let-go of a hold that moves what a lane stands on moves the version (`forget_all`), and a put
+that reads another version takes the session, as one that finds no lane does now.
+
+**What goes.** `PreparedPut` and `PreparedPut::of`, `prepared_body`, `send_prepared`; in the
+face-places form `PutHead::from_words`, `way_of`'s decoding for a prepared put and
+`FaceSlots::of_words`; the second `row_of` and the second mark read of a put.
+
+**Target.** The front at or under 60 a put in the default arm (about -90), the same bodies gone in
+the package arm; no RAM grown: the slot keeps what it keeps now, in another order.
+
+**Lands in two parts**, the send-lock form first (`HeldPuts`, the default arm), then the
+face-places form (`PreparedPuts`), each with its test that a lane kept before a hold that moves
+the version is not sent from.
