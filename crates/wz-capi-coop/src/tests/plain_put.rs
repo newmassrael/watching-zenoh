@@ -253,8 +253,9 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
 }
 
 /// Where one thread sends on the dial role's one face, the take of a put's one leg decides every
-/// put: with that face's link lost, a put by options to any node and one to the session alone are
-/// each answered as sent under one take of the session, and nothing is sent. Turned red by a leg
+/// put: with that face's link lost, a put by options to any node is answered as its link lost, as
+/// a client's write is under the build's `send-without-link` (`refuse`), and one to the session
+/// alone as sent, each under one take of the session, and nothing is sent. Turned red by a leg
 /// not made where the face's place holds no link (`Session::on_dial`), or not made for a put that
 /// reaches no peer (`Session::put_on_dial`): no take then decides the put.
 #[cfg(all(wz_one_link, not(feature = "local-subscriber")))]
@@ -277,9 +278,13 @@ fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
         sim.reads_until(&engine, "the link to be lost", || {
             engine.peer_identities().is_empty()
         });
-        for (what, locality) in [
-            ("to any node", Locality::Any),
-            ("to the session alone", Locality::SessionLocal),
+        for (what, locality, answered) in [
+            (
+                "to any node",
+                Locality::Any,
+                Err(wz_capi_port::FanoutError::LinkLost),
+            ),
+            ("to the session alone", Locality::SessionLocal, Ok(0)),
         ] {
             let before = takes(&engine);
             assert_eq!(
@@ -289,8 +294,8 @@ fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
                     b"v",
                     &PublishOptions::put().with_locality(locality)
                 ),
-                Ok(0),
-                "{what}: answered as sent"
+                answered,
+                "{what}: answered as its link stands"
             );
             assert_eq!(
                 takes(&engine) - before,
