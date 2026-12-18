@@ -419,7 +419,7 @@ fn asked(engine: &Engine, key: &str) -> Arc<std::sync::atomic::AtomicUsize> {
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_members_query_reaches_a_client_through_the_node() {
-    use wz_capi_port::{GetAsk, GetOf, ReplyCallback};
+    use wz_capi_port::{GetOf, ReplyCallback};
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::reply_sink::ReplyRef;
 
@@ -466,12 +466,12 @@ fn a_members_query_reaches_a_client_through_the_node() {
         }
         // A get asked before the member has heard the node's join asks nobody, and is asked again.
         if turn.is_multiple_of(AGAIN_EVERY) {
-            let _ = member.get(
-                GetAsk {
-                    keyexpr: "demo/grp/ask",
-                    wire: &WireKey::literal(),
-                    of: GetOf::Query(&opts.ask()),
-                },
+            let _ = member.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/grp/ask",
+                    &WireKey::literal(),
+                    GetOf::Query(&opts.ask()),
+                ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
             );

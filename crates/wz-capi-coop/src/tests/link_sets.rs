@@ -905,14 +905,12 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
         let router = sim.stand_in(CatchAll::Held);
         let engine = open_on_sets(&sim);
         let ask = |links: LinkRestriction| {
-            engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/sets/q",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(
-                        &super::get::remote_get().with_links(links).ask(),
-                    ),
-                },
+            engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/sets/q",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links).ask()),
+                ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
             )
@@ -1281,12 +1279,12 @@ mod world {
                 }
                 let end = End(ended.clone());
                 let into = replies.clone();
-                let issued = listener.get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: "demo/q/*",
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&remote_get().with_links(links).ask()),
-                    },
+                let issued = listener.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        "demo/q/*",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&remote_get().with_links(links).ask()),
+                    ),
                     None,
                     ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                         let _held = &end;
@@ -1469,12 +1467,12 @@ mod world {
                 let query = remote_get()
                     .with_links(slots([PORTS.start, PEER_B]))
                     .with_link_rule(rule);
-                let issued = listener.get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: "demo/g/*",
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&query.ask()),
-                    },
+                let issued = listener.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        "demo/g/*",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&query.ask()),
+                    ),
                     None,
                     ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                         let _held = &end;
@@ -1702,12 +1700,12 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
         .chain(addressed)
         {
             assert_eq!(
-                engine.get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: "demo/links/q",
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&stated.ask())
-                    },
+                engine.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        "demo/links/q",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&stated.ask())
+                    ),
                     None,
                     {
                         let into = std::sync::Arc::clone(&called);
@@ -1778,16 +1776,18 @@ fn a_limited_liveliness_get_is_refused_by_name() {
         let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
         let into = std::sync::Arc::clone(&called);
         assert_eq!(
-            engine.get_on_link_set(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/links/**",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Tokens {
-                        timeout_ms: 0,
-                        told: wz_session_core::reply_sink::DeadlineTold::Reply
-                    }
+            engine.issue_get(
+                &wz_capi_port::GetOrder {
+                    links: one_link(),
+                    ..wz_capi_port::GetOrder::plain(
+                        "demo/links/**",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Tokens {
+                            timeout_ms: 0,
+                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                        },
+                    )
                 },
-                one_link(),
                 None,
                 ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                     into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);

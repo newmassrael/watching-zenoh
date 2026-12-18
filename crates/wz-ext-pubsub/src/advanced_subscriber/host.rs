@@ -1784,12 +1784,12 @@ fn issue_get<E: SubscriberHost>(
             end_get::<E>,
         )
     };
-    let _ = engine.get(
-        wz_capi_port::GetAsk {
+    let _ = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
             keyexpr,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(query),
-        },
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(query),
+        ),
         None,
         callback,
     );

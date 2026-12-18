@@ -113,12 +113,12 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
                     let stamped = reply.timestamp.is_some();
                     into.lock().unwrap().push(stamped);
                 });
-                let issued = engine.get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: "demo/ts/a",
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&opts.ask()),
-                    },
+                let issued = engine.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        "demo/ts/a",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&opts.ask()),
+                    ),
                     None,
                     callback,
                 );

@@ -69,15 +69,15 @@ fn snapshot(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Leg>> {
     let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
         ends.0.lock().unwrap().tokens += 1;
     });
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
-            keyexpr: ASKED_KEY,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Tokens {
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            ASKED_KEY,
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Tokens {
                 timeout_ms: 0,
                 told: DeadlineTold::Reply,
             },
-        },
+        ),
         None,
         callback,
     );

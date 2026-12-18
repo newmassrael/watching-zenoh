@@ -135,7 +135,7 @@ pub(crate) unsafe fn with_sent_key<R>(
 /// keeps its keys and named by no declaration of the caller's, which covers the text as given, and
 /// `Z_EINVAL` where the text has no form within the bound, which no router delivers. A key a
 /// constructor proved canon ([`PROVEN_CANON`]) is not walked again. The form is written where the
-/// key is sent, on a cold frame of its own (`wz_capi_coop::in_canon_form`).
+/// key is sent, on a cold frame of its own (`wz_capi_port::in_canon_form`).
 ///
 /// # Safety
 /// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).

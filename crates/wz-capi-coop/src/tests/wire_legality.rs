@@ -307,15 +307,15 @@ fn a_peers_liveliness_get_asks_a_client_south_of_it_nothing() {
             let client = dials(&sim, &listener, WhatAmI::Client);
             sim.turns_to_rest();
             // What the get answers is not this test's: only what it sends the client.
-            let _issued = listener.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: ASKED_KEY,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Tokens {
+            let _issued = listener.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    ASKED_KEY,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Tokens {
                         timeout_ms: 0,
                         told: DeadlineTold::Reply,
                     },
-                },
+                ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
             );
@@ -486,15 +486,15 @@ fn a_peers_liveliness_get_asks_an_eastwest_peer_under_every_value() {
             let listener = a_peer_listener(&sim, asks);
             let peer = dials(&sim, &listener, WhatAmI::Peer);
             sim.turns_to_rest();
-            let _issued = listener.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: ASKED_KEY,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Tokens {
+            let _issued = listener.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    ASKED_KEY,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Tokens {
                         timeout_ms: 0,
                         told: DeadlineTold::Reply,
                     },
-                },
+                ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
             );
@@ -562,15 +562,15 @@ fn a_routers_liveliness_get_asks_a_router_nothing_and_ends_at_once() {
         sim.turns_to_rest();
         let alive = Arc::new(());
         let held = alive.clone();
-        let issued = listener.get(
-            wz_capi_port::GetAsk {
-                keyexpr: ASKED_KEY,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let issued = listener.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                ASKED_KEY,
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: DeadlineTold::Reply,
                 },
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 let _ = &held;

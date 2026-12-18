@@ -650,12 +650,12 @@ mod asked {
         let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
             ends.0.lock().unwrap().replies.push(view.keyexpr.to_owned());
         });
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
                 keyexpr,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts.ask()),
-            },
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&opts.ask()),
+            ),
             None,
             callback,
         );

@@ -305,7 +305,7 @@ pub(crate) struct WriteFilter {
 
 impl WriteFilter {
     /// The engine's name of this filter, through which a get of the querier holding it is asked
-    /// ([`wz_capi_port::SessionApi::get_through_filter`]), and an advanced publisher's gate on
+    /// ([`wz_capi_port::GetOrder::filter`]), and an advanced publisher's gate on
     /// its links is stated on (`link-history-gate`).
     #[cfg(any(feature = "query", feature = "link-history-gate"))]
     pub(crate) fn id(&self) -> FilterId {

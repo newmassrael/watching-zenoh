@@ -812,14 +812,15 @@ impl CoopSession {
         SessionApi::write_filter_active(self.drive.engine_ref(), id)
     }
 
-    /// Ask `ask` of the engine through the port, with `callback` for its replies.
+    /// Ask the get `order` names of the engine through the port, with `callback` for its
+    /// replies.
     #[cfg(test)]
     pub(super) fn port_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, wz_capi_port::Refusal> {
-        SessionApi::get(self.drive.engine_ref(), ask, None, callback)
+        SessionApi::issue_get(self.drive.engine_ref(), order, None, callback)
     }
 
     /// Let go of `hold` by its row, which the engine counts a declaration's holders in.
@@ -1213,20 +1214,18 @@ impl CoopSession {
         query_glue::ask_liveliness(
             request,
             Box::new(move |key, wire, timeout_ms, token, reply| {
-                SessionApi::get_on_link_set(
-                    engine,
-                    wz_capi_port::GetAsk {
-                        keyexpr: key,
+                let order = wz_capi_port::GetOrder {
+                    links,
+                    ..wz_capi_port::GetOrder::plain(
+                        key,
                         wire,
-                        of: wz_capi_port::GetOf::Tokens {
+                        wz_capi_port::GetOf::Tokens {
                             timeout_ms,
                             told: wz_session_core::reply_sink::DeadlineTold::Reply,
                         },
-                    },
-                    links,
-                    token,
-                    reply,
-                )
+                    )
+                };
+                SessionApi::issue_get(engine, &order, token, reply)
             }),
         )
     }
