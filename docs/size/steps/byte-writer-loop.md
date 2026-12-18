@@ -168,7 +168,7 @@ Each lands as it is ready, with its tests green; the replacement is judged at BW
 |---|---|---|---:|
 | BW-1 | the write as one fill-and-open loop (section 4) | `plan`, `write_planned`, `widen_last`, the first write's path | measured, section 5 |
 | BW-2 | the count of a chain read from its table (`pieces` walks only a lent run); one out-of-line body (`Block::let_go_past`) lets a table's pieces past a count go, which `Block`'s drop, `cut_back` and a refused `append` share; `own_room` one out-of-line body | the `pieces` closure and shim, three inlined copies of the pieces' drop, `owns_last` inlined at each write | -100 to -250 (estimate, section 6.1) |
-| BW-3 | the readers' walk without `dyn`: one iterator over the pieces of an owned chain or one piece, the lender's walk alone through `RunRef::each` | the closures and shims of `walk`, `piece`, `copy_to`, `joined` (546) | -300 to -500 (estimate) |
+| BW-3 | the readers' walk without `dyn`: `piece`, `copy_to` and `joined` are a `Reading` (pieces or bytes to pass, then a copy or a find) that one out-of-line `Reading::step` reads; `ByteBuf::read` walks a table's pieces, or a lent chain through `RunRef::each`, one closure the lender's walk keeps | `ByteBuf::walk`, the closures and shims of `piece`, `copy_to`, `joined` (546 with `pieces`') | -300 to -500 (estimate) |
 | BW-4 | `slice_from`'s five modes read as one table of facts | the per-mode arms of `slice_from` | -200 to -400 (estimate) |
 
 Completion, judged at BW-4: the writer job at most 2,300 B (twice zenoh-pico's 1,153) and the pair

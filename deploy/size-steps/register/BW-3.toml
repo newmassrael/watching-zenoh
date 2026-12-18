@@ -1,9 +1,14 @@
 title = "the readers of a chain walk its pieces with no dyn closure"
 design = "docs/size/steps/byte-writer-loop.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "doors-bw3-1218"
+change = "I27d4269960705d051eae787ecd633a21639843c0"
 families = ["doors"]
 cases = ["*"]
 owner = "doors-struct-1218"
+# A lent chain is still read through RunRef::each, one closure: its run's walk is the lender's
+# (byte_run, agreed with the row owner of TB-PUT); every other reader is one Reading.
 estimate = [300, 500]
+deletes = ["ByteBuf::walk", "the closures and vtable shims of ByteBuf::piece, ByteBuf::copy_to and ByteBuf::joined"]
 after = ["BW-2"]
