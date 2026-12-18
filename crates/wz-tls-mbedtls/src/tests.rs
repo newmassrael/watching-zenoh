@@ -447,12 +447,23 @@ fn every_build_of_the_channel_keeps_aes_round_tables_as_constants() {
 }
 
 /// The archive named one of `files` (its Unix and its MSVC name) in `dir`, read whole.
-fn archive_in(dir: &str, files: [&str; 2]) -> Vec<u8> {
+/// The directory the build script installed the TLS library in: the `lib` or `lib64` of its
+/// `OUT_DIR`, the one that holds the library.
+fn installed_library_dir() -> std::path::PathBuf {
+    let out = std::path::Path::new(env!("OUT_DIR"));
+    ["lib", "lib64"]
+        .iter()
+        .map(|dir| out.join(dir))
+        .find(|dir| dir.join("libmbedtls.a").is_file() || dir.join("mbedtls.lib").is_file())
+        .unwrap_or_else(|| panic!("no TLS library installed in {}", out.display()))
+}
+
+fn archive_in(dir: &std::path::Path, files: [&str; 2]) -> Vec<u8> {
     let path = files
         .iter()
-        .map(|file| std::path::Path::new(dir).join(file))
+        .map(|file| dir.join(file))
         .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("none of {files:?} in {dir}"));
+        .unwrap_or_else(|| panic!("none of {files:?} in {}", dir.display()));
     std::fs::read(path).expect("an archive the build wrote is readable")
 }
 
@@ -470,7 +481,7 @@ fn a_host_build_reads_the_os_generator_and_builds_no_drbg() {
         "#define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG"
     ));
     let crypto = archive_in(
-        env!("WZ_TLS_LIBRARY_DIR"),
+        &installed_library_dir(),
         ["libtfpsacrypto.a", "tfpsacrypto.lib"],
     );
     assert!(
@@ -484,7 +495,10 @@ fn a_host_build_reads_the_os_generator_and_builds_no_drbg() {
     ] {
         assert!(!wz_cdylib_build::archive_defines(&crypto, drbg), "{drbg}");
     }
-    let channel = archive_in(env!("OUT_DIR"), ["libwz_tls.a", "wz_tls.lib"]);
+    let channel = archive_in(
+        std::path::Path::new(env!("OUT_DIR")),
+        ["libwz_tls.a", "wz_tls.lib"],
+    );
     assert!(
         wz_cdylib_build::archive_defines(&channel, "wz_tls_session_open"),
         "CONTROL: the channel's index"
@@ -1208,7 +1222,7 @@ mod psk {
     ))]
     #[test]
     fn a_build_of_keys_without_datagrams_carries_no_tls12() {
-        let dir = std::path::Path::new(env!("WZ_TLS_LIBRARY_DIR"));
+        let dir = installed_library_dir();
         let library = ["libmbedtls.a", "mbedtls.lib"]
             .iter()
             .map(|file| dir.join(file))
