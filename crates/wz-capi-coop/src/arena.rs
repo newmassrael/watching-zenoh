@@ -6378,20 +6378,23 @@ mod tests {
     }
 
     /// A row of a size the list cannot state is laid out by no plan: the arena is refused as too
-    /// large and the rows before it stay, so no report reads a size cut short. Turned red by a
-    /// size kept in the bits the list has for it.
+    /// large and the rows before it stay, so no report reads a size cut short. The row is of no
+    /// entry, so it takes no byte and the list alone refuses it. Turned red by a size kept in the
+    /// bits the list has for it.
     #[cfg(all(not(feature = "runtime-plan"), target_pointer_width = "64"))]
     #[test]
     fn a_row_past_what_the_list_states_is_refused() {
+        let largest = u32::MAX as usize & !(ARENA_ALIGN - 1);
         let mut plan = empty_plan();
-        plan.put(ArenaPart::EndpointTexts, 1, u32::MAX as usize);
-        assert_eq!(plan.settled(), Ok(()), "CONTROL: the largest size stated");
-        plan.put(ArenaPart::FaceRows, 1, u32::MAX as usize + 1);
-        assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
+        plan.put(ArenaPart::EndpointTexts, 1, largest);
         assert_eq!(
-            plan.rows().next().map(|row| row.entry_bytes),
-            Some(u32::MAX as usize)
+            plan.settled(),
+            Ok(()),
+            "CONTROL: the largest row an arena's 32 bits reserve"
         );
+        plan.put(ArenaPart::FaceRows, 0, u32::MAX as usize + 1);
+        assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
+        assert_eq!(plan.rows().next().map(|row| row.entry_bytes), Some(largest));
     }
 
     /// Two plans of the same rows differ when one kept a refusal the other did not: a plan's
