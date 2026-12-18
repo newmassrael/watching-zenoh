@@ -1406,7 +1406,8 @@ mod plain_put_tests {
         };
         assert_eq!(QosLevels::of_bits(levels.to_bits()), levels, "bits");
         assert_eq!(levels.to_bits() & !QosLevels::MASK, 0, "within the mask");
-        #[cfg(feature = "codec-push")]
+        // Without the QoS byte on the wire only the reliability and the destination are sent.
+        #[cfg(all(feature = "codec-push", feature = "pubsub-qos"))]
         assert_eq!(
             levels
                 .plain_params()

@@ -2390,8 +2390,9 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
 /// subscriber of the session wants by a destination that admits the session, not plain; a plain
 /// put that keeps to the peers, and a put by options, as they came; a row let go of answers
 /// nothing. Turned red by a bit read for another (`FilterVerdicts::way`), a way's destination not
-/// read (`way_bits`), or a put by options answered by the row's way.
-#[cfg(feature = "alloc")]
+/// read (`way_bits`), or a put by options answered by the row's way. A build with no Push codec
+/// keeps no plain way.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_puts_way_is_read_off_its_filters_word() {
     use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
@@ -2930,7 +2931,8 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
         Some(true),
         "CONTROL: the peers open it"
     );
-    #[cfg(feature = "alloc")]
+    // A build with no Push codec keeps no plain way to let go of.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
     {
         let way = crate::publish_options::PlainPutParams {
             destination: Locality::Remote,
@@ -2957,7 +2959,7 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
     let row = tables.write_filters().get(filter).unwrap();
     assert_eq!(row.count_local(), carried);
     assert_eq!(row.counts_peers(), !WRITE_FILTERS_KEEP_PEERS);
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
     assert!(
         row.plain().is_none(),
         "the way of the reach before is let go of"
@@ -10080,7 +10082,12 @@ fn a_key_is_named_at_its_declarations_row() {
             filter,
             Some((crate::publish_options::QosLevels::of_plain(&params), key)),
         );
-        assert!(way(&tables).is_some(), "a way kept for {key:?}");
+        // A build with no Push codec sends no plain Put, so it keeps no way.
+        assert_eq!(
+            way(&tables).is_some(),
+            cfg!(feature = "codec-push"),
+            "a way kept for {key:?}"
+        );
     }
     tables.keep_write_filter_plain(filter, None);
     assert!(way(&tables).is_none(), "the general way");
