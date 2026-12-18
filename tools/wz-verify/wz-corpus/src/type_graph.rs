@@ -211,6 +211,27 @@ pub struct Via {
     pub assoc: String,
 }
 
+/// The value `TypeGraph::carriers` looks for, and the parameters each type keeps by value.
+struct Carry<'v> {
+    value: &'v BTreeSet<DefId>,
+    kept: Vec<Vec<bool>>,
+}
+
+/// What a walk of `TypeGraph::carriers` found: each carrier with why, and each projection left
+/// to answer, by its holder, the name an impl's associated type ends in, and where it was
+/// written.
+#[derive(Default)]
+struct Carried {
+    by: BTreeMap<DefId, String>,
+    projected: Vec<(DefId, String, String)>,
+}
+
+/// Whether a type of no workspace's, `ident`, points at what it names rather than keeping it:
+/// a borrow, a shared pointer, a marker; a `NonNull` a `Drop` gives back (`owning`) keeps it.
+fn points(ident: &str, owning: bool) -> bool {
+    BORROWS.contains(&ident) && !(owning && ident == "NonNull")
+}
+
 /// One place an entity's owner is kept ([`TypeGraph::placements`]): a field of a type, or a
 /// generic table (no field) with the associated types through which it was given the rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1442,8 +1463,10 @@ impl TypeGraph {
     /// argument (`Head<Config>`: the generic type keeps it, as its parameter, and the type of the
     /// field does not); a type a field of which projects an associated type an impl gives as it
     /// (`E::Config`); the generic type an associated type a field projects, or one that type
-    /// projects, gives it to (`type Config = Head<Value>`). A borrow, a pointer, a function
-    /// pointer and a `PhantomData` carry none, and an alias is read where it is named.
+    /// projects, gives it to (`type Config = Head<Value>`). A borrow, a pointer (but one a `Drop`
+    /// gives back), a function pointer and a `PhantomData` carry none, nor does a generic type
+    /// given it as a parameter it keeps nothing of (`InRow<T>(NonNull<T>)`), and an alias is
+    /// read where it is named.
     pub fn carriers(&self, value: &BTreeSet<DefId>) -> BTreeMap<DefId, String> {
         // Each associated type an impl gives, walked once: whether it carries the value as itself,
         // the generic types its shape gives it to, and what it projects.
@@ -1466,22 +1489,25 @@ impl TypeGraph {
                 .filter(|&given| self.defs[given].name.ends_with(suffix))
                 .collect()
         };
+        let cx = Carry {
+            value,
+            kept: self.params_kept(),
+        };
         let mut walked: BTreeMap<DefId, Given> = BTreeMap::new();
         for &assoc in &assocs {
             let Some(alias) = self.defs[assoc].alias.as_ref() else {
                 continue;
             };
-            let mut inner = BTreeMap::new();
-            let mut projected = Vec::new();
+            let mut found = Carried::default();
             let named = self.defs[assoc].key();
-            self.carried_in(assoc, alias, value, &named, &mut inner, &mut projected);
-            let itself = inner.remove(&assoc).is_some();
+            self.carried_in(&cx, assoc, alias, &named, false, &mut found);
+            let itself = found.by.remove(&assoc).is_some();
             walked.insert(
                 assoc,
                 Given {
                     itself,
-                    inner,
-                    projected,
+                    inner: found.by,
+                    projected: found.projected,
                 },
             );
         }
@@ -1511,17 +1537,21 @@ impl TypeGraph {
                 }
             }
         }
-        let mut out = BTreeMap::new();
-        let mut pending: Vec<(DefId, String, String)> = Vec::new();
+        let mut found = Carried::default();
         for (id, def) in self.defs.iter().enumerate() {
             if def.kind == DefKind::Alias {
                 continue;
             }
-            for field in &def.fields {
+            for (index, field) in def.fields.iter().enumerate() {
                 let named = format!("{}.{}", def.name, field.name);
-                self.carried_in(id, &field.shape, value, &named, &mut out, &mut pending);
+                let owning = self.gives_back(id, index);
+                self.carried_in(&cx, id, &field.shape, &named, owning, &mut found);
             }
         }
+        let Carried {
+            by: mut out,
+            projected: mut pending,
+        } = found;
         // The associated types a field projects, and those they project in turn, are kept where
         // the field is: the generic types their shapes give the value to carry it there.
         let mut reached: BTreeSet<DefId> = BTreeSet::new();
@@ -1570,20 +1600,20 @@ impl TypeGraph {
         out
     }
 
-    /// What `shape`, written in `at`, carries of `value` into `at` or the generic types it gives
-    /// it to (`carriers`); `field` says where it was written. A projection (`E::Config`) is not
-    /// followed here: it goes to `projected` as its holder, the name an impl's associated type
-    /// ends in, and `field`, for `carriers` to answer from what the impls' associated types carry.
-    /// The walk reads each alias once, from a list of its own rather than the stack, in the order
-    /// the shape is written.
+    /// What `shape`, written in `at`, carries of `cx`'s value into `at` or the generic types it
+    /// gives it to as a parameter they keep (`carriers`); `field` says where it was written, and
+    /// `owning` whether a `Drop` of `at` gives back the pointer it is. A projection (`E::Config`)
+    /// is not followed here: it goes to `into` for `carriers` to answer from what the impls'
+    /// associated types carry. The walk reads each alias once, from a list of its own rather than
+    /// the stack, in the order the shape is written.
     fn carried_in(
         &self,
+        cx: &Carry,
         at: DefId,
         shape: &Shape,
-        value: &BTreeSet<DefId>,
         field: &str,
-        out: &mut BTreeMap<DefId, String>,
-        projected: &mut Vec<(DefId, String, String)>,
+        owning: bool,
+        into: &mut Carried,
     ) {
         let mut aliases: BTreeSet<DefId> = BTreeSet::new();
         let mut work: Vec<(DefId, DefId, &Shape, String)> =
@@ -1600,7 +1630,8 @@ impl TypeGraph {
                     }
                     let param = def.params.iter().any(|p| p.name == first.ident);
                     if (param && segments.len() > 1) || first.ident == QUALIFIED {
-                        projected.push((holder, format!(">::{}", last.ident), field));
+                        into.projected
+                            .push((holder, format!(">::{}", last.ident), field));
                         continue;
                     }
                     if param {
@@ -1608,30 +1639,51 @@ impl TypeGraph {
                     }
                     let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
                     let found = self.resolve_at(&def.krate, &def.module, &idents);
-                    if let Some(&hit) = found.iter().find(|id| value.contains(id)) {
-                        out.entry(holder)
+                    if let Some(&hit) = found.iter().find(|id| cx.value.contains(id)) {
+                        into.by
+                            .entry(holder)
                             .or_insert_with(|| format!("{field} names {}", self.defs[hit].key()));
                         continue;
                     }
-                    let args = || segments.iter().flat_map(|s| &s.args);
+                    let leading = || segments[..segments.len() - 1].iter().flat_map(|s| &s.args);
                     // What this step names next, in the order it is written, taken from the list
                     // in that order.
                     let mut next: Vec<(DefId, DefId, &Shape, String)> = Vec::new();
-                    if found.is_empty() {
-                        next.extend(args().map(|arg| (at, holder, arg, field.clone())));
+                    if found.is_empty() && !points(&last.ident, owning) {
+                        next.extend(
+                            segments
+                                .iter()
+                                .flat_map(|s| &s.args)
+                                .map(|arg| (at, holder, arg, field.clone())),
+                        );
                     }
                     for &given in &found {
                         let named = &self.defs[given];
+                        // A parameter the named type keeps nothing of (a pointer, a marker) is
+                        // carried by no one.
+                        let kept = self
+                            .params_given(given, &last.args)
+                            .into_iter()
+                            .filter(|(param, _)| cx.kept[given][*param])
+                            .map(|(_, arg)| arg);
                         if named.kind == DefKind::Alias {
                             if let Some(alias) =
                                 named.alias.as_ref().filter(|_| aliases.insert(given))
                             {
                                 next.push((given, holder, alias, field.clone()));
                             }
-                            next.extend(args().map(|arg| (at, holder, arg, field.clone())));
+                            next.extend(
+                                leading()
+                                    .chain(kept)
+                                    .map(|arg| (at, holder, arg, field.clone())),
+                            );
                         } else {
                             let through = format!("a parameter of {} given by {field}", named.name);
-                            next.extend(args().map(|arg| (at, given, arg, through.clone())));
+                            next.extend(
+                                leading()
+                                    .chain(kept)
+                                    .map(|arg| (at, given, arg, through.clone())),
+                            );
                         }
                     }
                     work.extend(next.into_iter().rev());
@@ -1650,6 +1702,98 @@ impl TypeGraph {
                 Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
             }
         }
+    }
+
+    /// Each argument written to `given` with the parameter it is given as: every parameter in
+    /// order where every one is written, the type parameters in order otherwise (a value argument
+    /// written as a literal is no type).
+    fn params_given<'s>(&self, given: DefId, args: &'s [Shape]) -> Vec<(usize, &'s Shape)> {
+        let params = &self.defs[given].params;
+        let places: Vec<usize> = if args.len() == params.len() {
+            (0..params.len()).collect()
+        } else {
+            (0..params.len())
+                .filter(|&i| params[i].kind == ParamKind::Type)
+                .collect()
+        };
+        places.into_iter().zip(args).collect()
+    }
+
+    /// Which of its parameters each type keeps by value, as `holdings` reads storage: a field
+    /// (an alias: its shape) that names the parameter, alone or in a container of the language's
+    /// or the standard library's, or gives it to a generic type that keeps that parameter, or
+    /// to an associated type of a parameter; behind a borrow, a pointer (but one the type's
+    /// `Drop` gives back), a function pointer or a marker, none. To a fixpoint over the types, so
+    /// a type that holds itself through a box is read.
+    fn params_kept(&self) -> Vec<Vec<bool>> {
+        let mut kept: Vec<Vec<bool>> = self
+            .defs
+            .iter()
+            .map(|def| vec![false; def.params.len()])
+            .collect();
+        loop {
+            let mut changed = false;
+            for (id, def) in self.defs.iter().enumerate() {
+                if def.params.is_empty() {
+                    continue;
+                }
+                for (index, shape) in self.shapes_of(id).enumerate() {
+                    let owning = self.gives_back(id, index);
+                    let mut work: Vec<&Shape> = vec![shape];
+                    while let Some(shape) = work.pop() {
+                        match shape {
+                            Shape::Path(segments) => {
+                                let (Some(first), Some(last)) = (segments.first(), segments.last())
+                                else {
+                                    continue;
+                                };
+                                if let Some(param) =
+                                    def.params.iter().position(|p| p.name == first.ident)
+                                {
+                                    if segments.len() == 1 {
+                                        changed |= !kept[id][param];
+                                        kept[id][param] = true;
+                                    } else {
+                                        work.extend(segments.iter().flat_map(|s| &s.args));
+                                    }
+                                    continue;
+                                }
+                                if first.ident == QUALIFIED {
+                                    work.extend(segments.iter().skip(1).flat_map(|s| &s.args));
+                                    continue;
+                                }
+                                let idents: Vec<String> =
+                                    segments.iter().map(|s| s.ident.clone()).collect();
+                                let found = self.resolve_at(&def.krate, &def.module, &idents);
+                                if found.is_empty() {
+                                    if !points(&last.ident, owning) {
+                                        work.extend(segments.iter().flat_map(|s| &s.args));
+                                    }
+                                    continue;
+                                }
+                                work.extend(
+                                    segments[..segments.len() - 1].iter().flat_map(|s| &s.args),
+                                );
+                                for &given in &found {
+                                    for (param, arg) in self.params_given(given, &last.args) {
+                                        if kept[given][param] {
+                                            work.push(arg);
+                                        }
+                                    }
+                                }
+                            }
+                            Shape::Array(elem) | Shape::Slice(elem) => work.push(elem),
+                            Shape::Tuple(elems) => work.extend(elems),
+                            Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        kept
     }
 
     fn because(&self, id: DefId, holding: &Holding, how: &str) -> String {
@@ -2968,6 +3112,56 @@ mod tests {
                     "a::Wrap".to_string(),
                     "a parameter of Wrap given by a::<Tok as Engine>::Deep names a::Config"
                         .to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_generic_that_keeps_nothing_of_its_parameter_carries_none_of_it() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "use core::ptr::NonNull;\n\
+             pub struct Config { port: u16 }\n\
+             pub struct InRow<T: ?Sized>(NonNull<T>);\n\
+             pub struct Owned<T> { at: NonNull<T> }\n\
+             impl<T> Drop for Owned<T> {\n\
+                 fn drop(&mut self) { unsafe { core::ptr::drop_in_place(self.at.as_ptr()) } }\n\
+             }\n\
+             pub struct Shared<T> { at: std::sync::Arc<T> }\n\
+             pub struct Marker<T> { kind: core::marker::PhantomData<T> }\n\
+             pub struct Link<T> { row: InRow<T> }\n\
+             pub struct Wrap<T> { t: T }\n\
+             pub struct Deep<T> { inner: Box<Wrap<T>> }\n\
+             pub struct List<T> { next: Option<Box<List<T>>>, t: T }\n\
+             pub struct Tx { row: InRow<Config>, owned: Owned<Config>, shared: Shared<Config>, \
+             marker: Marker<Config>, link: Link<Config>, deep: Deep<Config>, list: List<Config>, \
+             arc: std::sync::Arc<Config> }\n",
+        )]);
+        let value: BTreeSet<usize> = [id(&g, "a::Config")].into_iter().collect();
+        let mut found: Vec<(String, String)> = g
+            .carriers(&value)
+            .into_iter()
+            .map(|(d, why)| (g.defs[d].key(), why))
+            .collect();
+        found.sort();
+        // A pointer, one kept through another generic type, a shared pointer and a marker keep
+        // nothing; a pointer the type's `Drop` gives back keeps it, and so do a type that keeps
+        // it in another and one that holds itself through a box.
+        assert_eq!(
+            found,
+            [
+                (
+                    "a::Deep".to_string(),
+                    "a parameter of Deep given by Tx.deep names a::Config".to_string()
+                ),
+                (
+                    "a::List".to_string(),
+                    "a parameter of List given by Tx.list names a::Config".to_string()
+                ),
+                (
+                    "a::Owned".to_string(),
+                    "a parameter of Owned given by Tx.owned names a::Config".to_string()
                 ),
             ]
         );
