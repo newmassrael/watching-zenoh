@@ -62,6 +62,10 @@ pub struct Segment {
     /// The types among its generic arguments, in their order (an associated type's binding
     /// `Item = T` gives `T`).
     pub args: Vec<Shape>,
+    /// Of the first segment of a qualified path (`<Q as Trait>::Name`): the trait, by the last
+    /// segment of its path; none where the path names no trait (`<Q>::Name`) and on every other
+    /// segment.
+    pub as_trait: Option<String>,
 }
 
 impl Shape {
@@ -186,6 +190,9 @@ pub struct Param {
     pub kind: ParamKind,
     /// The type it stands for where an argument leaves it out (`R = ()`).
     pub default: Option<Shape>,
+    /// The traits it is bounded by, where it is declared or in the `where` clause, each by the
+    /// last segment of its path: those whose associated types a path through it reads.
+    pub bounds: Vec<String>,
 }
 
 /// A type a file defines.
@@ -214,6 +221,8 @@ pub struct TypeDef {
     pub transparent: bool,
     /// What an alias stands for.
     pub alias: Option<Shape>,
+    /// Of a trait: its supertraits, each by the last segment of its path.
+    pub supertraits: Vec<String>,
 }
 
 /// A type an impl of a trait gives an associated type of the trait:
@@ -606,6 +615,11 @@ pub fn shape_of(ty: &Type) -> Shape {
                 segments.push(Segment {
                     ident: QUALIFIED.to_string(),
                     args: vec![shape_of(&qself.ty)],
+                    as_trait: qself
+                        .position
+                        .checked_sub(1)
+                        .and_then(|at| path.path.segments.iter().nth(at))
+                        .map(|segment| segment.ident.unraw().to_string()),
                 });
                 trait_segments = qself.position;
             }
@@ -616,6 +630,7 @@ pub fn shape_of(ty: &Type) -> Shape {
                     .skip(trait_segments)
                     .map(|segment| Segment {
                         ident: segment.ident.unraw().to_string(),
+                        as_trait: None,
                         args: match &segment.arguments {
                             PathArguments::AngleBracketed(angle) => angle
                                 .args
@@ -680,15 +695,59 @@ fn params_of(generics: &syn::Generics) -> Vec<Param> {
                 name: ty.ident.unraw().to_string(),
                 kind: ParamKind::Type,
                 default: ty.default.as_ref().map(shape_of),
+                bounds: trait_names(&ty.bounds)
+                    .chain(bounds_in_where(generics, &ty.ident.unraw().to_string()))
+                    .collect(),
             }),
             syn::GenericParam::Const(value) => Some(Param {
                 name: value.ident.unraw().to_string(),
                 kind: ParamKind::Const,
                 default: None,
+                bounds: Vec::new(),
             }),
             syn::GenericParam::Lifetime(_) => None,
         })
         .collect()
+}
+
+/// The traits among `bounds`, each by the last segment of its path.
+fn trait_names(
+    bounds: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::token::Plus>,
+) -> impl Iterator<Item = String> + '_ {
+    bounds.iter().filter_map(|bound| match bound {
+        syn::TypeParamBound::Trait(bound) => bound
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.unraw().to_string()),
+        _ => None,
+    })
+}
+
+/// The traits the `where` clause of `generics` bounds the type named `name` alone by
+/// (`where G: Growth`, `where Self: Base`).
+fn bounds_in_where<'g>(
+    generics: &'g syn::Generics,
+    name: &'g str,
+) -> impl Iterator<Item = String> + 'g {
+    generics
+        .where_clause
+        .iter()
+        .flat_map(|clause| &clause.predicates)
+        .filter_map(move |predicate| match predicate {
+            syn::WherePredicate::Type(typed) => match &typed.bounded_ty {
+                Type::Path(path)
+                    if path.qself.is_none()
+                        && path.path.segments.len() == 1
+                        && path.path.segments[0].ident.unraw() == name =>
+                {
+                    Some(trait_names(&typed.bounds))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
 }
 
 /// Each name `tree` binds under `prefix`, as (path, bind); a glob's bind is None.
@@ -891,7 +950,7 @@ impl Reader<'_> {
         generics: &syn::Generics,
         attrs: &[Attribute],
         alias: Option<Shape>,
-    ) {
+    ) -> &mut TypeDef {
         self.shapes.defs.push(TypeDef {
             kind,
             name: ident.unraw().to_string(),
@@ -911,7 +970,10 @@ impl Reader<'_> {
                 .collect(),
             transparent: cfg::repr_transparent(attrs),
             alias,
+            supertraits: Vec::new(),
         });
+        let pushed = self.shapes.defs.len() - 1;
+        &mut self.shapes.defs[pushed]
     }
 
     fn site(&mut self, kind: SiteKind, item: String, field: String, at: usize, ty: &Type) {
@@ -1194,7 +1256,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             &item.generics,
             &item.attrs,
             None,
-        );
+        )
+        .supertraits = trait_names(&item.supertraits)
+            .chain(bounds_in_where(&item.generics, "Self"))
+            .collect();
         self.containers
             .push(Container::Trait(item.ident.unraw().to_string()));
         visit::visit_item_trait(self, item);
@@ -1547,19 +1612,54 @@ mod tests {
     }
 
     #[test]
+    fn a_parameter_s_bounds_and_a_trait_s_supertraits_are_read_by_their_last_segments() {
+        let shapes = parse(
+            "struct A<T: core::fmt::Debug + Clone, U> where U: crate::Growth, T: Send { t: T, u: U }\n\
+             trait B: Base where Self: other::More {}\n",
+        );
+        let def = |name: &str| {
+            shapes
+                .defs
+                .iter()
+                .find(|def| def.name == name)
+                .expect("the item is read")
+        };
+        let bounds: Vec<(&str, Vec<String>)> = def("A")
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), param.bounds.clone()))
+            .collect();
+        assert_eq!(
+            bounds,
+            [
+                (
+                    "T",
+                    vec!["Debug".to_string(), "Clone".into(), "Send".into()]
+                ),
+                ("U", vec!["Growth".to_string()]),
+            ]
+        );
+        assert_eq!(def("B").supertraits, ["Base", "More"]);
+    }
+
+    #[test]
     fn a_qualified_path_keeps_its_type_and_the_associated_types_read_of_it() {
         let shapes = parse("struct A<P> { a: <P as crate::Storage>::Column<Row, 4> }\n");
         let segment = |ident: &str, args: Vec<Shape>| super::Segment {
             ident: ident.to_string(),
             args,
+            as_trait: None,
         };
         assert_eq!(
             shapes.sites[0].shape,
             Shape::Path(vec![
-                segment(
-                    super::QUALIFIED,
-                    vec![Shape::Path(vec![segment("P", vec![])])]
-                ),
+                super::Segment {
+                    as_trait: Some("Storage".to_string()),
+                    ..segment(
+                        super::QUALIFIED,
+                        vec![Shape::Path(vec![segment("P", vec![])])]
+                    )
+                },
                 segment("Column", vec![Shape::Path(vec![segment("Row", vec![])])]),
             ])
         );
@@ -1653,6 +1753,7 @@ mod tests {
             Shape::Path(vec![super::Segment {
                 ident: ident.to_string(),
                 args,
+                as_trait: None,
             }])
         };
         assert_eq!(
@@ -1662,15 +1763,18 @@ mod tests {
                 elem: Box::new(Shape::Slice(Box::new(Shape::Path(vec![
                     super::Segment {
                         ident: "core".into(),
-                        args: vec![]
+                        args: vec![],
+                        as_trait: None,
                     },
                     super::Segment {
                         ident: "cell".into(),
-                        args: vec![]
+                        args: vec![],
+                        as_trait: None,
                     },
                     super::Segment {
                         ident: "Cell".into(),
-                        args: vec![path("Row", vec![])]
+                        args: vec![path("Row", vec![])],
+                        as_trait: None,
                     },
                 ]))))
             }
