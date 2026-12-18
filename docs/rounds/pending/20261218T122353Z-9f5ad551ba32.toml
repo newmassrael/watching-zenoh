@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement G0-f second half design: the group life runs on the link life machine; the frame around it is written again and leaves.
+'''
+changes = '''
+docs group-one-face.md section 2.7: call graph, bodies, the link row work that replaces each, three probes.
+'''
+verification = '''
+Docs only; 15 static gates rc 0.
+'''
+carry = '''
+Probes 1 to 3 as landable steps, each measured.
+'''
