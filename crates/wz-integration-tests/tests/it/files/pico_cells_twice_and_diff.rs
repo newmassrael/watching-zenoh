@@ -10,6 +10,18 @@
 //! and hands the two records to the judgement. A cell whose row says compared, stronger or
 //! pico-defect is held to that row; a cell of a function still in not-compared.toml is told with
 //! both records and judges nothing, which is what its rows are written from.
+//!
+//! The cells whose row says pico-defect, each with both answers and the arbiter that decides
+//! (docs/capi-pico-differential.md, 4.5):
+//!
+//! - `z_slice_copy_from_buf 3 zero`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
+//!   leaves the gravestone, as its copy of no byte is the null slice its check then reads as an
+//!   allocation that failed; wz answers 0 and an empty slice. The header documents only "0 if
+//!   creation is successful"; zenoh-c at its pin documents the call as failing for a NULL start
+//!   with a length above zero only, and 0 otherwise, so an empty copy succeeds.
+//!
+//! Run by name: `cargo test -p wz-integration-tests --test wz_integration_tests_it
+//! cells_of_the_named_functions -- --ignored --nocapture`.
 
 use std::ffi::OsStr;
 use std::path::Path;

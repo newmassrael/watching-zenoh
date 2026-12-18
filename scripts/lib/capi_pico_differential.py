@@ -773,6 +773,9 @@ def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
     held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
     if held:
         return f"{', '.join(held)} is not the gravestone"
+    written = [name for name, value in fields.items() if name.endswith(".untouched") and value != "1"]
+    if written:
+        return f"{', '.join(written)}: a plain out parameter was written"
     return None
 
 
@@ -1045,6 +1048,10 @@ def _runner_selftest() -> list[str]:
          "by a signal"),
         ("a stronger row whose target is not the gravestone", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a1.check=1")), {k: "stronger t::x"}, "a1.check is not the gravestone"),
+        ("a stronger row whose plain out value was written", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
+        ("a stronger row whose plain out value stood", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
         ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),
         ("a cell the wz arm did not record", run((k, "rc=0")), own + f"{_P}\tcells=1\n", {}, "recorded nothing"),
         ("a cell only the wz arm recorded", run((k, "rc=0")), run((k, "rc=0"), ("z_g 0 call", "rc=0")), {},
@@ -1062,7 +1069,8 @@ def _runner_selftest() -> list[str]:
     except (OSError, ValueError) as err:
         return failures + [f"the tree's tables do not load for the runner: {err}"]
     cells, _ = cells_of(real)
-    text = program(real, list(_RUNNER_FUNCTIONS))
+    # Without the tree's rows, so an exemption row does not leave out a cell this asks about.
+    text = program(_with(real, cells={}), list(_RUNNER_FUNCTIONS))
     keys = [f"{fn} {cell}" for fn in _RUNNER_FUNCTIONS for cell in cells[fn]]
     missing = [key for key in keys if f'{{"{key}", ' not in text]
     if missing:

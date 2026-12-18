@@ -470,6 +470,15 @@ own header constants, an owned target left the gravestone), `pico-defect` holds 
 and a cell with no row is told with both records and judges nothing: that told output is what a
 function's rows are written from, after which its line leaves `not-compared.toml`. A reference
 that did not run whole, and a cell one arm recorded and the other did not, are failures of the run.
+`stronger` also holds a plain out parameter or view untouched, as 4.3 states.
+
+The test runs by name in the `wz_integration_tests_it` target of `wz-integration-tests`
+(`--test wz_integration_tests_it cells_of_the_named_functions -- --ignored`). Its first run, 88
+cells of ten functions, gave every cell of `z_keyexpr_is_canon`, `z_entity_global_id_new` and
+`z_slice_copy_from_buf` a row (equal cells `compared`, the NULLs zenoh-pico crashes on
+`stronger`, the lengths past their buffer `exempt`, the empty copy `pico-defect`), and those
+three left the list. The other seven stay listed: a reply error's live states need a session
+(step 6), and the rest differ in cells still to be triaged (9.2).
 
 ## 10. What each part would have caught, and what it still would not
 
