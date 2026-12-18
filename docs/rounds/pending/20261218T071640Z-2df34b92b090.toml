@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (test red on main in the open-plan form): e944df4554 expected a udp endpoint's retry waits to be cut, but the open-plan form (which turns on link-times) hands them on, as the test's own doc says. The three retry expectations (tls, tcp, udp) now follow the link-times feature: retry handed where it is built, the cut text where it is not.
+'''
+changes = '''
+crates/wz-capi-coop endpoint_tails.rs tests.
+'''
+verification = '''
+Lane: bx test -p wz-capi-coop --features open-plan endpoint_tails:: 5 passed; clippy of that form -D warnings and 14 static gates rc 0. Image unchanged (test only).
+'''
+carry = '''
+move the cfg to endpoint-retry-times with the rule-17 split.
+'''
