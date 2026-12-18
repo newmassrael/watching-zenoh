@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement WW-E design: the peer case read; the lease row by each body own path; the completion condition stated.
+'''
+changes = '''
+docs ww-e-chart.md section 7.6 peer case, 7.7 steps; register WW-E cases add pico-peer-coop; transport-l2 section 6.10 item 5 as completion condition.
+'''
+verification = '''
+Docs only; 15 static gates rc 0.
+'''
+carry = '''
+Family table defects to the reds lane; E1 exploration documents after the spike and the SCE answer.
+'''
