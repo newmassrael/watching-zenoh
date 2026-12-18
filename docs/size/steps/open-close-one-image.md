@@ -1425,3 +1425,40 @@ strings, in a loop of its own beside the write's (`admit` 458 against `write_int
 and `lay_peer_pools` counted the pools' bytes again (`PeerPoolRows::arena_bytes`) that the plan had
 counted. So the admission and the write now hand one out-of-line walk (`OpenEndpoints::walk`) a
 visit each, and `lay_peer_pools` takes the plan's bytes, checking them only by a debug assertion.
+
+**The open at OI-10c's tip, read.** By the main session's explain of `Session::assemble` of the api
+at the tip that carries OI-10a to OI-10c and the shared walk (5,218 B, the lend inlined), each line
+put in a kind:
+
+| kind | api |
+|---|---:|
+| the judgments before anything is taken (`plan_session` and its helpers, the region asked, the zid, the lend's plan, the texts', the looks' and the faces' admissions) | 1,309 |
+| the heap's takes before the image (the engine's row, the entropy's cell, the links' waits, the wait room) | 198 |
+| the image's take (`take_with_arena`, the heap's take, the zeroing) | 236 |
+| the lend's call | 36 |
+| the lend's lays of the tables over the arena, past the take | 413 |
+| the makers inlined (the links' supervisor 165, the ABI's places 129, the bounded rows 102, the links' buffers 80, the ports' rows 76, the queryables' plane 73, the faces' table 72, the rooms 62, the rest under 60 each) | 1,367 |
+| the writes of the state's fields (`engine.rs` and the lend's `unsafe` block) | 778 |
+| `engine_of`'s call | 139 |
+| the drops at the body's last brace | 162 |
+| no line (the frame and its spills) | 580 |
+
+The drops at the last brace are one chain: a vector's free is in it once (52, the config's
+groups), so the refusals already share one drop of each value, as the compiler builds the drops of
+a body's exits as one tree whose deeper exits run on into the shallower ones' drops. A judging half
+that borrows the inputs and answers through one exit leaves the inputs with its caller, which drops
+them on that exit as this body does: it deletes no drop. What a refusal costs past its judgment is
+its error written in the return place, which a half apart writes too, and the spike above showed a
+body apart paying its arguments' copy. So OI-10d, the making half apart behind a `Judged` value,
+is not built. What is left of OI-10's structure is OI-7's: the heap's four takes before the image
+(198 here, and their gives in the chain) made in the image, which leaves the image's take the one
+refusal of the open that holds anything.
+
+The makers stay where they are. Each is inlined at the open, its one caller in this image (the
+rooms' maker calls `RoomTable::over`, which is out of line), so its bytes are its own stores, the
+plain field writes zenoh-pico's `_z_*_init` functions make, without their calls; a maker out of
+line would add a call and the moves of its arguments.
+
+One judgment is read many times: `FacePeers::sets`, 158 B over its sites (the faces' admission,
+the rooms' places, the faces' rows and sets), each copying the peers out of the plan
+(`ArenaPlan::peers`, 28) and saturating again. Read once by the plan, it is a diet of this cell.
