@@ -9,8 +9,9 @@ cases = ["*"]
 owner = "doors-struct-1218"
 # Read on the way, nostd against 66c2aa5f70: one move-or-share loop in own_table and an append
 # cut back through cut_back +648; with the last piece widened in its own block (gather) -8, the
-# widening alone +173; the tip, without it, not yet measured (the workstation's disk was full).
+# widening alone +173. The tip measured against its base by the coordinator, RAM 0.
 estimate = [100, 250]
+measured = ["pico-client-coop-nostd=-328", "pico-default=-376", "pico-api-coop-nostd=-376"]
 # Performance cost, kept by the coordinator's ruling of 2026-12-18 for the bytes: past
 # MOST_PIECES pieces a short last piece is widened by laying it into a block of twice its cut,
 # where zenoh-pico opens another slice and copies none:

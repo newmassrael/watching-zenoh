@@ -10,5 +10,7 @@ owner = "doors-struct-1218"
 # A lent chain is still read through RunRef::each, one closure: its run's walk is the lender's
 # (byte_run, agreed with the row owner of TB-PUT); every other reader is one Reading.
 estimate = [300, 500]
+# BW-3's own share: the BW-3 tip measured with BW-2 under it, less BW-2's; RAM 0.
+measured = ["pico-client-coop-nostd=-600", "pico-default=-600", "pico-api-coop-nostd=-584"]
 deletes = ["ByteBuf::walk", "the closures and vtable shims of ByteBuf::piece, ByteBuf::copy_to and ByteBuf::joined"]
 after = ["BW-2"]
