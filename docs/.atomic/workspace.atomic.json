@@ -9246,6 +9246,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6278": {
+      "decision_summary": "Defect fix (tests): e0b2a9c614 (TB-PUT) moved PartsBody::Put and the attachment to ReplyRun, but six test files still built them with RunRef::of, so clippy --all-targets failed on main in the codec forms of wz-session-core and in wz-session-mcu and wz-admin tests.",
+      "changes_bullets": [
+        "Tests only: wz-session-core multicast_tx.rs and session_actions/bundle_tests.rs; wz-session-mcu group_drive/stage.rs, tests/admin_reply_fits.rs, tests/admin_open_query.rs; wz-admin tests/admin_reply_fits.rs: RunRef::of becomes ReplyRun::of."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0 in six forms (session-core codec form, mcu client-core, mcu client-core+codec-push+transport-multicast, mcu session-slot+adminspace, admin default and its required-features). Tests: session-core bundle_tests 98, multicast_tx 10; mcu 1+4+5; admin 3; all passed. No product code changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
