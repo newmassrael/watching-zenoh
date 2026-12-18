@@ -1,9 +1,13 @@
 title = "W2 PW-1: one walk of the rows a pass, the held input read in it"
 design = "docs/size/steps/pass-wait.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "l3-w2-pw1"
+change = "I5c2afdb38695e5f3a577bf8da0391e957d7c4aeb"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "l3-readturn"
 after = ["l3-W2-a2B4"]
-deletes = ["Session::faces_hold_input", "Session::unlent_due_us"]
+# The held-input walk inlined in Session::seat_wait goes; Session::faces_hold_input stays the one
+# body of Session::holds_input, what a program reads to know a step has work.
+deletes = []

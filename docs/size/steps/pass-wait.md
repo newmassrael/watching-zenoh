@@ -75,11 +75,13 @@ set (`pass_reading`) and told again, under a take of its own where no look told 
 
 Each step deletes what it names and keeps every test green; the measured deltas go to its row.
 
-- **PW-1, one walk of the rows a pass.** `face_waits` reads, in its one walk, each row's entry
-  and whether it holds input, and, where rows are lent, its earliest due; a row found holding input
-  ends the walk and the wait is none, as `faces_hold_input` ends it today. Deletes:
-  `Session::faces_hold_input` and, where rows are lent, `Session::unlent_due_us`'s walk. Target
-  **R**: the held-input walk inlined in `seat_wait`, **M**.
+- **PW-1, one walk of the rows a pass.** The pass gathers its faces' half first, before anything of
+  the session is read, and the gather's own stop at a row holding input (`FacesWaited::holds`)
+  makes the wait none, with no take of the lock, as `faces_hold_input` made it. Deletes the
+  held-input walk inlined in `seat_wait`; `Session::faces_hold_input` stays the one body of
+  `Session::holds_input`, what a program reads to know a step has work. The lent rows' due walk
+  (`unlent_due_us`) is linked in no image (`concurrent-reads` is off in each) and stays. Target **R**:
+  that walk's copy, **M**.
 - **PW-2, the seat kept in every form.** `ReaderOwn::seat` is kept in every build, and written
   only where its entries move, under the lock that moves them: the open, the session's turn, a port
   held or let go of as a handshake begins or ends (the hold owed, `hold_owed`, is written where it
