@@ -4,6 +4,8 @@ section = "5.5"
 status = "not-started"
 families = ["declare", "interest-replay"]
 cases = ["pico-peer-coop"]
-owner = "l3-sessions-1215"
+owner = "rx-deliver-1218"
 estimate = [400, 900]
 deletes = ["at_once::tell_rows"]
+# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision: its lane had no
+# live branch (docs/size/steps/sessions-map.md section 6).
