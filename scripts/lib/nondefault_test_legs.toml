@@ -3593,6 +3593,14 @@
 "wz-capi-core:drive::router_node:::896e84c3 access-acl-multicast" = ""
 "wz-capi-core:drive::router_node:::896e84c3 router-node" = ""
 
+# A router node's local face ends its queries by the node's `held-replies-at-deadline`, in a
+# build whose domain allows `deliver` (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on`):
+# the default build holds `discard` alone, so only this leg judges a face that hands what it
+# held. Scope `lane`, as the session's leg of the same policy.
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383" = "wz-capi-core|lane|drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says|"
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on" = ""
+"wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 router-node" = ""
+
 # Two multicast groups over the program's transport (`app-transport` beside the default `peer`
 # and `multicast-transport`).
 "wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused|"
@@ -8592,6 +8600,19 @@
 "wz-session-core:reply::in_place:::794a5576 rx-push" = ""
 "wz-session-core:reply::in_place:::794a5576 rx-response" = ""
 
+# The hold of a consolidating get keeps of a tie the reply its get's `consolidation-tie` names,
+# in a build whose domain allows `last` (`WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on`): the
+# default build holds `first` alone, so only this leg runs both rules. Scope `lane`: the
+# environment builds the session core again; its seconds are not measured on a build host yet.
+"wz-session-core:reply_hold::tests::an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps:c412d79b" = "wz-session-core|lane|reply_hold::tests::an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps|"
+"wz-session-core:reply_hold::tests::an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
+
+# The heap sink of a get keeps of a tie the reply its session's `consolidation-tie` names, in a
+# build whose domain allows `last`: only this leg has a session select `last`. Scope `lane`, as
+# the hold's leg.
+"wz-session-core:reply_sink::consolidating_sink_tests::unstamped_replies_tie_and_the_sessions_rule_names_the_one_kept:c412d79b" = "wz-session-core|lane|reply_sink::consolidating_sink_tests::unstamped_replies_tie_and_the_sessions_rule_names_the_one_kept|"
+"wz-session-core:reply_sink::consolidating_sink_tests::unstamped_replies_tie_and_the_sessions_rule_names_the_one_kept:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
+
 # A reply that mirrors its query's key, built and read back in either key space
 # (`response_build`'s aliased response, `shared-key-ids` beside `codec-response`). The build
 # of the row above, on the module path.
@@ -9367,6 +9388,12 @@
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other|"
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678 filter-listeners" = ""
+
+# The tables a session's open rules keep of a tie the reply its `consolidation-tie` names, in a
+# build whose domain allows `last`: only this leg has a session select `last`. Scope `lane`, as
+# the hold's leg.
+"wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b" = "wz-session-core|lane|session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names|"
+"wz-session-core:session_tables::tests::a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
 
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
