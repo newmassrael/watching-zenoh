@@ -1395,7 +1395,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held input
 /// that leaves the look at the life or the pump's due work to the next read that waits
 /// (`Session::row_turn`), or that still reads the clock for its wait (`Session::seat_wait`,
-/// `Session::link_wait`).
+/// `Session::seat_wait`).
 #[cfg(all(feature = "push", feature = "query"))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -2825,7 +2825,7 @@ fn a_message_reads_no_clock() {
 /// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
 /// atomic word, read with nothing held. Turned red
 /// by a wait that takes the session's lock before it reads the faces' facts
-/// (`Session::link_wait`, `Session::seat_wait`).
+/// (`Session::seat_wait`).
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
     each_seed(|seed| {
