@@ -5181,11 +5181,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(dialect) = canon else {
             return self.publish_on_wire_all(keyexpr, wire, payload, opts);
         };
-        let mut sent = Err(FanoutError::ExceedsCapacity);
-        crate::engine::in_canon_form(keyexpr, dialect, &mut |form| {
-            sent = self.publish_on_wire_all(form, &WireKey::literal(), payload, opts);
-        });
-        sent
+        crate::engine::in_canon_form(keyexpr, dialect, |form| {
+            self.publish_on_wire_all(form, &WireKey::literal(), payload, opts)
+        })
+        .unwrap_or(Err(FanoutError::ExceedsCapacity))
     }
 
     /// The session's [`SessionApi::put_plain_filtered`].
