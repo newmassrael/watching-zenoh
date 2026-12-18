@@ -1441,39 +1441,68 @@ impl TypeGraph {
     /// `Box`, a cell, an array); the generic type of the workspace a field gives it to as an
     /// argument (`Head<Config>`: the generic type keeps it, as its parameter, and the type of the
     /// field does not); a type a field of which projects an associated type an impl gives as it
-    /// (`E::Config`). A borrow, a pointer, a function pointer and a `PhantomData` carry none,
-    /// and an alias is read where it is named.
+    /// (`E::Config`); the generic type an associated type a field projects, or one that type
+    /// projects, gives it to (`type Config = Head<Value>`). A borrow, a pointer, a function
+    /// pointer and a `PhantomData` carry none, and an alias is read where it is named.
     pub fn carriers(&self, value: &BTreeSet<DefId>) -> BTreeMap<DefId, String> {
-        // What each associated type an impl gives carries as itself, to a fixpoint over a work
-        // list: one that projects another carries what that one does, and one that projects
-        // itself, alone or through others, carries nothing by that.
-        let assocs: Vec<(DefId, &Shape)> = self
+        // Each associated type an impl gives, walked once: whether it carries the value as itself,
+        // the generic types its shape gives it to, and what it projects.
+        struct Given {
+            itself: bool,
+            inner: BTreeMap<DefId, String>,
+            projected: Vec<(DefId, String, String)>,
+        }
+        let assocs: Vec<DefId> = self
             .defs
             .iter()
             .enumerate()
-            .filter(|(_, def)| def.of_impl)
-            .filter_map(|(id, def)| def.alias.as_ref().map(|alias| (id, alias)))
+            .filter(|(_, def)| def.of_impl && def.alias.is_some())
+            .map(|(id, _)| id)
             .collect();
-        let mut carrying: BTreeSet<DefId> = BTreeSet::new();
-        let mut askers: BTreeMap<DefId, Vec<DefId>> = BTreeMap::new();
-        for &(assoc, alias) in &assocs {
-            let mut out = BTreeMap::new();
+        let matching = |suffix: &str| -> Vec<DefId> {
+            assocs
+                .iter()
+                .copied()
+                .filter(|&given| self.defs[given].name.ends_with(suffix))
+                .collect()
+        };
+        let mut walked: BTreeMap<DefId, Given> = BTreeMap::new();
+        for &assoc in &assocs {
+            let Some(alias) = self.defs[assoc].alias.as_ref() else {
+                continue;
+            };
+            let mut inner = BTreeMap::new();
             let mut projected = Vec::new();
-            self.carried_in(assoc, alias, value, "", &mut out, &mut projected);
-            if out.contains_key(&assoc) {
-                carrying.insert(assoc);
-            }
-            for (holder, suffix, _) in projected {
-                if holder != assoc {
-                    continue;
-                }
-                for &(given, _) in &assocs {
-                    if self.defs[given].name.ends_with(&suffix) {
-                        askers.entry(given).or_default().push(assoc);
+            let named = self.defs[assoc].key();
+            self.carried_in(assoc, alias, value, &named, &mut inner, &mut projected);
+            let itself = inner.remove(&assoc).is_some();
+            walked.insert(
+                assoc,
+                Given {
+                    itself,
+                    inner,
+                    projected,
+                },
+            );
+        }
+        // What each carries as itself, to a fixpoint over a work list: one that projects another
+        // carries what that one does, and one that projects itself, alone or through others,
+        // carries nothing by that.
+        let mut askers: BTreeMap<DefId, Vec<DefId>> = BTreeMap::new();
+        for (&assoc, given) in &walked {
+            for (holder, suffix, _) in &given.projected {
+                if *holder == assoc {
+                    for asked in matching(suffix) {
+                        askers.entry(asked).or_default().push(assoc);
                     }
                 }
             }
         }
+        let mut carrying: BTreeSet<DefId> = walked
+            .iter()
+            .filter(|(_, given)| given.itself)
+            .map(|(&assoc, _)| assoc)
+            .collect();
         let mut work: Vec<DefId> = carrying.iter().copied().collect();
         while let Some(given) = work.pop() {
             for &asker in askers.get(&given).into_iter().flatten() {
@@ -1483,27 +1512,59 @@ impl TypeGraph {
             }
         }
         let mut out = BTreeMap::new();
+        let mut pending: Vec<(DefId, String, String)> = Vec::new();
         for (id, def) in self.defs.iter().enumerate() {
             if def.kind == DefKind::Alias {
                 continue;
             }
             for field in &def.fields {
                 let named = format!("{}.{}", def.name, field.name);
-                let mut projected = Vec::new();
-                self.carried_in(id, &field.shape, value, &named, &mut out, &mut projected);
-                for (holder, suffix, field) in projected {
-                    if let Some(&given) = carrying
-                        .iter()
-                        .find(|&&given| self.defs[given].name.ends_with(&suffix))
-                    {
-                        out.entry(holder).or_insert_with(|| {
-                            format!(
-                                "{field} projects {}, which carries it",
-                                self.defs[given].key()
-                            )
-                        });
-                    }
+                self.carried_in(id, &field.shape, value, &named, &mut out, &mut pending);
+            }
+        }
+        // The associated types a field projects, and those they project in turn, are kept where
+        // the field is: the generic types their shapes give the value to carry it there.
+        let mut reached: BTreeSet<DefId> = BTreeSet::new();
+        let mut work: Vec<DefId> = pending
+            .iter()
+            .flat_map(|(_, suffix, _)| matching(suffix))
+            .collect();
+        while let Some(assoc) = work.pop() {
+            if !reached.insert(assoc) {
+                continue;
+            }
+            if let Some(given) = walked.get(&assoc) {
+                for (_, suffix, _) in &given.projected {
+                    work.extend(matching(suffix));
                 }
+            }
+        }
+        for assoc in &reached {
+            let Some(given) = walked.get(assoc) else {
+                continue;
+            };
+            for (&holder, why) in &given.inner {
+                out.entry(holder).or_insert_with(|| why.clone());
+            }
+            pending.extend(
+                given
+                    .projected
+                    .iter()
+                    .filter(|(holder, _, _)| holder != assoc)
+                    .cloned(),
+            );
+        }
+        for (holder, suffix, field) in pending {
+            if let Some(&given) = carrying
+                .iter()
+                .find(|&&given| self.defs[given].name.ends_with(&suffix))
+            {
+                out.entry(holder).or_insert_with(|| {
+                    format!(
+                        "{field} projects {}, which carries it",
+                        self.defs[given].key()
+                    )
+                });
             }
         }
         out
@@ -2868,6 +2929,47 @@ mod tests {
                 "a::Tail".to_string(),
                 "Tail.link projects a::<A as Chain>::Link, which carries it".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn a_generic_an_associated_type_gives_the_value_to_carries_it_where_a_field_projects_it() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Config { port: u16 }\n\
+             pub struct Head<F> { f: F }\n\
+             pub struct Wrap<F> { f: F }\n\
+             pub struct Kept<F> { f: F }\n\
+             pub trait Engine { type Cfg; type Deep; type Spare; }\n\
+             pub struct Coop;\n\
+             pub struct Tok;\n\
+             impl Engine for Coop { type Cfg = Head<Config>; type Deep = u8; type Spare = u8; }\n\
+             impl Engine for Tok { type Cfg = <Tok as Engine>::Deep; type Deep = Wrap<Config>; \
+             type Spare = Kept<Config>; }\n\
+             pub struct Half<E: Engine> { cfg: E::Cfg }\n",
+        )]);
+        let value: BTreeSet<usize> = [id(&g, "a::Config")].into_iter().collect();
+        let found: Vec<(String, String)> = g
+            .carriers(&value)
+            .into_iter()
+            .map(|(d, why)| (g.defs[d].key(), why))
+            .collect();
+        // Half keeps what Head and Wrap keep and names neither; Kept is given it by an associated
+        // type no field projects, and is kept nowhere.
+        assert_eq!(
+            found,
+            [
+                (
+                    "a::Head".to_string(),
+                    "a parameter of Head given by a::<Coop as Engine>::Cfg names a::Config"
+                        .to_string()
+                ),
+                (
+                    "a::Wrap".to_string(),
+                    "a parameter of Wrap given by a::<Tok as Engine>::Deep names a::Config"
+                        .to_string()
+                ),
+            ]
         );
     }
 
