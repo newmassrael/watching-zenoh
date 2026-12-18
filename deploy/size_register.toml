@@ -365,8 +365,8 @@ steps = ["G0-lt"]
 function = "wz_capi_pico::keyexpr::canonized_then"
 cases = ["*"]
 owner = "door-query"
-steps = ["D1-a"]
-reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), a row on the door-query lane's branch; the declarations' are D1-a's"
+steps = ["D1-a", "QP-1"]
+reason = "the get's and the put's copies are QP-1's (docs/size/steps/query-path.md section 4), written by the engine's one cold body; the declarations' are D1-a's; the advanced publisher's declaration keeps the last"
 
 [[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"

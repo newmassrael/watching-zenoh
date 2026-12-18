@@ -99,8 +99,9 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
     Ok(key)
 }
 
-/// Hands `send` the text a put or a get sends of the key `ke` lends, whose text `key` the caller
-/// read and judged, and whether that text is a rewriting of the key's own: the key's text where it
+/// Hands `send` the text an advanced publisher is declared on of the key `ke` lends, whose text
+/// `key` the caller read and judged, and whether that text is a rewriting of the key's own: the
+/// key's text where it
 /// is in canon form, and otherwise its canon form, which a router matches as the key's set, or
 /// `Z_EINVAL` where the text has none, which no router delivers (zenohd drops such a key with
 /// `Invalid KE reached the system`).
@@ -113,6 +114,7 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
 ///
 /// # Safety
 /// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
+#[cfg(feature = "advanced")]
 #[inline]
 pub(crate) unsafe fn with_sent_key<R>(
     ke: *const z_loaned_keyexpr_t,
@@ -132,7 +134,8 @@ pub(crate) unsafe fn with_sent_key<R>(
 /// is, the dialect of the session's keys for one that is not, kept in that form where the session
 /// keeps its keys and named by no declaration of the caller's, which covers the text as given, and
 /// `Z_EINVAL` where the text has no form within the bound, which no router delivers. A key a
-/// constructor proved canon ([`PROVEN_CANON`]) is not walked again, as [`with_sent_key`] reads it.
+/// constructor proved canon ([`PROVEN_CANON`]) is not walked again. The form is written where the
+/// key is sent, on a cold frame of its own (`wz_capi_coop::in_canon_form`).
 ///
 /// # Safety
 /// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
@@ -164,6 +167,7 @@ fn form_within_bound(key: &str) -> Result<Option<KeyexprDialect>, ZResult> {
 
 /// [`with_sent_key`]'s rewriting: `key`'s canon form, in a room of the bound on this frame alone,
 /// handed to `send`, so the frame of a send of a key in canon form holds no room.
+#[cfg(feature = "advanced")]
 #[cold]
 #[inline(never)]
 fn canonized_then<R>(key: &str, send: impl FnOnce(&str, bool) -> R) -> Result<R, ZResult> {
@@ -1321,7 +1325,7 @@ pub(crate) unsafe fn declare_keyexpr_on(
         Ok(key) => {
             // The literal passed the whole outbound gate above where the session judges keys;
             // otherwise the declaration keeps what was proved of the key it names, so a key not
-            // proved canon is judged where it is sent, and sent in its canon form (`with_sent_key`).
+            // proved canon is judged where it is sent, and sent in its canon form (`declared_form`).
             let proof = if state.ext.key_gate().judges() {
                 PROVEN
             } else {
@@ -1761,7 +1765,7 @@ unsafe fn key_make(
         Err(_) => return Z_EINVAL,
     };
     // A text taken verbatim is proved only where it is in canon form: one that is not stays
-    // unmarked, which a put or a get of it reads to send its canon form (`with_sent_key`).
+    // unmarked, which a put or a get of it reads to send its canon form (`declared_form`).
     let proof = if form != PartsForm::Verbatim || judge_canon(canon, false).is_ok() {
         proof_of_canon(canon)
     } else {

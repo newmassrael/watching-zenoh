@@ -758,27 +758,45 @@ impl PicoReply {
 
 #[cfg(any(feature = "query", feature = "advanced"))]
 impl wz_session_core::callbacks::GetCallback for PicoReply {
+    /// A C program's marshal is told to hide the timestamp ([`crate::get::marshal_reply`]) and
+    /// copies nothing; an owner's function reads the reply itself, so it is handed one with no
+    /// timestamp where it is not shown one, as a `RawSample` is.
     #[inline]
-    fn hand(&self, reply: &ReplyRef<'_>) {
+    fn hand(&self, reply: &ReplyRef<'_>, shows_timestamp: bool) {
         match self {
             #[cfg(feature = "query")]
             Self::C(closure) => {
                 if let Some(call) = closure.parts.call {
                     // SAFETY: `Self::c`'s contract: the closure's own C function with its own
                     // context, which may be called from here, now.
-                    unsafe { crate::get::marshal_reply(call, closure.parts.context, reply) }
+                    unsafe {
+                        crate::get::marshal_reply(
+                            call,
+                            closure.parts.context,
+                            reply,
+                            shows_timestamp,
+                        )
+                    }
                 }
             }
             #[cfg(all(feature = "query", feature = "get-options"))]
             Self::Told { reply: told, .. } => {
                 if let Some(call) = told.parts.call {
                     // SAFETY: `Self::c`'s contract, which the told form keeps.
-                    unsafe { crate::get::marshal_reply(call, told.parts.context, reply) }
+                    unsafe {
+                        crate::get::marshal_reply(call, told.parts.context, reply, shows_timestamp)
+                    }
                 }
             }
             // SAFETY: `MadeReply::of_owner`'s contract: the call may be made from here, now.
             #[cfg(feature = "advanced")]
-            Self::Owned(owned) => unsafe { (owned.call)(owned.context, reply) },
+            Self::Owned(owned) => unsafe {
+                if shows_timestamp || reply.timestamp.is_none() {
+                    (owned.call)(owned.context, reply)
+                } else {
+                    (owned.call)(owned.context, &reply.without_timestamp())
+                }
+            },
         }
     }
 }

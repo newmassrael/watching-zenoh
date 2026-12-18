@@ -3762,6 +3762,69 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
 }
 
 #[test]
+fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        pending_queries: 1,
+        ..rows()
+    });
+    let ask = || PendingGetAsk {
+        kind: GetKind::Query,
+        accept: ReplyAcceptance::Matching("k"),
+        mode: ConsolidationMode::None,
+        deadline: 100,
+        told: DeadlineTold::Reply,
+    };
+    let reserved = tables.reserve_get(ask()).unwrap().begun();
+    assert_eq!(
+        tables
+            .pending_get(reserved.request())
+            .map(|(handle, _)| handle),
+        None,
+        "a reservation dropped unfilled leaves no row"
+    );
+    assert_eq!(
+        tables.next_get_deadline(),
+        None,
+        "nor a due time for a get that never began"
+    );
+    let begun = tables
+        .begin_get(ask(), 7)
+        .expect("the one row the reservation took is free again");
+    assert_ne!(begun.handle, reserved.handle, "at its next generation");
+}
+
+#[test]
+fn a_filled_get_is_the_row_its_request_finds() {
+    let mut tables = of_build::<Calls>();
+    let slot = tables
+        .reserve_get(PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Matching("k"),
+            mode: ConsolidationMode::Latest,
+            deadline: 100,
+            told: DeadlineTold::Reply,
+        })
+        .unwrap();
+    let reserved = slot.begun();
+    let (begun, row) = slot.fill(7);
+    assert_eq!(begun, reserved, "the get is what its reservation named");
+    let handed: *const _ = row;
+    let (found, kept) = tables.pending_get(begun.request()).unwrap();
+    assert_eq!(found, begun.handle);
+    assert!(
+        core::ptr::eq(handed, kept),
+        "the row handed at the fill is the one its request finds"
+    );
+    assert_eq!(**kept.callback(), 7);
+    assert_eq!(
+        (kept.gate(), kept.mode()),
+        (Some("k"), ConsolidationMode::Latest)
+    );
+    assert_eq!(tables.next_get_deadline(), Some(100));
+}
+
+#[test]
 fn a_full_get_table_refuses_and_hands_the_callback_back() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {

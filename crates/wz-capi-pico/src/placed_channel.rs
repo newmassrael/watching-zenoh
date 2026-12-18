@@ -1931,6 +1931,7 @@ mod tests {
             wz_session_core::callbacks::GetCallback::hand(
                 &reply_callback(closure, None),
                 &ReplyRef::new(1, "demo/placed", kind, payload),
+                true,
             );
         }
 

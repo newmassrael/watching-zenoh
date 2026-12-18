@@ -720,7 +720,7 @@ mod world_tests {
     /// the link the session dialled, slot 0, the listening session's id at its far end and the
     /// send taken; a report with no room counts the same send past it. The CONTROL is the get's
     /// end, answered by the listening session's queryable. Turned red by a door that lends the
-    /// options no report (`get_family`'s `link_report`), counts them anywhere but in the
+    /// options no report (`order_get`'s `link_report`), counts them anywhere but in the
     /// program's report (`ReportOut::count`), or names the peer by another id.
     #[test]
     fn a_gets_report_names_the_link_it_went_out_on_by_its_slot_and_its_peer() {

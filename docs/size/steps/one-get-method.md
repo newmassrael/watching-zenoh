@@ -116,6 +116,32 @@ table; engine lines read at `40e52bfc6e`, cited here at main's `crates/wz-capi-c
 | the groups' code: `engine/group.rs` 240, `wz-capi-port/src/group.rs` 50, `multicast_tx` 42 | | 332 |
 | the rest (faces, direct, reach, ledger, link sets, clock) | | 845 |
 
+### 3.1b The same bytes by zenoh-pico's step
+
+`get_on` of api (explain at `40e52bfc6e`), each line put with the step of `_z_query` it does
+(section 2); the lines are of that commit.
+
+| step | wz bytes | where most of it lies | pico |
+|---|---:|---|---:|
+| the record taken and filled | 1,752 | `begin_get` 452, the row's write into its slot 246, the slot's room 214, `vacant_in` 75 | 331 |
+| the callback carried and dropped | 1,332 | the drop of a refused row inlined at `*unbegun = ...` 334, at the end of `ask_legs` 285, the callback moved into `GetBy` 156, `cancel_get` 141 | 64 |
+| what is owed | 1,142 | `get_legs` 362, `handed` 178, `lodge` 145, the leg writes of `session_tables` 279 | 57 |
+| the frame and code of no line | 1,279 | `get_on`'s own frame 1,010 | |
+| the groups asked | 882 | the groups' rounds of `ask_legs` 505, `group.rs` 261 | |
+| the request described | 800 | `GetSend` 284, `LentRequest::new` 202, the parts moved 96 | 138 |
+| the faces walked and sent | 716 | `names_on_wire` 90, `telling` 81, the walk's own lines 157 | 248 |
+| the token registered | 172 | | |
+| the door | 149 | | 83 |
+| rest | 97 | | 140 |
+| all | 8,321 | | 1,061 |
+
+What it shows: the record and its callback (3,084 against 395) are the largest step over zenoh-pico,
+then what is owed (1,142 against 57). zenoh-pico writes the callback's three words into the record
+where it lies and runs the dropper once; wz moves the callback through `GetBy`, `ReplyRow` and
+`PendingGetRow` into the slot, and the drop glue of a whole row is inlined wherever a row may
+end. GQ-1 measured that moving the row through the issue's results costs more than it deletes
+(section 6): the record is written once, in place, in its slot, or it is not moved at all.
+
 ### 3.2 The forms: what is done twice
 
 - **Q1, the get described across the seam four times.** The door's `QueryAsk` is read into
@@ -247,5 +273,9 @@ coordinator with the symbols that grew, as `get-one-life.md`'s G1b went back. A 
 step of this replacement whatever its deltas (they are recorded in its row); its pass or fail
 decides the next.
 
-GQ-1 is first: the largest body of the cell (`get_on`), and the one whose new shape (the op as one
-body of the core over the session) every later step repeats.
+GQ-1 was first, and was withdrawn: the get's record made before the hold and every refusal handing
+it back by one door grew `get_on` (api +1,008, pdef +256, nostd 0); the begun row handed back by the
+core in place of its look-up alone grew it too (api +16). A record as large as `ReplyRow` moved
+through a result or an `Err` is copied and its drop glue inlined at each return; the next step
+writes the record once, in its slot, and leaves the callback where the door holds it until then
+(section 3.1b).

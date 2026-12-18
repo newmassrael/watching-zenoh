@@ -147,6 +147,9 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
             // handler's refusal (`vendor/zenoh-pico/src/session/cancellation.c` @
             // `? Z_ERR_CANCELLED`).
             Refusal::Cancelled => crate::result::Z_ERR_CANCELLED,
+            // A session held for its program to start has no link to ask: wz's own code, as every
+            // call that asks its links answers it.
+            Refusal::NotStarted => crate::result::ZEXT_ERR_SESSION_NOT_STARTED,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
     }
@@ -278,6 +281,28 @@ mod tests {
         assert_eq!(
             refusal_code(Refusal::GroupsPastBound, Door::Get),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            refusal_code(Refusal::TableFull, Door::Get),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "CONTROL: a full table at the same door"
+        );
+    }
+
+    /// A get the engine refused for its session's life answers the code of that life at the get's
+    /// door: closed for a session whose close began, and wz's own code for one held for its start.
+    /// The CONTROL is a full table, which answers pico's out of memory at the same door. Turned red
+    /// by a get door that reads a session not started as want of room.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_refused_for_its_sessions_life_answers_that_life() {
+        assert_eq!(
+            refusal_code(Refusal::NotStarted, Door::Get),
+            crate::result::ZEXT_ERR_SESSION_NOT_STARTED
+        );
+        assert_eq!(
+            refusal_code(Refusal::Closed, Door::Get),
+            Z_ERR_SESSION_CLOSED
         );
         assert_eq!(
             refusal_code(Refusal::TableFull, Door::Get),

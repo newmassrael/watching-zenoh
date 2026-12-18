@@ -133,10 +133,6 @@ use core::ffi::c_void;
 use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-use wz_capi_port::Refusal;
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-use wz_capi_port::SessionApi as _;
 use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::policy::HeldPayloadPieces;
 
@@ -353,9 +349,14 @@ impl ReplyMarshal {
     ///
     /// # Safety
     /// The marshal is let go before `sample`, `payload` and the borrows they hold end.
-    unsafe fn lent(view: &ReplyRef<'_>, sample: &SampleRef<'_>, payload: &ByteBuf) -> Self {
+    unsafe fn lent(
+        view: &ReplyRef<'_>,
+        sample: &SampleRef<'_>,
+        payload: &ByteBuf,
+        shows_timestamp: bool,
+    ) -> Self {
         // SAFETY: the caller's.
-        let mut lent = unsafe { SampleMarshal::lent(sample, true) };
+        let mut lent = unsafe { SampleMarshal::lent(sample, shows_timestamp) };
         if payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del) {
             // SAFETY: the caller's: `payload` outlives the marshal.
             unsafe { lent.view_payload(payload) };
@@ -577,7 +578,7 @@ pub(crate) fn reply_callback(
 }
 
 /// Hand `view` to a C reply closure: the function the get's callback holds, erased, called with
-/// `context`.
+/// `context`, the reply's timestamp shown only when `shows_timestamp`.
 ///
 /// # Safety
 /// `call` is a reply callback `erase_reply_call` erased, `context` its closure's context, and
@@ -586,9 +587,10 @@ pub(crate) unsafe fn marshal_reply(
     call: wz_capi_port::CCall,
     context: *mut c_void,
     view: &ReplyRef<'_>,
+    shows_timestamp: bool,
 ) {
     // SAFETY: the caller's.
-    unsafe { hand_reply(call, context, view) };
+    unsafe { hand_reply(call, context, view, shows_timestamp) };
 }
 
 /// A C reply closure's parts as the cooperative engine's get holds them: this ABI's own get
@@ -630,13 +632,18 @@ fn erase_reply_call(
 ///
 /// # Safety
 /// [`marshal_reply`]'s.
-unsafe fn hand_reply(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
+unsafe fn hand_reply(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    view: &ReplyRef<'_>,
+    shows_timestamp: bool,
+) {
     // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
     // drops a reply its heap cannot hold.
     let pieces = crate::session::opening_policy().held_payload_pieces();
     lend_parts(view, pieces, &mut |parts| {
         // SAFETY: the caller's.
-        unsafe { hand_whole(call, context, view, parts) }
+        unsafe { hand_whole(call, context, view, parts, shows_timestamp) }
     });
 }
 
@@ -649,11 +656,12 @@ unsafe fn hand_whole(
     context: *mut c_void,
     view: &ReplyRef<'_>,
     parts: &ReplyParts<'_>,
+    shows_timestamp: bool,
 ) {
     let sample = ReplyMarshal::sample_of(view, parts);
     // SAFETY: the marshal is dropped at the end of this call, before `sample` and inside the
     // borrows of `view` and `parts`.
-    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload) };
+    let mut marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload, shows_timestamp) };
     // pico hands its reply callback a mutable reply (`z_closure_reply_callback_t`), so the pointer
     // is the marshal's mutable one, erased to the port's argument.
     let reply = core::ptr::from_mut(&mut marshal)
@@ -766,7 +774,7 @@ pub struct z_get_options_t {
     /// Cancelling the token unregisters this get's pending replies on every
     /// face; an ALREADY-cancelled token fails the call with `Z_ERR_CANCELLED`
     /// and sends no Query, both mirroring upstream (see
-    /// `crate::get::fan_get`).
+    /// `wz_capi_coop::Session::issue_get`).
     #[cfg(feature = "unstable-api")]
     pub cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t,
     pub accept_replies: z_reply_keyexpr_t,
@@ -1030,10 +1038,13 @@ pub(crate) struct GetMoved {
     source_info: Option<wz_session_core::sample::SourceInfo>,
     /// The token the program handed the get, which the door takes before it asks.
     pub(crate) token: Option<Strong<CancellationToken>>,
+    /// How the get asks, as its options state it: the defaults for options that state none, a
+    /// querier's get taking its querier's; of a liveliness snapshot, how long it stands alone.
+    pub(crate) shape: GetShape,
 }
 
 impl GetMoved {
-    /// What a NULL options pointer moves in: nothing.
+    /// What a NULL options pointer moves in: nothing, the get asked at the defaults.
     pub(crate) fn none() -> Self {
         Self {
             payload: Ok(None),
@@ -1041,12 +1052,13 @@ impl GetMoved {
             encoding: None,
             source_info: None,
             token: None,
+            shape: GetShape::defaults(),
         }
     }
 
-    /// What the options at `options` move in, taken where `facts` says each lies: nothing for
-    /// NULL options, and nothing of a field the struct has none of. One body for every get door's
-    /// options, out of line so that no door holds a copy of it.
+    /// What the options at `options` move in and the shape they state, each read where `facts`
+    /// says it lies: nothing for NULL options, and nothing of a field the struct has none of. The
+    /// one reader of every get door's options, out of line so that no door holds a copy of it.
     ///
     /// # Safety
     /// `options` is null or points at a live struct of the type `facts` was written for, its
@@ -1063,6 +1075,15 @@ impl GetMoved {
                 unsafe { field(at, offset) }
             })
         };
+        let mut shape = match facts.shape {
+            // SAFETY: the caller's: `at` is a live struct of the type the shape's facts name.
+            Some(shape) => unsafe { GetShape::of(at, shape) },
+            None => GetShape::defaults(),
+        };
+        if let Some(offset) = facts.timeout_ms {
+            // SAFETY: the caller's: the offset is a `u64` field of the struct at `at`.
+            shape.timeout_ms = unsafe { field(at, offset) };
+        }
         // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
         unsafe {
             Self {
@@ -1078,6 +1099,7 @@ impl GetMoved {
                 ),
                 #[cfg(not(feature = "unstable-api"))]
                 token: None,
+                shape,
             }
         }
     }
@@ -1086,7 +1108,7 @@ impl GetMoved {
     /// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
     /// its code once the closure is adopted, so the closure's drop reports the get over. What was
     /// taken stays where it lies, let go of with it on a refusal and lent as the query otherwise.
-    /// Read by the one get body alone ([`get_family`]), which holds it.
+    /// Read by the one get body alone ([`order_get`]), which holds it.
     ///
     /// # Safety
     /// `callback` must be null or a valid moved reply closure.
@@ -1302,6 +1324,11 @@ pub(crate) struct GetFacts {
     /// A `*mut z_moved_cancellation_token_t`: pico declares the field only with its unstable API.
     #[cfg(feature = "unstable-api")]
     pub(crate) token: Option<usize>,
+    /// Where the struct states the get's shape; `None` for one that states none, read as the
+    /// defaults.
+    pub(crate) shape: Option<&'static ShapeFacts>,
+    /// A `u64`: how long a liveliness snapshot stands, the one value of a shape its struct states.
+    pub(crate) timeout_ms: Option<usize>,
 }
 
 /// What `z_get_options_t` moves into a get.
@@ -1318,6 +1345,8 @@ pub(crate) static GET_MOVED: GetFacts = GetFacts {
         z_get_options_t,
         cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
     )),
+    shape: Some(&GET_SHAPE),
+    timeout_ms: None,
 };
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
@@ -1336,7 +1365,8 @@ pub(crate) unsafe fn parameters_in<'a>(
 }
 
 /// Where a get is asked from: a session, with the get's options, a querier, with the get's
-/// options, or the session a liveliness snapshot is asked on. The one difference between the get doors, which [`get_family`] reads.
+/// options, or the session a liveliness snapshot is asked on. The one difference between the get
+/// doors, which [`order_get`] reads.
 pub(crate) enum GetFrom {
     Session {
         on: OnSession,
@@ -1379,314 +1409,6 @@ impl OnSession {
             fallback: NodeFallback::Nothing,
             links: DoorLinks::NONE,
         }
-    }
-}
-
-/// What a get asks of the faces it reaches: a query, by its shape and the encoding a value with
-/// none of its own is sent with (a querier's), or the liveliness tokens alive under its key, by
-/// how long the snapshot stands. The engine's one get takes either ([`wz_capi_port::GetOf`]).
-pub(crate) enum Asks<'a> {
-    Query {
-        shape: GetShape,
-        fallback: Option<&'a crate::encoding::OwnedEncoding>,
-    },
-    #[cfg(feature = "liveliness-get")]
-    Tokens { timeout_ms: u32 },
-}
-
-/// What a get asks under, read where it is asked from: the session's engine, the key and its wire
-/// form, what it asks and whom it is asked for.
-pub(crate) struct GetSource<'a> {
-    pub(crate) engine: &'a EngineHold,
-    pub(crate) keyexpr: &'a str,
-    pub(crate) wire: WireKey,
-    pub(crate) asks: &'a Asks<'a>,
-    pub(crate) asked_for: GetFor,
-}
-
-/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
-/// write filter of the querier asking, by which the engine decides the links the get goes out on
-/// as the session's `write-filter-scope` says
-/// ([`wz_capi_port::SessionApi::get_through_filter`]), and the set of links the get or its
-/// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
-/// for a get of the session.
-pub(crate) struct GetFor {
-    /// Whom the get is asked for, which ends it as it goes: a querier, as zenoh-pico's querier
-    /// undeclaration ends its pending queries (`wz_capi_port::SessionApi::cancel_gets_of`). None for a get of
-    /// the session.
-    pub(crate) owner: Option<wz_capi_port::GetsOwner>,
-    pub(crate) target_peer: Option<SessionZid>,
-    pub(crate) node_fallback: NodeFallback,
-    pub(crate) filter: Option<wz_capi_port::FilterId>,
-    /// The set, with the rule a querier states it is read by.
-    pub(crate) links: EntityLinks,
-}
-
-impl GetFor {
-    /// A get of the session: no node, no filter, no set of links, no owner.
-    pub(crate) const SESSION: Self = Self {
-        owner: None,
-        target_peer: None,
-        node_fallback: NodeFallback::Nothing,
-        filter: None,
-        links: EntityLinks::ANY,
-    };
-}
-
-/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
-/// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`,
-/// `zext_liveliness_get`): the moved parts of the options taken, the closure adopted, what the get
-/// asks under read from where it is asked ([`GetFrom`]), the closure made the get's callback with
-/// a hold of whom it is asked under, and the engine's one get asked ([`Getting::ask`]). `ext` is what a wz door adds to its twin
-/// (`crate::get_end`): the get's end told where it says, and the door's own refusal answered once
-/// the closure is adopted; every upstream door hands [`crate::get_end::GetExt::NONE`].
-///
-/// The moved closure and the moved parts of the options are consumed on EVERY path
-/// ([`GetMoved`]); from the adoption on the closure owns the C `drop(context)`, so every early
-/// return frees it and, because the drop IS the completion signal, reports the get over. There is
-/// no pico behaviour to mirror for a null callback (pico dereferences it and crashes); the standard
-/// is this function's own consume-on-every-path contract.
-///
-/// # Safety
-/// The pointers `from` carries are null or valid values of their types; `parameters` is null or
-/// readable for `parameters_len` bytes; `callback` is null or a valid moved reply closure; the
-/// door's half of a told get, when `ext` names one, stands for the call.
-#[inline(never)]
-pub(crate) unsafe fn get_family(
-    from: GetFrom,
-    parameters: *const core::ffi::c_char,
-    parameters_len: usize,
-    callback: *mut z_moved_closure_reply_t,
-    ext: crate::get_end::GetExt,
-) -> ZResult {
-    let (options, facts): (*mut c_void, _) = match &from {
-        GetFrom::Session { options, .. } => (options.cast(), &GET_MOVED),
-        GetFrom::Querier { options, .. } => (options.cast(), &crate::querier::QUERIER_GET_MOVED),
-        #[cfg(feature = "liveliness-get")]
-        GetFrom::Liveliness { options, .. } => {
-            (options.cast(), &crate::liveliness::LIVELINESS_GET_MOVED)
-        }
-    };
-    let mut get = Getting {
-        moved: GetMoved::of(options, facts),
-        parameters: parameters_in(parameters, parameters_len),
-        ext,
-    };
-    let closure = match get.moved.adopt(callback) {
-        Ok(adopted) => adopted,
-        Err(code) => return code,
-    };
-    #[cfg(any(
-        feature = "get-options",
-        feature = "get-to-peer",
-        feature = "switch-doors"
-    ))]
-    if ext.refused() != Z_OK {
-        return ext.refused();
-    }
-    // A refusal drops the closure adopted above, or the callback made of it, so the get is
-    // reported over with nothing sent.
-    let asked = match &from {
-        GetFrom::Session { on, options } => {
-            let asks = Asks::Query {
-                shape: GetShape::of(options.cast(), &GET_SHAPE),
-                fallback: None,
-            };
-            session_get(on, &asks, closure, &mut get)
-        }
-        GetFrom::Querier { querier, .. } => {
-            crate::querier::get_through(*querier, closure, &mut get)
-        }
-        #[cfg(feature = "liveliness-get")]
-        GetFrom::Liveliness { on, options } => {
-            crate::liveliness::get_tokens(on, *options, closure, &mut get)
-        }
-    };
-    match asked {
-        Ok(code) | Err(code) => code,
-    }
-}
-
-/// A get whose closure is adopted: what its options moved in, its parameters and what a wz door
-/// adds, for the length of the call.
-pub(crate) struct Getting<'a> {
-    moved: GetMoved,
-    parameters: &'a [u8],
-    ext: crate::get_end::GetExt,
-}
-
-impl Getting<'_> {
-    /// Ask the engine's one get under what `source` says, of a query or of a liveliness snapshot,
-    /// across the fan ([`fan_get_told`]), its replies handed to `callback`. What the get asks under
-    /// is read where its maker wrote it.
-    // Out of line: one body under the session's gets, a querier's and a snapshot's.
-    #[inline(never)]
-    pub(crate) fn ask(
-        &mut self,
-        source: &GetSource<'_>,
-        callback: crate::session::Reply,
-    ) -> ZResult {
-        let engine = source.engine;
-        let asked_for = &source.asked_for;
-        // A get of any kind on a prepared session has no one to ask, and would end at once as one
-        // nobody answered: refused as a put on it is. One on a closed session, or one whose close
-        // has begun, is refused as every call on it is, its closure dropped as the call returns.
-        let refused = crate::pubsub::life_refusal(engine);
-        if refused != Z_OK {
-            return refused;
-        }
-        let token = self.moved.token.take().map(TokenRef::shared);
-        let mut request;
-        // The set a snapshot is asked on: a query carries its own.
-        let (kind, of, snapshot_links) = match source.asks {
-            Asks::Query { shape, fallback } => {
-                // A get on a session the application drives while no link of it is up asks nobody,
-                // and is counted (`wz_capi_coop::Session::write_unlinked`): answered `Z_OK` with its
-                // closure dropped as the call returns, as zenoh-pico's get with no peer to ask ends
-                // at once (`vendor/zenoh-pico/src/net/primitives.c` @
-                // `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`).
-                if engine.write_unlinked() {
-                    return Z_OK;
-                }
-                request = self.moved.ask(self.parameters, *shape, *fallback);
-                // Set where the query lies, as the target is below; an engine that cannot honour a
-                // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
-                // (`refusal::refusal_code`).
-                request.links = asked_for.links.set();
-                #[cfg(feature = "entity-link-rules")]
-                {
-                    request.link_rule = asked_for.links.rule();
-                }
-                // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query
-                // lends it for the call alone.
-                #[cfg(feature = "link-report")]
-                if let Some(report) = unsafe { self.ext.report() } {
-                    request.link_report = Some(report);
-                }
-                // A target reaches here only from `zext_get`'s destination, admitted by the
-                // session's snapshot, so only a build whose domain allows the `targeted-query` policy
-                // on can be handed one. Read as a `const` item, the domain is decided when the crate
-                // is compiled, so a build that allows only off has no addressed path: off costs
-                // nothing. (A plain call of a `const fn` is not folded; measured +1,824 bytes of the
-                // get's body that way in the default pico build.) An engine that cannot address a get
-                // to one node asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with
-                // no reply.
-                const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
-                if TARGETED {
-                    request.target_peer = asked_for.target_peer;
-                    request.node_fallback = asked_for.node_fallback;
-                }
-                (
-                    crate::object_slot::Kind::Get,
-                    wz_capi_port::GetOf::Query(&request),
-                    LinkRestriction::Any,
-                )
-            }
-            // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of
-            // a query's values, and is asked of every link.
-            #[cfg(feature = "liveliness-get")]
-            Asks::Tokens { timeout_ms } => (
-                crate::object_slot::Kind::LivelinessGet,
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: *timeout_ms,
-                    // zenoh-pico's liveliness get keeps no deadline at all
-                    // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
-                    // never hands an error reply: the deadline wz keeps ends it with the drop alone.
-                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
-                },
-                asked_for.links.set(),
-            ),
-        };
-        fan_get_told(
-            engine,
-            kind,
-            callback,
-            source.keyexpr,
-            token,
-            self.ext,
-            &mut |asked, token, leg| {
-                let ask = wz_capi_port::GetAsk {
-                    keyexpr: asked,
-                    wire: &source.wire,
-                    of,
-                };
-                let leg = match asked_for.owner {
-                    Some(owner) => leg.asked_for(owner),
-                    None => leg,
-                };
-                match asked_for.filter {
-                    Some(filter) => engine.get_through_filter(filter, ask, token, leg),
-                    // Read as a constant first, so a build whose doors state no set keeps no branch.
-                    None if cfg!(feature = "switch-doors") && snapshot_links.is_restricted() => {
-                        engine.get_on_link_set(ask, snapshot_links, token, leg)
-                    }
-                    None => engine.get(ask, token, leg),
-                }
-            },
-        )
-    }
-}
-
-/// Ask a get on the session `on` names, what it asks `asks`. A refused target, then a refused set of
-/// links, is answered before the session is read, as the zenoh-c ABI's statement doors answer
-/// theirs; a closed session issues no get; the session's close waits for the get's closure to
-/// finish and be dropped, and the place of its handle stands until then; a non-canonical or
-/// pico-unsafe key is refused up front, as the declare paths refuse it: the fan is best-effort per
-/// face, so a per-face reject would be swallowed and the call would report `Z_OK`. A query names
-/// the caller's key in its own wire form, as pico's `_z_query` does
-/// (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a liveliness snapshot names it literally.
-/// One body for every get a session asks, a query or a snapshot.
-///
-/// # Safety
-/// The session and the key of `on` are null or live loans.
-pub(crate) unsafe fn session_get(
-    on: &OnSession,
-    asks: &Asks<'_>,
-    closure: CReplyClosure,
-    get: &mut Getting<'_>,
-) -> Result<ZResult, ZResult> {
-    let target_peer = on.addressed?;
-    let links = on.links.admitted_links()?;
-    let handle = crate::session::open_session_handle(on.zs)?;
-    #[cfg(feature = "congestion-control-check")]
-    match asks {
-        Asks::Query { shape, .. } => {
-            crate::qos::congestion_admitted(Some(shape.qos.congestion_control), &handle.ext.policy)?
-        }
-        #[cfg(feature = "liveliness-get")]
-        Asks::Tokens { .. } => {}
-    }
-    let held = crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())?;
-    // A key made of a text not in canon form is asked in its canon form, and refused where it has
-    // none, before the get holds anything (`crate::keyexpr::with_sent_key`).
-    // SAFETY: the caller's: the key of `on` is a live loan, whose text `held` was read above;
-    // and `zs` was read open above, and its handle is not let go of within this door's call.
-    unsafe {
-        crate::keyexpr::with_sent_key(on.keyexpr, held, |ke, rewritten| {
-            // Held last, once nothing is left to refuse the get, so no refusal has a hold to let
-            // go of.
-            let then = crate::session::session_let_go(on.zs);
-            let engine = crate::session::engine_held(handle);
-            let wire = match asks {
-                Asks::Query { .. } if !rewritten => {
-                    wire_key_of(on.keyexpr, crate::session::EngineHold::as_ref(engine))
-                }
-                _ => WireKey::literal(),
-            };
-            let source = GetSource {
-                engine,
-                keyexpr: ke,
-                wire,
-                asks,
-                asked_for: GetFor {
-                    target_peer,
-                    node_fallback: on.fallback,
-                    links,
-                    ..GetFor::SESSION
-                },
-            };
-            get.ask(&source, reply_callback(closure, Some(then)))
-        })
     }
 }
 
@@ -1751,114 +1473,270 @@ impl PicoQueryQos {
     }
 }
 
-/// The engine's issue of one get, as [`fan_get_told`] hands it the key, the token that cancels it
-/// and the get's one callback.
-pub(crate) type IssueGet<'a> =
-    dyn FnMut(&str, Option<TokenRef>, crate::session::Reply) -> Result<usize, Refusal> + 'a;
-
-// Its tests ask a session of the cooperative engine that listens.
-#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
-pub(crate) fn fan_get(
-    engine: &EngineHold,
-    kind: crate::object_slot::Kind,
-    callback: crate::session::Reply,
-    keyexpr: &str,
-    token: Option<TokenRef>,
-    issue: &mut IssueGet<'_>,
+/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
+/// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`,
+/// `zext_liveliness_get`): the get written once, on this frame, as its engine reads it
+/// (`wz_capi_port::GetOrder`), and handed to the engine's one issue of a get
+/// (`wz_capi_coop::Session::issue_get`), which reads the session's life and asks the key in the
+/// form read here. What the options move in and the shape they state are read first, by the one
+/// reader of every door's options ([`GetMoved::of`]); the closure is adopted next, so every
+/// refusal after it reports the get over by its drop. `ext` is what a wz door adds to its twin
+/// (`crate::get_end`): the get's end told where it says, and the door's own refusal answered once
+/// the closure is adopted; every upstream door hands [`crate::get_end::GetExt::NONE`].
+///
+/// Where the get is asked from ([`GetFrom`]) is read once: a session's get has its node and its
+/// set of links admitted, the session read open, a query's congestion admitted, the key judged by
+/// the session's gate and its form read (`crate::keyexpr::declared_form`), so a key with no form
+/// is refused whatever the session is, and the session held last, until the get's callback is let
+/// go; a querier's is asked under the querier's key, shape and encoding, as the owner the
+/// querier's release ends it by ([`crate::querier::through`]).
+///
+/// The moved closure and the moved parts of the options are consumed on EVERY path
+/// ([`GetMoved`]), as zenoh-pico drops the moved bytes, the encoding and the token at every exit;
+/// from the adoption on the closure owns the C `drop(context)`, so every early return frees it
+/// and, because the drop IS the completion signal, reports the get over. There is no pico
+/// behaviour to mirror for a null callback (pico dereferences it and crashes); the standard is this
+/// function's own consume-on-every-path contract.
+///
+/// # Safety
+/// The pointers `from` carries are null or valid values of their types, the moved fields of its
+/// options null or moved values this crate produced; `parameters` is the caller's; `callback` is
+/// null or a valid moved reply closure; the door's half of a told get, when `ext` names one,
+/// stands for the call.
+#[inline(never)]
+pub(crate) unsafe fn order_get(
+    from: GetFrom,
+    parameters: &[u8],
+    callback: *mut z_moved_closure_reply_t,
+    ext: crate::get_end::GetExt,
 ) -> ZResult {
-    fan_get_told(
-        engine,
-        kind,
-        callback,
-        keyexpr,
-        token,
-        crate::get_end::GetExt::NONE,
-        issue,
-    )
+    let (options, facts): (*mut c_void, _) = match &from {
+        GetFrom::Session { options, .. } => (options.cast(), &GET_MOVED),
+        GetFrom::Querier { options, .. } => (options.cast(), &crate::querier::QUERIER_GET_MOVED),
+        #[cfg(feature = "liveliness-get")]
+        GetFrom::Liveliness { options, .. } => {
+            (options.cast(), &crate::liveliness::LIVELINESS_GET_MOVED)
+        }
+    };
+    // SAFETY: the caller's.
+    let mut moved = unsafe { GetMoved::of(options, facts) };
+    // SAFETY: the caller's.
+    match unsafe { ask_order(&from, &mut moved, parameters, callback, ext) } {
+        Ok(code) | Err(code) => code,
+    }
 }
 
-/// Ask one C get of the engine across every connected face and, where its destination admits
-/// session-local traffic, of the session's own queryables, returning `Z_OK`. The legs are the
-/// engine's one get ([`wz_capi_port::SessionApi::get`]): the tokio engine's registry fan,
-/// shared with the zenoh-c ABI, or the cooperative engine's links, groups and own queryables.
+/// What a get is asked under, read where it is asked from: its engine, its key, the form the key
+/// is asked in and how the wire names it, the hold the get's callback lets go of, whom it is asked
+/// for and the links it is asked on.
+struct Asked<'a> {
+    engine: &'a EngineHold,
+    keyexpr: &'a str,
+    canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
+    wire: WireKey,
+    then: Option<wz_capi_port::LetGo>,
+    owner: Option<wz_capi_port::GetsOwner>,
+    filter: Option<wz_capi_port::FilterId>,
+    links: EntityLinks,
+    target_peer: Option<SessionZid>,
+    node_fallback: NodeFallback,
+}
+
+/// [`order_get`]'s body once the options were read into `moved`: answers the code the door
+/// returns, as `Err` for a refusal.
 ///
-/// A get is handed to the engine with its token, which the engine registers the get's fan on
-/// before any leg is asked, keeping the fan in its own record of the get, so the door keeps no
-/// registration; a token already cancelling refuses the get (`Refusal::Cancelled`,
-/// `Z_ERR_CANCELLED`, as pico's `_z_query` answers the handler's refusal,
-/// `vendor/zenoh-pico/src/session/cancellation.c` @ `? Z_ERR_CANCELLED`). A get with no told end
-/// is handed as its one callback, made of its C closure ([`reply_callback`]), and lies in no
-/// place: the engine's row of it is all it holds, and the engine's table of pending gets is what
-/// refuses one past its bound. A told get on the cooperative engine is so too: its callback holds
-/// how its end is told (`crate::callbacks::PicoReply::told`), so the engine's row is all of it
-/// and `kind` names no place. On the tokio engine a told get lies in a place of its session's
-/// (`GetPlace`, of `kind`): its callback and how its end is told. A session with no place left
-/// refuses it, as pico refuses a pending query its heap cannot hold
-/// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), the callback dropped, so the get is reported over with
-/// nothing sent; the engine is handed a callback over the place (`get_callback`), whose drop at
-/// the get's end gives the place back. The door reads nothing of the get after it handed the
-/// callback over: the engine may have ended the get before it returned.
-///
-/// The get's end is told through the door's half `ext` names, when it names one: an engine that
-/// keeps no end of a get refuses it with `ZEXT_ERR_UNSUPPORTED` before anything of it is made,
-/// and the get's callback, or its place, keeps how the end reaches the program, told as the engine
-/// lets the callback go, the door telling nothing of it after.
-///
-/// An engine issues its legs with none of its locks held across a leg: a leg can
-/// stage work whose drain fires a C callback, and a pico callback is explicitly
-/// allowed to re-enter the session (`z_put` from inside one is supported).
-///
-/// Zero legs is `Z_OK` with no query issued: the engine drops the callback within the call, so
-/// the C `drop(context)` runs on the C thread and the get completes immediately with no reply.
-/// That is pico's own behaviour for an empty peer set — `_z_query` runs
-/// `_z_drop_handler_execute(dropper, arg)` on the caller thread when `remaining_finals == 0`
-/// (`src/net/primitives.c:560-562`).
-///
-/// `issue` is the engine's call, handed `keyexpr`, the key the get asks under, which the engine
-/// keeps in the get's rows, the get's token, and the get's callback: the engine's one get, of a
-/// query or of a liveliness snapshot. Both are asked in the one way, so the place, the
-/// cancellation, the callback's ownership and the order they are dropped in are stated once.
-/// It is compiled once: `issue` is a trait object, the edge where the two kinds part, so a
-/// build with both links one body of the fan and not a copy for each.
-pub(crate) fn fan_get_told(
-    engine: &EngineHold,
-    kind: crate::object_slot::Kind,
-    callback: crate::session::Reply,
-    keyexpr: &str,
-    token: Option<TokenRef>,
+/// # Safety
+/// [`order_get`]'s.
+#[inline(always)]
+unsafe fn ask_order(
+    from: &GetFrom,
+    moved: &mut GetMoved,
+    parameters: &[u8],
+    callback: *mut z_moved_closure_reply_t,
     ext: crate::get_end::GetExt,
-    issue: &mut IssueGet<'_>,
-) -> ZResult {
-    // SAFETY: the door's half stands for the door's call, which this one is within.
-    #[cfg(feature = "get-options")]
-    let door = unsafe { ext.door() };
-    #[cfg(feature = "get-options")]
-    if door.is_some() && !engine.tells_get_ends() {
-        return crate::result::ZEXT_ERR_UNSUPPORTED;
-    }
-    #[cfg(not(feature = "get-options"))]
+) -> Result<ZResult, ZResult> {
+    #[cfg(not(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors",
+        feature = "link-report"
+    )))]
     let _ = ext;
-    // The token is the get's, handed to the engine, which registers the get's fan on it before
-    // any leg is asked and keeps it with its own record of the get, after its callback.
-    let issued = {
-        // The get's row is all of it, a told one's end in its callback: no place of `kind`.
-        let _ = (engine, kind);
-        #[cfg(feature = "get-options")]
-        let callback = match door {
-            Some(door) => callback.told(door),
-            None => callback,
-        };
-        issue(keyexpr, token, callback)
-    };
-    // R2959 — a declared key goes out as its alias where the leg can name one, and the row's
-    // reply gate still matches the literal. The engine drops the callback once the get is over,
-    // within the call for one that reached nobody or was refused: nothing of the get is read
-    // after.
-    match issued {
-        // Zero legs included: a get that reached nobody is over, as pico's is.
-        Ok(_) => Z_OK,
-        Err(refused) => refusal_code(refused, Door::Get),
+    // SAFETY: the caller's.
+    let closure = unsafe { moved.adopt(callback) }?;
+    #[cfg(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    ))]
+    if ext.refused() != Z_OK {
+        return Err(ext.refused());
     }
+    #[cfg(feature = "liveliness-get")]
+    let tokens = matches!(from, GetFrom::Liveliness { .. });
+    #[cfg(not(feature = "liveliness-get"))]
+    let tokens = false;
+    let mut shape = moved.shape;
+    let mut fallback = None;
+    // Where the get is asked from, read once: one of the session's doors, or a querier.
+    let on = match from {
+        GetFrom::Session { on, .. } => Ok(on),
+        #[cfg(feature = "liveliness-get")]
+        GetFrom::Liveliness { on, .. } => Ok(on),
+        GetFrom::Querier { querier, .. } => Err(*querier),
+    };
+    let querier;
+    let asked = match on {
+        Ok(on) => session_asked(on, &shape, tokens)?,
+        Err(at) => {
+            // SAFETY: the caller's: a live loaned querier or null.
+            querier = unsafe { crate::querier::through(at) }?;
+            shape = querier.shape;
+            // A get's own encoding wins; without one the value is sent with the encoding the
+            // querier was declared with.
+            fallback = querier.encoding;
+            Asked {
+                engine: &querier.engine,
+                keyexpr: querier.keyexpr,
+                // The querier's key was declared in its canon form.
+                canon: None,
+                wire: querier.wire,
+                // The engine's row of the get holds the closure, whatever the querier does.
+                then: None,
+                owner: Some(querier.owner),
+                filter: Some(querier.filter),
+                links: querier.links,
+                target_peer: None,
+                node_fallback: NodeFallback::Nothing,
+            }
+        }
+    };
+    let callback = reply_callback(closure, asked.then);
+    let token = moved.token.take().map(TokenRef::shared);
+    let request;
+    let (of, links) = if tokens {
+        (
+            wz_capi_port::GetOf::Tokens {
+                // wz's field is a `u32`, saturated rather than wrapped, for the reason
+                // [`get_timeout_ms`] records: a wrapped huge timeout becomes a tiny one.
+                timeout_ms: shape.timeout_ms.min(u64::from(u32::MAX)) as u32,
+                // zenoh-pico's liveliness get keeps no deadline at all
+                // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
+                // never hands an error reply: the deadline wz keeps ends it with the drop alone.
+                told: wz_session_core::reply_sink::DeadlineTold::Silent,
+            },
+            // A snapshot is asked as a declaration-plane Interest on the set of links it states.
+            asked.links.set(),
+        )
+    } else {
+        let mut query = moved.ask(parameters, shape, fallback);
+        // Set where the query lies, as the target is below; an engine that cannot honour a set
+        // asks no link and the get answers `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
+        query.links = asked.links.set();
+        #[cfg(feature = "entity-link-rules")]
+        {
+            query.link_rule = asked.links.rule();
+        }
+        // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query lends
+        // it for the call alone.
+        #[cfg(feature = "link-report")]
+        if let Some(report) = unsafe { ext.report() } {
+            query.link_report = Some(report);
+        }
+        // A target reaches here only from `zext_get`'s destination, admitted by the session's
+        // snapshot, so only a build whose domain allows the `targeted-query` policy on can be
+        // handed one. Read as a `const` item, the domain is decided when the crate is compiled,
+        // so a build that allows only off has no addressed path: off costs nothing. An engine that
+        // cannot address a get to one node asks no link and the get answers
+        // `ZEXT_ERR_UNSUPPORTED`, completed with no reply.
+        const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
+        if TARGETED {
+            query.target_peer = asked.target_peer;
+            query.node_fallback = asked.node_fallback;
+        }
+        request = query;
+        (wz_capi_port::GetOf::Query(&request), LinkRestriction::Any)
+    };
+    // The get's end is told through the door's half `ext` names, when it names one: an engine
+    // that keeps no end of a get refuses it before anything of it is asked, and the get's callback
+    // keeps how the end reaches the program, told as the engine lets it go
+    // (`crate::callbacks::PicoReply::told`), the door telling nothing of it after.
+    #[cfg(feature = "get-options")]
+    let callback = crate::get_end::told_callback(callback, ext, asked.engine)?;
+    let callback = match asked.owner {
+        Some(owner) => callback.asked_for(owner),
+        None => callback,
+    };
+    let order = wz_capi_port::GetOrder {
+        keyexpr: asked.keyexpr,
+        canon: asked.canon,
+        wire: asked.wire,
+        of,
+        links,
+        filter: asked.filter,
+    };
+    // The engine drops the callback once the get is over, within the call for one that reached
+    // nobody or was refused: nothing of the get is read after.
+    match asked.engine.issue_get(&order, token, callback) {
+        Ok(_) => Ok(Z_OK),
+        Err(refused) => Err(refusal_code(refused, Door::Get)),
+    }
+}
+
+/// What a get of the session `on` names is asked under. A refused target, then a refused set of
+/// links, is answered before the session is read, as the zenoh-c ABI's statement doors answer
+/// theirs; a closed session issues no get; a query's congestion is admitted by the session's
+/// policy; a key the session's gate refuses, or with no canon form within the bound, is refused up
+/// front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
+/// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
+/// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
+/// liveliness snapshot, and a key asked in its canon form, name it whole. The session is held last,
+/// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
+/// callback, so the session's close waits for the closure to finish and be dropped.
+///
+/// # Safety
+/// The session and the key of `on` are null or live loans.
+#[inline(always)]
+unsafe fn session_asked<'a>(
+    on: &'a OnSession,
+    shape: &GetShape,
+    tokens: bool,
+) -> Result<Asked<'a>, ZResult> {
+    let target_peer = on.addressed?;
+    let links = on.links.admitted_links()?;
+    // SAFETY: the caller's: a live loan or null.
+    let handle = unsafe { crate::session::open_session_handle(on.zs) }?;
+    #[cfg(feature = "congestion-control-check")]
+    if !tokens {
+        crate::qos::congestion_admitted(Some(shape.qos.congestion_control), &handle.ext.policy)?;
+    }
+    #[cfg(not(feature = "congestion-control-check"))]
+    let _ = shape;
+    // SAFETY: the caller's: a live loan or null, whose text the gate reads first.
+    let keyexpr = unsafe { crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate()) }?;
+    // SAFETY: as above; `keyexpr` is its text.
+    let canon = unsafe { crate::keyexpr::declared_form(on.keyexpr, keyexpr) }?;
+    let engine = crate::session::engine_held(handle);
+    let wire = if canon.is_none() && !tokens {
+        // SAFETY: the caller's: a live loan.
+        unsafe { wire_key_of(on.keyexpr, EngineHold::as_ref(engine)) }
+    } else {
+        WireKey::literal()
+    };
+    // SAFETY: `zs` was read open above, and its handle is not let go of within the door's call.
+    let then = unsafe { crate::session::session_let_go(on.zs) };
+    Ok(Asked {
+        engine,
+        keyexpr,
+        canon,
+        wire,
+        then: Some(then),
+        owner: None,
+        filter: None,
+        links,
+        target_peer,
+        node_fallback: on.fallback,
+    })
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -1894,13 +1772,12 @@ pub unsafe extern "C" fn z_get(
 ) -> ZResult {
     guarded(|| {
         let len = crate::abi::c_str_len(parameters);
-        get_family(
+        order_get(
             GetFrom::Session {
                 on: OnSession::of(zs, keyexpr),
                 options,
             },
-            parameters,
-            len,
+            parameters_in(parameters, len),
             callback,
             crate::get_end::GetExt::NONE,
         )
@@ -1920,13 +1797,12 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
     options: *mut z_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        get_family(
+        order_get(
             GetFrom::Session {
                 on: OnSession::of(zs, keyexpr),
                 options,
             },
-            parameters,
-            parameters_len,
+            parameters_in(parameters, parameters_len),
             callback,
             crate::get_end::GetExt::NONE,
         )
@@ -2065,7 +1941,7 @@ mod tests {
     ) -> R {
         let sample = ReplyMarshal::sample_of(view, parts);
         // SAFETY: the marshal is let go before `sample`, `view` and `parts`.
-        let marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload) };
+        let marshal = unsafe { ReplyMarshal::lent(view, &sample, parts.payload, true) };
         then(&marshal)
     }
 
@@ -2187,7 +2063,7 @@ mod tests {
             None,
         );
         let hand = |reply: &ReplyRef<'_>| {
-            wz_session_core::callbacks::GetCallback::hand(&callback, reply);
+            wz_session_core::callbacks::GetCallback::hand(&callback, reply, true);
             // SAFETY: the context is `read`, which the callback wrote and returned from.
             unsafe { core::mem::take(&mut *context.cast::<ReadReply>()) }
         };
@@ -2209,6 +2085,36 @@ mod tests {
                 payload: Some(b"boom".to_vec()),
             }
         );
+        drop(callback);
+    }
+
+    /// The time of the timestamp a C reply callback's sample shows, `None` for one it shows none.
+    unsafe extern "C" fn read_stamp(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        let stamp = crate::pubsub::z_sample_timestamp(z_reply_ok(reply));
+        *context.cast::<Option<u64>>() =
+            (!stamp.is_null()).then(|| crate::pubsub::z_timestamp_ntp64_time(stamp));
+    }
+
+    /// A get's callback shows its C closure the reply's timestamp only when it is told to, the
+    /// marshal hiding it rather than the reply being copied without it, as a subscriber's sample
+    /// is: the get that shows timestamps reads the record's, the one that does not reads none.
+    /// Turned red by a hand-out that drops the flag (`ReplyMarshal::lent` lending with `true`)
+    /// or reads the record's timestamp whatever it is told.
+    #[test]
+    fn a_gets_callback_shows_the_timestamp_only_when_told() {
+        let mut seen: Option<u64> = Some(0);
+        let context = (&mut seen as *mut Option<u64>).cast::<c_void>();
+        let callback = reply_callback(
+            CReplyClosure::uncounted(context, Some(read_stamp), None),
+            None,
+        );
+        let hand = |shows: bool| {
+            wz_session_core::callbacks::GetCallback::hand(&callback, &stamped(Some(42)), shows);
+            // SAFETY: the context is `seen`, which the callback wrote and returned from.
+            unsafe { *context.cast::<Option<u64>>() }
+        };
+        assert_eq!(hand(true), Some(42), "shown");
+        assert_eq!(hand(false), None, "hidden");
         drop(callback);
     }
 
@@ -3249,17 +3155,13 @@ mod tests {
     }
 
     /// A get lies in no place: the session lays out none, and the engine is handed its one
-    /// callback, made of its C closure, whose drop is the get's end; a get with no leg and a
-    /// refused get are over within the call, their callback dropped by the engine. A get with a
-    /// token is handed so too, its token handed to the engine to register the get's fan on in its
-    /// own record, the door registering nothing; the engine's refusal of a token cancelling
-    /// already answers `Z_ERR_CANCELLED`. Turned red by a session that lays out a get's place, by
-    /// a token the engine is not handed or the door registers itself, or by a callback dropped
-    /// twice or never.
+    /// callback, made of its C closure, whose drop is the get's end; a get that reached nobody is
+    /// over within the call, its closure dropped once. Turned red by a session that lays out a
+    /// get's place, or by a callback dropped twice or never.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
-    fn a_get_of_no_told_end_takes_no_place_and_hands_its_token_to_the_engine() {
+    fn a_get_takes_no_place_and_its_callback_is_its_end() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -3271,11 +3173,14 @@ mod tests {
         unsafe extern "C" fn counted_drop(_context: *mut c_void) {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
-        let callback = || {
-            reply_callback(
-                CReplyClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop)),
-                None,
-            )
+        let closure = || {
+            let mut owned = z_owned_closure_reply_t::null_value();
+            // SAFETY: `owned` is a live, writable closure struct.
+            let code = unsafe {
+                z_closure_reply(&mut owned, None, Some(counted_drop), core::ptr::null_mut())
+            };
+            assert_eq!(code, Z_OK);
+            owned
         };
 
         let mut session = listening_on_loopback();
@@ -3287,117 +3192,23 @@ mod tests {
             "the session lays out no place of a get"
         );
 
-        let mut held = None;
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            None,
-            &mut |asked, token, callback| {
-                assert_eq!(
-                    asked, "demo/get",
-                    "the get asks under the key it was handed"
-                );
-                assert!(token.is_none(), "a get with no token hands none");
-                held = Some(callback);
-                Ok(2)
-            },
-        );
-        assert_eq!(code, Z_OK);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            0,
-            "the callback the engine holds holds the get"
-        );
-        drop(held.take());
+        let key = crate::abi::z_loaned_keyexpr_t::borrowed(b"demo/get".as_ptr(), 8);
+        let mut owned = closure();
+        // SAFETY: the session and the key are live; `owned` is a valid closure moved in.
+        let code = unsafe {
+            z_get(
+                z_session_loan(&session),
+                &key,
+                core::ptr::null(),
+                z_closure_reply_move(&mut owned),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_OK, "a get that reached nobody is over");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             1,
-            "the callback's drop is the get's end"
-        );
-
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            None,
-            &mut |_, _, _| Ok(0),
-        );
-        assert_eq!(code, Z_OK, "a get that reached nobody is over");
-        assert_eq!(DROPS.load(Ordering::SeqCst), 2);
-
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            None,
-            &mut |_, _, _| Err(Refusal::TableFull),
-        );
-        assert_ne!(code, Z_OK, "a refused get is told so");
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            3,
-            "a refused get is over once"
-        );
-
-        let token = CancellationToken::new().expect("a token place is free");
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            None,
-            &mut |_, _, _| Ok(0),
-        );
-        assert_eq!(code, Z_OK, "a get that reached nobody is over");
-        assert_eq!(DROPS.load(Ordering::SeqCst), 4);
-        // A get with a token lies in no place either: its token is handed to the engine, which
-        // registers the get's fan in its own record of the get.
-        let mut kept = None;
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            Some(TokenRef::shared(token.clone())),
-            &mut |_, token, callback| {
-                assert!(token.is_some(), "the get's token is handed to the engine");
-                kept = Some(callback);
-                Ok(1)
-            },
-        );
-        assert_eq!(code, Z_OK, "a get with a token is asked");
-        assert_eq!(
-            token.active(),
-            0,
-            "the door registered nothing on the token"
-        );
-        drop(kept);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            5,
-            "the callback's drop is the get's end"
-        );
-
-        // The engine's refusal of a token cancelling already answers pico's code for it, the get
-        // reported over.
-        token.cancel();
-        let code = fan_get(
-            &engine,
-            Kind::Get,
-            callback(),
-            "demo/get",
-            Some(TokenRef::shared(token.clone())),
-            &mut |_, _, _| Err(Refusal::Cancelled),
-        );
-        assert_eq!(code, crate::result::Z_ERR_CANCELLED);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            6,
-            "the cancelled get is reported over"
+            "its callback was let go within the call, once"
         );
 
         drop(engine);
@@ -3959,7 +3770,7 @@ mod tests {
 
     /// Every get door adopts its closure before it reads where the get is asked from: a get on no
     /// session and a get through no querier each run the closure's drop once, answer
-    /// `Z_ERR_NULL` and leave the caller's closure null. Turned red by an arm of `get_family` that
+    /// `Z_ERR_NULL` and leave the caller's closure null. Turned red by an arm of `order_get` that
     /// reads the session or the querier before the adoption (the drop count stays where it was).
     #[test]
     fn a_get_from_a_querier_and_from_a_session_adopt_alike() {

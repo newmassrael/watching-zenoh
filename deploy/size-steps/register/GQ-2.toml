@@ -1,10 +1,12 @@
 title = "the request a leg of the one send, the issue's outcome cells the send's report"
 design = "docs/size/steps/one-get-method.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["QP-1"]
+# Carried by the query path's QP-1 (docs/size/steps/query-path.md section 6), one record per
+# job from door to wire; its bodies are that step's to judge.
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"
 estimate = [700, 1300]
 deletes = ["GetSend::send_to", "RequestNow", "RequestLeg::on_no_link", "Session::own_after_take", "Session::request_pass"]
-after = ["GQ-1"]

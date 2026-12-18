@@ -4113,6 +4113,50 @@ impl GetBegun {
     }
 }
 
+/// A get's row reserved by [`SessionTables::reserve_get`]: its slot, taken and judged, which
+/// [`Self::fill`] writes the get's callback into, once, where the row stays. Dropped unfilled, the
+/// slot is free again and nothing of the get is kept.
+pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
+    vacant: Vacant<'a, kind::PendingGet, PendingGet<F, P>>,
+    get_due: &'a mut u64,
+    begun: GetBegun,
+    gate: Option<P::Key>,
+    mode: crate::query_mode::ConsolidationMode,
+    until: u64,
+    told: crate::reply_sink::DeadlineTold,
+    #[cfg(feature = "liveliness-get")]
+    interest: crate::wire_id::InterestId,
+}
+
+impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
+    /// What the get will be once filled: its row, and the id each leg's ask carries.
+    pub fn begun(&self) -> GetBegun {
+        self.begun
+    }
+
+    /// The get begun, `callback` written into its row where the row stays, and the gets' due time
+    /// lowered to its deadline: what was begun, and the row as it lies.
+    pub fn fill(self, callback: F::Reply) -> (GetBegun, &'a PendingGet<F, P>) {
+        let (_, row) = self.vacant.insert(PendingGetRow {
+            gate: self.gate,
+            mode: self.mode,
+            owed: Default::default(),
+            until: self.until,
+            end: GetEnd::Standing,
+            told: self.told,
+            #[cfg(feature = "liveliness-get")]
+            interest: self.interest,
+            #[cfg(feature = "storage-profile")]
+            held: crate::reply_hold::HeldChain::default(),
+            #[cfg(feature = "addressed-gets")]
+            answerer: None,
+            callback: Latched::new(callback),
+        });
+        lower_due(self.get_due, self.until);
+        (self.begun, row)
+    }
+}
+
 /// Which ids a key expression declaration of the session's own may take
 /// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
 /// own, one type for every caller of the engine so the key step is one body whichever asks it.
@@ -4281,6 +4325,16 @@ struct FilterAsk<'a> {
     entity: EntityId,
     #[cfg(feature = "alloc")]
     plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
+}
+
+/// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
+/// filled while its table is still borrowed (`GetSlot::fill`).
+fn lower_due(get_due: &mut u64, deadline: u64) {
+    // A deadline of `u64::MAX` is none, and so is its count past by one.
+    let due = deadline.wrapping_add(1);
+    if due != 0 && (*get_due == 0 || due < *get_due) {
+        *get_due = due;
+    }
 }
 
 fn unkept(why: KeyUnkept) -> RegisterError {
@@ -7194,6 +7248,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         ask: PendingGetAsk<'_>,
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
+        match self.reserve_get(ask) {
+            Ok(slot) => Ok(slot.fill(callback).0),
+            Err(why) => Err(Refused::new(why, callback)),
+        }
+    }
+
+    /// The row of the get `ask` names, reserved: everything [`Self::begin_get`] refuses is judged
+    /// here, before any callback is handed, so a refused get's callback is never moved from where
+    /// its caller holds it, as zenoh-pico registers a query's record before it writes the callback
+    /// into it (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`). The slot is freed again
+    /// where the reservation is dropped unfilled.
+    pub fn reserve_get(
+        &mut self,
+        ask: PendingGetAsk<'_>,
+    ) -> Result<GetSlot<'_, F, P>, RegisterError> {
         let PendingGetAsk {
             kind,
             accept,
@@ -7202,51 +7272,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
         } = ask;
         if !self.has_room_for_get(kind) {
-            return Err(Refused::new(RegisterError::TableFull, callback));
+            return Err(RegisterError::TableFull);
         }
         let gate = match accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
             crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
-                match KeyMaker::key(&self.keys, key) {
-                    Ok(key) => Some(key),
-                    Err(why) => return Err(Refused::new(unkept(why), callback)),
-                }
+                Some(KeyMaker::key(&self.keys, key).map_err(unkept)?)
             }
         };
-        // The row is built in the slot it is kept in, once one is found: a refusal hands back the
-        // callback it would have held, and no row is moved out of a refused insert.
         let lend = self.pending_gets_lend();
-        let Some(vacant) =
+        let vacant =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.vacant_in(lend))
-        else {
-            return Err(Refused::new(RegisterError::TableFull, callback));
-        };
+                .ok_or(RegisterError::TableFull)?;
         // Taken once the row has room, so a refused get spends no id.
         #[cfg(feature = "liveliness-get")]
         let interest = match kind {
             GetKind::Query => 0,
-            GetKind::Snapshot => match self.next_entity.take() {
-                Some(id) => id,
-                None => return Err(Refused::new(RegisterError::IdsExhausted, callback)),
-            },
+            GetKind::Snapshot => self.next_entity.take().ok_or(RegisterError::IdsExhausted)?,
         };
-        let (handle, _) = vacant.insert(PendingGetRow {
-            gate,
-            mode,
-            owed: Default::default(),
-            until: deadline,
-            end: GetEnd::Standing,
-            told,
-            #[cfg(feature = "liveliness-get")]
-            interest,
-            #[cfg(feature = "storage-profile")]
-            held: crate::reply_hold::HeldChain::default(),
-            #[cfg(feature = "addressed-gets")]
-            answerer: None,
-            callback: Latched::new(callback),
-        });
-        self.lower_get_due(deadline);
+        let handle = vacant.handle();
         #[cfg(feature = "liveliness-get")]
         let asked = match kind {
             GetKind::Query => request_of(handle),
@@ -7254,7 +7299,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         #[cfg(not(feature = "liveliness-get"))]
         let asked = request_of(handle);
-        Ok(GetBegun { handle, asked })
+        Ok(GetSlot {
+            vacant,
+            get_due: &mut self.get_due,
+            begun: GetBegun { handle, asked },
+            gate,
+            mode,
+            until: deadline,
+            told,
+            #[cfg(feature = "liveliness-get")]
+            interest,
+        })
     }
 
     /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
@@ -7795,11 +7850,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A standing get due at `deadline` began: the gets' due time is that, if earlier.
     fn lower_get_due(&mut self, deadline: u64) {
-        // A deadline of `u64::MAX` is none, and so is its count past by one.
-        let due = deadline.wrapping_add(1);
-        if due != 0 && (self.get_due == 0 || due < self.get_due) {
-            self.get_due = due;
-        }
+        lower_due(&mut self.get_due, deadline);
     }
 
     // ---- delivery --------------------------------------------------------------------------

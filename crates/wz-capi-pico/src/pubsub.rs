@@ -391,6 +391,9 @@ impl SampleMarshal {
     ///
     /// # Safety
     /// `sample` is live, and outlives the marshal with the bytes it borrows.
+    // Out of line: a subscriber's sample, a stretch of them, a kept sample and a reply are viewed
+    // through this one body.
+    #[inline(never)]
     unsafe fn viewing(sample: *const SampleRef<'static>, shows_timestamp: bool) -> Self {
         let parts = &*sample;
         Self {
@@ -3228,9 +3231,8 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// As [`read_moved_bytes`].
-// The doors that keep what they are moved (a reply, a get's value) take it; the rest read it where
-// it lies.
-#[cfg(any(feature = "query", feature = "queryable"))]
+// A get keeps the value it is moved past the call; the other doors read it where it lies.
+#[cfg(feature = "query")]
 // Out of line: each door that keeps what it is moved inlined the read and the copy to the heap.
 #[inline(never)]
 pub(crate) unsafe fn take_moved_bytes(
@@ -3293,7 +3295,7 @@ impl MovedBytes {
 
     /// The payload as a holder that keeps it past the call to send it holds it, in one piece
     /// ([`Self::joined_for_send`], [`SentBytes::kept`]).
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(feature = "query")]
     pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
         self.joined_for_send()?.kept()
     }
@@ -3302,7 +3304,7 @@ impl MovedBytes {
 impl SentBytes {
     /// The payload as a holder that keeps it past the call holds it: the caller's, handed over as
     /// it is; a borrow's, a copy, which can be refused for want of room.
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(feature = "query")]
     pub(crate) fn kept(self) -> Result<Flat, NoRoom> {
         let moved = core::mem::ManuallyDrop::new(self);
         match &*moved {
@@ -3517,9 +3519,15 @@ impl SendParts {
         parts
     }
 
+    /// The moved encoding, read where it lies for as long as these parts are; none where the options
+    /// moved in none.
+    pub(crate) fn encoding(&self) -> Option<EncodingRef<'_>> {
+        self.encoding.as_ref().map(OwnedEncoding::view)
+    }
+
     /// The moved attachment in one piece, as a write sends it; none where the options moved in
     /// none. Refused for want of room for its join, the attachment let go of all the same.
-    fn sent_attachment(&self) -> Result<Option<&[u8]>, NoRoom> {
+    pub(crate) fn sent_attachment(&self) -> Result<Option<&[u8]>, NoRoom> {
         match &*self.attachment {
             Ok(attachment) => Ok(attachment.as_deref().map(|flat| &**flat)),
             Err(no_room) => Err(*no_room),
@@ -3533,7 +3541,7 @@ impl SendParts {
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.sent_attachment().ok().flatten();
-        let encoding = self.encoding.as_ref().map(OwnedEncoding::view);
+        let encoding = self.encoding();
         let carried = attachment.is_some()
             || encoding.is_some()
             || self.timestamp.is_some()
@@ -3557,23 +3565,6 @@ impl SendParts {
             levels.apply(opts);
         }
         carried
-    }
-}
-
-/// What a reply keeps of its parts past the call, which a write only borrows for the call.
-#[cfg(feature = "queryable")]
-impl SendParts {
-    /// The moved attachment as the reply keeps it ([`MovedBytes::kept`]); nothing is left to let
-    /// go with the parts.
-    pub(crate) fn take_attachment(&mut self) -> Result<Option<Flat>, NoRoom> {
-        core::mem::replace(&mut *self.attachment, Ok(None))?
-            .map(SentBytes::kept)
-            .transpose()
-    }
-
-    /// The moved encoding, handed over.
-    pub(crate) fn take_encoding(&mut self) -> Option<OwnedEncoding> {
-        self.encoding.take()
     }
 }
 
@@ -4557,7 +4548,7 @@ mod put_options_tests {
             assert!(matches!(joined, Moved::Lent(_)), "a borrow stays one");
             assert_eq!(joined.as_ptr(), lent_bytes.as_ptr(), "not copied");
 
-            #[cfg(any(feature = "query", feature = "queryable"))]
+            #[cfg(feature = "query")]
             {
                 let mut moved = chain();
                 let kept = read_moved_bytes(&mut moved)
@@ -5421,7 +5412,9 @@ unsafe fn send_on_session<'a>(
     }
     stated.apply(opts);
     // A key made of a text not in canon form is sent in its canon form, which a router matches,
-    // and refused where it has none, which no router delivers (`crate::keyexpr::with_sent_key`).
+    // and refused where it has none within the bound, which no router delivers
+    // (`crate::keyexpr::declared_form`): measured here, written by the engine on a cold frame of
+    // its own (`wz_capi_coop::Session::publish_in_form`).
     let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
     };
@@ -5429,54 +5422,67 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     // SAFETY: the caller's: `keyexpr` is a live loan, whose text `held` was read above.
-    unsafe {
-        crate::keyexpr::with_sent_key(keyexpr, held, |ke, rewritten| {
-            let engine = engine_ref(state);
-            // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
-            // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no
-            // write before its start (`zext_session_start`): its links are not opened, and the write
-            // is refused rather than taken as one sent to no link; the prepared state is the
-            // extension's own, so no write of zenoh-pico's meets it. A write on an open session that
-            // holds no transport, a client's whose link was lost, is the engine's to answer by the
-            // session's policy, whoever drives the session.
-            let refused = life_refusal(engine);
-            if refused != Z_OK {
-                return refused;
-            }
-            // A write addressed to a node no established link reaches is sent nothing, and is not widened
-            // to the others; one that falls back to its groups is the engine's to send where a group the
-            // session joined holds the node, as the engine reads its members.
-            #[cfg(feature = "publication-options")]
-            if let Some(node) = stated.destination() {
-                if !opts.allowed_destination.allows_remote()
-                    || !crate::publication::reaches(engine, node, stated.falls_back())
-                {
-                    stated.no_route();
-                    return Z_OK;
-                }
-            }
-            let wire = if rewritten {
-                wz_capi_port::WireKey::literal()
-            } else {
-                wire_key_of(keyexpr, engine)
-            };
-            // A put on a message the session protects puts the frame that protects it.
-            #[cfg(feature = "config-e2e")]
-            if opts.kind == SampleKind::Put {
-                if let Some(judge) = engine.sample_judge() {
-                    return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                        let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
-                        stated.sent(&sent);
-                        publish_code(sent)
-                    });
-                }
-            }
-            let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
-            stated.sent(&sent);
-            publish_code(sent)
-        })
+    let canon = match unsafe { crate::keyexpr::declared_form(keyexpr, held) } {
+        Ok(canon) => canon,
+        Err(code) => return code,
+    };
+    let engine = engine_ref(state);
+    // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
+    // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no
+    // write before its start (`zext_session_start`): its links are not opened, and the write
+    // is refused rather than taken as one sent to no link; the prepared state is the
+    // extension's own, so no write of zenoh-pico's meets it. A write on an open session that
+    // holds no transport, a client's whose link was lost, is the engine's to answer by the
+    // session's policy, whoever drives the session.
+    let refused = life_refusal(engine);
+    if refused != Z_OK {
+        return refused;
     }
-    .unwrap_or_else(|code| code)
+    // A write addressed to a node no established link reaches is sent nothing, and is not widened
+    // to the others; one that falls back to its groups is the engine's to send where a group the
+    // session joined holds the node, as the engine reads its members.
+    #[cfg(feature = "publication-options")]
+    if let Some(node) = stated.destination() {
+        if !opts.allowed_destination.allows_remote()
+            || !crate::publication::reaches(engine, node, stated.falls_back())
+        {
+            stated.no_route();
+            return Z_OK;
+        }
+    }
+    // A key sent in its canon form names no declaration: the one the key begins with covers the
+    // text as given, so it is named whole.
+    let wire = match canon {
+        // SAFETY: the caller's: a live loan.
+        None => unsafe { wire_key_of(keyexpr, engine) },
+        Some(_) => wz_capi_port::WireKey::literal(),
+    };
+    // A put on a message the session protects puts the frame that protects it, under the key in
+    // the form it is sent in.
+    #[cfg(feature = "config-e2e")]
+    if opts.kind == SampleKind::Put {
+        if let Some(judge) = engine.sample_judge() {
+            let shared: &PublishOptions<'_> = opts;
+            let put = |ke: &str, wire: &wz_capi_port::WireKey| {
+                crate::config_e2e::put_protected(judge, ke, payload, |frame| {
+                    let sent = engine.publish_on_wire_all(ke, wire, frame, shared);
+                    stated.sent(&sent);
+                    publish_code(sent)
+                })
+            };
+            let Some(dialect) = canon else {
+                return put(held, &wire);
+            };
+            let mut code = Z_EINVAL;
+            wz_capi_coop::in_canon_form(held, dialect, &mut |form| {
+                code = put(form, &wz_capi_port::WireKey::literal());
+            });
+            return code;
+        }
+    }
+    let sent = engine.publish_in_form(held, canon, &wire, payload, opts);
+    stated.sent(&sent);
+    publish_code(sent)
 }
 
 /// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
