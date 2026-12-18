@@ -1168,7 +1168,10 @@ impl Pools {
         if at >= self.table.bytes() {
             return false;
         }
+        // A refusal changes nothing; only a build that counts the slots in use reads the kind.
         let given = self.table.give_place(place);
+        #[cfg(not(any(test, feature = "object-pool")))]
+        let _ = given;
         #[cfg(any(test, feature = "object-pool"))]
         if let Some(kind) = given {
             let size = self.table.size(kind);
