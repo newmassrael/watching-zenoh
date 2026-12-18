@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Gate: the entity-holders gate counts an owner's places per shipped image form. The forms come from one derived table, deploy/image_forms.toml, written by wz_config from its declared literal rows and resolved profiles (pico client, pico default, pico api, the release DLL, zenoh default and zenoh coop); capability_cost_gate and size_image read the same table instead of their own copies. A Drop that frees a raw pointer field makes it holding; a policy's associated-type storage alternatives count as one place when each impl keeps the rows in one; a register "carried" list bounds which types may hold a value by value.
+'''
+changes = '''
+tools/wz-verify (wz-corpus cfg, shapes, syntax, type_graph; fact_owner_gate); scripts/lib/wz_config.py, capability_cost_gate.py, size_image.py; deploy/image_forms.toml (derived), deploy/fact_owners.json; bx.toml wz-config-write and size-ship inputs, land.merge.derived; .gitattributes. Resubmitted after item 2973 returned: wz-config-write also takes configs/session-profiles/**.
+'''
+verification = '''
+On the tip merged with origin/main: fact_owner_gate --check rc 0; prose_feature_gate rc 0; facade_forward_gate rc 0; upstream_citation_anchor_gate rc 0; derived_merge --check PASS; wz_config --check rc 0. Lane: fact_owner_gate tests 16 passed with --include-ignored, findings 0; wz_config selftest 1027/1027; capability_cost_gate selftest 263/263; size_image selftest ok; the 29 cost cases keep package, features and target; the DLL form resolves the same profile and 128 features. After the return: an inputs-only copy runs wz_config --write rc 0 with byte-equal outputs; wz_config --check rc 0.
+'''
+carry = '''
+The size-ship action's first run is the first proof that its copy reads deploy/image_forms.toml. Entities stay RED until one holder remains; the session lane adds the CoopConfig carried row when it merges this.
+'''

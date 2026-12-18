@@ -32,8 +32,10 @@
 //! A field holds each workspace type its type names, BY VALUE or IN A COLLECTION ([`Mode`]): an
 //! array, a slice, or a collection of the standard library and its kin (`COLLECTIONS`) makes
 //! what is inside it held in a collection; a borrow (`&`, `&mut`), a raw pointer and a shared or
-//! weak pointer (`BORROWS`) hold nothing, they are views of what another keeps; every other
-//! wrapper passes what it wraps on. A qualified path (`<P as Storage>::VecColumn<Row, N>`) is read
+//! weak pointer (`BORROWS`) hold nothing, they are views of what another keeps, but for a raw
+//! pointer or a `NonNull` in a field its type's `Drop` gives back ([`RELEASES`]), which owns
+//! what it points at as a `Box` does, unless the type is `Clone` (a count its clones share, as
+//! an `Arc`'s); every other wrapper passes what it wraps on. A qualified path (`<P as Storage>::VecColumn<Row, N>`) is read
 //! as `P::VecColumn<Row, N>` is, so a column a storage policy names keeps its rows as the impl
 //! for the policy keeps them.
 //!
@@ -51,7 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::modules;
-use crate::shapes::{DefKind, Param, ParamKind, Shape, QUALIFIED};
+use crate::shapes::{Cfg, Container, DefKind, Param, ParamKind, Read, Shape, QUALIFIED};
 use crate::tree::Corpus;
 
 /// A type of the graph, by its place in [`TypeGraph::defs`].
@@ -76,6 +78,10 @@ pub const BORROWS: &[&str] = &[
     "RwLockReadGuard",
     "RwLockWriteGuard",
 ];
+
+/// The calls that give back what a pointer points at. A function that passes one of its
+/// parameters to one of them gives it back too ([`TypeGraph::read_releases`]).
+pub const RELEASES: &[&str] = &["dealloc", "drop_in_place", "from_raw", "from_raw_parts"];
 
 /// Collections of the standard library and its kin: what they hold, they hold many of.
 pub const COLLECTIONS: &[&str] = &[
@@ -105,6 +111,8 @@ pub struct Field {
     pub name: String,
     pub shape: Shape,
     pub line: usize,
+    /// The `cfg` predicates it is under, past its type's ([`Def::cfg`]).
+    pub cfg: Vec<Cfg>,
 }
 
 /// A type the workspace defines at a path of its crate.
@@ -124,6 +132,16 @@ pub struct Def {
     pub copy: bool,
     /// Whether it is `#[repr(transparent)]`: its one field under another name, a view of it.
     pub transparent: bool,
+    /// The `cfg` predicates it is under: of the module declarations that reach its file, of
+    /// the file, of its inline modules and of its own item. It is in a build where every one
+    /// holds.
+    pub cfg: Vec<Cfg>,
+    /// The fields its `Drop` gives back ([`RELEASES`]): a pointer in one of them owns what it
+    /// points at, as a `Box` does, unless the type is `cloned`.
+    pub released: Vec<String>,
+    /// Whether it is `Clone`, derived in some build that is not a test build or an `impl
+    /// Clone` of its file: a pointer a clone gives back too is shared and counted, as an `Arc`'s.
+    pub cloned: bool,
     /// What an alias stands for.
     pub alias: Option<Shape>,
     /// Every field, of every variant of an enum; an alias has none.
@@ -178,6 +196,33 @@ pub struct Holding {
     pub field: Option<usize>,
     pub held: DefId,
     pub mode: Mode,
+    /// Of a holding of no field: the associated type an impl of which named the generic type
+    /// for the user that gave it the argument; none where the user named the type itself.
+    pub via: Option<Via>,
+    /// Of a holding of no field: the types whose fields' walk found it.
+    pub within: BTreeSet<DefId>,
+}
+
+/// An associated type (`assoc`) as the type `at` reads it (`P::SlotColumns<T, N>` in
+/// `SlotMap`): each impl gives the one field another type, one per build.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Via {
+    pub at: DefId,
+    pub assoc: String,
+}
+
+/// One place an entity's owner is kept ([`TypeGraph::placements`]): a field of a type, or a
+/// generic table (no field) with the associated types through which it was given the rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub at: DefId,
+    pub field: Option<usize>,
+    pub via: BTreeSet<Via>,
+    /// The owner's types it keeps.
+    pub held: BTreeSet<DefId>,
+    /// Where it lies in a layout of lent rows ([`TypeGraph::lent_layouts`]): the associated
+    /// type, as the type that names it reads it, whose handle the rows are lent through.
+    pub lent: BTreeSet<Via>,
 }
 
 #[derive(Default)]
@@ -216,6 +261,9 @@ pub struct TypeGraph {
     /// The associated types the impls give each type, by the type and the associated type's
     /// name.
     assocs: HashMap<(DefId, String), Vec<DefId>>,
+    /// Whether each type keeps each of its parameters' arguments, as the last
+    /// [`TypeGraph::holdings`] read it.
+    kept: std::sync::OnceLock<Vec<Vec<bool>>>,
 }
 
 fn table(value: Option<&toml::Value>) -> Option<&toml::Table> {
@@ -280,6 +328,7 @@ impl TypeGraph {
             read: BTreeSet::new(),
             files: BTreeMap::new(),
             assocs: HashMap::new(),
+            kept: std::sync::OnceLock::new(),
         };
         // Every file of the crates is parsed over the workers first; each is there when asked.
         let sources: Vec<_> = read
@@ -294,6 +343,7 @@ impl TypeGraph {
         }
         graph.read = read;
         graph.place_assocs();
+        graph.read_releases(corpus)?;
         Ok(graph)
     }
 
@@ -414,9 +464,9 @@ impl TypeGraph {
         let Some(root) = self.crates.get(dir).and_then(|f| f.root.clone()) else {
             return Ok(());
         };
-        let mut queue: Vec<(String, Vec<String>)> = vec![(root, Vec::new())];
+        let mut queue: Vec<(String, Vec<String>, Vec<Cfg>)> = vec![(root, Vec::new(), Vec::new())];
         let mut seen: HashSet<String> = HashSet::new();
-        while let Some((path, module)) = queue.pop() {
+        while let Some((path, module, mut under)) = queue.pop() {
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -427,6 +477,7 @@ impl TypeGraph {
                 .insert(path.clone(), (dir.to_string(), module.clone()));
             let shapes = file.shapes().map_err(|e| e.to_string())?;
             let syntax = file.syntax().map_err(|e| e.to_string())?;
+            under.extend(shapes.file_cfg.iter().cloned());
             self.module_mut(dir, module.clone());
             for inline in &shapes.mods {
                 let parent = joined(&module, &inline.inline);
@@ -470,6 +521,7 @@ impl TypeGraph {
                         name,
                         shape: site.shape.clone(),
                         line,
+                        cfg: site.cfg.clone(),
                     });
             }
             for def in shapes.defs.iter().filter(|d| !d.in_fn) {
@@ -490,6 +542,13 @@ impl TypeGraph {
                     params: def.params.clone(),
                     copy,
                     transparent: def.transparent,
+                    cfg: under.iter().chain(&def.cfg).cloned().collect(),
+                    released: Vec::new(),
+                    cloned: def.derives_clone
+                        || shapes
+                            .clone_impls
+                            .iter()
+                            .any(|c| c.inline == def.inline && c.name == def.name),
                     alias: def.alias.clone(),
                     fields: fields
                         .get(&(def.inline.clone(), def.name.clone()))
@@ -517,6 +576,9 @@ impl TypeGraph {
                     params: assoc.params.clone(),
                     copy: false,
                     transparent: false,
+                    cfg: under.clone(),
+                    released: Vec::new(),
+                    cloned: false,
                     alias: Some(assoc.shape.clone()),
                     fields: Vec::new(),
                     of_impl: true,
@@ -535,9 +597,91 @@ impl TypeGraph {
                     .children
                     .insert(decl.name.clone());
                 if let Some(file) = modules::resolve(corpus, &path, decl) {
-                    queue.push((file, child));
+                    let under = under.iter().chain(&decl.cfg).cloned().collect();
+                    queue.push((file, child, under));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Mark the fields each type's `Drop` gives back: those it reads that reach a call of
+    /// [`RELEASES`], or of a function that passes a parameter to one, to a fixpoint over the
+    /// functions of the crates read, by name.
+    fn read_releases(&mut self, corpus: &Corpus) -> Result<(), String> {
+        let mut functions: Vec<(String, Vec<String>, &crate::shapes::Function)> = Vec::new();
+        for (path, (dir, module)) in &self.files {
+            let Some(file) = corpus.file(path) else {
+                continue;
+            };
+            let shapes = file.shapes().map_err(|e| e.to_string())?;
+            for function in &shapes.functions {
+                functions.push((dir.clone(), module.clone(), function));
+            }
+        }
+        let mut releases: BTreeSet<String> = RELEASES.iter().map(|s| s.to_string()).collect();
+        loop {
+            let mut changed = false;
+            for (_, _, function) in &functions {
+                if releases.contains(&function.name) {
+                    continue;
+                }
+                let param = |read: &Read| match read {
+                    Read::Name(name) if function.param_names.contains(name) => Some(()),
+                    _ => None,
+                };
+                if !function
+                    .flow
+                    .reaching(param, |callee| releases.contains(callee))
+                    .is_empty()
+                {
+                    releases.insert(function.name.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut marked: Vec<(DefId, BTreeSet<String>)> = Vec::new();
+        for (dir, module, function) in &functions {
+            let Container::Impl {
+                self_ty: Shape::Path(segments),
+                implements: Some(Shape::Path(implements)),
+            } = &function.container
+            else {
+                continue;
+            };
+            let is_drop = implements.last().is_some_and(|s| s.ident == "Drop");
+            let Some(last) = segments
+                .last()
+                .filter(|_| is_drop && function.name == "drop")
+            else {
+                continue;
+            };
+            let field = |read: &Read| match read {
+                Read::SelfField(name) => Some(name.clone()),
+                Read::Name(_) => None,
+            };
+            let released = function
+                .flow
+                .reaching(field, |callee| releases.contains(callee));
+            if released.is_empty() {
+                continue;
+            }
+            let at = (dir.clone(), joined(module, &function.inline));
+            let ids = self
+                .modules
+                .get(&at)
+                .and_then(|m| m.defs.get(&last.ident))
+                .cloned()
+                .unwrap_or_default();
+            for id in ids {
+                marked.push((id, released.clone()));
+            }
+        }
+        for (id, released) in marked {
+            self.defs[id].released.extend(released);
         }
         Ok(())
     }
@@ -769,13 +913,17 @@ impl TypeGraph {
             depth: 0,
             expanding: Vec::new(),
             bindings: Vec::new(),
+            detached: false,
+            owning: false,
+            via: None,
         };
         loop {
             let mut changed = false;
             for id in 0..self.defs.len() {
                 walker.owner = id;
                 walker.out = Walk::default();
-                for shape in self.shapes_of(id) {
+                for (field, shape) in self.shapes_of(id).enumerate() {
+                    walker.owning = self.gives_back(id, field);
                     walker.walk(id, shape, Mode::Value, None);
                 }
                 for (param, used) in std::mem::take(&mut walker.out.uses) {
@@ -790,16 +938,29 @@ impl TypeGraph {
                 break;
             }
         }
+        let _ = self.kept.set(
+            walker
+                .uses
+                .iter()
+                .map(|params| params.iter().map(|uses| !uses.is_empty()).collect())
+                .collect(),
+        );
         let mut out: Vec<Vec<Holding>> = vec![Vec::new(); self.defs.len()];
         let mut add = |at: DefId, holding: Holding| {
-            if !out[at].contains(&holding) {
-                out[at].push(holding);
+            let same = out[at].iter_mut().find(|h| {
+                (h.field, h.held, h.mode, &h.via)
+                    == (holding.field, holding.held, holding.mode, &holding.via)
+            });
+            match same {
+                Some(same) => same.within.extend(holding.within),
+                None => out[at].push(holding),
             }
         };
         for id in 0..self.defs.len() {
             walker.owner = id;
             for (field, shape) in self.shapes_of(id).enumerate() {
                 walker.out = Walk::default();
+                walker.owning = self.gives_back(id, field);
                 walker.walk(id, shape, Mode::Value, None);
                 for (held, mode) in std::mem::take(&mut walker.out.held) {
                     add(
@@ -808,22 +969,37 @@ impl TypeGraph {
                             field: Some(field),
                             held,
                             mode,
+                            via: None,
+                            within: BTreeSet::new(),
                         },
                     );
                 }
-                for (holder, held, mode) in std::mem::take(&mut walker.out.merged) {
+                for (holder, held, mode, via) in std::mem::take(&mut walker.out.merged) {
                     add(
                         holder,
                         Holding {
                             field: None,
                             held,
                             mode,
+                            via,
+                            within: [id].into_iter().collect(),
                         },
                     );
                 }
             }
         }
         out
+    }
+
+    /// Whether the field `index` of `id` is one its `Drop` gives back, and none of its clones
+    /// shares it.
+    fn gives_back(&self, id: DefId, index: usize) -> bool {
+        let def = &self.defs[id];
+        !def.cloned
+            && def
+                .fields
+                .get(index)
+                .is_some_and(|f| def.released.contains(&f.name))
     }
 
     /// The shapes a type's storage is written with: its fields', an alias's own.
@@ -952,15 +1128,13 @@ impl TypeGraph {
 
     /// Where the owner of an entity is placed: each field, of a type that is none of `owner`'s,
     /// that holds one of its outermost types by value, or one of its rows in a collection (the
-    /// table of them), by the type and the field's index. One place is the entity's; a second is
-    /// its state kept twice.
-    pub fn placements(
-        &self,
-        holdings: &[Vec<Holding>],
-        owner: &BTreeSet<DefId>,
-    ) -> Vec<(DefId, usize)> {
+    /// table of them), by the type and the field's index; or a generic table that keeps the rows
+    /// its user gives it (`SlotRows<WriteFilterRow, N>`), by the type and no field. One place is
+    /// the entity's; a second is its state kept twice.
+    pub fn placements(&self, holdings: &[Vec<Holding>], owner: &BTreeSet<DefId>) -> Vec<Placement> {
         let (tops, rows) = self.tops(holdings, owner);
-        let mut out: Vec<(DefId, usize)> = Vec::new();
+        let lent = self.lent_layouts();
+        let mut out: Vec<Placement> = Vec::new();
         for (id, held) in holdings.iter().enumerate() {
             // A transparent type is the owner under another name, read through its place.
             if owner.contains(&id)
@@ -974,13 +1148,254 @@ impl TypeGraph {
                     Mode::Value => tops.contains(&h.held) && !rows.contains(&h.held),
                     Mode::Collection => rows.contains(&h.held),
                 };
-                match h.field {
-                    Some(field) if places && !out.contains(&(id, field)) => out.push((id, field)),
-                    _ => {}
+                // A generic type holds by value only what a field of its own names, so what it
+                // holds of no field is kept in its own collection.
+                if !places {
+                    continue;
+                }
+                let at = match out.iter().position(|p| p.at == id && p.field == h.field) {
+                    Some(at) => at,
+                    None => {
+                        out.push(Placement {
+                            at: id,
+                            field: h.field,
+                            via: BTreeSet::new(),
+                            held: BTreeSet::new(),
+                            lent: BTreeSet::new(),
+                        });
+                        out.len() - 1
+                    }
+                };
+                out[at].via.extend(h.via.iter().cloned());
+                out[at].held.insert(h.held);
+                // A field of a layout lies in it; a generic table, in the layout whose field
+                // named it.
+                let layouts: Vec<DefId> = match h.field {
+                    Some(_) => vec![id],
+                    None => h.within.iter().copied().collect(),
+                };
+                for layout in layouts {
+                    if let Some(through) = lent.get(&layout) {
+                        out[at].lent.extend(through.iter().cloned());
+                    }
                 }
             }
         }
         out
+    }
+
+    /// The layouts of lent rows: each type a field names only as an argument of an associated
+    /// type of its own type's parameter (`rows: P::Lend<SessionRows<F, P>>`) that every impl
+    /// answers with a type that keeps none of its arguments (a unit, or a handle such as
+    /// `SetHandle`). No field keeps one by value: its tables lie in the memory the handle names,
+    /// lent by the policy. Each with the associated types it is named through.
+    pub fn lent_layouts(&self) -> BTreeMap<DefId, BTreeSet<Via>> {
+        let mut out: BTreeMap<DefId, BTreeSet<Via>> = BTreeMap::new();
+        let Some(kept) = self.kept.get() else {
+            return out;
+        };
+        for (at, def) in self.defs.iter().enumerate() {
+            if def.kind == DefKind::Alias {
+                continue;
+            }
+            for field in &def.fields {
+                let Shape::Path(segments) = &field.shape else {
+                    continue;
+                };
+                let [param, assoc] = segments.as_slice() else {
+                    continue;
+                };
+                if !def
+                    .params
+                    .iter()
+                    .any(|p| p.kind == ParamKind::Type && p.name == param.ident)
+                {
+                    continue;
+                }
+                let impls: Vec<DefId> = self
+                    .assocs
+                    .iter()
+                    .filter(|((_, name), _)| *name == assoc.ident)
+                    .flat_map(|(_, ids)| ids.iter().copied())
+                    .collect();
+                if impls.is_empty() || impls.iter().any(|&id| kept[id].iter().any(|k| *k)) {
+                    continue;
+                }
+                for arg in &assoc.args {
+                    let Shape::Path(named) = arg else {
+                        continue;
+                    };
+                    let idents: Vec<String> = named.iter().map(|s| s.ident.clone()).collect();
+                    for layout in self.resolve_at(&def.krate, &def.module, &idents) {
+                        out.entry(layout).or_default().insert(Via {
+                            at,
+                            assoc: assoc.ident.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether every type that gives both `given` and `lent` keeps rows through one of them at
+    /// most: `given` keeping its arguments, or `lent` being more than a unit (the handle of rows
+    /// it lends). Some type must give both.
+    fn one_per_impl(&self, given: &str, lent: &str) -> bool {
+        let Some(kept) = self.kept.get() else {
+            return false;
+        };
+        let mut both = false;
+        for ((at, name), ids) in &self.assocs {
+            if name != given {
+                continue;
+            }
+            let lends = self.assoc_of(*at, lent);
+            if lends.is_empty() {
+                continue;
+            }
+            both = true;
+            let keeps = ids.iter().any(|&id| kept[id].iter().any(|k| *k));
+            let lends_rows = lends.iter().any(|&id| {
+                !matches!(&self.defs[id].alias, Some(Shape::Tuple(elems)) if elems.is_empty())
+            });
+            if keeps && lends_rows {
+                return false;
+            }
+        }
+        both
+    }
+
+    /// Whether `place` is in a build of its crate with `features` on: no `cfg` its type or its
+    /// field is under is refused by them. A predicate the target decides is taken to hold, so a
+    /// place is left out only where the features leave it out.
+    pub fn placed_with(&self, place: &Placement, features: &BTreeSet<String>) -> bool {
+        let def = &self.defs[place.at];
+        let field = place.field.map(|index| &def.fields[index].cfg);
+        def.cfg
+            .iter()
+            .chain(field.into_iter().flatten())
+            .all(|predicate| predicate.holds(features) != Some(false))
+    }
+
+    /// `placements` grouped where they are one field's in every build: the generic tables one
+    /// associated type gives (each impl's for its own build, as `SlotMap`'s `P::SlotColumns`),
+    /// a table an associated type of a table's field gives and that table (its column, as
+    /// `PeerRows`' `G::Fixed`), a table in a layout of lent rows and the table an associated
+    /// type of the same policy gives the same rows where each impl keeps them in one at most (a
+    /// heap policy's `SlotColumns`, a lending policy's `Lend`), and the fields of one type of
+    /// one name (each under its own `cfg`: a build has one). Each
+    /// group is its places, by their index, with why they are one; none for a group of one.
+    pub fn placement_groups(&self, placements: &[Placement]) -> Vec<(Vec<usize>, Option<String>)> {
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+        enum Key {
+            Via(Via),
+            Field(DefId, String),
+            Table(DefId),
+        }
+        let tables: BTreeSet<DefId> = placements
+            .iter()
+            .filter(|place| place.field.is_none())
+            .map(|place| place.at)
+            .collect();
+        let mut by_key: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
+        for (index, place) in placements.iter().enumerate() {
+            if let Some(field) = place.field {
+                let name = self.defs[place.at].fields[field].name.clone();
+                by_key
+                    .entry(Key::Field(place.at, name))
+                    .or_default()
+                    .push(index);
+            }
+            if place.field.is_none() {
+                by_key.entry(Key::Table(place.at)).or_default().push(index);
+            }
+            for via in &place.via {
+                by_key.entry(Key::Via(via.clone())).or_default().push(index);
+                // A table an associated type of another placed table's field gives is a
+                // column of that table (`PeerRows`' `G::Fixed`), one place with it.
+                if via.at != place.at && tables.contains(&via.at) {
+                    by_key.entry(Key::Table(via.at)).or_default().push(index);
+                }
+            }
+        }
+        let mut group: Vec<usize> = (0..placements.len()).collect();
+        fn root(group: &mut [usize], at: usize) -> usize {
+            let mut at = at;
+            while group[at] != at {
+                group[at] = group[group[at]];
+                at = group[at];
+            }
+            at
+        }
+        // A table that lies in a layout of lent rows and one an associated type of the same
+        // policy gives, keeping the same rows: each impl keeps them in one at most (the heap
+        // policy's columns, or the rows its set lends), so they are the one table's.
+        let mut lent: Vec<(usize, usize, String)> = Vec::new();
+        for (i, a) in placements.iter().enumerate() {
+            for through in &a.lent {
+                for (j, b) in placements.iter().enumerate() {
+                    if i == j || a.held.is_disjoint(&b.held) {
+                        continue;
+                    }
+                    for given in &b.via {
+                        if given.assoc != through.assoc
+                            && self.one_per_impl(&given.assoc, &through.assoc)
+                        {
+                            lent.push((
+                                i,
+                                j,
+                                format!(
+                                    "{} of {} or the rows {} of {} lends, one per impl",
+                                    given.assoc,
+                                    self.defs[given.at].key(),
+                                    through.assoc,
+                                    self.defs[through.at].key()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for members in by_key.values() {
+            for pair in members.windows(2) {
+                let (a, b) = (root(&mut group, pair[0]), root(&mut group, pair[1]));
+                group[a.max(b)] = a.min(b);
+            }
+        }
+        for (i, j, _) in &lent {
+            let (a, b) = (root(&mut group, *i), root(&mut group, *j));
+            group[a.max(b)] = a.min(b);
+        }
+        let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for index in 0..placements.len() {
+            let at = root(&mut group, index);
+            out.entry(at).or_default().push(index);
+        }
+        out.into_values()
+            .map(|members| {
+                let mut why: Vec<String> = by_key
+                    .iter()
+                    .filter(|(_, m)| m.len() > 1 && members.contains(&m[0]))
+                    .map(|(key, _)| match key {
+                        Key::Via(via) => {
+                            format!("{} of {}", via.assoc, self.defs[via.at].key())
+                        }
+                        Key::Field(at, name) => {
+                            format!("{}.{} under exclusive cfgs", self.defs[*at].key(), name)
+                        }
+                        Key::Table(at) => format!("columns of {}", self.defs[*at].key()),
+                    })
+                    .collect();
+                for (i, _, text) in &lent {
+                    if members.contains(i) && !why.contains(text) {
+                        why.push(text.clone());
+                    }
+                }
+                (members, (!why.is_empty()).then(|| why.join("; ")))
+            })
+            .collect()
     }
 
     /// The forms of a value (`seeds`, its forms as they are now, and `owner`, the one it is to
@@ -1019,6 +1434,123 @@ impl TypeGraph {
         why.into_iter()
             .filter(|(id, _)| self.defs[*id].kind != DefKind::Alias)
             .collect()
+    }
+
+    /// The types that carry one of `value` by value, each with why: a type a field of which
+    /// names it, alone or in a container of the language's or the standard library's (`Option`,
+    /// `Box`, a cell, an array); the generic type of the workspace a field gives it to as an
+    /// argument (`Head<Config>`: the generic type keeps it, as its parameter, and the type of the
+    /// field does not); a type a field of which projects an associated type an impl gives as it
+    /// (`E::Config`). A borrow, a pointer, a function pointer and a `PhantomData` carry none,
+    /// and an alias is read where it is named.
+    pub fn carriers(&self, value: &BTreeSet<DefId>) -> BTreeMap<DefId, String> {
+        let mut out = BTreeMap::new();
+        for (id, def) in self.defs.iter().enumerate() {
+            if def.kind == DefKind::Alias {
+                continue;
+            }
+            for field in &def.fields {
+                let named = format!("{}.{}", def.name, field.name);
+                self.carried_in(
+                    id,
+                    id,
+                    &field.shape,
+                    value,
+                    &named,
+                    &mut BTreeSet::new(),
+                    &mut out,
+                );
+            }
+        }
+        out
+    }
+
+    /// What `shape`, written in `at`, carries of `value` into `holder` (`carriers`); `field`
+    /// says where it was written, `aliases` the aliases read through on the way.
+    #[allow(clippy::too_many_arguments)]
+    fn carried_in(
+        &self,
+        at: DefId,
+        holder: DefId,
+        shape: &Shape,
+        value: &BTreeSet<DefId>,
+        field: &str,
+        aliases: &mut BTreeSet<DefId>,
+        out: &mut BTreeMap<DefId, String>,
+    ) {
+        match shape {
+            Shape::Path(segments) => {
+                let def = &self.defs[at];
+                let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+                    return;
+                };
+                if last.ident == "PhantomData" {
+                    return;
+                }
+                let param = def.params.iter().any(|p| p.name == first.ident);
+                if (param && segments.len() > 1) || first.ident == QUALIFIED {
+                    let suffix = format!(">::{}", last.ident);
+                    for (assoc, given) in self.defs.iter().enumerate() {
+                        let Some(alias) = given.alias.as_ref().filter(|_| given.of_impl) else {
+                            continue;
+                        };
+                        if !given.name.ends_with(&suffix) {
+                            continue;
+                        }
+                        let mut found = BTreeMap::new();
+                        self.carried_in(assoc, assoc, alias, value, field, aliases, &mut found);
+                        if found.contains_key(&assoc) {
+                            out.entry(holder).or_insert_with(|| {
+                                format!("{field} projects {}, which carries it", given.key())
+                            });
+                        }
+                    }
+                    return;
+                }
+                if param {
+                    return;
+                }
+                let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
+                let found = self.resolve_at(&def.krate, &def.module, &idents);
+                if let Some(&hit) = found.iter().find(|id| value.contains(id)) {
+                    out.entry(holder)
+                        .or_insert_with(|| format!("{field} names {}", self.defs[hit].key()));
+                    return;
+                }
+                let args = || segments.iter().flat_map(|s| &s.args);
+                if found.is_empty() {
+                    for arg in args() {
+                        self.carried_in(at, holder, arg, value, field, aliases, out);
+                    }
+                }
+                for &given in &found {
+                    let named = &self.defs[given];
+                    if named.kind == DefKind::Alias {
+                        if let Some(alias) = named.alias.as_ref().filter(|_| aliases.insert(given))
+                        {
+                            self.carried_in(given, holder, alias, value, field, aliases, out);
+                        }
+                        for arg in args() {
+                            self.carried_in(at, holder, arg, value, field, aliases, out);
+                        }
+                    } else {
+                        let through = format!("a parameter of {} given by {field}", named.name);
+                        for arg in args() {
+                            self.carried_in(at, given, arg, value, &through, aliases, out);
+                        }
+                    }
+                }
+            }
+            Shape::Array(elem) | Shape::Slice(elem) => {
+                self.carried_in(at, holder, elem, value, field, aliases, out)
+            }
+            Shape::Tuple(elems) => {
+                for elem in elems {
+                    self.carried_in(at, holder, elem, value, field, aliases, out);
+                }
+            }
+            Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
+        }
     }
 
     fn because(&self, id: DefId, holding: &Holding, how: &str) -> String {
@@ -1132,12 +1664,15 @@ impl TypeGraph {
 /// The associated types a parameter is used through (`P::Row`, `P::Told<K>`, `T::Links::Body`),
 /// each with its own arguments, written in the type `at`, and the type that keeps what those
 /// arguments name where the associated type keeps it in a collection (`keeper`): `at`, or, where
-/// `at` is an alias, the type that names the alias.
+/// `at` is an alias, the type that names the alias. `scope` is what the parameters of the
+/// types those arguments are written in stood for where the use was found (an alias's, read
+/// for the type naming it), so they are read as given there once the use is.
 #[derive(Clone, Debug, PartialEq)]
 struct Projection {
     names: Vec<(String, Vec<Shape>)>,
     at: DefId,
     keeper: DefId,
+    scope: Vec<(DefId, Bound)>,
 }
 
 /// The associated types `segments` names after its first, ahead of `then`.
@@ -1199,7 +1734,7 @@ struct Use {
 #[derive(Default)]
 struct Walk {
     held: Vec<(DefId, Mode)>,
-    merged: Vec<(DefId, DefId, Mode)>,
+    merged: Vec<(DefId, DefId, Mode, Option<Via>)>,
     uses: Vec<(usize, Use)>,
 }
 
@@ -1222,6 +1757,12 @@ struct Walker<'g> {
     expanding: Vec<DefId>,
     /// What the generic parameters of each impl whose associated type is being read stand for.
     bindings: Vec<(DefId, Bound)>,
+    /// Whether the walk is of arguments no field is known to hold yet (`walk_given`).
+    detached: bool,
+    /// Whether the walked field is one its type's `Drop` gives back: a pointer in it owns.
+    owning: bool,
+    /// The associated type whose impl named the generic type the walk gives an argument to.
+    via: Option<Via>,
 }
 
 impl Walker<'_> {
@@ -1235,6 +1776,25 @@ impl Walker<'_> {
             .flat_map(|(_, bound)| bound.iter())
             .find(|(param, _, _)| param == name)
             .map(|(_, shape, written)| (shape.clone(), *written))
+    }
+
+    /// The bindings in force, each parameter's latest alone: what a use found here reads the
+    /// arguments it carries by once a user of the walked type reads it.
+    fn scope(&self) -> Vec<(DefId, Bound)> {
+        let mut seen: BTreeSet<(DefId, &str)> = BTreeSet::new();
+        let mut out: Vec<(DefId, Bound)> = Vec::new();
+        for (def, bound) in self.bindings.iter().rev() {
+            let kept: Bound = bound
+                .iter()
+                .filter(|(name, _, _)| seen.insert((*def, name.as_str())))
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                out.push((*def, kept));
+            }
+        }
+        out.reverse();
+        out
     }
 
     /// The types `idents` names, written in the type `at`.
@@ -1280,9 +1840,32 @@ impl Walker<'_> {
 
     fn hold(&mut self, held: DefId, mode: Mode, to: Option<DefId>) {
         match to {
-            Some(holder) => self.out.merged.push((holder, held, mode)),
+            Some(holder) => self.out.merged.push((holder, held, mode, self.via.clone())),
+            None if self.detached => {}
             None => self.out.held.push((held, mode)),
         }
+    }
+
+    /// Record that the walked type's parameter `index` is used, unless the use is the walked
+    /// field's and the walk is of arguments whose holder is not known yet.
+    fn used(&mut self, index: usize, used: Use) {
+        if used.holder.is_some() || !self.detached {
+            self.out.uses.push((index, used));
+        }
+    }
+
+    /// Walk the arguments an associated type of a parameter is given (`Table<Rows<Row>>`,
+    /// written in `at`) for what the generic types among them keep of their own, as a type
+    /// written there keeps it whichever type the parameter is: the field's own holding waits for
+    /// the user that says what the associated type is.
+    fn walk_given(&mut self, at: DefId, names: &[(String, Vec<Shape>)]) {
+        let detached = core::mem::replace(&mut self.detached, true);
+        for (_, args) in names {
+            for arg in args {
+                self.walk(at, arg, Mode::Value, None);
+            }
+        }
+        self.detached = detached;
     }
 
     /// Walk `shape`, written in the type `at` (the owner, or a type whose parameter's default
@@ -1312,6 +1895,7 @@ impl Walker<'_> {
                             names: chain(segments, &[]),
                             at,
                             keeper: at,
+                            scope: Vec::new(),
                         };
                         self.project(at, q, &projection, mode, to);
                     }
@@ -1327,6 +1911,7 @@ impl Walker<'_> {
                                 names: chain(segments, &[]),
                                 at,
                                 keeper: at,
+                                scope: Vec::new(),
                             };
                             self.project(written, &shape, &projection, mode, to);
                         }
@@ -1342,16 +1927,20 @@ impl Walker<'_> {
                             names: chain(segments, &[]),
                             at,
                             keeper: at,
+                            scope: Vec::new(),
                         });
+                        if let Some(projection) = &projection {
+                            self.walk_given(at, &projection.names);
+                        }
                         let holder = to.or_else(|| self.collects(at, mode));
-                        self.out.uses.push((
+                        self.used(
                             index,
                             Use {
                                 projection,
                                 mode,
                                 holder,
                             },
-                        ));
+                        );
                     }
                     return;
                 }
@@ -1361,7 +1950,9 @@ impl Walker<'_> {
                 let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
                 let ids = self.resolve(at, idents);
                 if ids.is_empty() {
-                    if BORROWS.contains(&last.ident.as_str()) {
+                    // A pointer the type's `Drop` gives back owns what it points at.
+                    let owned = self.owning && last.ident == "NonNull";
+                    if BORROWS.contains(&last.ident.as_str()) && !owned {
                         return;
                     }
                     let inner = if COLLECTIONS.contains(&last.ident.as_str()) {
@@ -1417,12 +2008,22 @@ impl Walker<'_> {
                                 Some(holder) => (used.mode, Some(holder)),
                                 None => (mode.and(used.mode), to),
                             };
+                            // A type the user names keeps the argument as itself, through no
+                            // associated type.
+                            let outer = self.via.clone();
+                            if used.holder.is_some() {
+                                self.via = None;
+                            }
                             match &used.projection {
                                 None => self.walk(written_in, arg, next_mode, next_to),
                                 Some(projection) => {
+                                    let depth = self.bindings.len();
+                                    self.bindings.extend(projection.scope.iter().cloned());
                                     self.project(written_in, arg, projection, next_mode, next_to);
+                                    self.bindings.truncate(depth);
                                 }
                             }
+                            self.via = outer;
                         }
                     }
                     if binds {
@@ -1432,6 +2033,7 @@ impl Walker<'_> {
             }
             Shape::Array(elem) | Shape::Slice(elem) => self.walk(at, elem, Mode::Collection, to),
             // A borrow, shared or not, and a pointer are views of what another keeps.
+            Shape::Ptr(elem) if self.owning => self.walk(at, elem, mode, to),
             Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
             Shape::Tuple(elems) => {
                 for elem in elems {
@@ -1468,6 +2070,7 @@ impl Walker<'_> {
                     names: chain(segments, &projection.names),
                     at: projection.at,
                     keeper: projection.keeper,
+                    scope: projection.scope.clone(),
                 };
                 self.depth += 1;
                 self.project(at, q, &through, mode, to);
@@ -1480,6 +2083,7 @@ impl Walker<'_> {
                 names: chain(segments, &projection.names),
                 at: projection.at,
                 keeper: projection.keeper,
+                scope: projection.scope.clone(),
             };
             self.depth += 1;
             self.project(written, &shape, &through, mode, to);
@@ -1499,15 +2103,17 @@ impl Walker<'_> {
                     names: chain(segments, &projection.names),
                     at: projection.at,
                     keeper,
+                    scope: self.scope(),
                 };
-                self.out.uses.push((
+                self.walk_given(projection.at, &projection.names);
+                self.used(
                     index,
                     Use {
                         projection: Some(projection),
                         mode,
                         holder,
                     },
-                ));
+                );
             }
             return;
         }
@@ -1555,6 +2161,7 @@ impl Walker<'_> {
                             names: rest.to_vec(),
                             at: projection.at,
                             keeper: projection.keeper,
+                            scope: projection.scope.clone(),
                         };
                         self.project(assoc, shape, &next, mode, to);
                     }
@@ -1572,7 +2179,17 @@ impl Walker<'_> {
                             // collection.
                             let next_to =
                                 next_to.or_else(|| self.collects(projection.keeper, next_mode));
+                            // The impl named the type that keeps it: one of the types the one
+                            // associated type gives.
+                            let outer = self.via.clone();
+                            if used.holder.is_some() {
+                                self.via = Some(Via {
+                                    at: projection.at,
+                                    assoc: name.clone(),
+                                });
+                            }
                             self.walk(projection.at, given, next_mode, next_to);
+                            self.via = outer;
                         }
                     }
                 }
@@ -1843,7 +2460,10 @@ mod tests {
         let placed: Vec<String> = g
             .placements(&holdings, &owner)
             .iter()
-            .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
+            .map(|p| match p.field {
+                Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                None => g.defs[p.at].key(),
+            })
             .collect();
         assert_eq!(
             placed,
@@ -1865,6 +2485,8 @@ mod tests {
              pub struct Slot { common: Common, n: u8 }\n\
              pub struct Row { common: Common }\n\
              pub struct Dispatcher { members: Vec<Slot> }\n\
+             pub struct Rows<T, const N: usize> { rows: [Option<T>; N] }\n\
+             pub struct Slots { rows: Rows<Slot, 4> }\n\
              pub struct Kept { slot: Slot }\n\
              pub struct Other { common: Common }\n",
         )]);
@@ -1882,9 +2504,374 @@ mod tests {
         let placed: Vec<String> = g
             .placements(&holdings, &owner)
             .iter()
-            .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
+            .map(|p| match p.field {
+                Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                None => g.defs[p.at].key(),
+            })
             .collect();
-        assert_eq!(placed, ["a::Dispatcher.members"]);
+        assert_eq!(placed, ["a::Dispatcher.members", "a::Rows"]);
+    }
+
+    #[test]
+    fn a_use_found_through_an_alias_reads_its_arguments_as_the_alias_was_given_them() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub trait Storage { type Cols<T>; }\n\
+             pub struct Heap;\n\
+             impl Storage for Heap { type Cols<T> = Vec<T>; }\n\
+             pub struct Map<T, P: Storage> { cols: P::Cols<T> }\n\
+             pub struct Row { sn: u32 }\n\
+             pub type Filters<P> = Map<Row, P>;\n\
+             pub trait Presence { type Table<T>; }\n\
+             pub struct Present;\n\
+             impl Presence for Present { type Table<T> = T; }\n\
+             pub trait Callbacks { type Presence: Presence; }\n\
+             pub struct App;\n\
+             impl Callbacks for App { type Presence = Present; }\n\
+             pub type Kept<F, P> = <<F as Callbacks>::Presence as Presence>::Table<Filters<P>>;\n\
+             pub struct Tables<F: Callbacks, P: Storage> { filters: Kept<F, P> }\n\
+             pub struct Hold { tables: Tables<App, Heap> }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        let found: Vec<String> = g
+            .holders(&holdings, &owner, &owner)
+            .keys()
+            .map(|&h| g.defs[h].key())
+            .collect();
+        assert_eq!(found, ["a::Row"]);
+        // The policy `Hold` gives the tables keeps the rows in the map's columns: `P` of
+        // `Filters` is read as `Kept` was given it, and `Kept`'s as `Hold` gave the tables.
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|p| match p.field {
+                Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                None => g.defs[p.at].key(),
+            })
+            .collect();
+        assert_eq!(placed, ["a::Map"]);
+    }
+
+    #[test]
+    fn a_table_named_in_the_arguments_of_a_parameter_s_associated_type_keeps_its_rows() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Rows<T> { rows: [Option<T>; 4] }\n\
+             pub struct Row { sn: u32 }\n\
+             pub trait Presence { type Table<T>; }\n\
+             pub trait Callbacks { type Presence: Presence; }\n\
+             pub struct Set<F: Callbacks> { rows: <F::Presence as Presence>::Table<Rows<Row>>, n: u8 }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        // No user says what `F::Presence` is, and the table the set names keeps the rows
+        // whichever it is; whether the set holds that table waits for such a user.
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|p| match p.field {
+                Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                None => g.defs[p.at].key(),
+            })
+            .collect();
+        assert_eq!(placed, ["a::Rows"]);
+        let set = id(&g, "a::Set");
+        assert!(holdings[set].iter().all(|h| h.held != id(&g, "a::Rows")));
+    }
+
+    #[test]
+    fn a_pointer_a_type_s_drop_gives_back_owns_what_it_points_at() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "use core::ptr::NonNull;\n\
+             pub struct Row { sn: u32 }\n\
+             pub struct Pages<T> { pages: Vec<NonNull<T>>, len: usize }\n\
+             impl<T> Drop for Pages<T> {\n\
+                 fn drop(&mut self) {\n\
+                     for page in self.pages.iter() { unsafe { give(page.cast::<u8>()) } }\n\
+                 }\n\
+             }\n\
+             unsafe fn give(at: NonNull<u8>) { unsafe { alloc::alloc::dealloc(at.as_ptr(), L) } }\n\
+             pub struct Seen<T> { at: NonNull<T>, len: usize }\n\
+             impl<T> Drop for Seen<T> { fn drop(&mut self) { self.len = 0; } }\n\
+             pub struct Counted<T> { at: NonNull<T> }\n\
+             impl<T> Clone for Counted<T> { fn clone(&self) -> Self { Self { at: self.at } } }\n\
+             impl<T> Drop for Counted<T> {\n\
+                 fn drop(&mut self) { unsafe { core::ptr::drop_in_place(self.at.as_ptr()) } }\n\
+             }\n\
+             pub struct Table { rows: Pages<Row> }\n\
+             pub struct Look { row: Seen<Row> }\n\
+             pub struct Shares { row: Counted<Row> }\n",
+        )]);
+        assert_eq!(g.defs[id(&g, "a::Pages")].released, ["pages"]);
+        assert!(g.defs[id(&g, "a::Seen")].released.is_empty());
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        // The pages `Drop` gives back are the table's own; a pointer kept and not given back
+        // is a view.
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|p| match p.field {
+                Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                None => g.defs[p.at].key(),
+            })
+            .collect();
+        assert_eq!(placed, ["a::Pages"]);
+        let row = id(&g, "a::Row");
+        assert!(holdings[id(&g, "a::Seen")].iter().all(|h| h.held != row));
+        // A pointer a clone gives back too is counted, shared as an `Arc`'s: a view.
+        assert_eq!(g.defs[id(&g, "a::Counted")].released, ["at"]);
+        assert!(holdings[id(&g, "a::Counted")].iter().all(|h| h.held != row));
+        assert!(holdings[id(&g, "a::Shares")].iter().all(|h| h.held != row));
+    }
+
+    #[test]
+    fn the_tables_of_one_field_s_policies_and_cfgs_are_one_placement() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub trait Storage { type Cols<T>; }\n\
+             pub struct Heap;\n\
+             pub struct Lent;\n\
+             pub struct Own<T> { rows: Vec<T> }\n\
+             pub struct Paged<T> { rows: Vec<T> }\n\
+             impl Storage for Heap { type Cols<T> = Own<T>; }\n\
+             impl Storage for Lent { type Cols<T> = Paged<T>; }\n\
+             pub struct Map<T, P: Storage> { cols: P::Cols<T> }\n\
+             pub struct Row { sn: u32 }\n\
+             pub struct A { m: Map<Row, Heap> }\n\
+             pub struct B { m: Map<Row, Lent> }\n\
+             pub struct Two { first: Vec<Row>, second: Vec<Row> }\n\
+             pub trait Growth { type Fixed<T>; type Rows<T>; }\n\
+             pub struct Inline<T>([T; 4]);\n\
+             pub struct Grow;\n\
+             impl Growth for Grow { type Fixed<T> = Inline<T>; type Rows<T> = Vec<T>; }\n\
+             pub struct Peers<T, G: Growth> { fixed: G::Fixed<T>, grown: G::Rows<T> }\n\
+             pub struct Group { peers: Peers<Row, Grow> }\n\
+             pub struct Alt {\n\
+                 #[cfg(feature = \"x\")]\n\
+                 rows: Vec<Row>,\n\
+                 #[cfg(not(feature = \"x\"))]\n\
+                 rows: [Row; 4],\n\
+             }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        let placements = g.placements(&holdings, &owner);
+        let name = |index: usize| {
+            let p = &placements[index];
+            match p.field {
+                Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                None => g.defs[p.at].key(),
+            }
+        };
+        let mut groups: Vec<(Vec<String>, Option<String>)> = g
+            .placement_groups(&placements)
+            .into_iter()
+            .map(|(members, why)| (members.into_iter().map(name).collect(), why))
+            .collect();
+        groups.sort();
+        // Each impl of the one associated type gives the map's one column its table, a table's
+        // column is the table's, and one build has one of the fields of one name; two fields of
+        // other names are two places.
+        assert_eq!(
+            groups,
+            [
+                (
+                    vec!["a::Alt.rows".to_string(), "a::Alt.rows".to_string()],
+                    Some("a::Alt.rows under exclusive cfgs".to_string())
+                ),
+                (
+                    vec!["a::Inline".to_string(), "a::Peers".to_string()],
+                    Some("columns of a::Peers".to_string())
+                ),
+                (
+                    vec!["a::Own".to_string(), "a::Paged".to_string()],
+                    Some("Cols of a::Map".to_string())
+                ),
+                (vec!["a::Two.first".to_string()], None),
+                (vec!["a::Two.second".to_string()], None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_place_is_in_a_build_its_module_file_and_field_cfgs_let_in() {
+        let g = with(&[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(feature = \"coop\")]\n\
+                 mod coop;\n\
+                 #[cfg(not(feature = \"coop\"))]\n\
+                 pub mod tok { pub struct Inner { tables: Vec<crate::Row> } }\n\
+                 pub struct Row { sn: u32 }\n\
+                 pub struct Both {\n\
+                     #[cfg(feature = \"x\")]\n\
+                     first: Vec<Row>,\n\
+                     #[cfg(any(feature = \"x\", unix))]\n\
+                     second: Vec<Row>,\n\
+                 }\n",
+            ),
+            (
+                "crates/a/src/coop.rs",
+                "#![cfg(not(feature = \"tok\"))]\n\
+                 pub struct AppHold { app: Vec<crate::Row> }\n",
+            ),
+        ]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        let placements = g.placements(&holdings, &owner);
+        let live = |features: &[&str]| -> Vec<String> {
+            let features: BTreeSet<String> = features.iter().map(|f| f.to_string()).collect();
+            let mut names: Vec<String> = placements
+                .iter()
+                .filter(|p| g.placed_with(p, &features))
+                .map(|p| match p.field {
+                    Some(f) => format!("{}.{}", g.defs[p.at].key(), g.defs[p.at].fields[f].name),
+                    None => g.defs[p.at].key(),
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        // A predicate the target decides (`unix`) is taken to hold; the module declaration's
+        // `cfg` and the file's own `#![cfg]` hold the file's types out of a build they refuse.
+        assert_eq!(live(&[]), ["a::Both.second", "a::tok::Inner.tables"]);
+        assert_eq!(live(&["coop"]), ["a::Both.second", "a::coop::AppHold.app"]);
+        assert_eq!(live(&["coop", "tok"]), ["a::Both.second"]);
+        assert_eq!(
+            live(&["x"]),
+            ["a::Both.first", "a::Both.second", "a::tok::Inner.tables"]
+        );
+    }
+
+    #[test]
+    fn a_value_is_carried_by_the_type_whose_field_or_parameter_keeps_it() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Config { port: u16 }\n\
+             pub struct Place<F> { f: F }\n\
+             pub struct Head<F> { place: Place<F> }\n\
+             pub struct Session { head: Head<Config>, by: &'static Config, at: *const Config, \
+             kind: core::marker::PhantomData<Config> }\n\
+             pub struct Input { config: Option<Box<Config>> }\n\
+             pub trait Engine { type Cfg; type Other; }\n\
+             pub struct Coop;\n\
+             impl Engine for Coop { type Cfg = core::cell::Cell<Config>; type Other = u8; }\n\
+             pub struct Half<E: Engine> { cfg: E::Cfg, other: E::Other }\n\
+             pub type Named = Config;\n\
+             pub struct Planned { all: [Named; 2] }\n\
+             pub struct Handle { id: u32 }\n",
+        )]);
+        let value: BTreeSet<usize> = [id(&g, "a::Config")].into_iter().collect();
+        let mut found: Vec<(String, String)> = g
+            .carriers(&value)
+            .into_iter()
+            .map(|(d, why)| (g.defs[d].key(), why))
+            .collect();
+        found.sort();
+        // Head keeps it as its parameter, and Place only as Head's: no field of Session names it
+        // but as Head's argument, and a borrow, a pointer and a marker carry none.
+        assert_eq!(
+            found,
+            [
+                (
+                    "a::Half".to_string(),
+                    "Half.cfg projects a::<Coop as Engine>::Cfg, which carries it".to_string()
+                ),
+                (
+                    "a::Head".to_string(),
+                    "a parameter of Head given by Session.head names a::Config".to_string()
+                ),
+                (
+                    "a::Input".to_string(),
+                    "Input.config names a::Config".to_string()
+                ),
+                (
+                    "a::Planned".to_string(),
+                    "Planned.all names a::Config".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_a_policy_lends_through_a_handle_are_the_table_its_other_policies_keep() {
+        let fixture = |third: &'static str| {
+            let lib: &'static str = Box::leak(
+                format!(
+                    "pub trait Storage {{ type Cols<T>; type Lend<R>; }}\n\
+                     pub struct Heap;\n\
+                     pub struct Lent;\n\
+                     pub struct Handle(u32);\n\
+                     pub struct Own<T> {{ rows: Vec<T> }}\n\
+                     pub struct Span<T> {{ at: u32, kind: core::marker::PhantomData<T> }}\n\
+                     impl Storage for Heap {{ type Cols<T> = Own<T>; type Lend<R> = (); }}\n\
+                     impl Storage for Lent {{ type Cols<T> = Span<T>; type Lend<R> = Handle; }}\n\
+                     pub struct Map<T, P: Storage> {{ cols: P::Cols<T> }}\n\
+                     pub struct Rows<T> {{ rows: [T; 4] }}\n\
+                     pub struct Layout<P: Storage> {{ filters: Rows<Row> }}\n\
+                     pub struct Tables<P: Storage> {{ filters: Map<Row, P>, rows: P::Lend<Layout<P>> }}\n\
+                     pub struct A {{ t: Tables<Heap> }}\n\
+                     pub struct B {{ t: Tables<Lent> }}\n\
+                     pub struct Row {{ sn: u32 }}\n{third}"
+                )
+                .into_boxed_str(),
+            );
+            with(&[("crates/a/src/lib.rs", lib)])
+        };
+        let groups = |g: &TypeGraph| -> Vec<(Vec<String>, Option<String>)> {
+            let holdings = g.holdings(&BTreeSet::new());
+            let owner: BTreeSet<usize> = [id(g, "a::Row")].into_iter().collect();
+            let placements = g.placements(&holdings, &owner);
+            let mut out: Vec<(Vec<String>, Option<String>)> = g
+                .placement_groups(&placements)
+                .into_iter()
+                .map(|(members, why)| {
+                    let mut names: Vec<String> = members
+                        .into_iter()
+                        .map(|m| g.defs[placements[m].at].key())
+                        .collect();
+                    names.sort();
+                    (names, why)
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let one = fixture("");
+        one.holdings(&BTreeSet::new());
+        assert_eq!(
+            one.lent_layouts()
+                .keys()
+                .map(|&d| one.defs[d].key())
+                .collect::<Vec<_>>(),
+            ["a::Layout"]
+        );
+        // Heap keeps the rows in its columns and lends none; Lent lends them through a handle
+        // and its columns are a span of them: one table, one per impl.
+        assert_eq!(
+            groups(&one),
+            [(
+                vec!["a::Own".to_string(), "a::Rows".to_string()],
+                Some(
+                    "Cols of a::Map or the rows Lend of a::Tables lends, one per impl".to_string()
+                )
+            )]
+        );
+        // A policy whose columns keep the rows while its handle lends them too keeps them twice.
+        let twice = fixture(
+            "pub struct Twice;\n\
+             impl Storage for Twice { type Cols<T> = Own<T>; type Lend<R> = Handle; }\n",
+        );
+        assert_eq!(
+            groups(&twice),
+            [
+                (vec!["a::Own".to_string()], None),
+                (vec!["a::Rows".to_string()], None)
+            ]
+        );
     }
 
     #[test]

@@ -995,7 +995,8 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }, { name = "peer", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-peer", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml"]
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
+          "deploy/image_forms.toml"]
 products = ["products/size-ship"]
 cache = true
 reproducible = false
@@ -1907,6 +1908,7 @@ outputs = [
     "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/include/zext.h",
     "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/lib/libwz_capi_pico.so",
     "deploy/fixtures/manifests/synthetic/shape-split-and-unsplit/wz-target-manifest.json",
+    "deploy/image_forms.toml",
     "deploy/wz-config.schema.json",
     "deploy/zephyr-admin-node/Kconfig.axes",
     "deploy/zephyr-admin-node/Kconfig.policies",
@@ -2371,6 +2373,7 @@ paths  = [
     "deploy/mcu-noheap-probe/Cargo.lock",
     "deploy/mcu-qemu-demo/Cargo.lock",
     "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/image_forms.toml",
     "deploy/wz-config.schema.json",
     "deploy/zephyr-admin-loopback/rust/Cargo.lock",
     "deploy/zephyr-admin-node/Kconfig.axes",
