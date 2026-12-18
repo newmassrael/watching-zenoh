@@ -1614,11 +1614,11 @@ impl FilterFacts {
         &self.word
     }
 
-    /// The id of the entity the facts are of, written as the row was put and never after; zero
-    /// for a filter declared apart from an entity.
+    /// The id of the entity the facts are of, written as the entity is declared and never after;
+    /// zero for a filter declared apart from an entity.
     pub fn entity(&self) -> EntityId {
-        // SAFETY: the id word is written only as the row is put, before any handle to the row is
-        // answered, and read whole here.
+        // SAFETY: the id word is written only as the entity is declared, before any handle to it
+        // is answered, and read whole here.
         let [entity] = unsafe { self.words.get().read() };
         // Written from an `EntityId`: the cast gives it back whole.
         entity as EntityId
