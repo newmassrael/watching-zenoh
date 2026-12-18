@@ -136,10 +136,6 @@ WZ_SCE_CODEGEN_STAMP="$(wz_artifact_dir "$_wz_ar_checkout_l/vendor/sce")/target/
 # (its cargo command, the features, the toolchain rule) is this file's text, so an edit to it is
 # another binary. The Rust door reads the same file (`wz_codegen_build::SCE_CODEGEN_RECIPE`).
 WZ_SCE_CODEGEN_RECIPE="$_wz_ar_checkout_l/scripts/build-sce.sh"
-# How long a store entry no consumer took is kept: the window scripts/lib/oracle_store.py keeps a
-# zenohd product of another recipe for. One entry is made per SCE pin, recipe and toolchain, so a
-# store without a window grows by a binary at every move of the pin.
-WZ_SCE_CODEGEN_STORE_DAYS=14
 # What sce-codegen prints on stderr when it parsed a document without validating
 # it. The Rust door carries the same text (XSD_NOT_VALIDATED in
 # crates/wz-codegen-build/src/spawn.rs); scripts/lib/sce_codegen_spawn_lint.py
@@ -384,29 +380,18 @@ sce_codegen_store_mark_used() {
 
 # sce_codegen_store_prune <kept-entry>
 #
-# Remove the store's sce-codegen entries no consumer took for WZ_SCE_CODEGEN_STORE_DAYS days. Each
-# goes under its own lock, taken without waiting, so an entry a build is writing stays, and
-# <kept-entry> and a directory whose name is not an entry's are never removed. Without flock
-# nothing is removed: whether a build holds an entry cannot be known there.
+# Hold the store's sce-codegen entries to the budget of their row of the machine's cache table
+# (`oracles/sce-codegen` in scripts/lib/cache_budget.py): the entries no consumer took for the
+# longest go first, and every one no consumer took for the row's window. Each goes under its own
+# lock, taken without waiting, so an entry a build is writing stays, and <kept-entry> and a
+# directory whose name is not an entry's are never removed. Without flock or python3 nothing is
+# removed: whether a build holds an entry cannot be known there.
 sce_codegen_store_prune() {
-    local kept="${1%/}" base entry mark
-    local name_re='^[0-9a-f]{40,64}-[0-9a-f]{40,64}-[0-9a-f]{40,64}-[A-Za-z0-9._+-]+$'
-    command -v flock >/dev/null 2>&1 || return 0
+    local kept="${1%/}" base
+    command -v python3 >/dev/null 2>&1 || return 0
     base="$(sce_codegen_store_root)" || return 0
-    base="${base%/}/sce-codegen"
-    for entry in "$base"/*/; do
-        entry="${entry%/}"
-        [[ -d "$entry" && "${entry##*/}" != "${kept##*/}" ]] || continue
-        [[ "${entry##*/}" =~ $name_re ]] || continue
-        mark="$entry/.used"
-        [[ -e "$mark" ]] || mark="$entry"
-        [[ -n "$(find "$mark" -maxdepth 0 -mtime +"$WZ_SCE_CODEGEN_STORE_DAYS" 2>/dev/null)" ]] || continue
-        (
-            exec 8>>"$entry.lock" || exit 0
-            flock -n 8 || exit 0
-            rm -rf -- "$entry" "$entry.lock"
-        ) 2>/dev/null || true
-    done
+    python3 "$(dirname "${BASH_SOURCE[0]}")/cache_budget.py" prune oracles/sce-codegen \
+        --dir "${base%/}/sce-codegen" --spare "$kept" >&2 || true
 }
 
 # sce_codegen_ensure <label>

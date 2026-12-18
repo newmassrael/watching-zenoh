@@ -129,6 +129,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host-bench"))
 
+import cache_budget  # noqa: E402
 import kit_compare  # noqa: E402
 import opcount_agree  # noqa: E402
 import perf_matrix as pm  # noqa: E402
@@ -1200,6 +1201,8 @@ def kept_run(store: Path, board: Board, commit: str, tree: str, log: Path) -> Re
         raise Unread(f"{board.name} at {commit[:12]} read no row from {log}")
     got = Reading(board.name, commit, instrument, rows, str(log))
     (store / tree / f"{board.name}.json").write_text(json.dumps(got.doc(), indent=1) + "\n", encoding="utf-8")
+    # The store is held to the budget of its row of the machine's cache table (cache_budget.py).
+    cache_budget.prune("perf-receipts", store, spare=[store / tree])
     return got
 
 
@@ -1213,6 +1216,8 @@ def measure(root: Path, store: Path) -> Measure:
         tree = git(root, "rev-parse", f"{commit}^{{tree}}").strip()
         kept = store / tree / f"{board.name}.json"
         if kept.is_file():
+            # The tree's time is its last use, which the store's prune reads (`kept_run`).
+            cache_budget.use(kept.parent)
             return reading_of(json.loads(kept.read_text(encoding="utf-8")))
         log = run_in_base(root, store, commit, bx_argv(board), f"{board.name} at {commit[:12]}",
                           stated=board.platform != "linux")

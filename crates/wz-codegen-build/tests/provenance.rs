@@ -756,4 +756,66 @@ mod shell {
             "a directory that is not an entry was removed"
         );
     }
+
+    /// Pruning holds the store to its budget (its row of scripts/lib/cache_budget.py, moved
+    /// here by its variable): past it, the entries taken longest ago go first, inside the window
+    /// too, and the entry being kept stays whatever its age.
+    #[test]
+    fn prune_holds_the_store_to_its_budget_least_recently_taken_first() {
+        let store = tempfile::tempdir().expect("tempdir");
+        let base = store.path().join("sce-codegen");
+        let name = |rev: &str| {
+            format!(
+                "{}-{}-{}-1.97.0",
+                rev.repeat(40),
+                "e".repeat(40),
+                "f".repeat(40)
+            )
+        };
+        // A binary of 256 KiB that no file system's compression folds into a few blocks.
+        let mut state = 0x9e37_79b9_u32;
+        let binary: Vec<u8> = (0..256 * 1024)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let now = SystemTime::now();
+        // Taken 5, 4, 3 and 2 days ago, inside the 14-day window: the budget of 600 KiB holds two
+        // entries and their directories, not three.
+        let dirs: Vec<PathBuf> = ["a", "b", "c", "d"]
+            .iter()
+            .zip([5u64, 4, 3, 2])
+            .map(|(&rev, days)| {
+                let dir = base.join(name(rev));
+                std::fs::create_dir_all(&dir).expect("mkdir");
+                std::fs::write(dir.join("sce-codegen"), &binary).expect("write binary");
+                let used = std::fs::File::create(dir.join(".used")).expect("write .used");
+                used.set_modified(now - Duration::from_secs(days * 86_400))
+                    .expect("age .used");
+                dir
+            })
+            .collect();
+        let kept = &dirs[0];
+
+        let out = bash(
+            store.path(),
+            store.path(),
+            "sce_codegen_store_prune \"$2\"",
+            &[kept.as_os_str()],
+            &[("WZ_CACHE_BUDGET_ORACLES_SCE_CODEGEN", OsStr::new("600K"))],
+        );
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(kept.exists(), "the entry being kept was removed");
+        assert!(
+            !dirs[1].exists() && !dirs[2].exists(),
+            "the entries taken longest ago were kept past the budget: {}",
+            said(&out)
+        );
+        assert!(
+            dirs[3].exists(),
+            "an entry inside the budget was removed: {}",
+            said(&out)
+        );
+    }
 }

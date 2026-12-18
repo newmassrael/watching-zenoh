@@ -104,7 +104,8 @@ The staging directory is named by the tree it builds (`scripts/lib/tree_root.py`
 under `watching-zenoh/offline-build`. Not by the checkout's path: a stage copies each file with its
 times, and cargo, which judges a path dependency fresh by times, would keep a build another tree
 made in a stage the two shared. A run of the same tree again builds incrementally; the two stages
-used last are kept and the rest retired. A base inside the checkout
+used last are kept and the rest retired, and the base is held to the budget and window of its row
+of the machine's cache table (`offline-build`, scripts/lib/cache_budget.py). A base inside the checkout
 is refused, because the sandbox covers the checkout.
 
 Exit 0 on success, 1 on a finding or a failed build, 2 on a usage error or a host that cannot hold
@@ -1142,7 +1143,7 @@ def build(decl: dict, ids: list[str]) -> None:
     import tree_root
 
     try:
-        with tree_root.held(stage_base(), ROOT) as stage:
+        with tree_root.held(stage_base(), ROOT, budget="offline-build") as stage:
             src = stage / "src"
             stage_source(decl, src)
             crates_dir = vendor(decl, src, stage)

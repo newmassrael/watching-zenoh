@@ -101,23 +101,12 @@ built() {
     return 1
 }
 
-# Remove the store's other entries no run has used for as long as an sce-codegen entry is kept,
-# each under its own lock, taken without waiting: an entry a build holds is left.
+# Hold the store's other entries to the budget and window of their row of the machine's cache
+# table (`oracles/codec-gen` in scripts/lib/cache_budget.py), each under its own lock, taken
+# without waiting: an entry a build holds is left, and this one is spared.
 prune() {
-    local base="${ENTRY%/*}" entry mark
-    command -v flock >/dev/null 2>&1 || return 0
-    for entry in "$base"/*/; do
-        entry="${entry%/}"
-        [[ -d "$entry" && "$entry" != "$ENTRY" ]] || continue
-        mark="$entry/.used"
-        [[ -e "$mark" ]] || mark="$entry"
-        [[ -n "$(find "$mark" -maxdepth 0 -mtime +"$WZ_SCE_CODEGEN_STORE_DAYS" 2>/dev/null)" ]] || continue
-        (
-            exec 8>>"$entry.lock" || exit 0
-            flock -n 8 || exit 0
-            rm -rf -- "$entry" "$entry.lock"
-        ) 2>/dev/null || true
-    done
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 "$ROOT/scripts/lib/cache_budget.py" prune oracles/codec-gen --dir "${ENTRY%/*}" --spare "$ENTRY" >&2 || true
 }
 
 if PROGRAM="$(built)"; then

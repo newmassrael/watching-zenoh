@@ -22,7 +22,10 @@ from the same source. docs/design/test-fixtures.md says what replaced that; this
   in place, under a lock of its key, by the recipe run with WZ_ARTIFACT_ROOT at the entry, and
   is complete when its marker holds its key; the marker is written last, so an entry a build
   left unfinished is never read and is started over by the next build of that key. Built in
-  place and never moved, because a CMake build records its own absolute paths.
+  place and never moved, because a CMake build records its own absolute paths. A build holds the
+  store to the budget of its row of the machine's cache table (`oracles/fixtures`,
+  scripts/lib/cache_budget.py): the entries whose marker is oldest go first, each under its key's
+  lock, taken without waiting, and the entry just built is spared.
 * ENSURE: compute the key, build the entry when the store does not hold it, and link each
   product into the tree (the artifact root, scripts/lib/artifact-root.sh) at the path the
   consumers already read. A fixture that cannot be made is an error with its reason, which the
@@ -54,6 +57,7 @@ from typing import Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_root  # noqa: E402
+import cache_budget  # noqa: E402
 import oracle_store  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -849,6 +853,7 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, 
         else:
             build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
                   host, fixtures)
+            cache_budget.prune("oracles/fixtures", store_root(environ), spare=[entry], env=environ)
         linked = materialize(fx, entry, checkout, environ, host)
         if linked:
             log(f"fixtures: linked {len(linked)} product(s) of {fx.name} into the tree")

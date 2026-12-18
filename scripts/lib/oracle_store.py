@@ -78,6 +78,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import cache_budget  # noqa: E402
 import ensure_zenohd_at_pin as ensure  # noqa: E402
 import oracle_pin_gate as g  # noqa: E402
 
@@ -258,6 +259,10 @@ def publish(layout: Layout, oracle: str, staging: pathlib.Path) -> str:
         shutil.rmtree(retired, ignore_errors=True)
     os.replace(staging, product)
     prune(layout, oracle)
+    # The version's products and builds are held to the budgets of their rows of the machine's
+    # cache table (cache_budget.py), the least recently used first; the build's lock is held here.
+    cache_budget.prune("oracles/zenohd/*/products", layout.products, spare=[product], held=True)
+    cache_budget.prune("oracles/zenohd/*/build", layout.base / "build", spare=[layout.build(oracle)], held=True)
     return ""
 
 

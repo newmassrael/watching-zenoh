@@ -10,8 +10,10 @@ restores verify the library digest and run a C++ version/codec probe before expo
 The store is `target/rocksdb-engine` under the artifact root (the hosted job's cache path), or
 `WZ_ROCKSDB_ENGINE_STORE`, which `nondefault_legs.py` sets to one directory per machine so that
 the batch and a new worktree reuse the engine. Several runs may share a store: an entry is built
-under a lock of its identity, published by rename, and a valid entry is never removed, since a
-run may be linking against it. The source is cargo's own download when its registry holds it.
+under a lock of its identity and published by rename; each run marks the entry it takes, and a
+build holds the store to the budget of its row of the machine's cache table (`rocksdb-engine`,
+scripts/lib/cache_budget.py), which never removes an entry a run took within six hours, since a run
+may be linking against it. The source is cargo's own download when its registry holds it.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+import cache_budget  # noqa: E402  (a sibling: the budget of each store of the machine's cache)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import tool_memory  # noqa: E402  (a sibling: what a held tool may still take)
 
@@ -231,6 +234,9 @@ def main() -> None:
         with locked(out.parent / f"{key}.lock"):
             if not valid(out, expected):
                 build(out, expected, args.jobs)
+                cache_budget.prune("rocksdb-engine", out.parent, spare=[out])
+    # The entry's time is its last use, which the store's prune reads.
+    cache_budget.use(out)
     probe(out, expected["version"])
     if args.verify:
         print("rocksdb-engine: version and all five codecs verified")

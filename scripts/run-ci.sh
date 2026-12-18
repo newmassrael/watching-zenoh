@@ -20391,7 +20391,9 @@ layer_ewire_pico_wire_dissection() {
 # checkout. Not by the checkout's path: every bx slot runs at one path, and cargo,
 # which judges a path dependency fresh by times, would keep another tree's build
 # script output in a root that tree built there. A run of the same tree again is
-# incremental; the `WZ_RO_TREE_KEEP` roots used last (2) are kept, the rest retired.
+# incremental; the `WZ_RO_TREE_KEEP` roots used last (2) are kept, the rest retired, and the base
+# is held to the budget and window of its row of the machine's cache table (`ro-tree`,
+# scripts/lib/cache_budget.py).
 # The root's flock is held for the run, so a root in use is never retired and two
 # runs of one tree take turns.
 # Ewire was chosen because it is the consumer's own lane, it builds an oracle with
@@ -20416,7 +20418,7 @@ layer_ero_read_only_tree() {
     # again when the root locked is no longer the one at its path.
     for try in 1 2 3; do
         ro_artifacts="$(python3 scripts/lib/tree_root.py --claim --base "$base" \
-            --tree "$repo_root" --keep "${WZ_RO_TREE_KEEP:-2}")" || {
+            --tree "$repo_root" --keep "${WZ_RO_TREE_KEEP:-2}" --budget ro-tree)" || {
             echo "  Ero FAIL — no artifact root could be claimed for this tree (above)" >&2
             return 1
         }

@@ -12,7 +12,8 @@ that build is judged built: a build script runs with the other tree's inputs, or
 root named by the tree holds builds of that tree alone, whatever the times say.
 
     tree_root.py --identity --tree TREE                      the identity of TREE
-    tree_root.py --claim --base BASE --tree TREE [--keep N]  claim the root of TREE under BASE
+    tree_root.py --claim --base BASE --tree TREE [--keep N] [--budget STORE]
+                                                             claim the root of TREE under BASE
     tree_root.py --selftest
 
 The identity (`identity`) is a sha256, read without writing to the repository, of: the HEAD
@@ -29,6 +30,9 @@ The protocol, the same from Python (`held`) and from a shell (Layer Ero in scrip
    base carries bx's empty mark `.bx-keyed-by-tree`, so bx does not report its builds as one path's;
 2. take an exclusive `flock` of the root directory and hold it while the root is used;
 3. check that the locked directory is still the one at its path; when it is not, claim again.
+
+A claim that names its base's row of the machine's cache table (`--budget`, scripts/lib/cache_budget.py)
+then holds the base to that row's budget and window, under the same locks, sparing the root claimed.
 
 A root is retired only by a claimer that took its lock without waiting, so a root in use is never
 retired; the one race left, a root retired between 1 and 2, is what 3 catches. Two runs of one
@@ -60,6 +64,7 @@ from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cache_budget  # noqa: E402
 from git_tree import Fixture, GitError, git  # noqa: E402
 
 #: The name of a root: the identity of the tree it builds.
@@ -190,12 +195,15 @@ def _retire(base: Path, own: str, keep: int) -> list[Path]:
     return gone
 
 
-def claim(base: Path, name: str, keep: int = DEFAULT_KEEP) -> Path:
-    """Step 1 of the protocol: the root `base/name`, made and timed now, the old roots retired."""
+def claim(base: Path, name: str, keep: int = DEFAULT_KEEP, budget: str | None = None) -> Path:
+    """Step 1 of the protocol: the root `base/name`, made and timed now, the old roots retired, and
+    the base held to the row `budget` of the machine's cache table where one is named."""
     if not ROOT_NAME.fullmatch(name):
         raise ValueError(f"{name!r} is not the identity of a tree")
     if keep < 1:
         raise ValueError(f"keep must be at least 1, got {keep}")
+    if budget is not None:
+        cache_budget.row(budget)
     base = Path(base)
     base.mkdir(parents=True, exist_ok=True)
     (base / KEYED_BY_TREE).touch(exist_ok=True)
@@ -210,6 +218,8 @@ def claim(base: Path, name: str, keep: int = DEFAULT_KEEP) -> Path:
         os.close(fd)
     for path in gone:
         shutil.rmtree(path, ignore_errors=True)
+    if budget is not None:
+        cache_budget.prune(budget, base, spare=[root])
     return root
 
 
@@ -222,12 +232,12 @@ def _base_for(base: Path, tree: Path) -> Path:
 
 
 @contextlib.contextmanager
-def held(base: Path, tree: Path, keep: int = DEFAULT_KEEP) -> Iterator[Path]:
-    """The root of `tree` under `base`, claimed and locked for the body of the `with`."""
+def held(base: Path, tree: Path, keep: int = DEFAULT_KEEP, budget: str | None = None) -> Iterator[Path]:
+    """The root of `tree` under `base`, claimed (`claim`) and locked for the body of the `with`."""
     base = _base_for(Path(base), Path(tree))
     name = identity(Path(tree))
     for _ in range(CLAIM_TRIES):
-        root = claim(base, name, keep)
+        root = claim(base, name, keep, budget)
         try:
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         except FileNotFoundError:
@@ -367,6 +377,23 @@ def selftest() -> int:
             refused = True
         expect("a claim that keeps nothing is refused", refused)
 
+        budgeted = Path(tmp) / "budgeted"
+        idle, recent = (claim(budgeted, n, keep=3) for n in names[:2])
+        then = idle.stat().st_mtime - 3 * 86400
+        os.utime(idle, (then, then))
+        mine = claim(budgeted, names[2], keep=3, budget="ro-tree")
+        # Red if a claim that names its row does not hold the base to it: a root idle past the
+        # row's window goes though `keep` would keep it; one used now and the one claimed stay.
+        expect("a claim that names its budget lets go of a root idle past the row's window",
+               not idle.exists() and recent.exists() and mine.exists(), sorted(p.name for p in budgeted.iterdir()))
+        try:
+            claim(budgeted, "5" * 64, keep=3, budget="no-such-store")
+            refused = False
+        except KeyError:
+            refused = True
+        expect("a claim that names a row the table does not have is refused before it claims",
+               refused and not (budgeted / ("5" * 64)).exists())
+
     with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-tree-root-") as tmp:
         fx.commit(files)
         base = Path(tmp) / "roots"
@@ -420,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", type=Path, help="the directory that holds the roots (absolute, outside --tree)")
     ap.add_argument("--keep", type=int, default=DEFAULT_KEEP, help=f"roots kept, the claimed one among them "
                     f"(default {DEFAULT_KEEP})")
+    ap.add_argument("--budget", metavar="STORE", help="the base's row of the machine's cache table "
+                    "(scripts/lib/cache_budget.py), which the claim holds it to")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -432,10 +461,10 @@ def main(argv: list[str] | None = None) -> int:
             print(identity(args.tree))
             return 0
         base = _base_for(args.base, args.tree)
-        print(claim(base, identity(args.tree), args.keep))
+        print(claim(base, identity(args.tree), args.keep, args.budget))
         return 0
-    except (Unusable, GitError, OSError) as e:
-        print(f"tree_root: {e}", file=sys.stderr)
+    except (Unusable, GitError, OSError, KeyError, ValueError) as e:
+        print(f"tree_root: {e.args[0] if isinstance(e, KeyError) and e.args else e}", file=sys.stderr)
         return 2
 
 
