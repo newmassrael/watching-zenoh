@@ -14,10 +14,11 @@
 //! is stated again:
 //!
 //! 1. by a `const` or `static` of the module trees [`TypeGraph`] reads, in a file written by
-//!    hand, whose value is that integer and whose name says the same thing: its words, those that
-//!    qualify any limit left out (`DEFAULT`, `MAX`, `MS`, `BYTES`, `PICO`, ... `QUALIFIERS`),
-//!    are some of the row's id's words, one at least (`LEASE_MS` = 10000 restates
-//!    `PICO_LEASE_MS`; `TIMEOUT_MS` restates no `*_LEASE_MS`);
+//!    hand, whose value is that integer and whose name says the same thing: its words and those
+//!    of the inline module it is in (`connect::timeout`), those that qualify any limit left out
+//!    (`DEFAULT`, `MAX`, `MS`, `BYTES`, `PICO`, ... `QUALIFIERS`), are two of the row's id's
+//!    words or more, or all of them (`LEASE_MS` = 10000 restates `PICO_LEASE_MS`; `SLOTS` = 8
+//!    restates no `E2E_SENDER_SLOTS`, one word many limits share);
 //! 2. by a Kconfig file under `deploy/` written by hand (no `GENERATED` header) whose `config`
 //!    of the row's symbol states a `default`.
 //!
@@ -87,7 +88,10 @@ struct Declared {
 #[derive(Clone, Debug)]
 struct Literal {
     place: Place,
+    /// The inline module it is in, the innermost, whose name qualifies its own (`connect::timeout`).
+    module: Option<String>,
     value: i128,
+    bytes: usize,
 }
 
 /// The words of a name that say which limit it is.
@@ -98,11 +102,18 @@ fn naming(name: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether `literal` restates `declared`.
+/// Whether `literal` restates `declared`: one value, and a name that says which limit in the
+/// id's own words, two of them at least or all of them (one word alone, `SLOTS`, `REPLIES`, is
+/// what many limits share).
 fn restates(declared: &Declared, literal: &Literal) -> bool {
     let id = naming(&declared.id);
-    let name = naming(&literal.place.name);
-    literal.value == declared.value && !name.is_empty() && name.is_subset(&id)
+    let mut name = naming(&literal.place.name);
+    if let Some(module) = &literal.module {
+        name.extend(naming(module));
+    }
+    literal.value == declared.value
+        && name.is_subset(&id)
+        && (name.len() >= 2 || (!name.is_empty() && name == id))
 }
 
 /// The `config` symbols a hand-written Kconfig text gives a `default`, with the line of each.
@@ -160,12 +171,18 @@ fn restatements(
             line: row.line,
             name: row.id.clone(),
         });
+        let bytes = literals
+            .iter()
+            .filter(|literal| restates(row, literal))
+            .map(|literal| literal.bytes)
+            .sum();
         let mut item = Item::new(
             row.key.clone(),
             places,
             format!("the declared default {} stated again", row.value),
         );
         item.source = Some(DECLARATION.to_string());
+        item.bytes = bytes;
         items.push(item);
     }
     items.sort_by(|a, b| a.key.cmp(&b.key));
@@ -248,7 +265,9 @@ impl Kind for ConfigDefault {
                             line: file.file.line_of(constant.at).map_err(|e| e.to_string())?,
                             name: constant.name.clone(),
                         },
+                        module: constant.inline.last().cloned(),
                         value: *value,
+                        bytes: constant.end.saturating_sub(constant.at),
                     });
                 }
             }
@@ -287,7 +306,9 @@ impl Kind for ConfigDefault {
                 line: 1,
                 name: name.to_string(),
             },
+            module: None,
             value,
+            bytes: 5,
         };
         let cases: Vec<(&str, Vec<Literal>, Vec<(String, String, usize)>, usize)> = vec![
             (
@@ -332,6 +353,36 @@ impl Kind for ConfigDefault {
                 failures.push(format!("{what}: {places} place(s), want {want}"));
             }
         }
+        let slots = Declared {
+            key: "limit:E2E_SENDER_SLOTS".to_string(),
+            id: "E2E_SENDER_SLOTS".to_string(),
+            kconfig: None,
+            value: 8,
+            line: 9,
+        };
+        let restated = |row: &Declared, literal: Literal| {
+            restatements(std::slice::from_ref(row), &[literal], &[]).len()
+        };
+        if restated(&slots, literal("SLOTS", 8)) != 0 {
+            failures.push("one word of several ids restates each of them".to_string());
+        }
+        if restated(&slots, literal("SENDER_SLOTS", 8)) != 1 {
+            failures.push("two words of the id do not restate it".to_string());
+        }
+        let connect = Declared {
+            key: "limit:PICO_CONNECT_TIMEOUT_MS".to_string(),
+            id: "PICO_CONNECT_TIMEOUT_MS".to_string(),
+            kconfig: None,
+            value: 10000,
+            line: 9,
+        };
+        let in_module = Literal {
+            module: Some("connect".to_string()),
+            ..literal("timeout", 10000)
+        };
+        if restated(&connect, in_module) != 1 {
+            failures.push("the module a constant is in does not qualify its name".to_string());
+        }
         let parsed = kconfig_defaults(
             "config WZ_A\n\tint \"A\"\n\tdefault 4\nconfig WZ_B\n\tbool\nmenu \"m\"\n\tdefault y\n",
         );
@@ -350,7 +401,7 @@ impl Kind for ConfigDefault {
     }
 
     fn selftest_cases(&self) -> usize {
-        7
+        10
     }
 }
 
