@@ -914,13 +914,7 @@ struct InboundSubInterest<P: Storage = Profile> {
     announced: bool,
     /// What the row keeps of the CURRENT half of its Interest while the answer to another
     /// Interest of the same peer is under way ([`OwedCurrent`]).
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     owed: OwedCurrent,
 }
 
@@ -930,36 +924,18 @@ impl<P: Storage> InboundSubInterest<P> {
     /// an Interest whose answer waits behind another's (`InterestSide::owe`), which took no
     /// declaration id, as no id is 0, and which no walk of the FUTURE half reads.
     fn keeps_future(&self) -> bool {
-        #[cfg(all(
-            feature = "storage-profile",
-            feature = "declare-subscriber",
-            feature = "interest-future",
-            feature = "declare-undeclare",
-            feature = "carries-interest-answer"
-        ))]
+        #[cfg(wz_owes_interest)]
         {
             self.aggregate_decl_id != 0
         }
-        #[cfg(not(all(
-            feature = "storage-profile",
-            feature = "declare-subscriber",
-            feature = "interest-future",
-            feature = "declare-undeclare",
-            feature = "carries-interest-answer"
-        )))]
+        #[cfg(not(wz_owes_interest))]
         {
             true
         }
     }
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     fn keyed_as(&self, key: LinkKey<'_>) -> bool {
         match key {
             LinkKey::Every | LinkKey::PastBound => !self.keyed,
@@ -981,13 +957,7 @@ enum LinkAnswer<'a, L: ?Sized> {
     Now(&'a mut dyn FnMut(&L, &LinkInterest<'_>) -> bool),
     /// Later, while the answer to an earlier Interest of the peer is under way: kept owed from
     /// this entity id on.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     Owed(Option<crate::wire_id::EntityId>),
 }
 
@@ -1006,6 +976,7 @@ trait CurrentAnswer<P: Storage, L: ?Sized> {
     const ENDED: Self::Out;
 
     /// Whether what an earlier Interest of its id left owed is forgotten before its key is read.
+    #[cfg(wz_owes_interest)]
     fn forgets_first(&self) -> bool {
         false
     }
@@ -1043,13 +1014,7 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
     type Out = ();
     const ENDED: () = ();
 
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     #[inline(always)]
     fn forgets_first(&self) -> bool {
         matches!(self, LinkAnswer::Owed(_))
@@ -1069,13 +1034,7 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
                     interests.mark_announced(keys, read.id);
                 }
             }
-            #[cfg(all(
-                feature = "storage-profile",
-                feature = "declare-subscriber",
-                feature = "interest-future",
-                feature = "declare-undeclare",
-                feature = "carries-interest-answer"
-            ))]
+            #[cfg(wz_owes_interest)]
             LinkAnswer::Owed(made_from) => {
                 if !interests.owe(keys, read, made_from) {
                     interests.count_unkept_owed();
@@ -1089,13 +1048,7 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
 /// is owed (`SubscriberPeer::read_link_interest_once`): kept owed from `made_from` on for the end
 /// of its frame, unless `under_way`, the Interest of the answer under way, or one of its id kept
 /// owed asks what it asks; any other takes the place of what was kept owed of its id.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare",
-    feature = "carries-interest-answer"
-))]
+#[cfg(wz_owes_interest)]
 struct OnceAnswer<'u> {
     made_from: Option<crate::wire_id::EntityId>,
     under_way: Option<LinkInterest<'u>>,
@@ -1104,13 +1057,7 @@ struct OnceAnswer<'u> {
     settled: Option<OnceRead>,
 }
 
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare",
-    feature = "carries-interest-answer"
-))]
+#[cfg(wz_owes_interest)]
 impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for OnceAnswer<'_> {
     type Out = OnceRead;
     const ENDED: OnceRead = OnceRead::Taken;
@@ -1185,13 +1132,7 @@ pub enum OnceRead {
 /// handed the Interest, the entity id from which a declaration was made after it was read, and
 /// whether its kept row holds the aggregated subscribers as told already; whether it told them by
 /// the kept row's id.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare",
-    feature = "carries-interest-answer"
-))]
+#[cfg(wz_owes_interest)]
 type OwedLinkAnswer<'a> =
     dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>, bool) -> bool + 'a;
 
@@ -1199,26 +1140,14 @@ type OwedLinkAnswer<'a> =
 /// same peer is under way: the kinds it asks, whether aggregated, whether its key is past the
 /// bound, and the entity id from which a declaration was made after it was read, as
 /// [`LinkInterest`] and its answer's start read them. A row that owes nothing asks nothing.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare",
-    feature = "carries-interest-answer"
-))]
+#[cfg(wz_owes_interest)]
 #[derive(Clone, Copy)]
 struct OwedCurrent {
     asks: u8,
     made_from: Option<core::num::NonZeroU32>,
 }
 
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare",
-    feature = "carries-interest-answer"
-))]
+#[cfg(wz_owes_interest)]
 impl OwedCurrent {
     const NONE: Self = Self {
         asks: 0,
@@ -3876,13 +3805,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// `made_from` on, the entity id from which a declaration is made after it was read, for
     /// [`Self::answer_owed_link_interest`] to hand once that answer is written. Nothing is
     /// answered. One asked again under the id of one owed takes its place.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     pub fn owe_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &mut L,
@@ -3911,13 +3834,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// `under_way` is the Interest the answer under way answers: one whose CURRENT half asks what
     /// it asks is kept owed nowhere. One no row could keep owed is left to the caller
     /// ([`OnceRead::NoRoom`]).
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     pub fn owe_link_interest_once<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &mut L,
@@ -3937,13 +3854,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// holds the aggregated subscribers as told already, and let go of what was kept of it.
     /// `answer` says whether it told the peer the declaration of the aggregated subscribers by the
     /// kept row's id, which the row then holds as told. Whether one was owed.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     pub fn answer_owed_link_interest(&mut self, answer: &mut OwedLinkAnswer<'_>) -> bool {
         let (table, keys) = self.parts();
         table.interests.answer_owed(keys, answer)
@@ -3951,13 +3862,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
 
     /// Whether the peer's side holds as many Interests as its quota admits, so that one read now
     /// could keep nothing of what it is owed: where the read of a face that owes an answer stops.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     pub fn link_interests_full(&mut self) -> bool {
         let (table, keys) = self.parts();
         table.interests.full(keys)
@@ -5387,13 +5292,7 @@ impl<P: Storage> InterestSide<P> {
                 watermark: u64::from(decl_id).saturating_add(1),
                 #[cfg(feature = "declare-undeclare")]
                 announced: false,
-                #[cfg(all(
-                    feature = "storage-profile",
-                    feature = "declare-subscriber",
-                    feature = "interest-future",
-                    feature = "declare-undeclare",
-                    feature = "carries-interest-answer"
-                ))]
+                #[cfg(wz_owes_interest)]
                 owed: OwedCurrent::NONE,
             })
             .is_ok();
@@ -5667,13 +5566,7 @@ impl<P: Storage> InterestSide<P> {
 
 /// The Interests of a linked peer read while the answer to an earlier one is under way: kept owed
 /// in the rows of the side, so the read of the face goes on past them, until its quota is held.
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare",
-    feature = "carries-interest-answer"
-))]
+#[cfg(wz_owes_interest)]
 impl<P: Storage> InterestSide<P> {
     /// Keep the CURRENT half of `read` owed from `made_from` on: on the row that keeps its
     /// FUTURE half under its key, or on a row of its own that keeps nothing else, its key kept as a
@@ -6041,13 +5934,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// [`Self::read_link_interest`] of a session that answers an id once while its answer is owed
     /// (`TableViewMut::owe_link_interest_once`): the same read, out of line, its CURRENT half
     /// answered as [`OnceAnswer`] answers it.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "declare-undeclare",
-        feature = "carries-interest-answer"
-    ))]
+    #[cfg(wz_owes_interest)]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn read_link_interest_once<L: LocalSubscribers + ?Sized>(
@@ -6104,13 +5991,7 @@ impl<P: Storage> SubscriberPeer<P> {
             interests.retire(keys, id);
             return A::ENDED;
         };
-        #[cfg(all(
-            feature = "storage-profile",
-            feature = "declare-subscriber",
-            feature = "interest-future",
-            feature = "declare-undeclare",
-            feature = "carries-interest-answer"
-        ))]
+        #[cfg(wz_owes_interest)]
         if answer.forgets_first() {
             interests.forget_owed(keys, id);
         }

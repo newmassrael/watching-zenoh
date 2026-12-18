@@ -2577,23 +2577,21 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// half put off to the end of its frame, kept owed in the rows of the peer's side from the
     /// entity id the session numbers next (`TableViewMut::owe_link_interest_once`). One that asks
     /// what `owed`, the answer under way, asks leaves it going on, and any other of its id lets it
-    /// go. What the face owes after it, as that step says it. `owed` handed back
-    /// where no row could keep it owed, for it to be answered as it is read; a face the face table
-    /// no longer holds owes nothing.
+    /// go. What the face owes after it, as that step says it, taken out of `owed`; `None`, `owed`
+    /// left where it is, where no row could keep it owed, for it to be answered as it is read; a
+    /// face the face table no longer holds owes nothing.
     #[cfg(feature = "interest-answer")]
     #[inline(never)]
     pub(super) fn owe_link_interest_once(
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        owed: Option<super::replay::OwedAnswer>,
+        owed: &mut Option<super::replay::OwedAnswer>,
         keeps: bool,
-    ) -> Result<super::replay::OwedAnswers, Option<super::replay::OwedAnswer>> {
+    ) -> Option<super::replay::OwedAnswers> {
         use super::replay::OwedAnswers;
         use wz_session_core::pubsub::OnceRead;
-        let Some(interest) = record.interest() else {
-            return Err(owed);
-        };
+        let interest = record.interest()?;
         let SessionState {
             faces,
             app,
@@ -2607,7 +2605,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             faces,
             face,
         ) else {
-            return Ok(OwedAnswers::default());
+            return Some(OwedAnswers::default());
         };
         let made_from = app.tables.next_entity_id();
         let read = set.peer.subscribers_mut().owe_link_interest_once(
@@ -2619,9 +2617,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             owed.as_ref().map(super::replay::OwedAnswer::asked),
         );
         let head = match read {
-            OnceRead::NoRoom => return Err(owed),
-            OnceRead::AsUnderWay => owed,
-            OnceRead::Taken => owed.filter(|head| head.id() != interest.interest_id),
+            OnceRead::NoRoom => return None,
+            OnceRead::AsUnderWay => owed.take(),
+            OnceRead::Taken => owed.take().filter(|head| head.id() != interest.interest_id),
         };
         let full = head.is_some() && set.peer.subscribers_mut().link_interests_full();
         let mut answers = OwedAnswers {
@@ -2630,7 +2628,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             ..OwedAnswers::default()
         };
         answers.put_off.put_off();
-        Ok(answers)
+        Some(answers)
     }
 
     /// A linked client's Interest of face `face`, lent where its frame lies, which the session

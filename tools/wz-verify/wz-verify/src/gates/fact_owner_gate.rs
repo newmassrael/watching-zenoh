@@ -115,7 +115,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use wz_corpus::shapes::{DefKind, Shape, SiteKind};
-use wz_corpus::type_graph::{DefId, Placement, TypeGraph};
+use wz_corpus::type_graph::{keeps_by_value, DefId, Holding, Outer, Placement, TypeGraph};
 use wz_corpus::Corpus;
 
 use crate::gate::{
@@ -1213,6 +1213,9 @@ pub struct EntityVerdict {
     pub forms: Vec<(String, Vec<String>)>,
     /// The seeds the tree defines no more: folded into the owner.
     pub gone: Vec<String>,
+    /// Each generic table among the placements: the types whose walk found the owner's rows in
+    /// it, and the places whose field keeps it by value (`TypeGraph::nesting` reads both).
+    pub tables: Vec<(String, Vec<String>, Vec<String>)>,
 }
 
 impl EntityVerdict {
@@ -1494,13 +1497,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                 .collect(),
             EntityKind::Value => Vec::new(),
         };
-        let name = |p: &Placement| {
-            let def = &graph.defs[p.at];
-            match p.field {
-                Some(field) => format!("{}.{}", def.key(), def.fields[field].name),
-                None => def.key(),
-            }
-        };
+        let name = |p: &Placement| place_name(&graph, p);
         let grouped = |places: &[Placement]| -> Vec<(Vec<String>, Option<String>)> {
             graph
                 .placement_groups(places)
@@ -1518,9 +1515,34 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                 .collect()
         };
         let groups = grouped(&places);
+        let tables: Vec<(String, Vec<String>, Vec<String>)> = places
+            .iter()
+            .filter(|table| table.field.is_none())
+            .map(|table| {
+                let mut tabled = (name(table), Vec::new(), Vec::new());
+                for &w in &table.within {
+                    tabled.1.push(graph.defs[w].key());
+                }
+                for place in &places {
+                    if place
+                        .field
+                        .is_some_and(|field| keeps_by_value(&holdings, place.at, field, table.at))
+                    {
+                        tabled.2.push(name(place));
+                    }
+                }
+                tabled
+            })
+            .collect();
         let in_forms: Vec<(String, Vec<String>)> = forms
             .iter()
             .map(|(form, linked)| {
+                let in_form = |id: DefId| {
+                    graph
+                        .package_of(&graph.defs[id].krate)
+                        .is_some_and(|package| linked.contains_key(package))
+                };
+                // A table is in the build where a type of the build keeps the rows in it.
                 let live: Vec<Placement> = places
                     .iter()
                     .filter(|place| {
@@ -1528,13 +1550,11 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                             .package_of(&graph.defs[place.at].krate)
                             .and_then(|package| linked.get(package))
                             .is_some_and(|features| graph.placed_with(place, features))
+                            && (place.field.is_some() || place.within.iter().any(|&w| in_form(w)))
                     })
                     .cloned()
                     .collect();
-                let labels = grouped(&live)
-                    .into_iter()
-                    .map(|(names, _)| names.join(" | "))
-                    .collect();
+                let labels = counted(&graph, &holdings, &owner, &live, &in_form);
                 (form.clone(), labels)
             })
             .collect();
@@ -1600,6 +1620,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
             groups,
             forms: in_forms,
             gone,
+            tables,
             pico: entity.pico.clone(),
             lane: entity.lane.clone(),
             lane_owner: entity.lane_owner.clone(),
@@ -1739,6 +1760,14 @@ fn entity_list(corpus: &Corpus) -> Report {
         for key in &verdict.gone {
             report.out(format!("gone\t{}\t{key}", verdict.id));
         }
+        for (table, within, keepers) in &verdict.tables {
+            report.out(format!(
+                "table\t{}\t{table}\t{}\t{}",
+                verdict.id,
+                within.join(", "),
+                keepers.join(", ")
+            ));
+        }
     }
     for (kind, types) in &graded.duplicates {
         report.out(format!("twice\t{kind}\t{}", types.join(",")));
@@ -1769,6 +1798,78 @@ const CLI: Cli = Cli {
 
 /// The forms of one entity told by the places each links: `[A] in f, g; [A ; B] in h; none in
 /// 3 forms`.
+/// The places of one build as the census counts them: each group of `placement_groups`, but a
+/// group of tables each of which lies in another place, or in a type of the owner no place keeps
+/// (`TypeGraph::nesting`), is told inside that place, with the way down, and is no place of its
+/// own.
+fn counted(
+    graph: &TypeGraph,
+    holdings: &[Vec<Holding>],
+    owner: &BTreeSet<DefId>,
+    live: &[Placement],
+    linked: &dyn Fn(DefId) -> bool,
+) -> Vec<String> {
+    let groups = graph.placement_groups(live);
+    let nests = graph.nesting(holdings, owner, live, linked);
+    let names = |members: &[usize]| {
+        let mut names: Vec<String> = Vec::new();
+        for &member in members {
+            let name = place_name(graph, &live[member]);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(" | ")
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut slots: Vec<Option<usize>> = vec![None; groups.len()];
+    for (group, (members, _)) in groups.iter().enumerate() {
+        if !members.iter().all(|&member| nests[member].is_some()) {
+            slots[group] = Some(out.len());
+            out.push(names(members));
+        }
+    }
+    let mut owners: Vec<(DefId, usize)> = Vec::new();
+    for (group, (members, _)) in groups.iter().enumerate() {
+        let Some(nest) = slots[group]
+            .is_none()
+            .then(|| members.first().and_then(|&first| nests[first].as_ref()))
+            .flatten()
+        else {
+            continue;
+        };
+        let at = match nest.outer {
+            Outer::Place(index) => groups
+                .iter()
+                .position(|(members, _)| members.contains(&index))
+                .and_then(|outer| slots[outer]),
+            Outer::Owner(kept) => match owners.iter().find(|(t, _)| *t == kept) {
+                Some(&(_, at)) => Some(at),
+                None => {
+                    owners.push((kept, out.len()));
+                    out.push(graph.defs[kept].key());
+                    Some(out.len() - 1)
+                }
+            },
+        };
+        let told = format!(" contains {} ({})", names(members), nest.chain.join(" > "));
+        match at {
+            Some(at) => out[at].push_str(&told),
+            None => out.push(names(members)),
+        }
+    }
+    out
+}
+
+/// A place by its type's key and its field's name: `<type>.<field>`, or `<type>` of a table.
+fn place_name(graph: &TypeGraph, place: &Placement) -> String {
+    let def = &graph.defs[place.at];
+    match place.field {
+        Some(field) => format!("{}.{}", def.key(), def.fields[field].name),
+        None => def.key(),
+    }
+}
+
 fn by_form(forms: &[(String, Vec<String>)]) -> String {
     let mut by_places: BTreeMap<&[String], Vec<&str>> = BTreeMap::new();
     for (form, places) in forms {
@@ -2953,6 +3054,7 @@ mod tests {
             groups: vec![(names(&["a::A.rows"]), None), (names(&["a::B.rows"]), None)],
             forms,
             gone: Vec::new(),
+            tables: Vec::new(),
         };
         // Two places of the tree, each linked by a form of its own: one place in every build.
         let apart = verdict(vec![
@@ -2977,6 +3079,56 @@ mod tests {
         );
         // A table that lists no form leaves the tree as the one build.
         assert!(!verdict(Vec::new()).green());
+    }
+
+    #[test]
+    fn fact_owner_gate_counts_a_table_inside_the_place_that_keeps_it_by_value() {
+        let files = [
+            ("crates/Cargo.toml", "[workspace]\n"),
+            ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            (
+                "crates/a/src/lib.rs",
+                "pub trait Storage { type Cols<T>; }\n\
+                 pub struct Heap;\n\
+                 impl Storage for Heap { type Cols<T> = Own<T>; }\n\
+                 pub struct Own<T> { rows: Vec<T> }\n\
+                 pub struct Map<T, P: Storage> { cols: P::Cols<T> }\n\
+                 pub struct Row { sn: u32 }\n\
+                 pub struct Tables<P: Storage> { gets: Map<Row, P>, count: u32 }\n\
+                 pub struct Hold { app: Tables<Heap> }\n\
+                 pub struct Spare { rows: Vec<Row> }\n",
+            ),
+        ];
+        let corpus = Corpus::in_memory(files);
+        let crates: BTreeSet<String> = ["a".to_string()].into_iter().collect();
+        let graph = TypeGraph::read(&corpus, &crates).expect("the fixture reads");
+        let holdings = graph.holdings(&BTreeSet::new());
+        let owner: BTreeSet<DefId> = ["a::Tables", "a::Row"]
+            .iter()
+            .flat_map(|key| graph.find(key))
+            .collect();
+        let places = graph.placements(&holdings, &owner);
+        let all = |_: DefId| true;
+        // The table lies in the field that keeps the tables, told there with the way down; a
+        // field that keeps rows of its own is a second place.
+        assert_eq!(
+            counted(&graph, &holdings, &owner, &places, &all),
+            [
+                "a::Hold.app contains a::Own (Hold.app > Tables > Own)",
+                "a::Spare.rows"
+            ]
+        );
+        // A field the build leaves out keeps it no more: the table, found in no other type, is a
+        // place of its own.
+        let apart: Vec<Placement> = places
+            .iter()
+            .filter(|p| p.field.is_none() || graph.defs[p.at].name != "Hold")
+            .cloned()
+            .collect();
+        assert_eq!(
+            counted(&graph, &holdings, &owner, &apart, &all),
+            ["a::Own", "a::Spare.rows"]
+        );
     }
 
     #[test]
