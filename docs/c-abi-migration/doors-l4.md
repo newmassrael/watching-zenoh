@@ -717,3 +717,26 @@ copy. Folding it so the operation is one body leaves one call of the canonizer i
 (about 60 to 100 B each). What D1 can still delete: about -350 to -450 (client and peer) and
 -1,100 to -1,400 (api), less what the one body costs in the call it adds; to be read on a spike
 before a step is drawn, as 12.5 asks of every step.
+
+**Can a key be put in canon form where it is made, so that no door sends a rewriting?** Read
+against the ABI, no, for two of the keys that reach the rewriting:
+
+- A view made unchecked (`z_view_keyexpr_from_str_unchecked`, `_from_substr_unchecked`) lends the
+  caller's `const char *` where it lies, as zenoh-pico's does
+  (`vendor/zenoh-pico/src/api/api.c` @ `keyexpr->_val = _z_declared_keyexpr_alias_from_substr(name, len);`):
+  there is no byte of the key's own to write a form into, so a put or a get of it still needs the
+  form made where it is sent.
+- An owned key made of a text taken as given keeps the text as given, by the decision of
+  2026-12-17 (the pico preset takes a text not in canon form and returns 0): a subscriber, a
+  queryable and a declaration of it send the same bytes zenoh-pico sends, the text as given; only a
+  put and a get send its canon form. Writing the form where the key is made would change those
+  bytes and what `z_keyexpr_as_view_string` answers.
+
+So the one body needs a place for the form that is neither the sender's frame (256 B, the bound)
+nor a second copy of the operation. The session's key arena is that place: a form kept in it for
+the call (an ask of the arena that copies the text into a block of its own length and canonizes
+it there, the form never longer than the text) is read by the operation once and let go of after
+it. The door then has one non-generic, out-of-line `sent_key` and each operation one body; the
+rare path takes the session's lock twice and may be refused for no room in the arena
+(`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), which today's rewriting is not. The ask is the session core's
+(`key_arena`), not the door's.
