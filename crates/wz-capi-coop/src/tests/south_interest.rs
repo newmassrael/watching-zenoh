@@ -179,15 +179,15 @@ fn a_liveliness_snapshot_asks_no_client() {
     fn snapshot(listener: &HandedSession) -> (Result<usize, wz_capi_port::Refusal>, Arc<()>) {
         let alive = Arc::new(());
         let held = alive.clone();
-        let issued = listener.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "lab/alive/**",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let issued = listener.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "lab/alive/**",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: DeadlineTold::Reply,
                 },
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 let _ = &held;

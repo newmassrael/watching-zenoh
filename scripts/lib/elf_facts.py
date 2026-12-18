@@ -40,11 +40,16 @@ SHT_STRTAB = 3
 SHT_GNU_VERNEED = 0x6FFFFFFE
 SHT_GNU_VERSYM = 0x6FFFFFFF
 SHT_DYNSYM = 11
+SHT_SYMTAB = 2
 SHT_RELA = 4
 SHT_REL = 9
 SHN_UNDEF = 0
 STB_LOCAL = 0
 STB_WEAK = 2
+STT_FUNC = 2
+STT_GNU_IFUNC = 10
+#: The kinds of symbol a call is bound to: a function, and an indirect one whose body the loader picks.
+FUNCTION_KINDS = frozenset({STT_FUNC, STT_GNU_IFUNC})
 SHT_NOBITS = 8
 SHF_ALLOC = 0x2
 SHF_EXECINSTR = 0x4
@@ -353,9 +358,14 @@ def version_tags(data: bytes) -> list[str]:
 def _dynamic_symbols(data: bytes) -> tuple[list[Section], int, list[tuple[int, int, int]], bytes] | None:
     """The file's sections, the index of its dynamic symbol table, each entry of it as (name
     offset, info, section index), and the strings the names are read from; `None` without one."""
+    return _symbol_table(data, SHT_DYNSYM)
+
+
+def _symbol_table(data: bytes, kind: int) -> tuple[list[Section], int, list[tuple[int, int, int]], bytes] | None:
+    """`_dynamic_symbols` of the first symbol table of the section type `kind`."""
     end = _byte_order(data)
     secs = sections(data)
-    table_index = next((i for i, s in enumerate(secs) if s.kind == SHT_DYNSYM), None)
+    table_index = next((i for i, s in enumerate(secs) if s.kind == kind), None)
     if table_index is None:
         return None
     table = secs[table_index]
@@ -422,6 +432,29 @@ def exported_symbols(data: bytes) -> frozenset[str]:
     _secs, _table_index, entries, strings = read
     return frozenset(_cstring(strings, name, "a dynamic symbol name") for name, info, shndx in entries
                      if name and shndx != SHN_UNDEF and info >> 4 != STB_LOCAL)
+
+
+def exported_functions(data: bytes) -> frozenset[str]:
+    """`exported_symbols` that are functions (`FUNCTION_KINDS`): what a call of another object is
+    bound to, and not a variable the file exports."""
+    read = _dynamic_symbols(data)
+    if read is None:
+        return frozenset()
+    _secs, _table_index, entries, strings = read
+    return frozenset(_cstring(strings, name, "a dynamic symbol name") for name, info, shndx in entries
+                     if name and shndx != SHN_UNDEF and info >> 4 != STB_LOCAL and info & 0xF in FUNCTION_KINDS)
+
+
+def undefined_symbols(data: bytes) -> frozenset[str]:
+    """The names an object file leaves for another to define: each undefined and not local in its
+    symbol table (`.symtab`). An object compiled from C holds there every function its text calls
+    or takes the address of and does not define, a body a header inlines into it included."""
+    read = _symbol_table(data, SHT_SYMTAB)
+    if read is None:
+        return frozenset()
+    _secs, _table_index, entries, strings = read
+    return frozenset(_cstring(strings, name, "a symbol name") for name, info, shndx in entries
+                     if name and shndx == SHN_UNDEF and info >> 4 != STB_LOCAL)
 
 
 def unbound_imports(data: bytes) -> list[str]:
@@ -581,12 +614,14 @@ def build_test_elf(
     machine: int = 183,
     dynamic: bool | None = None,
     symbols: list[tuple] | None = None,
+    symtab: list[tuple[str, bool]] | None = None,
 ) -> bytes:
     """A test ELF: notes as (section, owner, type, desc), a dynamic section when any of its fields is
     given (or `dynamic=True`), an interpreter, version needs as (file, [tags]) and dynamic symbols
     as (name, defined, bound by a relocation), or as (name, defined, bound by a relocation, the
     version tag it is bound to or None, weak), which gives the file its symbol versions
-    (`.gnu.version`)."""
+    (`.gnu.version`), or as those five and the symbol's kind (a function's, `STT_FUNC`, when not
+    given). `symtab` gives a symbol table (`.symtab`) of global functions as (name, defined)."""
     parts: list[tuple[str, int, bytes, str | None]] = []
     for section, owner, kind, desc in notes_ or []:
         parts.append((section, SHT_NOTE, note_blob(owner, kind, desc, order), None))
@@ -634,8 +669,9 @@ def build_test_elf(
         for index, symbol in enumerate(symbols or [], start=1):
             name, defined, relocated = symbol[:3]
             tag, weak = (symbol[3], symbol[4]) if len(symbol) > 3 else (None, False)
+            kind = symbol[5] if len(symbol) > 5 else STT_FUNC
             shndx = 1 if defined else SHN_UNDEF
-            info = (STB_WEAK if weak else 1) << 4 | 2  # a weak or global function
+            info = (STB_WEAK if weak else 1) << 4 | kind
             fields = (intern(name), info, 0, shndx, 0, 0) if cls == 64 else (intern(name), 0, 0, info, 0, shndx)
             syms += struct.pack(sym_layout, *fields)
             versym += struct.pack(order + "H", version_index[tag] if tag else 1)
@@ -651,6 +687,17 @@ def build_test_elf(
             parts.append((".rela.dyn", SHT_RELA, relocs, ".dynsym"))
             if versioned:
                 parts.append((".gnu.version", SHT_GNU_VERSYM, versym, ".dynsym"))
+    if symtab:
+        names = b"\x00"
+        sym_layout = order + ("IBBHQQ" if cls == 64 else "IIIBBH")
+        table = struct.pack(sym_layout, *([0] * 6))
+        for name, defined in symtab:
+            offset, names = len(names), names + name.encode() + b"\x00"
+            shndx, info = (1 if defined else SHN_UNDEF), 1 << 4 | STT_FUNC
+            fields = (offset, info, 0, shndx, 0, 0) if cls == 64 else (offset, 0, 0, info, 0, shndx)
+            table += struct.pack(sym_layout, *fields)
+        parts.append((".strtab", SHT_STRTAB, names, None))
+        parts.append((".symtab", SHT_SYMTAB, table, ".strtab"))
     return build_elf(parts, cls, order, machine)
 
 
@@ -761,6 +808,21 @@ def _selftest() -> int:
     expect("a weak definition is exported, and a file with no dynamic symbol table exports nothing",
            exported_symbols(build_test_elf(symbols=[("w", True, False, None, True)])) == {"w"}
            and exported_symbols(build_test_elf(needed=["libc.so.6"])) == frozenset())
+    for cls, order in ((64, "<"), (32, "<"), (64, ">"), (32, ">")):
+        kinds = build_test_elf(cls=cls, order=order,
+                               symbols=[("z_put", True, False), ("z_pick", True, False, None, False, STT_GNU_IFUNC),
+                                        ("z_table", True, False, None, False, 1), ("z_weak", True, False, None, True),
+                                        ("memcpy", False, True)])
+        expect(f"the {cls}-bit {order} file exports as functions its defined functions, an indirect one and a "
+               "weak one, and not a variable or an undefined name",
+               exported_functions(kinds) == {"z_put", "z_pick", "z_weak"}
+               and "z_table" in exported_symbols(kinds))
+        probe = build_test_elf(cls=cls, order=order, symtab=[("z_put", False), ("_z_inner", False), ("main", True)])
+        expect(f"the {cls}-bit {order} object leaves undefined what it calls and does not define",
+               undefined_symbols(probe) == {"z_put", "_z_inner"})
+    expect("a file with no symbol table of either kind exports no function and leaves nothing undefined",
+           exported_functions(build_test_elf(needed=["libc.so.6"])) == frozenset()
+           and undefined_symbols(build_test_elf(needed=["libc.so.6"])) == frozenset())
     expect("a file with no dynamic symbol table leaves nothing unbound",
            unbound_imports(build_test_elf(needed=["libc.so.6"])) == [])
     code = bytearray(build_elf([(".text", SHT_PROGBITS, b"\x90" * 8, None),

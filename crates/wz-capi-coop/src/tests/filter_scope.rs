@@ -415,7 +415,7 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
 
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
 /// on its key, or on one the `$*` of its key takes in; under `session`, the CONTROL, of both.
-/// Turned red by a walk of the get's faces that reads no filter (`Session::get_through_filter`,
+/// Turned red by a walk of the get's faces that reads no filter (`Session::issue_order`,
 /// `FaceWires::up_wires_on`). The stand-in declares a queryable in the builds whose tests match a
 /// peer's queryables (`key-matching-listener`).
 #[cfg(all(feature = "query", feature = "key-matching-listener"))]
@@ -452,12 +452,14 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 "the first router's queryable to open the filter",
                 || !engine.write_filter_active(filter),
             );
-            let issued = engine.get_through_filter(
-                filter,
-                wz_capi_port::GetAsk {
-                    keyexpr: key,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder {
+                    filter: Some(filter),
+                    ..wz_capi_port::GetOrder::plain(
+                        key,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
+                    )
                 },
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),

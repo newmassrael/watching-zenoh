@@ -1421,16 +1421,16 @@ impl Engine {
         }
     }
 
-    /// Ask `ask` of the engine through the port, with `callback` for its replies, as every get
-    /// of a session is asked: the number of legs issued.
+    /// Ask the get `order` names of the engine through the port, with `callback` for its
+    /// replies, as every get of a session is asked: the number of legs issued.
     #[cfg(test)]
     fn port_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, wz_capi_port::Refusal> {
         match self {
-            Engine::Tokio(state) => state.shared.as_engine().get(ask, None, callback),
+            Engine::Tokio(state) => state.shared.as_engine().issue_get(order, None, callback),
             // A node asks its gets through its own door, which reads the node's tables.
             Engine::Router(_) => Err(wz_capi_port::Refusal::NotBuilt),
         }
@@ -2090,15 +2090,15 @@ impl Engine {
                 query_glue::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, token, reply| {
-                        node.get(
-                            wz_capi_port::GetAsk {
-                                keyexpr: key,
+                        node.issue_get(
+                            &wz_capi_port::GetOrder::plain(
+                                key,
                                 wire,
-                                of: wz_capi_port::GetOf::Tokens {
+                                wz_capi_port::GetOf::Tokens {
                                     timeout_ms,
                                     told: wz_session_core::reply_sink::DeadlineTold::Reply,
                                 },
-                            },
+                            ),
                             token,
                             reply,
                         )
@@ -2460,14 +2460,15 @@ impl Engine {
         self.coop().write_filter_active(id)
     }
 
-    /// Ask `ask` of the engine through the port, as the tokio engine's [`Engine::port_get`].
+    /// Ask the get `order` names of the engine through the port, as the tokio engine's
+    /// [`Engine::port_get`].
     #[cfg(test)]
     fn port_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, wz_capi_port::Refusal> {
-        self.coop().port_get(ask, callback)
+        self.coop().port_get(order, callback)
     }
 
     fn release_keyexpr(&self, hold: PrefixHold) {
@@ -10305,11 +10306,11 @@ mod tests {
                 into.lock().unwrap().push(line(view));
             });
             let issued = session.0.engine.port_get(
-                wz_capi_port::GetAsk {
-                    keyexpr: key,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&options.ask()),
-                },
+                &wz_capi_port::GetOrder::plain(
+                    key,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&options.ask()),
+                ),
                 callback,
             );
             assert!(issued.is_ok(), "the engine asks queries");

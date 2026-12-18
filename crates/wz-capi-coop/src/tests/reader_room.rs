@@ -793,7 +793,8 @@ fn resynced<T: Send + 'static>(
 #[test]
 fn a_callbacks_declaration_with_no_room_is_told_over_the_next_link() {
     each_seed(|seed| {
-        let (first, told_before, second, made) = resynced(seed, 0xc3, |engine| {
+        // Not the stand-in's (`ROUTER_ZID`): an Init of the node's own zid is refused.
+        let (first, told_before, second, made) = resynced(seed, 0xc6, |engine| {
             declare_silent(engine, "demo/late").is_ok()
         });
         assert_eq!(

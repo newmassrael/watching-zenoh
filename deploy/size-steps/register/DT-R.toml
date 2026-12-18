@@ -4,7 +4,9 @@ section = "5"
 status = "not-started"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "decl-table-1218"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [200, 400]
 after = ["DT-6"]
 # Read by line on 40e52bfc6e (section 5): the room read before the take, each table type's

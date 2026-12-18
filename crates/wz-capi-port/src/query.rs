@@ -266,7 +266,7 @@ impl Drop for QueryableSink {
 
 /// The one callback of a get: it reads each reply any leg of the get delivers, and dropping it is
 /// the get's end (its last leg's final, its timeout, the loss of its faces, its cancellation, with
-/// its issue returned), whichever comes last ([`crate::SessionApi::get`]). Called
+/// its issue returned), whichever comes last ([`crate::SessionApi::issue_get`]). Called
 /// through a shared borrow, from any thread and at any depth, as a subscriber's callback is
 /// ([`crate::SubscriberSink`]).
 pub enum ReplyCallback {

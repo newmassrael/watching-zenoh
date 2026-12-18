@@ -186,6 +186,66 @@ fn a_peer_keeps_its_transport_past_the_loss_of_its_only_link() {
     });
 }
 
+/// A batch start the door refuses, made on a session that holds no transport yet, leaves the
+/// window closed, so the link that comes up after it is not batched: a put on that link reaches
+/// the router with no flush, as zenoh-pico's start on a session with no transport opens no window.
+/// The door refuses every step of a closed session. CONTROL: the session whose link is up takes
+/// the start and the stop. Turned red by a refused start that leaves the session's window word
+/// open (`Session::refuses_unlinked_step`), which the link's bring-up opens its own window by, or
+/// a door that answers a step no link took as taken (`Session::batch_door`).
+#[test]
+fn a_start_refused_before_the_first_link_leaves_that_link_unbatched() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let driven = sim.open_begun(CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..sim.config()
+        });
+        assert_eq!(
+            driven.batch_door(wz_capi_port::BatchStep::Start),
+            None,
+            "seed {seed:#x}: a start with no transport is refused"
+        );
+        sim.steps_until(&driven, 0, "the driven peer's link to come up", || {
+            driven.faces_up() == 1
+        });
+        let late = "demo/window/late";
+        let sent = driven.publish_on_wire_all(
+            late,
+            &WireKey::literal(),
+            b"direct",
+            &wz_session_core::publish_options::PublishOptions::put(),
+        );
+        assert!(sent.is_ok(), "seed {seed:#x}: the put is taken: {sent:?}");
+        sim.steps_until(&driven, 0, "the put to reach the router unbatched", || {
+            router.seen(|seen| seen.samples.iter().any(|(key, _)| key == late))
+        });
+        for step in [
+            wz_capi_port::BatchStep::Start,
+            wz_capi_port::BatchStep::Stop,
+        ] {
+            assert_eq!(
+                driven.batch_door(step),
+                Some(true),
+                "CONTROL: seed {seed:#x}: the session with its link up takes the step"
+            );
+        }
+        SessionDrive::close(&*driven);
+        for step in [
+            wz_capi_port::BatchStep::Start,
+            wz_capi_port::BatchStep::Flush,
+            wz_capi_port::BatchStep::Stop,
+        ] {
+            assert_eq!(
+                driven.batch_door(step),
+                None,
+                "seed {seed:#x}: a closed session's door refuses the step"
+            );
+        }
+    });
+}
+
 /// A start the program's close overtook, the close begun but its session not yet marked closed, is
 /// refused as one on a closed session, so the program reads its own close and not a session that
 /// was never prepared, and the start takes nothing of the hold. The CONTROL is the same start on a
@@ -721,12 +781,12 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
                 owner_end,
             )
         };
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/ended/o/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&local_get().ask()),
-            },
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/ended/o/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&local_get().ask()),
+            ),
             None,
             callback,
         );

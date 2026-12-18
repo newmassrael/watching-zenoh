@@ -97,6 +97,14 @@ const SEND_TELL_BIT: u64 = 0b1_0000;
 // The tell lies in the same word as the table's other mark, apart from every bit of it.
 const _: () = assert!(SEND_TELL_BIT & (OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
 
+/// The bit of the marks word set once the row it lies in is made whole ([`FaceMarks::made`]): a
+/// row laid in zeroed memory reads its word zero, unmade and holding nothing, until its maker sets
+/// it, so a table whose rows lie in such memory keeps no column of its own saying which are made.
+const MADE_BIT: u64 = 0b10_0000;
+
+// Every other mark keeps its bits apart from the made bit.
+const _: () = assert!(MADE_BIT & (SEND_TELL_BIT | OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
+
 /// The marks a walk of a table of faces reads off each row with no lock held: the row's kind and
 /// whether its face rests (a face the read passes over: no pump, no dial, no life to look at, no
 /// chain staged), in one word written under the session's lock, which every change of a row's face
@@ -228,6 +236,20 @@ impl<W: WordCell> FaceMarks<W> {
     pub fn set_rests(&self, rests: bool) {
         self.set_bit(RESTS_BIT, rests);
     }
+
+    /// Whether the row the word lies in was made whole ([`MADE_BIT`]): with acquire, so a reader
+    /// that sees it reads every part its maker wrote before [`Self::set_made`].
+    #[inline(always)]
+    pub fn made(&self) -> bool {
+        self.marks.load(Ordering::Acquire) & MADE_BIT != 0
+    }
+
+    /// Mark the row the word lies in made, every other part of it written: once, by its one maker,
+    /// with release, the word's other bits kept.
+    #[inline(always)]
+    pub fn set_made(&self) {
+        self.marks.fetch_add(MADE_BIT, Ordering::AcqRel);
+    }
 }
 
 #[cfg(test)]
@@ -317,5 +339,45 @@ mod tests {
         marks_keep_apart::<Cell<u64>>();
         #[cfg(target_has_atomic = "64")]
         marks_keep_apart::<core::sync::atomic::AtomicU64>();
+    }
+
+    fn made_mark_keeps_apart<W: WordCell>() {
+        // The word of zero bytes: a row laid in zeroed memory, never made.
+        let row = FaceMarks::<W>::new(RowKind::Free, false);
+        assert!(
+            !row.made() && !row.walked_to() && !row.rests(),
+            "CONTROL: a zero word is a row unmade that holds nothing"
+        );
+        row.set_rests(true);
+        assert!(
+            !row.made(),
+            "a rest written by the maker leaves the row unmade"
+        );
+        row.set_made();
+        assert!(row.made(), "the maker's last write marks the row made");
+        assert!(
+            row.rests() && row.kind() == RowKind::Free,
+            "the made mark leaves the rest and the kind"
+        );
+        row.set_kind(RowKind::Face);
+        row.set_rests(false);
+        row.set_owes_parts(true);
+        row.leave_send_tell();
+        assert!(
+            row.made() && row.take_send_tell() && row.owes_parts(),
+            "every other mark keeps the made one"
+        );
+        row.set_kind(RowKind::Free);
+        assert!(row.made(), "a face let go of leaves its row made");
+    }
+
+    /// A row's made mark is a bit of its marks word apart from every other: a zero word reads
+    /// unmade, and each other mark written before or after it leaves it. Turned red by a made bit
+    /// that shares a bit with another mark (`MADE_BIT`), or by `set_made` storing the word whole.
+    #[test]
+    fn a_rows_made_mark_is_apart_from_its_other_marks() {
+        made_mark_keeps_apart::<Cell<u64>>();
+        #[cfg(target_has_atomic = "64")]
+        made_mark_keeps_apart::<core::sync::atomic::AtomicU64>();
     }
 }

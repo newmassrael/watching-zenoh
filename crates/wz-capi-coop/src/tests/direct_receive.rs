@@ -61,16 +61,16 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
         let seen: Seen = Arc::default();
         let session = EngineHold::downgrade(&engine);
         let into = seen.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/g/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/g/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let free = session
@@ -381,16 +381,16 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
             router.seen(|s| s.declares >= 1 && s.interests >= 1)
         });
         let into = replies.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/k/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/k/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 into.lock().unwrap().push(view.payload.to_vec());
@@ -521,16 +521,16 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         ]
         .map(hands);
         let into = replies.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/k/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/k/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);
@@ -638,16 +638,16 @@ fn each_lent_record_looks_its_face_up_once() {
 
         let replies = Arc::new(AtomicUsize::new(0));
         let into = replies.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/k/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/k/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
                         .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);
@@ -694,15 +694,15 @@ fn each_lent_record_looks_its_face_up_once() {
         sim.rest(&engine);
         let alive = Arc::new(AtomicUsize::new(0));
         let into = alive.clone();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/snap/**",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/snap/**",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: DeadlineTold::Reply,
                 },
-            },
+            ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 into.fetch_add(1, Ordering::Relaxed);
@@ -1731,7 +1731,7 @@ fn a_keep_alive_asked_for_leaves_on_the_link_at_once() {
     });
 }
 
-/// A look that runs the bookkeeping for what the router declared on a key one of the session's
+/// A read that runs the bookkeeping for what the router declared on a key one of the session's
 /// write filters meets, the link up and its replay told whole, owes the link no turn of the
 /// replay, and holds no face's send place for one: a droppable publish on another thread would
 /// find that place held and be dropped. CONTROL: the look ran the bookkeeping, which nothing owed
@@ -2367,8 +2367,8 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
-/// row that holds none; each turned whole, or stepped with no look where its last look found it
-/// quiet (`Session::row_turn`, with `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
+/// row that holds none; each turned whole, or stepped with no look where nothing of its life
+/// came (`Session::row_turn`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
 /// would (`DirectFace::init_at`, `Session::pump` over `Session::turned`).
@@ -2390,11 +2390,8 @@ fn a_read_turns_every_face_once() {
         );
         // A face is reached by a whole turn or by a step with no look.
         let reached = || {
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let quiet = engine.takes.quiet_steps.load(Ordering::SeqCst);
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            let quiet = 0;
-            engine.takes.face_turns.load(Ordering::SeqCst) + quiet
+            engine.takes.face_turns.load(Ordering::SeqCst)
+                + engine.takes.quiet_steps.load(Ordering::SeqCst)
         };
         let before = reached();
         let _ = SessionDrive::read(&*engine, false);
@@ -2451,9 +2448,9 @@ fn a_debt_noted_past_the_reads_take_wakes_the_read_once() {
 
 /// A client reads its one face through a table of one row: the read slots' table holds the dial
 /// role's row alone, and each read turns that row once, through the one turn body every build
-/// turns a face through. Turned red by a client read that turns its face in a body of its own
-/// (a turn the body's count does not see), by a read that turns the row twice, or by a client
-/// table of more than one row.
+/// turns a face through, whole or as a step with no look. Turned red by a client read that turns
+/// its face in a body of its own (a turn the body's counts do not see), by a read that turns the
+/// row twice, or by a client table of more than one row.
 #[cfg(not(any(feature = "listen", feature = "group")))]
 #[test]
 fn a_client_reads_its_one_face_through_a_table_of_one_row() {
@@ -2474,15 +2471,110 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
             (1, 1),
             "one row, the dial role's, turned by every read"
         );
+        let reached = || {
+            engine.takes.face_turns.load(Ordering::SeqCst)
+                + engine.takes.quiet_steps.load(Ordering::SeqCst)
+        };
         for read in 1..=3 {
-            let before = engine.takes.face_turns.load(Ordering::SeqCst);
+            let before = reached();
             let _ = SessionDrive::read(&*engine, false);
+            assert_eq!(reached() - before, 1, "read {read} turns row 0 once");
+        }
+    });
+}
+
+/// A client's read steps its one face with no look at the face's life while nothing of the life
+/// came (no step moved the link, its entry not due, its end not asked, its open over), the clock
+/// standing still, and looks at it once its entry is armed. CONTROL: the open is over, so the look
+/// it owed is not what the quiet reads skip. Turned red by a client's turn that looks at its face
+/// before every step (`Session::row_turn`'s `looks`), or one that does not look at a face whose
+/// entry came.
+#[cfg(not(any(feature = "listen", feature = "group")))]
+#[test]
+fn a_clients_read_looks_at_its_face_only_where_an_event_of_its_life_came() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        assert!(
+            engine.opened_its_dial_role(),
+            "CONTROL: the open is over (seed {seed:#x})"
+        );
+        // A read after the rest arms the life past the clock that stands still.
+        let _ = SessionDrive::read(&*engine, false);
+        let counts = || {
+            (
+                engine.takes.face_turns.load(Ordering::SeqCst)
+                    + engine.takes.walk_looks.load(Ordering::SeqCst),
+                engine.takes.quiet_steps.load(Ordering::SeqCst),
+            )
+        };
+        for read in 1..=3 {
+            let (looks, quiet) = counts();
+            let _ = SessionDrive::read(&*engine, false);
+            let (looked, stepped) = counts();
+            assert_eq!(looked - looks, 0, "read {read} looked (seed {seed:#x})");
             assert_eq!(
-                engine.takes.face_turns.load(Ordering::SeqCst) - before,
+                stepped - quiet,
                 1,
-                "read {read} turns row 0 once"
+                "read {read} stepped once (seed {seed:#x})"
             );
         }
+        engine.arm_the_dial_roles_life();
+        let (looks, _) = counts();
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(
+            counts().0 - looks,
+            1,
+            "the read after the entry was armed looked once (seed {seed:#x})"
+        );
+    });
+}
+
+/// A client's bookkeeping, owed by what the router declared on a key one of the session's write
+/// filters meets, is served by its read's own entry with no look at the face's life: the reads
+/// that come to it step the face, each with no look. CONTROL: the bookkeeping ran, which nothing
+/// owed before the router declared. Turned red by a client whose bookkeeping is a look's
+/// (`Session::look` asking the ledger), which looks at the face at every read the ledger is owed.
+#[cfg(not(any(feature = "listen", feature = "group")))]
+#[test]
+fn a_clients_bookkeeping_is_its_reads_own_entry_with_no_look() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.reads_until(&engine, "the declarations to be told", || {
+            engine.declarations_synced()
+        });
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/books",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares");
+        sim.rest(&engine);
+        let _ = SessionDrive::read(&*engine, false);
+        let looks = || {
+            engine.takes.face_turns.load(Ordering::SeqCst)
+                + engine.takes.walk_looks.load(Ordering::SeqCst)
+        };
+        let (services, before) = (engine.services(), looks());
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(
+            &engine,
+            "CONTROL: the bookkeeping of the declaration",
+            || engine.services() > services,
+        );
+        assert_eq!(
+            looks() - before,
+            0,
+            "a read looked at the face to serve the bookkeeping (seed {seed:#x})"
+        );
     });
 }
 

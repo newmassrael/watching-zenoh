@@ -12,6 +12,8 @@ cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 # (fe06a832): the forwards init 8, wait 40, gone 41, close 94, send 172, the step's closure 133
 # and its vtable shim 133; the bodies (the open of the members 2,091, the drain 411) stay under
 # any shape, and nostd scouts nothing. Taken with a structure that deletes those bodies.
-owner = "ws-text-scout-1216"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [150, 300]
 deletes = ["LookupPort", "PortPlace", "Taker::take"]

@@ -533,6 +533,10 @@ path = "docs/size/steps/driver-links.md"
 about = "the driver's links by job against zenoh-pico's: the flow's excess is its contract, the open's is its form (K1 to K3 proposed)"
 
 [[document]]
+path = "docs/size/steps/doors-by-layer.md"
+about = "the doors cell by layer: each body's layer and the zenoh-pico function doing its work, for one-owner"
+
+[[document]]
 path = "docs/size/steps/face-site-lends.md"
 about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
@@ -815,6 +819,10 @@ about = "One get method: the get's issue, its replies and its end once each, in 
 [[document]]
 path = "docs/size/steps/one-session-layer.md"
 about = "The sessions area as one layer, measured: each op's engine half, its bars and its steps"
+
+[[document]]
+path = "docs/size/steps/one-owner.md"
+about = "One owner of each entity: the three layers collapsed, entity by entity (replacement ONE)"
 
 [[document]]
 path = "docs/size/steps/one-declaration-writer.md"

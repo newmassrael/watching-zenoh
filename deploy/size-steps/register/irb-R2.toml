@@ -4,6 +4,8 @@ section = "6"
 status = "not-started"
 families = ["open-close", "declare", "residue", "payload", "admin"]
 cases = ["*"]
-owner = "sz-dleft-1210"
+# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 3815]
 after = ["irb-R1"]

@@ -653,34 +653,58 @@ impl wz_capi_port::SessionApi for SharedSession {
         }
     }
 
-    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
-    // snapshot get always fanned. Each leg names the key as its face's link names it in the ask's
-    // `wire` form.
+    // A query by the registry's fan, a querier's under `write-filter-scope = link` asked only where
+    // a peer declared a queryable its filter counts, and under the other scopes, and for a filter
+    // gone, as a get of the session is; the liveliness tokens by one leg per connected face of the
+    // order's set, as the snapshot get always fanned. Each leg names the key as its face's link
+    // names it in the order's `wire` form. A query states its links in its options, so one whose
+    // order states a set is refused as the provided answer refuses it. A key the door read must be
+    // asked in its canon form is written first, and asked named whole.
     #[cfg(feature = "query")]
-    fn get(
+    fn issue_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        order: &wz_capi_port::GetOrder<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.get_reaching(ask, None, token, callback)
-    }
-
-    // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
-    // queryable its filter counts; under the other scopes, and for a filter gone, as `get` is.
-    #[cfg(feature = "query")]
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_>,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        let reach = SharedSession::filter_reach(self, filter);
+        if let Some(dialect) = order.canon {
+            return wz_capi_port::in_canon_form(order.keyexpr, dialect, |form| {
+                wz_capi_port::SessionApi::issue_get(
+                    self,
+                    &order.in_form(form, &WireKey::literal()),
+                    token,
+                    callback,
+                )
+            })
+            .unwrap_or(Err(Refusal::KeyTooLong));
+        }
+        let query = match order.of {
+            wz_capi_port::GetOf::Query(query) => query,
+            #[cfg(feature = "liveliness-get")]
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+                return self.liveliness_get_on_port(
+                    order.keyexpr,
+                    order.wire,
+                    (timeout_ms, told),
+                    order.links,
+                    token,
+                    callback,
+                );
+            }
+            #[cfg(not(feature = "liveliness-get"))]
+            wz_capi_port::GetOf::Tokens { .. } => {
+                wz_capi_port::LinksNotHonoured::unless_unrestricted(order.links)?;
+                return Err(Refusal::NotBuilt);
+            }
+        };
+        wz_capi_port::LinksNotHonoured::unless_unrestricted(order.links)?;
+        let reach = order
+            .filter
+            .and_then(|filter| SharedSession::filter_reach(self, filter));
         let matching = reach
             .as_ref()
             .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
-        self.get_reaching(ask, matching, token, callback)
+        self.query_reaching(order.keyexpr, order.wire, query, matching, token, callback)
     }
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
@@ -738,32 +762,6 @@ impl wz_capi_port::SessionApi for SharedSession {
             },
         );
         Ok(issued)
-    }
-
-    // The liveliness tokens on the links of `links`; a query states its links in its options, so
-    // one asked with a set here is refused as the provided answer refuses it.
-    #[cfg(feature = "liveliness-get")]
-    fn get_on_link_set(
-        &self,
-        ask: wz_capi_port::GetAsk<'_>,
-        links: LinkRestriction,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        match ask.of {
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => self.liveliness_get_on_port(
-                ask.keyexpr,
-                ask.wire,
-                (timeout_ms, told),
-                links,
-                token,
-                callback,
-            ),
-            wz_capi_port::GetOf::Query(_) => {
-                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-                wz_capi_port::SessionApi::get(self, ask, token, callback)
-            }
-        }
     }
 
     // A reply by the row of a call goes into the responder the face lent the call; one by a kept
@@ -1062,34 +1060,19 @@ impl wz_capi_port::SessionApi for SharedSession {
 }
 
 impl SharedSession {
-    /// The body of the port's `get` and `get_through_filter`: the get `ask` names, a query asked
-    /// of the faces and groups `matching` leaves (a querier's under `write-filter-scope = link`),
-    /// or of every one for `None`.
+    /// The body of the port's `issue_get` for a query: `query` on `keyexpr`, named on the wire by
+    /// `wire`, asked of the faces and groups `matching` leaves (a querier's under
+    /// `write-filter-scope = link`), or of every one for `None`.
     #[cfg(feature = "query")]
-    fn get_reaching(
+    fn query_reaching(
         &self,
-        ask: wz_capi_port::GetAsk<'_>,
+        keyexpr: &str,
+        wire: &WireKey,
+        query: &wz_session_core::query_parts::QueryAsk<'_>,
         matching: Option<crate::faces::FilterMatch<'_>>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
-        let query = match of {
-            wz_capi_port::GetOf::Query(query) => query,
-            #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
-                return self.liveliness_get_on_port(
-                    keyexpr,
-                    wire,
-                    (timeout_ms, told),
-                    LinkRestriction::Any,
-                    token,
-                    callback,
-                );
-            }
-            #[cfg(not(feature = "liveliness-get"))]
-            wz_capi_port::GetOf::Tokens { .. } => return Err(Refusal::NotBuilt),
-        };
         // A closed session asks nothing; one that is open but reaches nobody issues no leg.
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);

@@ -7,16 +7,16 @@
 //! use. A row is read through a shared reference by every read, with no lock:
 //! its value is published whole, once, and never moved or let go of while the table stands, so a
 //! reader that sees the row made reads a value that stays. A table held under a lock of its own
-//! (the rooms') makes and changes its values with the table held alone instead.
+//! (the rooms') makes and changes its values with the table held alone instead. Where a session's
+//! faces lie in the blocks of its face table's span, their rows lie a stride apart in those blocks
+//! and each says by its own mark whether it was made ([`BlockRows`]).
 
 use core::alloc::Layout;
-use core::cell::UnsafeCell;
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
-use wz_session_core::bounded::{Arena, At, BoundedVec, Laid, LendRefused, OnUse, ARENA_ALIGN};
+use wz_session_core::bounded::{BoundedVec, OnUse};
 
 /// Why a table of rows made on use was not made: the allocator had no room for its `bytes` of
 /// rows ([`OnceRows::counted`]).
@@ -209,116 +209,78 @@ impl<T, const N: usize> OnceRows<T, N> {
     }
 }
 
-/// A table of rows lent from a session's arena at the open, at most `N`, whose values are made
-/// one at a time, each where its row lies at its row's first use, and kept there until the table
-/// is dropped: [`OnceRows`]' rows in the arena's memory. Whether each row's value is made is a
-/// byte of its own, every row's byte together before the values, so a walk of the rows reads
-/// those bytes and no value's page. The open writes none of them: a row holds no value at a zero
-/// byte, so over a zeroed arena the pages of the rows no value was made in stay unwritten and
-/// unread. A reader walks the rows with no lock while a value is made, as it walks `OnceRows`'.
-pub struct LentOnceRows<T, const N: usize> {
-    /// One byte for each row, `true` once its value is made.
-    made: NonNull<AtomicBool>,
-    /// The rows' values, in row order, after the bytes.
-    values: NonNull<UnsafeCell<MaybeUninit<T>>>,
+/// A row whose own bytes say whether it was made ([`BlockRows`]): all zero, as the memory it is
+/// laid in reads before its maker writes it, it reads unmade.
+///
+/// # Safety
+/// [`Self::made_at`] reads `false` over a row of zero bytes and `true` once [`Self::mark_made`]
+/// was called on the row, and reads, with no lock, only bytes of the row that its maker writes by
+/// atomic operations alone, so a reader racing the row's making reads a value whatever its maker
+/// has written so far; once it reads `true` every other part of the row is visible to it.
+pub unsafe trait MarkedRow {
+    /// Whether the row at `at` was made.
+    ///
+    /// # Safety
+    /// `at` is aligned for `Self` and its bytes are a row's or all zero.
+    unsafe fn made_at(at: NonNull<Self>) -> bool;
+
+    /// Mark the row at `at` made, every other part of it written whole.
+    ///
+    /// # Safety
+    /// `at` holds a row its maker wrote whole but for its made mark, which nothing set before.
+    unsafe fn mark_made(at: NonNull<Self>);
+}
+
+/// A table of rows that lie one in each block of a span laid out with other parts, a stride
+/// apart, at most `N`, whose values are made one at a time, each where its row lies at its row's
+/// first use, and kept there until the table is dropped: the rows of a session's faces in the
+/// blocks of its face table, each beside the place of the face's part the session's lock guards
+/// (the engine's face table, its store's stride). Whether a row is made is the row's own mark
+/// ([`MarkedRow`]), so the table keeps no column of its own: over a zeroed span no row reads made
+/// and the pages of the blocks no value was made in stay unwritten. A reader walks the rows with no
+/// lock while a value is made.
+pub struct BlockRows<T: MarkedRow, const N: usize> {
+    /// The first row, inside the span's first block.
+    first: NonNull<u8>,
+    /// The bytes from one row to the next, the blocks' stride.
+    stride: usize,
     count: usize,
     /// The table owns each value made in it, as a `Box` owns its value.
     _owns: PhantomData<T>,
 }
 
 // SAFETY: as `OnceRows`': the table owns each value made in it, so it is sent with the table.
-unsafe impl<T: Send, const N: usize> Send for LentOnceRows<T, N> {}
+unsafe impl<T: MarkedRow + Send, const N: usize> Send for BlockRows<T, N> {}
 // SAFETY: as `OnceRows`': a shared table hands `&T` to every holder, and a value is made by the
 // one maker its caller lets run (`Self::made`), which the table's owner drops.
-unsafe impl<T: Send + Sync, const N: usize> Sync for LentOnceRows<T, N> {}
+unsafe impl<T: MarkedRow + Send + Sync, const N: usize> Sync for BlockRows<T, N> {}
 
-impl<T, const N: usize> LentOnceRows<T, N> {
-    /// The bytes a plan lays out for each row: its value and, at most, its share of the bytes
-    /// that say which rows are made, padded to the value's alignment.
-    pub const ROW_BYTES: usize = core::mem::size_of::<T>() + core::mem::align_of::<T>();
-
-    /// Where the values start after `rows` bytes of flags: the next offset aligned for a value.
-    const fn values_at(rows: usize) -> usize {
-        rows.next_multiple_of(core::mem::align_of::<T>())
-    }
-
-    /// A table of `rows` rows lent from `arena`, none holding a value, written by nothing where
-    /// the arena is zeroed. Refused, taking nothing, past `N` rows or past what the arena has left.
-    pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
-        Self::unmade(arena, rows).map(UnmadeOnceRows::rows)
-    }
-
-    /// The rows of a table of `rows` rows lent from `arena` as [`Self::lent`] lends them, with no
-    /// table made over them yet. Refused, taking nothing, past `N` rows or past what the arena has
-    /// left.
-    pub fn unmade(arena: &mut Arena, rows: usize) -> Result<UnmadeOnceRows<T, N>, LendRefused> {
-        const {
-            assert!(
-                core::mem::align_of::<T>() <= ARENA_ALIGN,
-                "an arena's span is aligned for a value"
-            )
-        };
-        if rows > N {
-            return Err(LendRefused::OverCeiling { rows, ceiling: N });
-        }
-        let at = arena.lend_zeroed_span(Self::span_bytes(rows))?;
-        Ok(UnmadeOnceRows {
-            at,
-            count: rows,
-            _of: PhantomData,
-        })
-    }
-
-    /// The rows of a table of `rows` rows made in `laid` at `at`, where the session's plan laid
-    /// them out under the build's ceiling `N`, as [`Self::unmade`] lends them, read empty.
-    pub fn placed(laid: &Laid, at: At, rows: usize) -> UnmadeOnceRows<T, N> {
-        const {
-            assert!(
-                core::mem::align_of::<T>() <= ARENA_ALIGN,
-                "an arena's span is aligned for a value"
-            )
-        };
-        debug_assert!(rows <= N, "a plan counted rows past a table's ceiling");
-        let rows = rows.min(N);
-        match Self::span_bytes(rows) {
-            Some(bytes) => UnmadeOnceRows {
-                at: laid.zeroed_span(at, bytes),
-                count: rows,
-                _of: PhantomData,
-            },
-            None => UnmadeOnceRows::default(),
-        }
-    }
-
-    /// The bytes of the span of `rows` rows: their flags, then their values from the next offset
-    /// aligned for one. `None` past the address space.
-    const fn span_bytes(rows: usize) -> Option<usize> {
-        match rows.checked_mul(core::mem::size_of::<T>()) {
-            Some(values) => values.checked_add(Self::values_at(rows)),
-            None => None,
-        }
-    }
-
-    /// Row `row`'s flag and value's place, past the rows `None`.
-    fn slot(&self, row: usize) -> Option<(&AtomicBool, &UnsafeCell<MaybeUninit<T>>)> {
-        // SAFETY: the flags and the values lie whole in the span lent at `Self::lent`, which
-        // outlives the table, and a row below the count has one of each.
+impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
+    /// Row `row`'s place, past the rows `None`.
+    #[inline(always)]
+    fn at(&self, row: usize) -> Option<NonNull<T>> {
+        // SAFETY: a row below the count lies `row` strides past the first, inside the span the
+        // rows were laid in (`UnmadeBlockRows::over`), which outlives the table.
         (row < self.count).then(|| unsafe {
-            (
-                &*self.made.as_ptr().add(row),
-                &*self.values.as_ptr().add(row),
-            )
+            NonNull::new_unchecked(self.first.as_ptr().add(row.wrapping_mul(self.stride)))
+                .cast::<T>()
         })
     }
 
     /// The value of row `row`, once it was made; `None` past the rows or before.
+    #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&T> {
-        let (made, value) = self.slot(row)?;
-        // SAFETY: the flag is set, with release, after the whole value was written where it lies
-        // (`Self::made`), and the value is dropped only by the table's drop, which no shared
-        // reference outlives.
-        made.load(Ordering::Acquire)
-            .then(|| unsafe { (*value.get()).assume_init_ref() })
+        let at = self.at(row)?;
+        // SAFETY: the row's bytes are zero or a row's (`UnmadeBlockRows::over`); one read made
+        // was written whole before its mark (`Self::made`), and is dropped only by the table's
+        // drop, which no shared reference outlives.
+        unsafe {
+            if T::made_at(at) {
+                Some(at.as_ref())
+            } else {
+                None
+            }
+        }
     }
 
     /// The rows, how many.
@@ -332,6 +294,7 @@ impl<T, const N: usize> LentOnceRows<T, N> {
     }
 
     /// Every row in order, each its value once it was made.
+    #[inline(always)]
     pub fn rows(&self) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
         (0..self.count).map(|row| self.get(row))
     }
@@ -343,17 +306,14 @@ impl<T, const N: usize> LentOnceRows<T, N> {
 
     /// The values made, in the order of their rows, with the table held alone.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        let (made, values) = (self.made, self.values);
+        let (first, stride) = (self.first, self.stride);
         (0..self.count).filter_map(move |row| {
-            // SAFETY: the table is held alone, so each row is reached by this walk alone, once.
+            // SAFETY: the table is held alone, so each row is reached by this walk alone, once;
+            // one read made holds a whole value.
             unsafe {
-                let made = &mut *made.as_ptr().add(row);
-                if *made.get_mut() {
-                    // SAFETY: the row's value was made whole.
-                    Some((*values.as_ptr().add(row)).get_mut().assume_init_mut())
-                } else {
-                    None
-                }
+                let at = NonNull::new_unchecked(first.as_ptr().add(row.wrapping_mul(stride)))
+                    .cast::<T>();
+                T::made_at(at).then(|| &mut *at.as_ptr())
             }
         })
     }
@@ -362,78 +322,75 @@ impl<T, const N: usize> LentOnceRows<T, N> {
     /// `None`, `write` not called, past the rows.
     ///
     /// # Safety
-    /// `write` leaves a whole `T` at the pointer it is handed, which is aligned for `T` and
-    /// valid for writes of one, and does not unwind; no other make of the table runs while this
-    /// one does (its caller makes rows under one lock).
+    /// `write` leaves a whole `T` at the pointer it is handed but for its made mark, writing the
+    /// bytes [`MarkedRow::made_at`] reads by atomic operations alone, and does not unwind; no
+    /// other make of the table runs while this one does (its caller makes rows under one lock).
     pub unsafe fn made(&self, row: usize, write: impl FnOnce(NonNull<T>)) -> Option<&T> {
-        let (made, value) = self.slot(row)?;
-        if made.load(Ordering::Acquire) {
-            // SAFETY: as `Self::get`.
-            return Some(unsafe { (*value.get()).assume_init_ref() });
+        let at = self.at(row)?;
+        // SAFETY: as `Self::get`. A row read unmade is this call's alone: no other make runs
+        // (the caller's contract) and no reader reaches its value until its mark is set.
+        unsafe {
+            if !T::made_at(at) {
+                write(at);
+                T::mark_made(at);
+            }
+            Some(at.as_ref())
         }
-        // SAFETY: the row holds no value and no other make runs (the caller's contract), and no
-        // reader reaches the value until the flag is set, so the place is this call's alone.
-        let at = unsafe { NonNull::new_unchecked(value.get().cast::<T>()) };
-        write(at);
-        made.store(true, Ordering::Release);
-        // SAFETY: the value is whole (the caller's contract) and the row keeps it from here.
-        Some(unsafe { at.as_ref() })
     }
 }
 
-impl<T, const N: usize> Drop for LentOnceRows<T, N> {
+impl<T: MarkedRow, const N: usize> Drop for BlockRows<T, N> {
     fn drop(&mut self) {
         for value in self.iter_mut() {
-            // SAFETY: each value made is dropped once, here, in place; the memory is the arena's,
+            // SAFETY: each value made is dropped once, here, in place; the memory is the span's,
             // which outlives the table.
             unsafe { core::ptr::drop_in_place(value) };
         }
     }
 }
 
-/// The rows of a [`LentOnceRows`] lent from an arena with no table made over them yet
-/// ([`LentOnceRows::unmade`]): no value lies in them and none is dropped, so whoever holds them
-/// until the table is made owes nothing on a refusal between. The one table over the rows is made
-/// by consuming them ([`Self::rows`]).
-pub struct UnmadeOnceRows<T, const N: usize> {
-    /// The span's first byte: the rows' flags, then their values.
-    at: NonNull<u8>,
+/// The rows of a [`BlockRows`] in the blocks of a span, with no table made over them yet: no
+/// value lies in them and none is dropped, so whoever holds them until the table is made owes
+/// nothing on a refusal between. The one table over the rows is made by consuming them
+/// ([`Self::rows`]).
+pub struct UnmadeBlockRows<T, const N: usize> {
+    first: NonNull<u8>,
+    stride: usize,
     count: usize,
     _of: PhantomData<fn() -> T>,
 }
 
-impl<T, const N: usize> UnmadeOnceRows<T, N> {
-    /// The table over the rows, none holding a value.
-    pub fn rows(self) -> LentOnceRows<T, N> {
-        // SAFETY: the span holds `count` flag bytes, each zero, and, from `values_at(count)`,
-        // aligned for `T` as the span's start is (`ARENA_ALIGN`), `count` values
-        // (`LentOnceRows::unmade`); consumed here, so no other table is made over it. Or the
-        // dangling rows of none of `Default`, which no row reaches.
-        let values = unsafe {
-            NonNull::new_unchecked(
-                self.at
-                    .as_ptr()
-                    .add(LentOnceRows::<T, N>::values_at(self.count)),
-            )
-        };
-        LentOnceRows {
-            made: self.at.cast::<AtomicBool>(),
-            values: values.cast::<UnsafeCell<MaybeUninit<T>>>(),
-            count: self.count,
-            _owns: PhantomData,
+impl<T, const N: usize> UnmadeBlockRows<T, N> {
+    /// The rows of `count` blocks, the first row at `first` and each next one `stride` bytes
+    /// on, held to the build's ceiling `N`.
+    ///
+    /// # Safety
+    /// Each of the `count` rows is aligned for `T` and valid for reads and writes of one, no
+    /// two overlap, every byte of each is zero, and the span they lie in outlives the table made
+    /// over them and is reached at a row's bytes by that table alone.
+    pub unsafe fn over(first: NonNull<u8>, stride: usize, count: usize) -> Self {
+        debug_assert!(count <= N, "a plan counted rows past a table's ceiling");
+        debug_assert!(
+            count <= 1 || stride >= core::mem::size_of::<T>(),
+            "a row's bytes come before the next row"
+        );
+        Self {
+            first,
+            stride,
+            count: count.min(N),
+            _of: PhantomData,
         }
     }
 }
 
-/// Rows of none: what a lend that was refused hands back
-/// (`wz_session_core::bounded::TableLender::lend_with`), and what is left once the table is made
-/// over the rows a holder kept.
-impl<T, const N: usize> Default for UnmadeOnceRows<T, N> {
-    fn default() -> Self {
-        Self {
-            at: NonNull::dangling(),
-            count: 0,
-            _of: PhantomData,
+impl<T: MarkedRow, const N: usize> UnmadeBlockRows<T, N> {
+    /// The table over the rows, none holding a value.
+    pub fn rows(self) -> BlockRows<T, N> {
+        BlockRows {
+            first: self.first,
+            stride: self.stride,
+            count: self.count,
+            _owns: PhantomData,
         }
     }
 }
@@ -588,72 +545,93 @@ mod tests {
         );
     }
 
-    /// An arena over a leaked region of `bytes`, every byte `fill`, told it is zeroed or not.
-    fn arena_over(bytes: usize, fill: u8, zeroed: bool) -> (Arena, NonNull<u8>) {
-        #[repr(C, align(16))]
-        #[derive(Clone, Copy)]
-        struct Block([u8; ARENA_ALIGN]);
-        let region: &'static mut [Block] =
-            alloc::vec![Block([fill; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
-        let base = NonNull::from(region).cast::<u8>();
-        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds `bytes` bytes and is leaked; an
-        // arena told it is zeroed over a region that is not shows what its lend writes.
-        let arena = unsafe {
-            if zeroed {
-                Arena::over_zeroed(base, bytes)
-            } else {
-                Arena::over(base, bytes)
-            }
-        };
-        (arena, base)
+    /// A row whose made mark is its first word, as the face rows' marks word is theirs.
+    #[repr(C)]
+    struct Marked<'d> {
+        made: core::sync::atomic::AtomicU64,
+        value: Counted<'d>,
     }
 
-    /// Rows lent from a zeroed arena are written by nothing until a value is made, then the made
-    /// row alone; a value is made at its row's first use, kept where it lies, and dropped once
-    /// with the table; the rows' flags lie together before every value. Turned red by a lend that
-    /// writes its rows, by a make that writes a row beside its own, by a make that makes a second
-    /// value for a row that holds one, by a drop that skips a made value, or by flags laid beside
-    /// each value.
-    #[test]
-    fn a_lent_rows_value_is_made_where_it_lies_and_the_rest_stay_unwritten() {
-        const MARK: u8 = 0x5a;
-        type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
-        let size = core::mem::size_of::<Counted<'_>>();
-        let values = Rows::values_at(3);
-        let bytes = (3 * Rows::ROW_BYTES).next_multiple_of(ARENA_ALIGN);
-        let (mut arena, base) = arena_over(bytes, MARK, true);
-        // The rows' flags, the span's first bytes, are zero, rows that hold no value; the values
-        // after them are marked, the bytes a lend or a make of another row must not write.
-        for at in 0..3 {
-            // SAFETY: the region's bytes, leaked, written before the arena lends any of them.
-            unsafe { base.as_ptr().add(at).write(0) };
+    // SAFETY: the mark is the row's first word, zero before its making and set by `mark_made`
+    // alone, which the maker calls once the value is written; read and set atomically.
+    unsafe impl MarkedRow for Marked<'_> {
+        unsafe fn made_at(at: NonNull<Self>) -> bool {
+            // SAFETY: the caller's contract: the bytes are a row's or zero, a valid word either way.
+            unsafe { (*core::ptr::addr_of!((*at.as_ptr()).made)).load(Ordering::Acquire) != 0 }
         }
-        let value_bytes = |at: usize| {
-            // SAFETY: the region's bytes, leaked; a value's bytes are read as bytes alone.
-            unsafe { core::slice::from_raw_parts(base.as_ptr().add(values + at * size), size) }
-                .to_vec()
-        };
-        let drops = Cell::new(0);
-        let table = Rows::lent(&mut arena, 3).expect("the arena holds the rows");
+
+        unsafe fn mark_made(at: NonNull<Self>) {
+            // SAFETY: as `made_at`.
+            unsafe { (*core::ptr::addr_of!((*at.as_ptr()).made)).store(1, Ordering::Release) };
+        }
+    }
+
+    /// Write the value of `Marked` at `at`, leaving its mark as it lies.
+    fn write_marked<'d>(at: NonNull<Marked<'d>>, drops: &'d Cell<usize>, id: usize) {
+        // SAFETY: the pointer the table hands is aligned and valid for writes of one row; the mark
+        // is not written.
+        unsafe { core::ptr::addr_of_mut!((*at.as_ptr()).value).write(Counted { drops, id }) };
+    }
+
+    /// `blocks` zeroed blocks of `stride` bytes, each holding a `Marked` at `row_at`, the rest of
+    /// each block filled with `MARK`, leaked so they outlive the table: the first row and the region.
+    fn blocks(blocks: usize, stride: usize, row_at: usize) -> (NonNull<u8>, &'static mut [u64]) {
+        const MARK: u64 = 0x5a5a_5a5a_5a5a_5a5a;
+        let region: &'static mut [u64] = alloc::vec![MARK; blocks * stride / 8].leak();
+        for block in 0..blocks {
+            let start = (block * stride + row_at) / 8;
+            let words = core::mem::size_of::<Marked<'_>>().div_ceil(8);
+            region[start..start + words].fill(0);
+        }
+        let base = NonNull::from(&mut region[..]).cast::<u8>();
+        // SAFETY: `row_at` lies inside the first block.
+        (
+            unsafe { NonNull::new_unchecked(base.as_ptr().add(row_at)) },
+            region,
+        )
+    }
+
+    /// Rows in the blocks of a span read unmade over their zero bytes, a value is made where its
+    /// row lies at the row's first use and kept there, the bytes of each block beside its row
+    /// stay as they were, and every value made is dropped once, with the table. Turned red by a
+    /// row read made over zero bytes, by rows laid at another stride (`BlockRows::at`), by a make
+    /// that writes beside its row, by a second make writing a row that holds a value, or by a drop
+    /// that skips a made value or drops an unmade one.
+    #[test]
+    fn rows_in_blocks_are_made_where_they_lie_and_read_unmade_over_zero_bytes() {
+        let stride = 64;
+        let row_at = 16;
+        let (first, region) = blocks(3, stride, row_at);
+        // SAFETY: each block's row is aligned, zero and inside the leaked region.
+        let table = unsafe { UnmadeBlockRows::<Marked<'_>, 4>::over(first, stride, 3) }.rows();
+        assert_eq!(table.len(), 3, "CONTROL: the table holds its count of rows");
         assert!(
-            (0..3).all(|at| value_bytes(at).iter().all(|byte| *byte == MARK)),
-            "the lend wrote its rows"
+            table.rows().all(|row| row.is_none()),
+            "no row holds a value"
         );
-        // SAFETY: `write_at` writes a whole value, and no other make runs.
-        let first = unsafe { table.made(1, |at| write_at(at, &drops, 7)) }.expect("row 1");
-        assert_eq!(first.id, 7);
-        assert!(
-            [0, 2]
-                .iter()
-                .all(|at| value_bytes(*at).iter().all(|byte| *byte == MARK)),
-            "the make wrote another row"
+        let drops = Cell::new(0);
+        // SAFETY: `write_marked` writes a whole row but its mark, and no other make runs.
+        let made = unsafe { table.made(1, |at| write_marked(at, &drops, 7)) }.expect("row 1");
+        assert_eq!(made.value.id, 7);
+        let made = core::ptr::from_ref(made);
+        assert_eq!(
+            made.cast::<u8>(),
+            first.as_ptr().wrapping_add(stride).cast_const(),
+            "the row lies a stride past the first"
         );
         // SAFETY: as above; the row holds a value, so `write` is not called.
         let again = unsafe { table.made(1, |_| unreachable!("the row holds its value")) };
-        assert!(again.is_some_and(|again| core::ptr::eq(again, first)));
+        assert!(again.is_some_and(|again| core::ptr::eq(again, made)));
         assert!(table.get(0).is_none() && table.get(2).is_none());
+        assert_eq!(table.iter().count(), 1);
         // SAFETY: as above; past the rows `write` is not called.
         assert!(unsafe { table.made(3, |_| unreachable!("past the rows")) }.is_none());
+        assert!(
+            region[..row_at / 8]
+                .iter()
+                .all(|word| *word == 0x5a5a_5a5a_5a5a_5a5a),
+            "the bytes of a block before its row are another part's"
+        );
         assert_eq!(drops.get(), 0, "nothing is dropped while the table stands");
         drop(table);
         assert_eq!(
@@ -663,73 +641,13 @@ mod tests {
         );
     }
 
-    /// Over zero bytes every row reads empty, a value made reads made, and the table's drop drops
-    /// the made value alone. A count past the table's bound is refused, taking nothing. Turned
-    /// red by a row whose empty state is not all zero bytes, or by a count clamped to the bound.
+    /// Rows of none, over no block, hold no value and refuse every make without calling it.
+    /// Turned red by a table over no block that counts a row.
     #[test]
-    fn lent_rows_over_zero_bytes_read_empty_and_a_count_past_the_bound_is_refused() {
-        type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
-        let (mut arena, _) = arena_over(8 * Rows::ROW_BYTES + ARENA_ALIGN, 0, false);
-        assert!(matches!(
-            Rows::lent(&mut arena, 5),
-            Err(LendRefused::OverCeiling {
-                rows: 5,
-                ceiling: 4
-            })
-        ));
-        let drops = Cell::new(0);
-        let table = Rows::lent(&mut arena, 4).expect("the arena holds the rows");
-        assert!(
-            table.rows().all(|row| row.is_none()),
-            "no row holds a value"
-        );
-        // SAFETY: `write_at` writes a whole value, and no other make runs.
-        unsafe { table.made(2, |at| write_at(at, &drops, 9)) }.expect("row 2");
-        assert_eq!(table.get(2).map(|made| made.id), Some(9));
-        assert_eq!(table.iter().count(), 1);
-        drop(table);
-        assert_eq!(drops.get(), 1, "the table drops the one value made");
-    }
-
-    /// Rows made in a laid arena lie at their offset, in the span a lend of the same rows takes,
-    /// read empty over the arena's zeros, and make a table of each of them. Turned red by rows made
-    /// anywhere but their offset, or of a span other than the lend's.
-    #[test]
-    fn placed_rows_lie_at_their_offset_in_the_lends_span_read_empty() {
-        type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
-        let (mut lent, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0x5a, false);
-        let _rows = Rows::unmade(&mut lent, 3).expect("the arena holds the rows");
-        let span = lent.high_water();
-        let at = At::START.past(ARENA_ALIGN);
-        let (arena, base) = arena_over(at.offset() + span, 0, true);
-        // SAFETY: the one table asked lies at its offset, inside the arena's bytes.
-        let laid = unsafe { Laid::over(&arena) };
-        let unmade = Rows::placed(&laid, at, 3);
-        assert_eq!(
-            unmade.at.as_ptr().cast::<u8>(),
-            base.as_ptr().wrapping_add(at.offset()),
-            "the rows lie at their offset"
-        );
-        let table = unmade.rows();
-        assert_eq!(table.len(), 3);
-        assert!(
-            table.rows().all(|row| row.is_none()),
-            "no row holds a value"
-        );
-    }
-
-    /// The rows a refused lend hands back make a table that holds no value and refuses every make
-    /// without calling it; rows lent with no table made take their bytes at the lend, and the
-    /// table made over them later has each of them. Turned red by rows of none that count a row
-    /// (`UnmadeOnceRows::default`), or a table made over lent rows with another count.
-    #[test]
-    fn a_table_of_no_row_refuses_every_make() {
-        type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
-        let (mut arena, _) = arena_over(4 * Rows::ROW_BYTES + ARENA_ALIGN, 0, false);
-        let unmade = Rows::unmade(&mut arena, 3).expect("the arena holds the rows");
-        assert!(arena.high_water() > 0, "the rows are taken at the lend");
-        assert_eq!(unmade.rows().len(), 3);
-        let table = UnmadeOnceRows::<Counted<'_>, 4>::default().rows();
+    fn rows_of_no_block_refuse_every_make() {
+        // SAFETY: a table of no row reaches no byte.
+        let table =
+            unsafe { UnmadeBlockRows::<Marked<'_>, 4>::over(NonNull::dangling(), 0, 0) }.rows();
         assert!(table.is_empty(), "a table of no row");
         assert!(table.get(0).is_none());
         assert_eq!(table.rows().count(), 0);

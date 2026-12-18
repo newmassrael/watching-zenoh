@@ -305,7 +305,7 @@ pub(crate) struct WriteFilter {
 
 impl WriteFilter {
     /// The engine's name of this filter, through which a get of the querier holding it is asked
-    /// ([`wz_capi_port::SessionApi::get_through_filter`]), and an advanced publisher's gate on
+    /// ([`wz_capi_port::GetOrder::filter`]), and an advanced publisher's gate on
     /// its links is stated on (`link-history-gate`).
     #[cfg(any(feature = "query", feature = "link-history-gate"))]
     pub(crate) fn id(&self) -> FilterId {
@@ -407,7 +407,8 @@ impl WriteFilter {
 
     /// The words the ABI keeps the loan of the entity's key in, where the filter's record on
     /// `engine` keeps them; `None` once the filter is gone or its session closed.
-    #[cfg(test)]
+    // Read by the tests of a peer's lent keys alone, which reach a router over TCP.
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn key_loan(
         &self,
         engine: &EngineHold,
@@ -418,7 +419,11 @@ impl WriteFilter {
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
     /// keeps them; `None` once the filter is gone or its session closed.
-    #[cfg(any(test, feature = "advanced", feature = "unstable-api"))]
+    #[cfg(any(
+        feature = "advanced",
+        feature = "unstable-api",
+        all(test, feature = "peer", feature = "link-tcp")
+    ))]
     pub(crate) fn facts(
         &self,
         engine: &EngineHold,

@@ -639,9 +639,9 @@ declare -A CODEC_ELISION_WITNESS=(
     # The witness is the read the measurement binary links: its receive is in
     # place, so a KeepAlive is read by `inbound::read_control`
     # (`drive::control_unit`) and the owned decode that calls
-    # `decode_keep_alive` is not linked at all. `read_keep_alive` is that
-    # read's KeepAlive arm behind the same boundary.
-    [codec-keep-alive]="wz_session_core::inbound::read_keep_alive"
+    # `decode_keep_alive` is not linked at all. That read's visitor method of
+    # the KeepAlive arm is behind the same boundary.
+    [codec-keep-alive]="::visit_codec_zenoh_transport_keep_alive"
     # The Final's lent length, behind its own #[inline(never)] frame and the codec's cfg
     # (lent_control.rs): present with codec-response-final, absent without it.
     [codec-response-final]="wz_session_core::lent_control::response_final_len"

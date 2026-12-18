@@ -199,6 +199,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_reached_faces)");
     println!("cargo:rustc-check-cfg=cfg(wz_alone_sends)");
     println!("cargo:rustc-check-cfg=cfg(wz_fans_out)");
+    println!("cargo:rustc-check-cfg=cfg(wz_face_writes)");
+    println!("cargo:rustc-check-cfg=cfg(wz_walks_up_wires)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reaches)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_hands_news)");
@@ -210,6 +213,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_one_face_read)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
@@ -557,17 +561,48 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_live_sends");
     }
+    // A write sent face by face where each face keeps its own place: a put, a get and a group's
+    // write. A session that writes none of them steps its faces' windows alone
+    // (`Session::step_face_windows`).
+    let face_writes = face_places && (pushes || queries || set("CARGO_FEATURE_GROUP"));
+    if face_writes {
+        println!("cargo:rustc-cfg=wz_face_writes");
+    }
     // The faces a reach takes, read before the legs are written apart from the take
     // (`Session::faces_reached`): every write where each face keeps its own place, and a put's
     // and a get's under the send lock.
-    if face_places || (send_lock && (pushes || queries)) {
+    if face_writes || (send_lock && (pushes || queries)) {
         println!("cargo:rustc-cfg=wz_reached_faces");
     }
     // A fan-out of one write over the session's faces, whose outcome is a `FanoutError`: a send
-    // written face by face after its take, and a write where each face keeps its own place
-    // (`Session::on_face_legs`).
-    if send_legs || face_places {
+    // written face by face after its take, and a write where each face keeps its own place.
+    if send_legs || face_writes {
         println!("cargo:rustc-cfg=wz_fans_out");
+    }
+    // A walk of every face that is up (`EngineState::up_wires_at`): a write's under one send place,
+    // and the duties that read every face's link.
+    let walks_up_wires = !(face_places || send_lock)
+        || set("CARGO_FEATURE_LEASE_BESIDE_READ")
+        || set("CARGO_FEATURE_KEY_WIRE_FORMS")
+        || set("CARGO_FEATURE_STATIC_KEY_IDS")
+        || set("CARGO_FEATURE_TRANSPORT_STATS");
+    if walks_up_wires {
+        println!("cargo:rustc-cfg=wz_walks_up_wires");
+    }
+    // What a write or a get reaches of the faces and groups (`filter_scope::Reach`): a put's, a
+    // get's, a filter's row's, a group's, a reach addressed to nodes, a put retried on admission,
+    // and the walk of every face up.
+    if pushes
+        || queries
+        || filter_links
+        || set("CARGO_FEATURE_GROUP")
+        || set("CARGO_FEATURE_PUBLISH_TARGET")
+        || set("CARGO_FEATURE_GET_TO_PEER")
+        || set("CARGO_FEATURE_LINK_HISTORY_GATE")
+        || set("CARGO_FEATURE_ADMISSION_RETRY")
+        || walks_up_wires
+    {
+        println!("cargo:rustc-cfg=wz_reaches");
     }
     // A walk of every face's set (`FaceSets::each`): a Push's subscribers' classes, a publish to
     // one node (`publish-target`), and a matching listener's count (`key-matching-listener`).
@@ -651,6 +686,15 @@ fn main() {
         if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
             println!("cargo:rustc-cfg=wz_pushes_apart");
         }
+    }
+    // A read of a session that takes no face past its dial role's, which no other read leads
+    // and no driver drives, waits on that face's entry and the session's own, put straight in
+    // the reader's buffer, and turns the face in one body (`Session::pump`), as zenoh-pico's
+    // read of a client's transport waits on its one socket: no faces' half and no seat are
+    // gathered apart.
+    let leaders = set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock;
+    if !takes_faces && !leaders && !set("CARGO_FEATURE_DRIVEN_READER") {
+        println!("cargo:rustc-cfg=wz_one_face_read");
     }
     println!(
         "cargo:engine_rows={}",

@@ -4,7 +4,9 @@ section = "2.9"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # GroupNotes::answer_owed 1,465 B whole at 7fa31a59d7, of it the shared answer walk (1,085) stays.
 estimate = [300, 800]
 deletes = ["GroupNotes::answer_owed"]

@@ -4,7 +4,9 @@ section = "5.1"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "l3-readturn"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # Judged whole on the pass and its wait of pico-api-coop-nostd (the pump, link_wait, end_wait),
 # 5,810 B over zenoh-pico's there: the target is that excess gone. The look and the session's
 # turn are another replacement's, which changes the turn once this one took the wait out of it.

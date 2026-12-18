@@ -120,6 +120,19 @@ order are written once on `order_get`'s frame (`write_query`, `lend_value`, both
 the querier's handle is read in place (`querier_of`, `QuerierHandle::asked`, `wire`): no record
 is returned through a `Result`.
 
+`GO-3` as written (`go3-1218`): `SessionApi` asks every get by one provided method,
+`issue_get(&GetOrder, token, callback)`, and every ABI writes the order: `wz-capi-c`'s get and
+liveliness doors, `wz-zenoh`'s query glue and liveliness, `wz-ext-pubsub`'s gap and group gets.
+`GetOrder::plain` writes an order of no canon, set or filter, and `GetOrder::in_form` the same
+order on its key's canon form, which `in_canon_form` (now the port's) writes on the stack. The
+cooperative engine reads it in one body, `Session::issue_order`, the shm get among its callers
+(which now passes the life checks and an unlinked write as the plain get does); the tokio engine
+and the router node read the order's form, set and filter as the cooperative one does. Deleted:
+`GetAsk`; `SessionApi::get`, `get_through_filter`, `get_on_link_set`; the cooperative
+`Session::get`, `get_on`, its inherent `get_through_filter` and `get_on_link_set` and their
+forwarders; `SharedSession`'s `get`, `get_through_filter`, `get_on_link_set` and
+`get_reaching`; `RouterState::get`.
+
 | step | structure | estimate, api | held by |
 |---|---|---:|---|
 | `GO-1` | the door writes one order in place, each options struct read typed in its arm | 1,800 to 2,300 | `get.rs` (`a_get_from_a_querier_and_from_a_session_adopt_alike`, `a_get_adopts_its_closure_before_a_refusal_for_room`), `querier.rs`, `liveliness.rs`, the NULL options tests, the pico it tests of the get doors |

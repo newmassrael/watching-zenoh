@@ -4,7 +4,9 @@ section = "2.5"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # Restated by section 0.7: the choreography goes whole (7,027 B of the job at f007cdd60b, 240
 # lost by the landed steps), the lends' part G0-lt's; the look's group arms G0-e's row names
 # (Session::group_after, Session::group_last) are this row's.

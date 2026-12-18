@@ -200,12 +200,12 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             view.payload.to_vec(),
         ));
     });
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
             keyexpr,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts.ask()),
-        },
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(&opts.ask()),
+        ),
         token,
         callback,
     );
@@ -293,12 +293,12 @@ fn a_get_is_answered_and_ends_with_its_final() {
         let context = core::ptr::from_ref(inside)
             .cast_mut()
             .cast::<core::ffi::c_void>();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/g/a",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&remote_get().ask()),
-            },
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/g/a",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&remote_get().ask()),
+            ),
             None, // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
             unsafe { ReplyCallback::raw(read_inside, context, Some(inside_ended)) },
         );
@@ -489,7 +489,7 @@ fn an_order_is_asked_in_the_form_its_door_read() {
             let order = wz_capi_port::GetOrder {
                 keyexpr,
                 canon,
-                wire: WireKey::literal(),
+                wire: &WireKey::literal(),
                 of: wz_capi_port::GetOf::Query(&query),
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
                 filter: None,
@@ -535,10 +535,11 @@ fn an_order_with_no_form_within_the_bound_is_refused_and_let_go() {
         let opts = remote_get();
         let query = opts.ask();
         let long = format!("demo/g/{}", "x".repeat(64 * 1024));
+        let wire = WireKey::literal();
         let order = |keyexpr| wz_capi_port::GetOrder {
             keyexpr,
             canon: Some(KeyexprDialect::Pico),
-            wire: WireKey::literal(),
+            wire: &wire,
             of: wz_capi_port::GetOf::Query(&query),
             links: wz_session_core::link_restriction::LinkRestriction::Any,
             filter: None,
@@ -594,7 +595,7 @@ fn an_order_is_refused_by_the_life_of_its_session() {
         let order = wz_capi_port::GetOrder {
             keyexpr: "demo/g/a",
             canon: None,
-            wire: WireKey::literal(),
+            wire: &WireKey::literal(),
             of: wz_capi_port::GetOf::Query(&query),
             links: wz_session_core::link_restriction::LinkRestriction::Any,
             filter: None,
@@ -1521,12 +1522,12 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             owner_end,
         )
     };
-    engine.get(
-        wz_capi_port::GetAsk {
+    engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
             keyexpr,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&remote_get().ask()),
-        },
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(&remote_get().ask()),
+        ),
         None,
         callback,
     )
@@ -2017,12 +2018,12 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         let opts = remote_get();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/g/a",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
+            issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/g/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&opts.ask()),
+                ),
                 // SAFETY: the token outlives the get, whose link its cancel waits for below.
                 Some(unsafe { TokenRef::placed(&token) }),
                 // SAFETY: the counter outlives the get: the test reads its end below.
@@ -2069,12 +2070,12 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
             .cast::<core::ffi::c_void>();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/g/a",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
+            issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/g/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&opts.ask()),
+                ),
                 None, // SAFETY: the counter is a static, which outlives every get.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
             );
@@ -2656,15 +2657,15 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
         let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
             let _held = &ends;
         });
-        let refused = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/g/**",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
+        let refused = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/g/**",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
                     told: wz_session_core::reply_sink::DeadlineTold::Silent,
                 },
-            },
+            ),
             None,
             callback,
         );
@@ -2741,12 +2742,12 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     // SAFETY: the context is leaked, and none of the three functions holds a lock of the engine.
     let callback =
         unsafe { ReplyCallback::raw_told(told_reply, context, Some(told_drop), told_end) };
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
             keyexpr,
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts.ask()),
-        },
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(&opts.ask()),
+        ),
         token,
         callback,
     );

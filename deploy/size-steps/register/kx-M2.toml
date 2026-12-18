@@ -4,6 +4,8 @@ section = "4.6"
 status = "not-started"
 families = ["keyexpr"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
-owner = "kxsize"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 after = ["kx-M1"]
 deletes = ["keyexpr_walk", "keyexpr_relation_dp"]

@@ -3320,7 +3320,7 @@ fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
 
 /// A get on a declared key under `at-first-entity` names the key whole while no entity told
 /// it, and upstream's `at-declare` names the declaration. Turned red by a get that names a
-/// held-back declaration (`sent_wire` in `Session::get_on`).
+/// held-back declaration (`sent_wire` in `Session::issue_order`).
 #[cfg(feature = "query")]
 #[test]
 fn a_get_on_a_held_back_key_names_it_whole() {
@@ -3335,12 +3335,12 @@ fn a_get_on_a_held_back_key_names_it_whole() {
             .acquire_keyexpr("demo/asked")
             .expect("room for a key expression declaration");
         let id = hold.mapping_id();
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/asked",
-                wire: &WireKey::aliased(id, None),
-                of: wz_capi_port::GetOf::Query(&get::remote_get().ask()),
-            },
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/asked",
+                &WireKey::aliased(id, None),
+                wz_capi_port::GetOf::Query(&get::remote_get().ask()),
+            ),
             None,
             wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
         );
@@ -7849,6 +7849,8 @@ mod declare_on_interest;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// What a session's open writes beside its state, and how the words of its life move.
+mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
 // checker's run.
 #[cfg(all(feature = "held-close", feature = "threads", feature = "model"))]

@@ -65,7 +65,7 @@ impl<'k> FilterMatch<'k> {
     }
 
     /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's
-    /// get the caller asks under `link` (`wz_capi_port::SessionApi::get_through_filter`), and the answer of
+    /// get the caller asks under `link` (`wz_capi_port::GetOrder::filter`), and the answer of
     /// a filter link by link (`wz_capi_port::SessionApi::write_filter_links`).
     #[cfg(any(feature = "query", feature = "filter-links"))]
     pub(super) fn counting(plane: Plane, keyexpr: &'k str) -> Self {
@@ -129,6 +129,8 @@ pub(super) struct Reach<'k> {
 
 impl<'k> Reach<'k> {
     /// Every face and every group: a write that states no set and no filter decides per link.
+    /// Asked by the walk of every face that is up (`EngineState::up_wires_at`), built where it is.
+    #[cfg(any(test, wz_walks_up_wires))]
     pub(super) const fn every() -> Self {
         Self {
             links: RowLinks::ANY,

@@ -999,9 +999,10 @@ reason = "it plays zenoh-pico's programs beside the router, the Mbed TLS, the C 
 # pico_upstream_programs.py builds the library by a cargo argv list its reader cannot follow: the
 # release profile's library without std, by the profile and the configuration named here. It
 # builds zenoh-pico and Mbed TLS from their submodules by cmake, which no cargo closure holds, so
-# their pointers are declared: a pin that moves moves the key.
+# their pointers are declared: a pin that moves moves the key. Its leg pico-reference holds the
+# drawn reference of the pico differential to what the tree draws.
 packages = [".:wz-capi-pico-lib"]
-decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml", "vendor/zenoh-pico", "vendor/mbedtls", "vendor/tf-psa-crypto", "deploy/capi-pico-differential/reference.json"]
 
 [[lane]]
 id = "C1co"

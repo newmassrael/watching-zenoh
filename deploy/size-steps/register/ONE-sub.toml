@@ -1,0 +1,12 @@
+title = "one owner of a sample's hand-out: one walk of the relation's rows of the kind"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [1683, 5250]
+deletes = ["Session::hand_lent_push_held", "read_control_in_place", "SampleParts::write_kept", "SubscriberPlace::write_listener"]

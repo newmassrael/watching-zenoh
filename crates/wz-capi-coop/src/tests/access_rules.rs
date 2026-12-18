@@ -333,12 +333,8 @@ mod refused_asks {
         let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
             ends.0.lock().unwrap().replies += 1;
         });
-        let issued = engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr,
-                wire: &WireKey::literal(),
-                of,
-            },
+        let issued = engine.issue_get(
+            &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
             None,
             callback,
         );

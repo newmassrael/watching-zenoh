@@ -332,6 +332,35 @@ alone, which a face's first write of the window reads to open its own window; a 
 face that wrote in the window and reads what a client's link owes in the same take. The target is
 `batch_door` at or under 45 a put.
 
+The step lands in two parts. Part 1 takes the session's lock out of the door; part 2 makes a start
+the session's word alone and deletes `batch_link` and `BatchSteps`.
+
+Part 1, measured on the default arm at `d65c16fbdd` (one run, `PICO_CMP_OPPROF_INCLUSIVE=150`, the
+window of 16), `batch_door` 112.7 a put: `zp_batch_stop` 70.9, `zp_batch_start` 42.0. Of those,
+`has_transport` 14.3 (the door's, and the stop's once its link owes nothing), the walks of the
+face rows under the session's lock about 27, the per-link step with its flush (`send_to`) 32.8,
+and the drain of the conduits 27.3. The door and the stop each took the session's lock twice, and
+a client's stop a third time to write and read what its link owes.
+
+| Body | Before | After part 1 |
+|---|---|---|
+| The door's transport check | `has_transport`, under the session's lock, before the step | read off the step: a link or group that took it, or lost what it held; `has_transport` only where none took it (cold) |
+| The faces a step reaches | read under the session's lock (`live_on_link` in the send-lock form, `faces_reached` in the face-places form) | the rows a read walks, read with no lock (`walked_at`), each face's place held alone, the send lock held where the faces share one |
+| A client's stop | `batch_written`: the session's lock, `write_owed_now` and `first_owed` over the face table, then `has_transport` | the link writes what it owes under the hold the step took (`LentLink::write_owed_now`), and the place's facts say whether it still owes; the old loop only while it does |
+| A link brought up during a step | read the word under the session's lock the step took after writing it | fences before it reads the word; the step fences after writing it, so one of them sees the other (`DirectIo::bring_up`, `Session::window_step`) |
+
+Part 1 deletes the door's `has_transport` before the step, the step's `any_awake`, `live_on_link` and
+`send_through` in the send-lock form, `faces_reached` and `on_face_legs` in the face-places form,
+and the client stop's walk of the face table where its link owes nothing. It adds
+`step_face_windows` (one walk of the rows) and `refuses_unlinked_step` (cold). The one-lock form
+and the dial-alone forms keep the session's lock: there the faces' places are the session's lock.
+
+A start the door refuses, made on a session with no transport, closes the window again under the
+session's lock (a link is brought up under it), and a stop the door refuses still closes it: a
+link that comes up later is batched by no start its program was told failed. Before, a refused
+stop left the window open. Expected: `has_transport`, two to three takes of the session's lock
+and the walk of the face table gone, about 40 to 50 a put off `batch_door` on the default arm.
+
 ### 8.2 One hold of a face's place (2b)
 
 The default arm at `47ef228c58` (2026-12-18, `PICO_CMP_OPPROF_INCLUSIVE=150`, function by
@@ -384,6 +413,24 @@ off a put of the window, and no byte of RAM: the place's word replaces two words
 The step lands in parts, each green: the place's word first (the take, the let-go and the leave,
 with the model checker's schedules of a leaver against a holder), then the stream's writes under
 the place and the owed write read under it, then the conduit's lock.
+
+**Part 1 measured** (`cf4058daf5` against `d65c16fbdd`, one run, the default arm,
+`PICO_CMP_OPPROF_INCLUSIVE=150`): a put 2,523.0 to 2,517.0, a put of the window 1,837.7 to
+1,830.0. By function, a put: `FaceSite::look_after_let_go` 5 gone (the fence and the third look),
+`FaceSite::let_go_called` 32 to 29 (the look at the next-change word), `FaceSite::taken_called`
+20 to 21 (the notes the take is handed, tested); the place's lock 10 to 18: the take and the
+release were calls before (`RawLock::lock` 5, `RawLock::unlock` 5 of 15) and are calls now
+(`RawLock::lock_noted` 9, `RawLock::unlock_noted` 9), each a few instructions longer for the
+notes it answers. So of the 15 to 25 expected, the looks went as planned and the lock's two calls,
+which part 1 kept, took back 8. The next commit makes the noted take and release inline in the
+place's hold, the wait and the release with a note left out of line as before (`lock_contended`,
+`release_noted`): the place's take and let-go are then one call each, `taken_called` and
+`let_go_called`, as the step above says.
+
+**The inline take measured** (`9f64386971` against `5cc06a8d2a`, one run, the default arm,
+`PICO_CMP_OPPROF_INCLUSIVE=150`): a put 2,516.9 to 2,501.0, a put of the window 1,830.0 to
+1,813.3, about 16 off each, twice the 8 expected: with the noted take and release inline, the
+place's hold keeps the registers the two calls saved around them.
 
 #### 8.2.1 Where the link's send half is held today
 

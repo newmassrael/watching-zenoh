@@ -4,7 +4,9 @@ section = "2.9"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "group-one"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # Section 2.9: the group's face owed through the told sets and written by tell_owed over an enum
 # of the link's and the group's sends; G0-a, G0-b and G0-c folded in, the answer and the replies
 # its G0-L2 and G0-L3.

@@ -4,7 +4,9 @@ section = "6"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-peer-coop"]
-owner = "pp-wait"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 500]
 after = ["WP-1"]
 deletes = ["net::poll_on"]

@@ -4,7 +4,9 @@ section = "8.4.1"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "unit-receive"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # P2, the look, is RD-1-P2's (2026-12-18). The session's own turn (P4), the read whole to at most
 # api 9,800, client 4,100, peer 8,100 with W2's pass (P1); the low is the client's, the high the api's.
 # session_turn's share of WP-1 and OL-8b is counted here, not there.

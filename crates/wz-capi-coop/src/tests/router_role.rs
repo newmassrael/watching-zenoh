@@ -1880,12 +1880,12 @@ mod routed_queries {
         let end = End(ended.clone());
         let into = replies.clone();
         session
-            .get(
-                wz_capi_port::GetAsk {
-                    keyexpr: key,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
+            .issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    key,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&opts.ask()),
+                ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _held = &end;
@@ -2106,14 +2106,14 @@ mod routed_queries {
             let ended = Arc::new(Mutex::new(false));
             let end = End(ended.clone());
             let into = replies.clone();
-            hub.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/held/a",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(
+            hub.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/held/a",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
                         &QueryOptions::get().with_timeout_ms(TIMEOUT_MS).ask(),
                     ),
-                },
+                ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _held = &end;
@@ -2166,12 +2166,12 @@ mod routed_queries {
         }
         let end = End(ended.clone());
         session
-            .get(
-                wz_capi_port::GetAsk {
-                    keyexpr: ASKED,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
+            .issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    ASKED,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(&opts.ask()),
+                ),
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _held = &end;
@@ -2715,15 +2715,15 @@ mod routed_tokens {
                 let ended = Arc::new(Mutex::new(false));
                 let end = End(ended.clone());
                 let into = keys.clone();
-                hub.get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: pattern,
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Tokens {
+                hub.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        pattern,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Tokens {
                             timeout_ms: 60_000,
                             told: DeadlineTold::Reply,
                         },
-                    },
+                    ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                         let _held = &end;
@@ -3414,18 +3414,18 @@ mod routed_namespace {
             let end = End(ended.clone());
             let into = replies.clone();
             session
-                .get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: key,
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(
+                .issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        key,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(
                             &QueryOptions::get()
                                 .with_allowed_destination(Locality::Remote)
                                 .with_timeout_ms(60_000)
                                 .with_consolidation(ConsolidationMode::None)
                                 .ask(),
                         ),
-                    },
+                    ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                         let _held = &end;
@@ -3744,17 +3744,17 @@ mod routed_shared_memory {
 
         let into = kept.clone();
         asker
-            .get(
-                wz_capi_port::GetAsk {
-                    keyexpr: SENT,
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(
+            .issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    SENT,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
                         &QueryOptions::get()
                             .with_allowed_destination(Locality::Remote)
                             .with_timeout_ms(60_000)
                             .ask(),
                     ),
-                },
+                ),
                 None,
                 wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     if reply.kind == ReplyKind::Put {
@@ -4658,17 +4658,17 @@ mod node_shared_key_ids {
         let ended = Arc::new(Mutex::new(false));
         let end = End(ended.clone());
         let into = replies.clone();
-        c.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "lab/rig/alpha",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(
+        c.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "lab/rig/alpha",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(
                     &QueryOptions::get()
                         .with_timeout_ms(60_000)
                         .with_consolidation(ConsolidationMode::None)
                         .ask(),
                 ),
-            },
+            ),
             None,
             ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                 let _held = &end;
@@ -5084,7 +5084,7 @@ mod routed_aggregation {
 mod node_interest_timeout {
     use std::time::Duration;
 
-    use wz_capi_port::{GetAsk, GetOf, ReplyCallback};
+    use wz_capi_port::{GetOf, ReplyCallback};
     use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
 
     use super::*;
@@ -5115,15 +5115,15 @@ mod node_interest_timeout {
         let ended = Arc::new(Mutex::new(false));
         let end = End(ended.clone());
         client
-            .get(
-                GetAsk {
-                    keyexpr: "demo/**",
-                    wire: &WireKey::literal(),
-                    of: GetOf::Tokens {
+            .issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/**",
+                    &WireKey::literal(),
+                    GetOf::Tokens {
                         timeout_ms: 60_000,
                         told: DeadlineTold::Reply,
                     },
-                },
+                ),
                 None,
                 ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                     let _held = &end;
