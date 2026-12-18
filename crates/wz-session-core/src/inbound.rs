@@ -2462,15 +2462,12 @@ fn read_control_by<'a>(
 /// none. Asked of this crate's features, as the codec crate may hold an arm by another consumer's.
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
 const fn reads_as_control(id: u8) -> bool {
-    match id {
-        wire_const::T_MID_OAM => true,
-        wire_const::T_MID_INIT => cfg!(feature = "codec-init-body"),
-        wire_const::T_MID_OPEN => cfg!(feature = "codec-open-body"),
-        wire_const::T_MID_CLOSE => cfg!(feature = "codec-close"),
-        wire_const::T_MID_KEEP_ALIVE => cfg!(feature = "codec-keep-alive"),
-        wire_const::T_MID_JOIN => cfg!(feature = "codec-join"),
-        _ => false,
-    }
+    id == wire_const::T_MID_OAM
+        || (cfg!(feature = "codec-init-body") && id == wire_const::T_MID_INIT)
+        || (cfg!(feature = "codec-open-body") && id == wire_const::T_MID_OPEN)
+        || (cfg!(feature = "codec-close") && id == wire_const::T_MID_CLOSE)
+        || (cfg!(feature = "codec-keep-alive") && id == wire_const::T_MID_KEEP_ALIVE)
+        || (cfg!(feature = "codec-join") && id == wire_const::T_MID_JOIN)
 }
 
 /// What [`read_control`] answers for a message it does not read: unread, of an extent it cannot
