@@ -41,7 +41,7 @@ use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
 use wz_codecs::wireexpr_local::WireexprLocalParts;
 use wz_codecs::wireexpr_nonlocal::WireexprNonlocalParts;
 
-use crate::byte_run::RunRef;
+use crate::byte_run::ReplyRun;
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
 use crate::lent_layout::{EntrySlots, IdentityBody, Layout, UNUSED_ENTRY};
@@ -412,7 +412,7 @@ impl<'a> ResponseWriter<'a> {
         body: &PartsBody<'a>,
         encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
         timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
-        attachment: Option<RunRef<'a>>,
+        attachment: Option<ReplyRun<'a>>,
         write: impl FnOnce(&ResponseEnvelopeParts<'_>, ArmParts<'_>) -> R,
     ) -> Result<R, CodecError> {
         use wz_codecs::msg_del::MsgDelParts;
@@ -421,7 +421,7 @@ impl<'a> ResponseWriter<'a> {
         // The descriptor of a buffer of shared memory is the heap profile's to take: a reply of
         // this build goes out as the buffer's bytes, which is what a face that cannot map the
         // segment is owed.
-        let payload: Option<RunRef<'a>> = body.payload();
+        let payload: Option<ReplyRun<'a>> = body.payload();
         // Only the encoding (a Put's) and the attachment's extension id read it.
         #[cfg(any(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
         let is_put = payload.is_some();
@@ -675,8 +675,8 @@ mod tests {
             [None, Some((&[1, 2, 3, 4], 5)), Some((&[9u8; 16], 300))];
         let sources: [Option<&SourceInfo>; 2] = [None, Some(&source)];
         let bodies: [PartsBody<'_>; 3] = [
-            PartsBody::Put(crate::byte_run::RunRef::of(b"hello")),
-            PartsBody::Put(crate::byte_run::RunRef::of(b"")),
+            PartsBody::Put(crate::byte_run::ReplyRun::of(b"hello")),
+            PartsBody::Put(crate::byte_run::ReplyRun::of(b"")),
             PartsBody::Del,
         ];
         let mut compared = 0usize;
@@ -699,7 +699,7 @@ mod tests {
                                             encoding: encoding
                                                 .map(crate::reply_stage::ReplyEncoding::of),
                                             timestamp,
-                                            attachment: attachment.map(RunRef::of),
+                                            attachment: attachment.map(ReplyRun::of),
                                             source_info,
                                         },
                                     };
@@ -753,7 +753,7 @@ mod tests {
                                     body: if del {
                                         PartsBody::Del
                                     } else {
-                                        PartsBody::Put(crate::byte_run::RunRef::of(
+                                        PartsBody::Put(crate::byte_run::ReplyRun::of(
                                             &big[..payload_len],
                                         ))
                                     },
@@ -812,7 +812,7 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(&[1u8; 40])),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(&[1u8; 40])),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -859,7 +859,7 @@ mod tests {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: None,
                 kind: PartsKind::Reply {
-                    body: PartsBody::Put(crate::byte_run::RunRef::of(b"x")),
+                    body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                     timestamp: None,
                     attachment: None,
@@ -905,7 +905,7 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"x")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -936,9 +936,9 @@ mod tests {
         use crate::byte_run::laid_in_chunks;
         use crate::reply_stage::ReplyEncoding;
         fn reply<'r>(
-            payload: RunRef<'r>,
-            schema: RunRef<'r>,
-            attachment: RunRef<'r>,
+            payload: ReplyRun<'r>,
+            schema: ReplyRun<'r>,
+            attachment: ReplyRun<'r>,
         ) -> ReplyParts<'r> {
             ReplyParts {
                 rid: 7,
@@ -982,9 +982,9 @@ mod tests {
             "CONTROL: each part lies across chunks"
         );
         let flat = reply(
-            RunRef::of(&payload),
-            RunRef::of(schema),
-            RunRef::of(attachment),
+            ReplyRun::of(&payload),
+            ReplyRun::of(schema),
+            ReplyRun::of(attachment),
         );
         assert_eq!(
             lent_bytes(across),
@@ -994,9 +994,9 @@ mod tests {
         let past_schema = alloc::vec![b's'; usize::from(u8::MAX) + 1];
         let chained_past = laid_in_chunks(past, 100, &past_schema).expect("a chain");
         let refused = reply(
-            RunRef::of(&payload),
+            ReplyRun::of(&payload),
             chained_past.run(),
-            RunRef::of(attachment),
+            ReplyRun::of(attachment),
         );
         assert_eq!(
             ResponseWriter::new(refused)
@@ -1021,7 +1021,7 @@ mod tests {
         let unrecorded = TsStack::new(point::RECEIVE);
         let kinds = [
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"hello")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"hello")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -1164,7 +1164,7 @@ mod tests {
         );
         let reply = ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"ok")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"ok")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -1233,7 +1233,9 @@ mod tests {
                                 body: if del {
                                     PartsBody::Del
                                 } else {
-                                    PartsBody::Put(crate::byte_run::RunRef::of(&big[..payload_len]))
+                                    PartsBody::Put(crate::byte_run::ReplyRun::of(
+                                        &big[..payload_len],
+                                    ))
                                 },
                                 encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                 timestamp: None,
@@ -1281,8 +1283,8 @@ mod tests {
             }),
         ];
         let bodies: [PartsBody<'_>; 3] = [
-            PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
-            PartsBody::Put(crate::byte_run::RunRef::of(b"")),
+            PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
+            PartsBody::Put(crate::byte_run::ReplyRun::of(b"")),
             PartsBody::Del,
         ];
         let mut taken = 0usize;
@@ -1302,7 +1304,7 @@ mod tests {
                                     body,
                                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                     timestamp,
-                                    attachment: attachment.map(RunRef::of),
+                                    attachment: attachment.map(ReplyRun::of),
                                     source_info,
                                 },
                             };
@@ -1367,7 +1369,7 @@ mod tests {
     #[test]
     fn a_reply_the_wire_cannot_carry_is_refused_not_cut() {
         let kind = PartsKind::Reply {
-            body: PartsBody::Put(crate::byte_run::RunRef::of(b"x")),
+            body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
             encoding: None,
             timestamp: None,
             attachment: None,
@@ -1443,7 +1445,7 @@ mod tests {
         let mut compared = 0usize;
         for key in keys {
             for body in [
-                PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 PartsBody::Del,
             ] {
                 for timestamp in stamps {
@@ -1510,7 +1512,7 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"x")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -1560,7 +1562,7 @@ mod tests {
         }
         let kinds = [
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(b"in turn")),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"in turn")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
