@@ -1869,8 +1869,9 @@ pub unsafe extern "C" fn z_slice_take_from_loaned(
 /// Put the payload `made` in the words of `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null,
 /// when there was no room for its bytes.
 ///
-/// One body out of line: every door that hands a payload back stores it this way, and each copy
-/// inlined held its own placing of the payload and its own refusal.
+/// One body out of line: every door that hands a payload, a slice or a string back stores it this
+/// way, an owned slice and an owned string laid out as an owned payload is (asserted below), and
+/// each copy inlined held its own placing of the payload and its own refusal.
 #[inline(never)]
 unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
     match made {
@@ -1902,24 +1903,22 @@ pub(crate) unsafe fn bytes_copy_from_parts(dst: *mut z_owned_bytes_t, parts: &[&
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no room for its bytes.
 #[inline(always)]
 unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    store_kept(dst, made.and_then(ByteBuf::kept))
+    store_bytes(dst.cast(), made.and_then(ByteBuf::kept))
 }
 
-/// Put the payload `made`, already of the form a slice or a string keeps (`ByteBuf::kept`,
-/// `ByteBuf::text_of`), in the words of the owned slice or string at `dst` (one layout). `Z_OK`;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no room for its bytes. Out of line:
-/// every door that hands a slice or a string back stores it this way.
-#[inline(never)]
-unsafe fn store_kept(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    *dst = z_owned_slice_t::null_value();
-    match made {
-        Ok(run) => {
-            dst.cast::<ByteBuf>().write(run);
-            Z_OK
-        }
-        Err(no_room) => no_room.code(),
-    }
-}
+// An owned slice and an owned string are stored by the body that stores an owned payload
+// (`store_bytes`): each is as large and as aligned as an owned payload, and its fourth word, the
+// payload's borrow tag, lies where the payload's does, so the null value written there first
+// clears it as it clears the payload's.
+const _: () = {
+    use core::mem;
+    assert!(mem::size_of::<z_owned_slice_t>() == mem::size_of::<z_owned_bytes_t>());
+    assert!(mem::align_of::<z_owned_slice_t>() == mem::align_of::<z_owned_bytes_t>());
+    assert!(mem::offset_of!(z_owned_slice_t, _pad) == mem::offset_of!(z_owned_bytes_t, _pad));
+    assert!(mem::size_of::<z_owned_string_t>() == mem::size_of::<z_owned_bytes_t>());
+    assert!(mem::align_of::<z_owned_string_t>() == mem::align_of::<z_owned_bytes_t>());
+    assert!(mem::offset_of!(z_owned_string_t, _pad) == mem::offset_of!(z_owned_bytes_t, _pad));
+};
 
 /// Whether the owned slice or string at `obj` holds a block, read in its block word whatever its
 /// view says.
@@ -1983,7 +1982,7 @@ unsafe fn copy_run(
     } else {
         ByteBuf::copy_of(bytes)
     };
-    let rc = store_kept(dst, made);
+    let rc = store_bytes(dst.cast(), made);
     if rc == Z_OK && take {
         (*src)._start = core::ptr::null();
         (*src)._len = 0;
@@ -2060,11 +2059,11 @@ pub(crate) unsafe fn store_joined_string(dst: *mut z_owned_string_t, parts: &[&[
     store_string(dst, ByteBuf::text_of(parts))
 }
 
-/// Put the string `made` in `dst` ([`store_kept`], whose words an owned string lays out as an
-/// owned slice does).
+/// Put the string `made` in `dst` ([`store_bytes`], whose words an owned string lays out as an
+/// owned payload does).
 #[inline(always)]
 unsafe fn store_string(dst: *mut z_owned_string_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    store_kept(dst.cast(), made)
+    store_bytes(dst.cast(), made)
 }
 
 /// What [`slice_from`] makes: a payload, a slice or a string that holds its bytes, or a view of a
@@ -2195,8 +2194,10 @@ unsafe fn slice_from(
         // What an export leaves in `out` when it refuses: an owned value null, a string's view
         // empty, and a payload or a slice's view as the caller had them.
         match mode.makes {
-            Makes::Slice => *out.cast::<z_owned_slice_t>() = z_owned_slice_t::null_value(),
-            Makes::String => *out.cast::<z_owned_string_t>() = z_owned_string_t::null_value(),
+            // An owned string lays out as an owned slice (asserted beside `store_slice`).
+            Makes::Slice | Makes::String => {
+                *out.cast::<z_owned_slice_t>() = z_owned_slice_t::null_value()
+            }
             Makes::StringView => z_view_string_empty(out.cast()),
             Makes::Bytes | Makes::SliceView => {}
         }
@@ -2213,19 +2214,31 @@ unsafe fn slice_from(
         } else {
             core::slice::from_raw_parts(data, len)
         };
-        match (mode.makes, mode.copies) {
-            (Makes::Bytes, true) => store_bytes(out.cast(), ByteBuf::copy_of(bytes)),
-            (Makes::Bytes, false) => store_aliased_payload(out.cast(), data, len, release),
-            (Makes::Slice, true) => store_kept(out.cast(), ByteBuf::copy_of(bytes)),
-            (Makes::String, true) => store_kept(out.cast(), ByteBuf::text_of(&[bytes])),
-            (made @ (Makes::Slice | Makes::String), false) => {
-                // A slice's deleter is owed on every path, so its release is made before any
-                // refusal; a string's only once the string is made.
-                let release = match made {
+        // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
+        // and an alias are already of the form a slice or a string keeps, one piece from the start
+        // of a block of its own.
+        let made = match (mode.makes, mode.copies) {
+            (Makes::String, true) => ByteBuf::text_of(&[bytes]),
+            (Makes::Bytes | Makes::Slice, true) => ByteBuf::copy_of(bytes),
+            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
+                // A payload's and a slice's deleter is owed on every path, so its release is made
+                // before any refusal; a string's only once the string is made.
+                let release = match makes {
                     Makes::String => Release::new(deleter, data as *mut c_void, context),
                     _ => release,
                 };
-                store_slice(out.cast(), ByteBuf::aliased(data, len, release))
+                // A null source here is an empty one: a refused null was answered above.
+                let (start, len) = match NonNull::new(data.cast_mut()) {
+                    Some(start) => (start, len),
+                    None => (NonNull::dangling(), 0),
+                };
+                // Bytes that no deleter releases take no block (`ByteBuf::standing`); a slice's
+                // view reads its extent as a length, so only a payload stands.
+                if matches!(makes, Makes::Bytes) && release.owes_nothing() {
+                    Ok(ByteBuf::standing(start, len))
+                } else {
+                    ByteBuf::aliased(start.as_ptr(), len, release)
+                }
             }
             (Makes::SliceView | Makes::StringView, _) => {
                 // A slice's view and a string's are one layout of a start and a length.
@@ -2234,9 +2247,10 @@ unsafe fn slice_from(
                     _len: len,
                     _pad: [0usize; 2],
                 };
-                Z_OK
+                return Z_OK;
             }
-        }
+        };
+        store_bytes(out.cast(), made)
     })
 }
 
@@ -2282,37 +2296,6 @@ pub unsafe extern "C" fn z_bytes_copy_from_str(
         core::ptr::null_mut(),
         SliceMode::BYTES_COPY_STR,
     )
-}
-
-/// Fill `bytes` with a payload that DESCRIBES the caller's `len` bytes at
-/// `data` and hands `release` to the last holder (pico's
-/// `_z_slice_from_buf_custom_deleter` behind every `z_bytes_from_*` that takes a
-/// buffer).
-///
-/// A null `data` is an empty payload, as the copying constructors treat it. Bytes that no deleter
-/// releases take no block ([`ByteBuf::standing`]). With no room for the record of any other,
-/// `release` runs at once and `bytes` is left null. [`slice_from`]'s, whose doors are every
-/// door that describes the caller's bytes as a payload.
-///
-/// # Safety
-/// `bytes` must be valid and writable; `data` must be null or point at `len` readable bytes
-/// that stay valid and unchanged until `release` has run.
-unsafe fn store_aliased_payload(
-    bytes: *mut z_owned_bytes_t,
-    data: *const u8,
-    len: usize,
-    release: Release,
-) -> ZResult {
-    let (start, len) = match NonNull::new(data.cast_mut()) {
-        Some(start) => (start, len),
-        None => (NonNull::dangling(), 0),
-    };
-    let made = if release.owes_nothing() {
-        Ok(ByteBuf::standing(start, len))
-    } else {
-        ByteBuf::aliased(start.as_ptr(), len, release)
-    };
-    store_bytes(bytes, made)
 }
 
 /// [`crate::platform::z_bytes_from_buf`]'s body: the payload describes the caller's buffer and
@@ -3456,7 +3439,7 @@ mod block_tests {
     /// and neither does its clone, and neither counts itself: both read the caller's bytes where
     /// they lie, and a writer it is appended to holds them as a piece of its own that reads them
     /// where they lie, after the writer's bytes or alone. CONTROL: the same bytes with a deleter
-    /// are a block's. Turned red by `store_aliased_payload` taking a block for them, by a clone
+    /// are a block's. Turned red by `slice_from` taking a block for them, by a clone
     /// that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
@@ -4831,6 +4814,43 @@ mod slice_from_tests {
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
             assert_eq!(runs.load(Ordering::SeqCst), 4, "each released once");
+        }
+    }
+
+    /// A slice and a string that take the caller's buffer with no deleter still describe it as
+    /// an alias, so their views read its length, while a payload of such bytes stands with no
+    /// block. Turned red by a slice or a string standing as a payload does, whose extent carries
+    /// the standing flag its view reads as a length.
+    #[test]
+    fn a_buffer_taken_with_no_deleter_stands_only_as_a_payload() {
+        // SAFETY: as above; the buffer outlives every value that describes it.
+        unsafe {
+            let source = *b"abc\0";
+            let at = source.as_ptr().cast_mut();
+            let mut slice = z_owned_slice_t::null_value();
+            let mut string = z_owned_string_t::null_value();
+            let mut bytes = z_owned_bytes_t::null_value();
+            let none = core::ptr::null_mut();
+            assert_eq!(z_slice_from_buf(&mut slice, at, 3, None, none), Z_OK);
+            assert_eq!(z_string_from_str(&mut string, at.cast(), None, none), Z_OK);
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut bytes, at, 3),
+                Z_OK
+            );
+            assert_eq!(z_slice_len(z_slice_loan(&slice)), 3);
+            assert_eq!(z_slice_data(z_slice_loan(&slice)), at.cast_const());
+            assert_eq!(z_string_len(z_string_loan(&string)), 3);
+            assert!(holds_block(&slice), "a slice holds its alias");
+            assert!(
+                holds_block(core::ptr::from_ref(&string).cast()),
+                "as a string does"
+            );
+            assert_eq!(payload_of(&bytes), b"abc");
+            let held = &*core::ptr::from_ref(&bytes).cast::<ByteBuf>();
+            assert!(held.block.is_none(), "a payload of them stands");
+            z_slice_drop(z_slice_move(&mut slice));
+            z_string_drop(z_string_move(&mut string));
+            z_bytes_drop(z_bytes_move(&mut bytes));
         }
     }
 
