@@ -845,7 +845,10 @@ scouting-active = ["wz-runtime-tokio?/scouting-active", "wz-capi-coop?/scout"]
 # gives: discovering and being discoverable are opposite directions, and a deploy
 # routinely wants one alone.
 scouting-responder = ["wz-runtime-tokio?/scouting-responder", "wz-capi-coop?/scout-answer"]
-scouting-autoconnect = []
+# The connecting half: a peer dials the nodes its scouting finds, as zenoh's runtime does under
+# `scouting/multicast/autoconnect`. On the cooperative engine on a host that is its
+# `scout-autoconnect`.
+scouting-autoconnect = ["wz-capi-coop?/scout-autoconnect"]
 scouting-gossip = ["routing-router"]
 scouting-multicast = ["transport-link-udp"]
 scouting-passive = []

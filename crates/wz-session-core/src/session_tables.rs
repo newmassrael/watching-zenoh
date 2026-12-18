@@ -4290,10 +4290,12 @@ fn unkept(why: KeyUnkept) -> RegisterError {
     }
 }
 
-/// A key whose canon form was not kept, refused as a key: a text with no form is held as no key
-/// of any length, so it is refused as one past the bound, and a form is refused as its key is.
-impl From<crate::bounded::CanonUnkept> for RegisterError {
-    fn from(why: crate::bounded::CanonUnkept) -> Self {
+impl RegisterError {
+    /// A key whose canon form was not kept, refused as a key: a text with no form is held as no
+    /// key of any length, so it is refused as one past the bound, and a form is refused as its key
+    /// is. A named conversion, not a `From`: a `?` that converts into `RegisterError` infers
+    /// its source from the one conversion there is, and a second would leave it unread.
+    pub fn of_canon_unkept(why: crate::bounded::CanonUnkept) -> Self {
         match why {
             crate::bounded::CanonUnkept::Refused(_) => RegisterError::KeyexprTooLong,
             crate::bounded::CanonUnkept::Unkept(why) => unkept(why),

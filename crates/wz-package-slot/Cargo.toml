@@ -2,22 +2,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # wz-package-slot -- the place a package's crate takes in a wz build
-# (docs/design/package-extension-points.md, section 2). The crates that have a point declare it as a
-# crates.io dependency, the workspace's root patches that source with this crate, and a build that
-# links a package's crate patches it again on its command line with the package's. This crate is
-# the build that links none: the preset's at every point. Its one dependency is the face, which
-# Cargo.lock records, so a build with --locked refuses a package crate that depends on more
-# (scripts/lib/package_face_gate.py).
+# (docs/design/package-extension-points.md, section 2). The crates that have a point declare it by
+# its path, and a build that links a package's crate patches that path source on its command line
+# with the package's. This crate is the build that links none: the preset's at every point. Its one
+# dependency is the face, which Cargo.lock records, so a build with --locked refuses a package crate
+# that depends on more (scripts/lib/package_face_gate.py). It is no member of the workspace, since
+# cargo puts no patch in the place of a member, so it states its fields and inherits none.
 
 [package]
 name = "wz-package-slot"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
-repository.workspace = true
-readme.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 description = "The place a package's crate takes in a wz build; this crate is the build that links none."
 publish = false
 
@@ -25,8 +22,16 @@ publish = false
 name = "wz_package_slot"
 path = "src/lib.rs"
 
+# The workspace's lints, which a crate outside it cannot inherit, as far as this crate can meet them.
+[lints.rust]
+warnings = "deny"
+unsafe_code = "forbid"
+
 [dependencies]
 wz-package-face = { path = "../wz-package-face" }
 
-[lints]
-workspace = true
+# A workspace of its own, with nothing in it but this crate: cargo asked of this manifest alone
+# (`manifest_package` of scripts/lib/wz_config.py) looks for the workspace that holds it from its
+# directory up and, the tree's root excluding it, past the tree, into the manifests of whatever
+# directories hold the tree (an image's driver among them). Here that search ends.
+[workspace]

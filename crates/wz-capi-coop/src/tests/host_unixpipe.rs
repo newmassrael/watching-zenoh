@@ -198,13 +198,13 @@ fn a_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
     assert_eq!(mode_of(&format!("{base}_uplink")), 0o777 & !umask());
 }
 
-/// A `unixpipe/` listener's read waits on the set it kept between the puts of a client: its port,
+/// A `unixpipe/` listener's read waits on its seat between the puts of a client: its port,
 /// answering no invitation, is asked once a wait finds one on its request FIFO. Turned red by a
 /// unixpipe port asked at every step (`UnixpipeListener::asked_when_ready` false), which owes
-/// the session a look at each step and keeps every read off its kept set.
+/// the session a look at each step and keeps every read off its seat.
 #[cfg(feature = "threads")]
 #[test]
-fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn a_unixpipe_listener_s_read_waits_on_its_seat_between_puts() {
     const KEY: &str = "demo/pipe/kept";
     let base = base_path();
     let listener = Driven::open(|| {
@@ -244,7 +244,7 @@ fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
     });
     put_until_heard(&dialler, KEY, b"first", &heard);
     let remote = PublishOptions::put().with_locality(Locality::Remote);
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for _ in 0..20 {
         let before = heard.load(Ordering::SeqCst);
         dialler
@@ -257,9 +257,9 @@ fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
 }

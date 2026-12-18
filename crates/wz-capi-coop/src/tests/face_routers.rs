@@ -346,10 +346,10 @@ fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
 /// The CONTROL is a fragment held for that (`RxPathCounts::fragment_held`): the pool of one is
 /// contended. Turned red by a reliable
 /// start that is refused rather than left unread (`reliable_start_waits` of the drive), which
-/// loses a message and counts the refusal; and, where the session has one reader that keeps its
-/// buffer of waits across reads, by a reader that waits again on a buffer gathered while a face
-/// waited for the pool's buffer (`KeptWaits::settle`), which names no entry of that face and
-/// never finds the rest of its message.
+/// loses a message and counts the refusal; and, where the session keeps its own entries in the
+/// reader's seat, by a wait that names no entry of a face waiting for the pool's buffer
+/// (`row_wait` passing over a link that `waits_for_buffer`), which never finds the rest of its
+/// message.
 #[test]
 fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
     each_seed(|seed| {

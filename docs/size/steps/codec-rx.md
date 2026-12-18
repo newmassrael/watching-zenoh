@@ -102,6 +102,7 @@ Together about -4,500 to -6,300 B *est.* beyond SR31, against a receive-side gap
 most of the gap is the reads themselves, generated and runtime lines that a hand read of zenoh-pico's
 shape writes in fewer bytes, not a second read.
 C2 and C1 are SCE's runtime and templates (requests to SCE, not wz edits); C3 is wz's side of the seam.
+C2 is the register's row `codec-rx-C2`.
 
 ## 4. C3: one hand-over for every record kind (register row AX-6)
 
