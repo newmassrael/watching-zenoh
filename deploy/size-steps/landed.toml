@@ -1086,3 +1086,18 @@ step = "ADV-2"
 change = "Ib4408d2b6e4ccc6be7602f32b25176a4e0a0d56e"
 commit = "1d9dc53e53"
 unmeasured = "landed unfiled with ADV-1 and ADV-3; the three are measured together by the coordinator once the size verdict runs again"
+
+[[landed]]
+step = "C9-fin-a"
+change = "I975f335071758c07d3a597f9b099e7f755d890cd"
+commit = "5430dd2c46"
+
+[[landed]]
+step = "codec-C6"
+change = "I1c31dcd533350eaf3e9e247ac5fd5e3237ffbc35"
+commit = "570f2c56c3"
+
+[[landed]]
+step = "codec-C9"
+change = "I533f8583cf816fe2d04323e226f8a668bf63d68c"
+commit = "16b98f94ba"

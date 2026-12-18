@@ -10780,6 +10780,51 @@
       "carry_forward_bullets": [
         "SCE answer on property conditions reading input and now; codegen spike; E1 to E3."
       ]
+    },
+    "Round 6380": {
+      "decision_summary": "Structural replacement codec receive chain filed late: codec-C9, codec-C6 and C9-fin-a landed unfiled; AX-5 withdrawn, its writer tree already deleted by codec-tx S2 to S7c.",
+      "changes_bullets": [
+        "deploy/size-steps pending records for codec-C9, codec-C6, C9-fin-a; register rows change named, AX-5 withdrawn, owners of AX-2b, AX-9, codec-C8, C9-fin-b, C9-fin-c moved to the codec lane."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 static gates rc 0; coordinator size_register_gate --check ok."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Receive-side completion proof; C8 code step; ax8-transport taken by cherry-pick."
+      ]
+    },
+    "Round 6381": {
+      "decision_summary": "Structural replacement OL-8c and G0 design: the multicast job brought to its bound by row, what each G0 row covers and what remains.",
+      "changes_bullets": [
+        "docs group-one-face.md section 0.7; register G0-f [6000,6500], G0-L [3600,4100], OL-8c note."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Delete the old bodies G0-d, G0-e, G0-f1 left standing; fold OL-8c; owner of the 3,472 B outside every body."
+      ]
+    },
+    "Round 6382": {
+      "decision_summary": "Structural replacement RD-1 design read again by line: P4 session_turn and B1 accept targets from the M3 reading.",
+      "changes_bullets": [
+        "docs RD-1 section 8.4.3 and peer-as-pico section 3.1 targets by line; found.row corrected to own.ports.row."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 static gates rc 0; pre-commit pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "M3b let-go due comparison; P4 spike after PW-3 lands; PF-2 on-use experiment."
+      ]
     }
   },
   "inventory_entries": {
