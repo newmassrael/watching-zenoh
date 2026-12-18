@@ -657,14 +657,11 @@ pub(crate) unsafe fn liveliness_get_on(
         // refuses a get that states one, and asks nothing.
         let issued =
             wz_capi_port::SessionApi::issue_get(held.engine_ref(), &order, token, callback);
-        match issued {
-            // zenoh-c answers any refusal of its liveliness get with `Z_EGENERIC`, a closed
-            // session's among them (`zenoh-c/src/liveliness.rs` @
-            // `crate::report_error!("Failed to subscribe to liveliness: {e}");`), where its get
-            // names the closed session.
-            Err(Refusal::Closed) => crate::result::Z_EGENERIC,
-            issued => crate::get::get_answer(issued),
-        }
+        // A closed session is named as a get names it, `Z_ESESSION_CLOSED`: zenoh-pico's liveliness
+        // get finds the session closed where it registers the query and answers its closed-session
+        // code (`vendor/zenoh-pico/src/net/liveliness.c` @
+        // `_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&query_ke);`).
+        crate::get::get_answer(issued)
     })
 }
 
@@ -800,11 +797,12 @@ mod tests {
         }
     }
 
-    /// A liveliness get asks the session's engine: a closed session refuses it with the code
-    /// zenoh-c's liveliness get answers every refusal with, `Z_EGENERIC` (`zenoh-c/src/liveliness.rs`
-    /// @ `crate::report_error!("Failed to subscribe to liveliness: {e}");`), and the C closure is
+    /// A liveliness get asks the session's engine: a closed session refuses it with the
+    /// closed-session code, as zenoh-pico's liveliness get answers it
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&query_ke);`), and the C closure is
     /// let go of once, within the call. Red on a door that asks anything but the engine the session
-    /// holds, that keeps the closure, or that answers the get's closed-session code.
+    /// holds, that keeps the closure, or that answers a closed session with another code.
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn a_liveliness_get_on_a_closed_session_is_refused_by_its_engine() {
@@ -848,7 +846,7 @@ mod tests {
                         .cast::<z_moved_closure_reply_t>(),
                     std::ptr::null_mut(),
                 ),
-                crate::result::Z_EGENERIC
+                crate::result::Z_ESESSION_CLOSED
             );
             assert_eq!(
                 GET_DROPS.load(Ordering::SeqCst),
