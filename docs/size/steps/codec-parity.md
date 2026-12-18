@@ -904,5 +904,9 @@ and `ReplyWire::write_printed` from the image, and leaves `DeclareWire::write_en
 body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push (it deletes
 `PushWire::encode_codec_zenoh_msg_put` and `_msg_del`, the Push's envelope writer, the Put's and the
 Del's printed writers on the send, and `EntrySlots`, `UNUSED_ENTRY` and `frame_run` with their last
-user); codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
+user); codec-tx-S5 declare (it deletes `DeclareWire::write_envelope`, each
+`DeclareWire::encode_codec_zenoh_decl_*` and `_undecl_*` entry and the bodies' printed writers on the
+send, and `KeyexprExt`'s parts entry); codec-tx-S6 the Interest and the `ResponseFinal`, whose QoS
+chain is the last parts chain of a session's control messages; codec-tx-S7 the handshake's chain;
+codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.
