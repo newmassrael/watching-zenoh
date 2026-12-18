@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (tests): capi-coop tests whose premise the changed defaults moved, attributed one by one.
+'''
+changes = '''
+Stalled-link tests open under the held drop they state (117cb9bf94 moved the default to every-face); quiet routers of two tests get the lease (link-lease default dialler-adopts); the waited put opens its sender apart from the stand-in (zids_apart guard of 1588e2fa0d); the after-last-send keep-alive test selects that pace.
+'''
+verification = '''
+Lane: capi-coop (push,listen,threads) filtered lease timeout deadline held drop push reply stalled_link row_timers congestion 167 passed; default form 125 passed; clippy two forms rc 0; 14 static gates rc 0.
+'''
+carry = '''
+none
+'''
