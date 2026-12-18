@@ -3796,7 +3796,7 @@ mod stalled_link {
         let hold = publisher
             .acquire_keyexpr(key)
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = publisher
             .declare_write_filter(
                 FilterPlane::Subscribers,

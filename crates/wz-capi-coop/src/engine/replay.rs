@@ -3353,7 +3353,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
         use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction, Undone};
 
@@ -3373,11 +3373,7 @@ mod tests {
                     "demo/g/x",
                     Locality::Remote,
                     form,
-                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                        WireKey::literal().into_anchor(),
-                        sink,
-                        false,
-                    ),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(sink, false),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
@@ -3687,7 +3683,7 @@ mod tests {
         use alloc::vec::Vec;
         use core::cell::RefCell;
         use wz_capi_port::group::GroupDeclarations;
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::multicast_reply_sink::{MulticastReplyEnqueue, MulticastReplySink};
         use wz_session_core::owned_send::OwnedSend;
         use wz_session_core::session_tables::KeyForm;
@@ -3731,9 +3727,7 @@ mod tests {
                         Locality::Remote,
                         KeyForm::default(),
                         super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                            WireKey::literal().into_anchor(),
-                            sink,
-                            false,
+                            sink, false,
                         ),
                     )
                     .map_err(|refused| refused.why)
@@ -3809,7 +3803,7 @@ mod tests {
         use alloc::vec::Vec;
         use core::cell::{Cell, RefCell};
         use wz_capi_port::group::GroupDeclarations;
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::response_sink::{DeclareReplySink, ReplySent};
         use wz_session_core::send_wire_error::SendWireError;
         use wz_session_core::session_tables::KeyForm;
@@ -3892,11 +3886,7 @@ mod tests {
                     key,
                     Locality::Remote,
                     KeyForm::default(),
-                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                        WireKey::literal().into_anchor(),
-                        sink,
-                        false,
-                    ),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(sink, false),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared")
@@ -3994,7 +3984,7 @@ mod tests {
         use alloc::string::String;
         use alloc::vec::Vec;
         use core::cell::{Cell, RefCell};
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::response_sink::{DeclareReplySink, ReplySent};
         use wz_session_core::send_wire_error::SendWireError;
         use wz_session_core::session_tables::KeyForm;
@@ -4090,9 +4080,7 @@ mod tests {
                         wz_session_core::locality::Locality::Remote,
                         KeyForm::default(),
                         super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                            WireKey::literal().into_anchor(),
-                            sink,
-                            false,
+                            sink, false,
                         ),
                     )
                     .map_err(|refused| refused.why)
@@ -4180,7 +4168,7 @@ mod tests {
         use alloc::vec::Vec;
         use core::cell::{Cell, RefCell};
         use wz_capi_port::group::GroupDeclarations;
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::session_tables::KeyForm;
         use wz_session_mcu::group_drive::ReplyOffer;
 
@@ -4212,9 +4200,7 @@ mod tests {
                         Locality::Remote,
                         KeyForm::default(),
                         super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                            WireKey::literal().into_anchor(),
-                            sink,
-                            false,
+                            sink, false,
                         ),
                     )
                     .map_err(|refused| refused.why)
@@ -4465,7 +4451,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
-        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
         use wz_session_core::session_tables::KeyForm;
 
@@ -4477,11 +4463,7 @@ mod tests {
                     "demo/a",
                     Locality::Any,
                     KeyForm::default(),
-                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                        WireKey::literal().into_anchor(),
-                        sink,
-                        false,
-                    ),
+                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(sink, false),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
@@ -4528,7 +4510,7 @@ mod tests {
     #[cfg(all(feature = "liveliness", not(wz_on_use)))]
     #[test]
     fn a_liveliness_subscribers_row_is_told_as_its_interest() {
-        use wz_capi_port::{LivelinessSink, WireKey};
+        use wz_capi_port::LivelinessSink;
         use wz_session_core::session_tables::KeyForm;
 
         with_placed_tables(|tables| {
@@ -4539,10 +4521,7 @@ mod tests {
                     "demo/l",
                     true,
                     KeyForm::default(),
-                    super::super::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
-                        WireKey::literal().into_anchor(),
-                        sink,
-                    ),
+                    super::super::LivelinessRow::<wz_capi_port::PortCallbacks>::new(sink),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the liveliness subscriber is declared");

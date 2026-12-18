@@ -293,7 +293,7 @@ impl QuerierHandle {
     /// stands.
     pub(crate) fn keyexpr(&self) -> &str {
         // SAFETY: the loan's first words are the key's text where the filter's row keeps it, a
-        // `str` there, written whole at the declaration (`crate::keyexpr::write_row_loan`) and
+        // `str` there, lent at the declaration (`crate::keyexpr::write_row_owner`) and
         // standing at one address until the filter is undeclared, which is when the querier goes.
         unsafe {
             let loan = &*self.loan.as_ptr().cast::<z_loaned_keyexpr_t>();

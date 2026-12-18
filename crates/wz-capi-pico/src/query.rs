@@ -662,7 +662,7 @@ impl QueryMarshal {
     /// Sibling shapes in this crate, for orientation: `SampleMarshal`
     /// (`pubsub.rs`) is built in the callback frame and never moved; a
     /// queryable's loan is written once in its row, which does not move
-    /// (`crate::keyexpr::write_row_loan`). Both reach the same invariant:
+    /// (`crate::keyexpr::write_row_owner`). Both reach the same invariant:
     /// bind at the final address.
     fn bind(&mut self) {
         let key = self.key_text();
@@ -2945,41 +2945,45 @@ mod tests {
                 Z_OK
             );
         }
-        // SAFETY: the block holds the queryable's handle until it is let go of below.
-        let row = unsafe { crate::entity_handle::entity_of(z_queryable_loan(&queryable).cast()) }
-            .expect("the block holds its handle")
-            .row();
-        let own = wz_capi_port::SessionApi::entity_key(shared, row)
-            .own
+        // SAFETY: the loan is live until the queryable is let go of below.
+        let lent = unsafe { z_queryable_keyexpr(z_queryable_loan(&queryable)) };
+        // SAFETY: as above; the door wrote the loan's owner, so it reads as a key of the session.
+        let record = unsafe { crate::keyexpr::declared_of(lent) }
+            .expect("the record's key names its session");
+        let held = record
+            .held_on(shared, wz_session_core::link_restriction::RowLinks::ANY)
             .expect("the record holds the prefix's declaration");
+        let (own_row, mapping) = (
+            held.declaration.row.expect("the declaration's row"),
+            held.declaration.id,
+        );
         assert_eq!(
-            KeyHolds::declared_prefix(shared, own.row, key),
-            Some((own.mapping, own.prefix_len)),
+            KeyHolds::declared_prefix(shared, own_row, key),
+            Some((mapping, held.prefix_len)),
             "CONTROL: the record's hold keeps the declaration standing"
         );
         assert_eq!(
-            own.prefix_len,
+            held.prefix_len,
             "demo/lent/qbl".len(),
             "the key's non-wild start"
         );
         // SAFETY: the loan is live until the queryable is let go of below, and the row its slot 2
         // names stands while the record holds the declaration.
         unsafe {
-            let lent = z_queryable_keyexpr(z_queryable_loan(&queryable));
             assert_ne!((*lent)._start, key.as_ptr(), "not the caller's");
             assert_eq!(keyexpr_str(lent), Some(key));
             assert_eq!(
                 (*lent)._handle,
-                own.row_address(),
+                record.row_address(),
                 "slot 2 names the declaration's count, with no mark of a view's"
             );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
-                wire.mapping_id, own.mapping,
+                wire.mapping_id, mapping,
                 "named on the wire by the declaration the row holds"
             );
 
-            let count = &*(own.row_address() as *const KeyexprCount);
+            let count = &*(record.row_address() as *const KeyexprCount);
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
@@ -2990,7 +2994,7 @@ mod tests {
             );
             assert_eq!(
                 (*z_keyexpr_loan(&copy))._handle,
-                own.row_address(),
+                record.row_address(),
                 "at its row"
             );
             assert_eq!(keyexpr_str(z_keyexpr_loan(&copy)), Some(key));
@@ -3000,7 +3004,7 @@ mod tests {
         // SAFETY: the queryable made above, let go of once here.
         unsafe { z_queryable_drop(z_queryable_move(&mut queryable)) };
         assert_eq!(
-            KeyHolds::declared_prefix(shared, own.row, key),
+            KeyHolds::declared_prefix(shared, own_row, key),
             None,
             "undeclared, the record and its hold of the key are gone: the declaration went with them"
         );

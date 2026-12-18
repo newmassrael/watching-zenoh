@@ -124,8 +124,11 @@ fn wire_under(
     let used = listener
         .acquire_keyexpr("lab/used")
         .expect("a session with ids left declares");
-    let (unused_id, used_id) = (u64::from(unused.mapping_id()), u64::from(used.mapping_id()));
-    let wire = WireKey::aliased(used.mapping_id(), None).at_row(used.row());
+    let (unused_id, used_id) = (
+        u64::from(crate::tests::held_mapping(&unused)),
+        u64::from(crate::tests::held_mapping(&used)),
+    );
+    let wire = WireKey::aliased(crate::tests::held_mapping(&used), None).at_row(used.row());
     for value in [b"one", b"two"] {
         listener
             .publish_on_wire_all("lab/used", &wire, value, &remote())

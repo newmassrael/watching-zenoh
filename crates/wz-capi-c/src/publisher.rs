@@ -1697,7 +1697,8 @@ mod engine_tests {
                 .acquire_keyexpr(KEY)
                 .expect("an open session holds the key");
             assert_eq!(
-                hold.mapping_id(),
+                // SAFETY: the hold was taken of `engine`, held here.
+                unsafe { hold.mapping_id() },
                 own,
                 "a holder of the key shares the row's"
             );

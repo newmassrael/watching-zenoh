@@ -368,7 +368,6 @@ wz-capi-pico:transmit_hold:::1354e915 0  # wz-capi-pico --features <1> transmit_
 wz-capi-pico:transmit_hold:::706d3397 0  # wz-capi-pico --features <1> transmit_hold::
 wz-capi-port:link_form_tests:::643275c1 0  # carried from wz-capi-port:link_form_tests:::821ad718 (the leg before it was renamed)
 wz-capi-port:shared_sink_tests:::7fb7ac9a 0  # wz-capi-port --features <1> shared_sink_tests::
-wz-capi-port:tests::a_kept_:8a8040e5 0  # wz-capi-port --features <1> tests::a_kept_
 wz-capi-port:tests::an_owned_rest_:fcb6305b 0  # wz-capi-port --features <1> tests::an_owned_rest_
 wz-capture:*:14ae1d83 42  # wz-capture --features <3> <whole crate>
 wz-capture:proto_encode_tests:::9c8c02ac 1  # wz-capture --features <1> proto_encode_tests::

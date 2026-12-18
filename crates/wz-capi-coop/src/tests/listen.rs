@@ -3205,7 +3205,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         let hold = listener
             .acquire_keyexpr(KEY)
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = listener
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -3353,7 +3353,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     let hold = listener
         .acquire_keyexpr(KEY)
         .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
     let filter = listener
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -3568,7 +3568,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
         let hold = listener
             .acquire_keyexpr("demo/plan/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = listener
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -3944,14 +3944,14 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         // One chunk one byte short of the bound: the declaration fits, and with `/x` after it the
         // key is one byte past the row.
         let long = "a".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES - 1);
-        let fits = peer
-            .acquire_keyexpr("demo/c")
-            .expect("room for a declaration")
-            .mapping_id();
-        let past = peer
-            .acquire_keyexpr(&long)
-            .expect("room for a declaration")
-            .mapping_id();
+        let fits = crate::tests::held_mapping(
+            &peer
+                .acquire_keyexpr("demo/c")
+                .expect("room for a declaration"),
+        );
+        let past = crate::tests::held_mapping(
+            &peer.acquire_keyexpr(&long).expect("room for a declaration"),
+        );
         let remote = PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(CongestionControl::Block);

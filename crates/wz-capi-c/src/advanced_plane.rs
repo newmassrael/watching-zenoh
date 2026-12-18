@@ -212,6 +212,11 @@ impl SessionPublisher {
         self.block.eid()
     }
 
+    /// The publisher's key, where its block keeps it.
+    pub(crate) fn keyexpr(&self) -> &str {
+        self.block.keyexpr()
+    }
+
     /// What the publisher's matching is read from: the write filter of the plain publisher it
     /// sends through, on the session's engine.
     #[cfg(feature = "os-host")]

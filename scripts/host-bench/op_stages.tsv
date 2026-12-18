@@ -47,7 +47,6 @@
 *	W	@caller	*callback_table*
 *	W	@caller	*CountIn*
 *	W	@caller	*wz_session_core::slot_map::*
-*	W	@caller	core::ptr::drop_glue::<wz_capi_port::LinkKey>
 *	W	@caller	*engine::Session<*>::read_matching
 *	W	@caller	z_task_loan
 *	W	@caller	wz_session_core::keyexpr_canon::*

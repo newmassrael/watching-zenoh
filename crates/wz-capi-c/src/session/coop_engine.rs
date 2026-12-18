@@ -4892,8 +4892,10 @@ mod tests {
 
     /// A queryable is declared on a session of the cooperative engine through the port: the
     /// declaration answers `Z_OK` with a queryable that names its key, and its undeclaration
-    /// `Z_OK` with the handle left in its gravestone state. Turned red by a declaration that
-    /// does not reach the engine's rows (a refusal) or a queryable that keeps no key.
+    /// `Z_OK` with the handle left in its gravestone state; the key it names lies where the engine's
+    /// record keeps it, not in the caller's text. Turned red by a declaration that does not reach
+    /// the engine's rows (a refusal), a queryable that keeps no key, or one that names the
+    /// caller's text.
     #[cfg(all(feature = "peer", feature = "queryable"))]
     #[test]
     fn a_queryable_is_declared_and_undeclared_on_a_session_of_the_engine() {
@@ -4934,9 +4936,12 @@ mod tests {
                 Z_OK
             );
             assert!(z_internal_queryable_check(&queryable));
-            assert_eq!(
-                keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable))),
-                Some("wz/coop/answers")
+            let named = keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable)));
+            assert_eq!(named, Some("wz/coop/answers"));
+            assert_ne!(
+                named.map(str::as_ptr),
+                Some(key.as_ptr().cast::<u8>()),
+                "the record's text, not the caller's"
             );
             assert_eq!(
                 z_undeclare_queryable(

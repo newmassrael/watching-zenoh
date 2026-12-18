@@ -35,7 +35,7 @@ use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
-use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
+use wz_session_core::session_tables::{KeyHolds, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
@@ -129,32 +129,6 @@ impl Retraction {
             Self::Unknown
         }
     }
-}
-
-/// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
-/// engine's own count of the declaration's holders. Apart from [`SessionApi`], so a hold names
-/// its session by these two operations alone, and a build whose doors reach the engine as its own
-/// type makes no table of every operation of the session for it.
-///
-/// A hold names the declaration by its row, generation and all, not by its id: a declaration
-/// retracted whatever held it leaves its id to a later one once the ids wrap, and a hold of the
-/// first is then no hold of the second.
-pub trait KeyHolds: Send + Sync {
-    /// Let go of one hold on the declaration in row `row`; the last one retracts it. A row that
-    /// went, whatever row took its slot since, is let go of by nothing.
-    fn release_keyexpr(&self, row: KeyexprHandle);
-
-    /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
-    /// bytes of `key` it covers, read in the session's tables
-    /// ([`SessionTables::declared_prefix`](wz_session_core::session_tables::SessionTables::declared_prefix)).
-    /// `None` for a row that went, one that declares another key, or a closed session: the key is
-    /// then named whole. The one reading of a lent key's declaration, which names its row and no
-    /// session, so a row another session's holder named is judged by what this session declares.
-    fn declared_prefix(
-        &self,
-        row: KeyexprHandle,
-        key: &str,
-    ) -> Option<(wz_session_core::wire_id::ExprId, usize)>;
 }
 
 /// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the
@@ -328,11 +302,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// full table, a key the session cannot hold, or a closed session; [`Refusal::NotBuilt`] for
     /// a kind the engine keeps no row of in this build.
     ///
-    /// Declared, it answers its row ([`EntityRow`]) with its key as the engine keeps it
-    /// ([`Declared::key`]): its text where the engine's record of the entity holds it, and the
-    /// declaration the record holds that the key begins with, when it holds one; valid until the
-    /// entity is retracted. A token answers no key ([`KeyView::ABSENT`](crate::KeyView::ABSENT)):
-    /// no door lends a token's key. The record holds the declarations `wire` and `retraction`
+    /// Declared, it answers its row ([`EntityRow`]); the record lends the entity's key from its
+    /// making on ([`Self::entity_key_loan`]). The record holds the declarations `wire` and `retraction`
     /// name until the entity is retracted, so the entity keeps none of its own. A callback the
     /// order hands is let go of by the engine once it is done with it, after its last call has
     /// returned; a queryable's is called with the holder of the face each query came in on, and
@@ -493,8 +464,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands.
+    /// filter's record: the engine lends the key in them as it makes the record, the ABI writes its
+    /// own word, and they lie at one address while the filter stands.
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
@@ -775,20 +746,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         let _ = self.undeclare_entity(row);
     }
 
-    /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text
-    /// where the engine's record of the entity keeps it, with the declaration the record holds
-    /// that the key begins with, read where the record holds both, valid while the entity stands.
-    /// [`KeyView::ABSENT`](crate::KeyView::ABSENT) for an entity retracted and one of a closed
-    /// session; an engine whose records of a token keep no key answers it for a token, whose key
-    /// no door lends.
-    fn entity_key(&self, row: EntityRow) -> crate::KeyView;
-
     /// The words the ABI keeps beside the entity `row` names (a key loan and what it names its
     /// session by, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
-    /// engine's record of the entity: zero until the ABI writes them, and at one address while the
-    /// entity stands, as a record holds them in place. `None` for an entity retracted and one of a
-    /// closed session; an engine whose records of a token keep no key may answer none for a token,
-    /// whose key no door lends.
+    /// engine's record of the entity: the engine lends the key in them as it makes the record
+    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)), the ABI writes its own
+    /// word, and they lie at one address while the entity stands. `None` for an entity retracted
+    /// and one of a closed session; an engine whose records of a token keep no key may answer none
+    /// for a token, whose key no door lends.
     fn entity_key_loan(
         &self,
         row: EntityRow,
@@ -1251,7 +1215,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether a link of the session may name a key otherwise than the [`WireKey`] an ABI hands
     /// over: the session holds key ids every node of the deployment shares, or a key-wire form
     /// other than `declared` is the session's or a link's. Each link then names the key as its
-    /// own form says ([`wire_on_link`](crate::wire_on_link)), so an ABI that would send a
+    /// own form says ([`names_on_link`](crate::names_on_link)), so an ABI that would send a
     /// declared id straight to every link (a declared publisher's plain put) goes the general
     /// way instead. The provided answer is no, an engine with none of it.
     #[cfg(feature = "key-wire-forms")]
@@ -1486,6 +1450,12 @@ impl FilterWords {
             loan: wz_session_core::session_tables::KeyLoan::zero(),
             facts: wz_session_core::session_tables::FilterFacts::zero(),
         }
+    }
+
+    /// The loan, which the engine lends the filter's key in as it makes the record
+    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)).
+    pub fn key_loan(&self) -> &wz_session_core::session_tables::KeyLoan {
+        &self.loan
     }
 
     /// The words of the loan, where they lie: at this value's own address.

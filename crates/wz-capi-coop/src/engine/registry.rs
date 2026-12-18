@@ -4174,7 +4174,7 @@ mod tests {
     #[test]
     fn a_face_that_went_keeps_its_place_and_set_until_its_tokens_are_retracted() {
         use std::sync::{Arc, Mutex};
-        use wz_capi_port::{LivelinessSink, WireKey};
+        use wz_capi_port::LivelinessSink;
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
         use wz_session_core::session_tables::KeyForm;
         use wz_session_core_test_support as fx;
@@ -4191,7 +4191,6 @@ mod tests {
                 false,
                 KeyForm::default(),
                 crate::engine::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
-                    WireKey::literal().into_anchor(),
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind == LivelinessSampleKind::Delete {
                             into.lock()
