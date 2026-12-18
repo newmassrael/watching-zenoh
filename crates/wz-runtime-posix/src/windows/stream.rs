@@ -73,7 +73,7 @@ fn size_buffers(socket: ws::SOCKET, buffers: StreamBuffers) -> Result<(), Window
 /// `os-default` leaves the system's setting, as zenoh's TCP link does. Every TCP socket of this
 /// host takes it here, as the POSIX half's take theirs.
 fn keep_alive(socket: ws::SOCKET, keepalive: TcpKeepalive) -> Result<(), WindowsNetError> {
-    match keepalive {
+    match keepalive.in_build() {
         TcpKeepalive::On => {
             set_flag(socket, ws::SOL_SOCKET, ws::SO_KEEPALIVE).map_err(WindowsNetError::KeepAlive)
         }
