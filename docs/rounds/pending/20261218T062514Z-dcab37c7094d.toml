@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the links open steps lo-1..lo-4 are renamed lopen-1..lopen-4, since the register also holds LO-1..LO-4 and the two sets collide on a case-insensitive checkout (Windows, macOS); c_header_ascii_gate refuses any two tracked paths, or directories, that differ by case alone.
+'''
+changes = '''
+deploy/size-steps/register lopen-1..4 (git mv), links-open.md references; scripts/lib/c_header_ascii_gate.py case_collisions with five selftest cases; run-ci C0 comment.
+'''
+verification = '''
+Lane: 14 static gates, size_register_gate --check, c_header_ascii_gate --selftest and --check rc 0 (7,290 paths, 0 colliding); git ls-tree | sort -f | uniq -di empty.
+'''
+carry = '''
+none
+'''
