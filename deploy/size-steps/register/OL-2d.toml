@@ -1,13 +1,11 @@
 title = "one relation: the engine's row view out"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
-status = "not-started"
+status = "withdrawn"
 families = ["connectivity", "declare", "query", "matching"]
 cases = ["*"]
 owner = "rx-deliver-1218"
 estimate = [5000, 7000]
 after = ["OL-2a"]
-# Read by job, it deletes no body: DELIVER's part (pinned, deliveries) is 0
-# (docs/size/steps/deliver-one-hand-out.md section 4) and CONN's is 0; the six modules left are the
-# work of the jobs whose bodies hold them (docs/size/steps/row-view-by-job.md). To be withdrawn by
-# the coordinating session, with the nine rows after it and the two folded into it.
+reason = "read by job it deletes no body: its modules are the work of the jobs whose bodies hold them, DELIVER's and CONN's part 0 (docs/size/steps/row-view-by-job.md); withdrawn by the coordinating session's decision of 2026-12-18"
+# The rows that followed it follow OL-2a, which it followed; OL-1's face sets went into RXD-F1.

@@ -114,7 +114,7 @@ registered and not built: it is of the size the coordinating session deferred `R
 
 | step | what | kind | estimate |
 |---|---|---|---|
-| `OL-2d` | the engine's row view out | to be withdrawn (no body to delete), by the coordinating session: nine rows follow it and two fold into it | 0 |
+| `OL-2d` | the engine's row view out | withdrawn by the coordinating session (no body to delete); the rows after it follow `OL-2a`, `OL-1`'s face sets go into `RXD-F1` | 0 |
 | `RXD-F1` | the face table read with no vtable (section 4) | diet | 0 to 200 B, api |
 
 CONN is left over zenoh-pico by about 1,650 B by whole bodies after RXD-C1, with no further cause

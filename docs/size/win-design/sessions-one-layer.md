@@ -155,11 +155,11 @@ step that crosses several lanes names each lane's part.
 
 | step | deletes (whole) | replaced by | jobs | owner | estimate, image | estimate, place |
 |---|---|---|---|---|---:|---:|
-| **OL-1 the dyn seams out** (WS-F; folded into OL-2d and OL-3) | the five seams crossed through a vtable (`FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies`) go with the row view (OL-2d) and the ops (OL-3) that call them; a step that first writes concrete calls OL-2d then deletes is not taken | - | all | ws-conn | 0 apart | - |
+| **OL-1 the dyn seams out** (WS-F; folded into RXD-F1 and OL-3) | the five seams crossed through a vtable (`FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies`) go with the face table read with no vtable (RXD-F1, `docs/size/steps/row-view-by-job.md`; OL-2d withdrawn) and the ops (OL-3) that call them; a step that first writes concrete calls OL-2d then deletes is not taken | - | all | ws-conn | 0 apart | - |
 | **OL-2a one relation: declare** (WS-R) | the declarations' per-kind bodies (`declare::*`, `*::in_place`) | S1: one index, one declare and undeclare | DECL, FILTER | L3-1 | 500 to 1,500 | - |
 | **OL-2b one relation: match and deliver** | the core's hand-out copies (`slot_observer`, `row_callback`) and the second dispatcher | S1: one dispatcher, one hand-out | REMOTE, DELIVER | perf-rx | 8,000 to 11,000 | - |
 | **OL-2c one relation: gets** | `query_rows`, `reply_hold` | S1: a get a row | part of QUERY | sz-get | 1,500 to 3,000 | - |
-| **OL-2d one relation: the engine's row view** (after OL-1) | `registry`, `reach`, `hold`, `column`, `ledger`, `filter_scope` (DELIVER's `pinned` and `deliveries` give 0; read by job, no body to delete: `docs/size/steps/row-view-by-job.md`) | S1: the relation the one index | CONN, DECL | rx-deliver | 5,000 to 7,000 | - |
+| **OL-2d one relation: the engine's row view** (withdrawn 2026-12-18 by the coordinating session; the rows after it follow OL-2a) | `registry`, `reach`, `hold`, `column`, `ledger`, `filter_scope` (DELIVER's `pinned` and `deliveries` give 0; read by job, no body to delete: `docs/size/steps/row-view-by-job.md`) | S1: the relation the one index | CONN, DECL | rx-deliver | 0 | - |
 | **OL-3 the op once** | the engine's half of each op (`put_on_faces`, `decide_put`, `get_on`, `retire_gets_by`, `hand_reply`, `run_peer_queryable`, `assemble`, `lend_session`, `Session::close`, `Session::look`, `session_turn`, `declare_row`, `declare_entity`) | S3: one method each | PUT, QUERY, OPEN, READ, DECL | perf-tx (PUT), sz-get / edge-doors (QUERY), session-open (OPEN), readturn (READ), L3-1 (DECL) | 18,000 to 26,000 | - |
 | **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), ws-conn (cells) | 4,000 to 6,000 | - |
 | **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 3,000 to 6,000 | - |
@@ -242,7 +242,7 @@ and REST (section 6 of `win-sessions.md`), all of them in OL-1 to OL-3. Estimate
 
 ## 5. Order, and what each step keeps
 
-1. **OL-2d after OL-2a, on HB-2's coop face rows.** OL-1 is folded into it and into OL-3 (owner
+1. **OL-2d after OL-2a, on HB-2's coop face rows** (withdrawn 2026-12-18: no body to delete, `docs/size/steps/row-view-by-job.md`). OL-1 is folded into it and into OL-3 (owner
    decision 2026-12-16): the seams go with the row view and the ops that call them, so no step
    writes code a later step deletes. OL-3a, OL-3b, OL-3d, OL-4b and OL-5 follow OL-2d.
 2. **OL-2 next, on L3-1's declaration body.** One relation needs one declare. The told sets and
