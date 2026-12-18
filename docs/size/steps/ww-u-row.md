@@ -299,6 +299,40 @@ and its safety comment); `DirectParts`, `LinkCells` and `PartsMade`; `WireParts:
 `try_lend`, `hold_send`, `try_hold_send` and `SiteSend::tx`, each becoming a hold that answers
 the row's send half.
 
+**Completion proof.** Read from `size-verdict` and from size-explain of `47f3dcb01f` (api and
+client; pdef is no case of the explain and ship has no explain path). The cases are nostd
+(pico-client-coop-nostd), pdef (pico-default), api (pico-api-coop-nostd) and ship (the release
+DLL); a body inlined into another has no symbol of its own and is read by its lines where the
+explain names them.
+
+| | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| (a) deleted so far: `FaceHeld` (R4-1), `lend_row_link` and the `OnLink` objects (`TurnOn`, `LendInto`, `ActOn`, `WriteOn`) and their vtables (R4-2) | 151 | 44 + **M** | 271 + 169 + 128 | not measured |
+| (b) the path that replaced them: the try of the place answered as a value (`FaceSite::try_hold_send`, out of line only where another thread may hold the place), the acts read under it where they are made | 177, inlined into `batch_door` | **M** | 134 + 112 + 88 + 77 + 51, less what R4-2's second commit folded back | not measured |
+| so far, R4-1 (`size-verdict` against `5fba0f26e4`) and R4-2 (against `28db018d96`) | +0 +16 = +16 | not comparable: base and head built by different tools | +32 -232 = -200 | not measured |
+| (a) left for R4-3: the parts' fill made where the place keeps them (`PartsMade`, `DirectParts::holding`, inlined into `Session::place_link_session`) | 0 | **M** | 0: built at `a69e3787ef` and measured 0 in api and nostd, the compiler had folded the carrier already | not measured |
+| (a) left for R4-3: the parts' drop (`drop_glue::<InPlace<DirectParts>>`, 193 B client): `PlacedActions`' share at `direct.rs` 4608 to 4633 | 50 | **M** | **M** | not measured |
+| (a) left for R4-3: `LentLink` and `WireParts::link` read in `close_held` (`faces.rs` 651 to 657, 1317 to 1328) | about 40 of 132 | **M** | about 40 of 178 | not measured |
+
+What stays in any form of the row and is not counted as deleted: the session's and the link's
+drop inside the parts' drop (the other 143 B client), `close_held`'s close, `SiteSend`'s let go
+(71 / 172 / 172) and the holds, which R4-3 rewrites to read the row's fields; the read lane's
+bodies (`carry_late` 366 and the lock's doors).
+
+**The target read again.** R4's -370 to -580 B api read the lend's half by body before R4-2 was
+built; R4-2 took 568 B out of api and its path cost 336 of them back, as the acts now read the
+link where they are made. R4-3 was read as -170 to -240 B api (the fill -80 to -150, the parts'
+drop about -50, `LentLink`'s reads about -40) and -3 words of RAM a row (`PlacedActions::row`,
+`LinkCells::facts`); its first experiment, the fill written in place (`a69e3787ef`), measured 0
+in api and nostd, so the fill's share is 0 and R4-3 is left -90 B api at most, the parts' drop
+and `LentLink`'s reads, with the RAM. Read so, the finished R4 is about -200 to -290 B api and
+-70 to +16 B nostd, below the old range; the coordinator rules on it before R4-3 goes on. The
+reasoning the earlier range rested on: the read of each act where it is made is
+the cost a send pays once in zenoh-pico too (`_z_transport_tx_mutex_lock` inlined at each
+caller), and the shared lend that saved it was the body R4 set out to delete. (b) - (a) is `<= 0`
+for api; for nostd only once R4-3 lands; pdef and ship are unread. R4-3 does not start until the
+coordinator rules on this table.
+
 **The accepted link's take.** The accept path's take of a face (`take_face` in `faces_added.rs`,
 `take_link` and `accept_links` in `direct.rs`, `next_accepted` in `state.rs`) is folded into
 R4, the same seam: `take_face` and `take_link` become one body. The face's slot, its read row,

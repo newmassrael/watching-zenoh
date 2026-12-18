@@ -4,5 +4,5 @@ section = "4"
 status = "not-started"
 families = ["multicast"]
 cases = ["*"]
-owner = "l3-group"
+owner = "group-one"
 estimate = [6000, 7600]

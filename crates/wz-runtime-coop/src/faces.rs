@@ -592,15 +592,14 @@ fn waits_for_buffer<L: ?Sized + SessionDatagramLink>(link: &L) -> bool {
 }
 
 /// A face's link through which the session's half of the link is lent to a send, by a try of the
-/// place that holds it apart from the session's state ([`SiteWire`]). The send is `Send`, since the
-/// place may be one another thread lent last, and it is never waited for.
+/// place that holds it apart from the session's state ([`SiteWire`]), which is never waited for.
 pub trait LendsSession: FaceWire {
     /// The session's half of the link.
     type Session;
 
     /// `f` on the session when it is reached now; [`Lend::Held`], with `f` not run, while
     /// another holder has the link's place, and [`Lend::Empty`] while the place holds no session.
-    fn try_session<U: Send>(&self, f: impl FnOnce(&Self::Session) -> U + Send) -> Lend<U>;
+    fn try_session<U>(&self, f: impl FnOnce(&Self::Session) -> U) -> Lend<U>;
 }
 
 /// The parts of one face's link that the face's place holds ([`FaceSite`]): the session's half of
@@ -1214,7 +1213,7 @@ impl<K: LockKind, P: WireParts> Drop for SitePlacing<'_, K, P> {
     }
 }
 
-impl<K: LockKind, P: SendParts> FaceSite<K, P> {
+impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// A send on the link as a value ([`SiteSend`]): a hold of the parts that waits for whatever
     /// holds the place now and carries out the change left to the place as it takes it and as it
     /// drops, as a lend of them does. `None` while the place holds no parts.
@@ -1241,7 +1240,27 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// [`Self::hold_send`] that waits for nothing ([`PlaceLock::try_hold_place`]): the send,
     /// [`Lend::Empty`] while the place holds no parts, and [`Lend::Held`] while another thread
     /// holds the place or the calling thread is inside a hold of it.
+    // A place another thread may hold is tried through one body, a view's act on the link and a
+    // lend of its session among its callers; a flag's try is as short as the call, so it stays
+    // where it is made, as `Self::taken_if_free` does.
+    #[inline(always)]
     pub fn try_hold_send(&self) -> Lend<SiteSend<'_, K, P>> {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
+            self.try_hold_send_called()
+        } else {
+            self.try_hold_send_here()
+        }
+    }
+
+    /// [`Self::try_hold_send`] as a call.
+    #[inline(never)]
+    fn try_hold_send_called(&self) -> Lend<SiteSend<'_, K, P>> {
+        self.try_hold_send_here()
+    }
+
+    /// [`Self::try_hold_send`] where it is made.
+    #[inline(always)]
+    fn try_hold_send_here(&self) -> Lend<SiteSend<'_, K, P>> {
         let Some(mut held) = self.place.try_hold_place() else {
             return Lend::Held;
         };
@@ -1263,12 +1282,22 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
 /// send drops, and the change left to the place meanwhile carried out as it lets go, as a lend of
 /// them carries it out.
-pub struct SiteSend<'a, K: LockKind, P: SendParts> {
+pub struct SiteSend<'a, K: LockKind, P: WireParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the send's drop, once the change left meanwhile is made.
     held: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
     mark: WriteMark,
+}
+
+impl<K: LockKind, P: WireParts> SiteSend<'_, K, P> {
+    /// The link the held parts hold, while they hold one.
+    pub fn link(&self) -> Option<LentLink<'_, P::Session>> {
+        match &**self.held {
+            InPlace::Parts(parts) => parts.link(),
+            InPlace::Gone(_) => None,
+        }
+    }
 }
 
 impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
@@ -1279,7 +1308,7 @@ impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     }
 }
 
-impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
+impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
@@ -2039,52 +2068,31 @@ impl<R: SiteRow> PlacedLink<R> {
         // reaches the row.
         unsafe { self.row.as_ref() }
     }
-
-    /// `on` on the link of the parts when the row's place lends them now, by a try of the place
-    /// that waits for nothing, telling the place's facts what the lend left owed on the link
-    /// ([`FaceSite::tell_written`]). What the lend came to; `on` ran only where it is
-    /// [`Lend::Lent`]. Handed `on` by reference, so every act of a view and every lend of the
-    /// link's session it makes, whatever its answer, goes through one body of the try and its pay
-    /// (`lend_row_link`), which a read of the row with no record at hand reaches too.
-    #[inline(always)]
-    fn lend_link(&self, on: &mut (dyn OnLink<SessionOf<R>> + Send)) -> Lend<()> {
-        lend_row_link(self.row(), on)
-    }
 }
 
-/// [`PlacedLink::lend_link`] on the link placed from `row`, for a read of the row with no record
-/// of the link at hand (`row_wait`). Out of line: the one body of the try and its pay.
-#[inline(never)]
-fn lend_row_link<R: SiteRow>(row: &R, on: &mut (dyn OnLink<SessionOf<R>> + Send)) -> Lend<()> {
-    let site = row.site();
-    let lent = site.try_lend(|parts| {
-        let mark = site.facts().write_mark();
-        let lent = parts.link().map(|link| on.on(link));
-        site.tell_written(mark, parts);
-        lent
-    });
-    match lent {
-        Lend::Lent(Some(())) => Lend::Lent(()),
-        Lend::Lent(None) | Lend::Empty => Lend::Empty,
+/// `f` on the link placed from `row` when its place is free now, by a try of the place that
+/// waits for nothing ([`FaceSite::try_hold_send`]), what the hold left owed on the link told to
+/// the place's facts as it lets go: what `f` answered, or [`Lend::Held`] while another holder
+/// has the place and [`Lend::Empty`] while it holds no link. The try and its let go are each one
+/// body for every act of a view and every lend of the link's session.
+#[inline(always)]
+fn on_row_link<R: SiteRow, U>(row: &R, f: impl FnOnce(LentLink<'_, SessionOf<R>>) -> U) -> Lend<U> {
+    match row.site().try_hold_send() {
+        Lend::Lent(send) => send.link().map_or(Lend::Empty, |link| Lend::Lent(f(link))),
         Lend::Held => Lend::Held,
+        Lend::Empty => Lend::Empty,
     }
 }
 
 /// How long until the link placed from `row` is to be stepped whatever input comes
-/// ([`FaceWire::step_due_ms`]), read through a lend of its place: a link another thread holds
+/// ([`FaceWire::step_due_ms`]), read through a try of its place: a link another thread holds
 /// now is that holder's to step, and bounds no wait of this one's.
 #[cfg(wz_link_steps)]
 fn row_step_due_ms<R: SiteRow>(row: &R) -> Option<u64> {
-    let due = crate::atomic::AtomicU64::new(u64::MAX);
-    let _ = lend_row_link(
-        row,
-        &mut ActOn(|link: LentLink<'_, SessionOf<R>>| {
-            if let Some(ms) = link.step_due_ms() {
-                due.store(ms, crate::atomic::Ordering::Relaxed);
-            }
-        }),
-    );
-    Some(due.into_inner()).filter(|&ms| ms != u64::MAX)
+    match on_row_link(row, |link| link.step_due_ms()) {
+        Lend::Lent(due) => due,
+        Lend::Held | Lend::Empty => None,
+    }
 }
 
 impl<R: SiteRow> LinkCounts for PlacedLink<R> {
@@ -2180,68 +2188,16 @@ impl<'a, R: SiteRow> SiteWire<'a, R> {
         self.row().site().facts().read()
     }
 
-    /// `f` on the link of the parts when the place lends them now, through the one body of the
-    /// lend (`PlacedLink::lend_link`); nothing while another holder has the place.
+    /// `f` on the link of the parts when the place is free now (`on_row_link`); nothing while
+    /// another holder has the place.
     #[inline(always)]
-    fn act(&self, f: impl Fn(LentLink<'_, SessionOf<R>>) + Send) {
-        let _ = self.placed.lend_link(&mut ActOn(f));
+    fn act(&self, f: impl FnOnce(LentLink<'_, SessionOf<R>>)) {
+        let _ = on_row_link(self.row(), f);
     }
 }
 
 /// The session's half of a link placed from the row `R`.
 type SessionOf<R> = <<R as SiteRow>::Parts as WireParts>::Session;
-
-/// What a view runs on the link of the parts as the place lends them (`PlacedLink::lend_link`).
-/// A trait of one method, so the one body of the lend reaches it through a vtable that carries
-/// no `call_once` shim beside it, as a closure's would.
-trait OnLink<S> {
-    /// Run on `link`.
-    fn on(&mut self, link: LentLink<'_, S>);
-}
-
-/// An act on the link (`SiteWire::act`).
-struct ActOn<F>(F);
-
-/// A turn of the close of the link at `now_us`, and where it left the close
-/// (`SiteWire`'s `FaceWire::close_turn`).
-struct TurnOn {
-    now_us: u64,
-    turn: CloseTurn,
-}
-
-impl<S: FaceSession> OnLink<S> for TurnOn {
-    fn on(&mut self, link: LentLink<'_, S>) {
-        self.turn = link.close_turn(self.now_us);
-    }
-}
-
-/// The link's write of what it owes, and its answer (`SiteWire`'s `FaceWire::write_owed_now`).
-struct WriteOn(Result<(), LostCause>);
-
-impl<S: FaceSession> OnLink<S> for WriteOn {
-    fn on(&mut self, link: LentLink<'_, S>) {
-        self.0 = link.write_owed_now();
-    }
-}
-
-impl<S, F: Fn(LentLink<'_, S>)> OnLink<S> for ActOn<F> {
-    fn on(&mut self, link: LentLink<'_, S>) {
-        (self.0)(link);
-    }
-}
-
-/// A lend of the session of the link to `f`, run once, and what it came to (`SiteWire`'s
-/// `LendsSession::try_session`).
-struct LendInto<F, U> {
-    f: Option<F>,
-    answer: Option<U>,
-}
-
-impl<S, U, F: FnOnce(&S) -> U> OnLink<S> for LendInto<F, U> {
-    fn on(&mut self, link: LentLink<'_, S>) {
-        self.answer = self.f.take().map(|f| f(link.session));
-    }
-}
 
 impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
     fn established(&self) -> bool {
@@ -2353,9 +2309,10 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
 
     // Nothing is written while another holder has the place, and nothing is answered failed.
     fn write_owed_now(&self) -> Result<(), LostCause> {
-        let mut on = WriteOn(Ok(()));
-        let _ = self.placed.lend_link(&mut on);
-        on.0
+        match on_row_link(self.row(), |link| link.write_owed_now()) {
+            Lend::Lent(wrote) => wrote,
+            Lend::Held | Lend::Empty => Ok(()),
+        }
     }
 
     /// The establishment is read by the holder that tells it, as a close reads it.
@@ -2363,21 +2320,18 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.act(|link| link.tell_close());
     }
 
-    /// Taken through a lend of the place, which waits for nothing: a link another thread holds
+    /// Taken through a try of the place, which waits for nothing: a link another thread holds
     /// now is [`CloseTurn::Held`], for a later turn to reach, or for its holder to close whole
     /// as it lets go. A place that holds no link has nothing to drain.
     fn close_turn(&self, now_us: u64) -> CloseTurn {
-        let mut turn = TurnOn {
-            now_us,
-            turn: CloseTurn::Ended,
-        };
-        match self.placed.lend_link(&mut turn) {
+        match on_row_link(self.row(), |link| link.close_turn(now_us)) {
+            Lend::Lent(turn) => turn,
             Lend::Held => CloseTurn::Held,
-            Lend::Lent(()) | Lend::Empty => turn.turn,
+            Lend::Empty => CloseTurn::Ended,
         }
     }
 
-    // Read through a lend of the place: a link another thread holds now is that holder's to step,
+    // Read through a try of the place: a link another thread holds now is that holder's to step,
     // and bounds no wait of this one's.
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
@@ -2435,21 +2389,13 @@ pub fn row_wait<R: SiteRow>(row: &R, at: usize) -> Option<FaceEntry> {
     ))
 }
 
-/// A send reaches the session by a try of the place, which waits for nothing: inside a lend of
+/// A send reaches the session by a try of the place, which waits for nothing: inside a hold of
 /// the place on the calling thread, the holder's own, it finds the place held.
 impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
     type Session = SessionOf<R>;
 
-    fn try_session<U: Send>(&self, f: impl FnOnce(&Self::Session) -> U + Send) -> Lend<U> {
-        let mut lend = LendInto {
-            f: Some(f),
-            answer: None,
-        };
-        match (self.placed.lend_link(&mut lend), lend.answer) {
-            (Lend::Lent(()), Some(answer)) => Lend::Lent(answer),
-            (Lend::Held, _) => Lend::Held,
-            _ => Lend::Empty,
-        }
+    fn try_session<U>(&self, f: impl FnOnce(&Self::Session) -> U) -> Lend<U> {
+        on_row_link(self.row(), |link| f(link.session))
     }
 }
 

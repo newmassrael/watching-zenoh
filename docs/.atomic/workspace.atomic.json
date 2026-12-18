@@ -8603,6 +8603,91 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6239": {
+      "decision_summary": "Structural replacement step WW-ROW R4-2: a view's act and a session's lend take their place by try_hold_send and read the link under that hold; the OnLink family is gone.",
+      "changes_bullets": [
+        "Deleted OnLink, ActOn, TurnOn, WriteOn, LendInto, lend_row_link, PlacedLink::lend_link and try_session's Send boundary.",
+        "try_hold_send is out of line only for the kinds that wait; note 6.2 carries the completion proof."
+      ],
+      "verification_bullets": [
+        "clippy --all-targets rc0 in seven coop forms; check rc0.",
+        "Kind: structural replacement step (WW-ROW-R4); api -232, nostd +16, RAM 0; R4-3 completes it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R4-3: parts fill and drop and close_held read the row; pdef measure."
+      ]
+    },
+    "Round 6240": {
+      "decision_summary": "Design: the sessions area as one layer, and one declaration table as its first replacement, with the bodies it deletes in linked bytes.",
+      "changes_bullets": [
+        "New note one-session-layer.md: the engine side is 85% of the sessions gap; declarations are done twice across the seam.",
+        "one-declaration-table.md re-read on e54abad383 receipts; its ten steps mapped onto the existing rows."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; size-verdict nostd, pdef, api +0 (docs only).",
+        "Kind: structural replacement design note (DT step 0)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DT-1 spike measuring the completion proof."
+      ]
+    },
+    "Round 6241": {
+      "decision_summary": "Reading: code inlined from core is spread evenly over every area, so it is no structural lever; its ceiling is about 3% of api.",
+      "changes_bullets": [
+        "New note core-inline.md reads the inlined core lines of all bodies by kind, with each lever's ceiling.",
+        "size_register document row for the reading."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None; the lane moves to the driver area."
+      ]
+    },
+    "Round 6242": {
+      "decision_summary": "Structural replacement step WW-ROW R4-3a: a link's parts are written where its place keeps them; PartsMade and DirectParts::holding are gone.",
+      "changes_bullets": [
+        "fill writes DirectParts in place; PartsMade and DirectParts::holding deleted.",
+        "Note 6.2 records the fill measured at 0 bytes and re-reads R4's target."
+      ],
+      "verification_bullets": [
+        "check and clippy rc0 in capi-coop forms; static gates rc0.",
+        "Kind: structural replacement step (WW-ROW-R4); api 0, nostd 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R4-3 drop share, close_held read and RAM per row."
+      ]
+    },
+    "Round 6243": {
+      "decision_summary": "Structural replacement steps of G0, one group face: the multicast group's step becomes a mode of the row receive, carried over from the group lane's chain.",
+      "changes_bullets": [
+        "G0-e filed late; G0-f1 to f5; part of G0-o walk 2; three group switches off in the pico preset with their ABI record.",
+        "RowRecords keeps its large variant in place with a stated reason; design note section 0 and owner move."
+      ],
+      "verification_bullets": [
+        "clippy rc0 in seven forms; capi-coop group 125, host_group 10, session-core group_step 8 and face_read 1, posix multicast 37 passed; static gates rc0.",
+        "Kind: structural replacement steps (G0); api -1600, pdef -1184, nostd +96, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One receive handler probe, then G0-g and G0-L; nostd back to <=0."
+      ]
     }
   },
   "inventory_entries": {
