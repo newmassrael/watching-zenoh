@@ -5001,35 +5001,6 @@ impl Laid {
     }
 }
 
-/// The access function a table reached at its first use would be read through: the record of the
-/// part `part` of `rows` (offset, size, count) at `base`, its shape laid when its count reads zero.
-/// A measurement of that structure's fixed cost beside the one this module takes, linked by the
-/// open alone; it is called by nothing.
-///
-/// # Safety
-/// `rows` were laid out for the arena at `base`, whose memory is zero where no shape was laid.
-#[doc(hidden)]
-#[inline(never)]
-pub unsafe fn first_reach_probe(
-    base: NonNull<u8>,
-    rows: &[[u32; 3]],
-    part: usize,
-) -> LentByteCells {
-    let Some(&[at, size, count]) = rows.get(part) else {
-        return LentByteCells::none();
-    };
-    // SAFETY: the caller's: the offset is the arena's.
-    let record = unsafe { NonNull::new_unchecked(base.as_ptr().add(at as usize)) };
-    // SAFETY: the record's count is its fourth word, zero where no shape was laid.
-    let laid = unsafe { record.cast::<u32>().as_ptr().add(3).read() };
-    if laid == 0 && count != 0 {
-        // SAFETY: the caller's: the plan laid the table out, its memory zero.
-        unsafe { byte_cells::write_shape(record, size, count) };
-    }
-    // SAFETY: the record lies in the arena, laid or of no cell.
-    unsafe { LentByteCells::at_record(record) }
-}
-
 impl Arena {
     /// An arena of the `bytes` bytes at `base`, none of them lent.
     ///

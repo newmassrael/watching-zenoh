@@ -3816,6 +3816,33 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
+/// The span an open makes its runtime in untested (`RuntimeTables::laid_runtime`) is laid out by
+/// its plan, one row of the bytes the runtime of the session's tables is placed in, whether the
+/// open takes a region laid out when the build was compiled or walks its config: the plan is the
+/// one proof the span holds the runtime; the region lays it where the walk does
+/// (`a_region_with_the_engines_places_holds_every_row_an_open_lays_out`). Turned red by a plan that lays no span for the runtime
+/// (`lay_out_open` not laying `holds.runtime`), or one of other bytes than its layout's.
+#[cfg(not(wz_on_use))]
+#[test]
+fn an_open_plan_lays_out_the_runtimes_span_of_its_layouts_bytes() {
+    use crate::arena::ArenaPart;
+    let bytes = crate::engine::RuntimeTables
+        .placed_bytes::<SetClock>()
+        .expect("the runtime of the session's tables has a layout");
+    let runtime_rows = |plan: &ArenaPlan| {
+        plan.rows()
+            .filter(|row| row.name == ArenaPart::RuntimeState)
+            .map(|row| (row.count, row.entry_bytes))
+            .collect::<Vec<_>>()
+    };
+    let config = dialer_client(caps::MAX_STATIC_CONNECT);
+    let walked = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
+    assert_eq!(runtime_rows(&walked), [(1, bytes)], "the walk's span, once");
+    let region = SimEngine::open_region(dialer_rows(), engine_places())
+        .expect("the engine's places lay out");
+    assert_eq!(region.region().runtime_bytes(), bytes, "the region's span");
+}
+
 /// For a config of each shape a region is laid out for, under the region's limits, the walk an
 /// open by the config runs (`PlanFrom::Config`) lays out the region's plan, its sums, its layers'
 /// rows and its places, byte for byte, and refuses a config the region's making refuses under the

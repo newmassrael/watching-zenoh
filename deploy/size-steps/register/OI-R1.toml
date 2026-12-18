@@ -1,12 +1,12 @@
 title = "each table of the arena made at the offset its plan laid: no cursor and no refusal"
 design = "docs/size/steps/open-close-one-image.md"
 section = "8.1"
-status = "not-started"
+status = "folded"
+into = ["OI-Z"]
 families = ["open-close"]
 cases = ["pico-client-coop-nostd", "pico-api-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
-# The client's estimate; the api's and the peer's are measured here and judged at OI-R2
-# (section 8.1, "Targets").
+# Measured alone it grew nostd and api (section 8.1, "Completion proof"); its code lands as
+# OI-Z's first commit, judged with OI-Z's make of a table by its shape alone.
 estimate = [1000, 1300]
-deletes = ["Placer::place", "Placer::place_rows", "Placer::cells_record", "Placer::short", "Placer::shortfall", "Placer::whole", "Placer::vacant", "SessionArena::placer", "TransportRows::lent_from"]
 after = ["OI-1"]

@@ -995,7 +995,7 @@ regions of a build of several shapes hold 4 B for each table and shape (api's 52
 which OI-R2 was to fold. The cursor and its test, the part the offsets delete, were the smaller
 part of the placer's bytes (`place`, `place_rows`, `short`, `vacant`: 410 on nostd).
 
-### 8.2 OI-Z: a table is empty in zero bytes and laid at its first reach (design, 2026-12-18)
+### 8.2 OI-Z: each table made at its offset by its shape alone (design, 2026-12-18)
 
 OI-R1 deleted the cursor and kept the make of every table at the open; the completion proof of
 8.1 shows the make is the cost. This section replaces the make itself. zenoh-pico read at
@@ -1054,9 +1054,8 @@ lay empty tables: test the span's size and alignment the plan already fixed, lay
 cell, an empty timer queue, the runtime's state and its local set's owner, each a claim taking a
 count of the block, and map a short span to a refusal (`lend_exhausted`). Reached as a table
 is, the runtime's parts lie at offsets the plan fixes, the arena's own count of the block holds
-them all, and every part but the clock is empty in zeros: the closure becomes the store of the
-clock into the state's place, and the claims, the counts, the tests and the refusal go. Its
-measured remainder is read at Z3; until then it is not counted in (a).
+them all, and every part but the clock is empty in zeros: the tests and the refusal go, and the
+claims and the counts stay (3). Its remainder is measured in (4) and not counted in (a).
 
 The bound of this replacement is (a), about 2.5 kB in peer and api. The rest of `assemble` and of
 the sessions area is the session layer's own lane's; the two share `assemble` and
@@ -1065,7 +1064,7 @@ open (`region.rs` 147-215, 311-312, the handle stores listed above, `Placer`,
 `TransportRows::lent_from`, the places' `lent_from`/`placed`, the runtime's making), the
 session layer's lane everything else in those two bodies. The access paths
 (`SharedChunks::take_place` 106 / 106 / 189, `give_place` 138 / 138 / 211,
-`CountedByteCells::claim` 73 / 73 / 78) are kept and take the first-reach check (3).
+`CountedByteCells::claim` 73 / 73 / 78) are kept as they are.
 
 The record a table of cells is laid with is already empty in zeros: its list and its links are
 "every chunk free" at zero (`wz-heap/src/chunks/shared.rs:21-25`), and `SharedChunks::lay`
@@ -1075,60 +1074,57 @@ cursor and its test, the tests of a shape the plan already tested, the zeroing b
 refusal threaded through every table, the handle made and stored in its owner, and a call for
 each table. Those are the target; the two stores of a shape are not.
 
-**(3) The structure: a table is reached, not handed.** The plan's row is the table's
-description (part, count, entry bytes, and its offset, the sum of the rows before it). A table
-is reached through one out-of-line access function of the session's arena, `ArenaTables::cells
-(part)` for a table of cells and `rows(part)` for a table of rows: the record lies at the
-arena's base plus the part's offset, and the shape is laid at the first reach:
-`if record.count == 0 { record.size = row.size; record.count = row.count }`. That is
-zenoh-pico's check of `_Z_DBUF_STATE_NULL`, in one body for every table instead of at each use. The open
-makes no table: no placer, no `lent_from`, no handle stored. The image's block is zero
-where its memory gives zero (the allocator's zeroed block, a static block in `.bss`); where it
-does not, Z1 has the take zero the arena whole, once, as it zeroes the head and the rows today
-(`wz-capi-coop/src/image.rs:183`), so every record is an empty table the moment the block is
-taken.
+**(3) The structure: each table made at its offset by its shape alone.** The plan's row is the
+table's description (part, count, entry bytes, and its offset, the sum of the rows before it),
+and the plan is the one proof the arena holds it: `ArenaPlan::put_table` refuses a table of more
+cells than a record holds or of an entry a record cannot state, a build of one shape refuses its
+plan when it is compiled (the `const` assert on `PRESET.refused()` in
+`wz-capi-pico/src/session.rs`), and a build that lays its plan out at the open refuses it once,
+there (`ArenaPlan::settled`). The arena is zero when it is taken: `ImageTail::into_arena` zeroes
+memory not said zero, whole, once, and an arena over zeroed memory is the only kind
+(`Laid::over`). So the open makes a table with the handle, the base plus the offset, and the
+two stores of its record's shape (`SharedChunks::shape_zeroed`): no cursor, no test, no zeroing
+branch, no refusal, no `Placer`. The runtime is made the same way: its span is a row of the plan
+of the bytes of `RuntimeTables::placed_bytes`, refused when the plan is laid out where it is none,
+and `RuntimeTables::laid_runtime` makes it there untested (`CoopRuntime::placed_laid`), one
+out-of-line body, so its layout folds to the constant of its rows. Its claims and counts are not
+zeros: each part takes a count of the block, which the open still writes. An ABI's row of places
+is made by one out-of-line body (`PlaceRow::lend`), not unrolled for every row.
 
-The check's cost: a load of the count, a compare and a branch in the one body, about 8 B
-**R**, with the shape's two stores in a cold path of about 20 B **R**, paid once for every
-table. A site that loaded a handle from its owner calls the access function with the part as an
-immediate, a few bytes more for each site **R**. Owners that held a handle (the links' tables,
-the chains, the endpoints, the ABI's places) hold the session's arena, its base and its plan,
-two words for every table, or are handed the table by the session at the turn that uses it: RAM
-goes down by the handles. In a build of one shape the offset and the shape are constants and the
-access folds to the base plus an immediate; in a build of several shapes they are read from the
-region the open named (OI-R2's cell).
+The offsets of a build of several shapes are rodata (`PRESET_REGIONS`, api +528, nostd +32):
+they belong to OI-R2's cell and are listed apart below.
 
-Not taken: the shape laid at first use through the handle (a handle of the record and its shape)
-widens every copy of a handle, `ByteBuf` among them, by 8 B of RAM; a descriptor table of every
-table walked at the open (as `write_laid_out` walks the region's columns, 98 / 194) keeps the
-make at the open and a row of rodata per table and shape.
+Not taken: the shape laid at the table's first reach (zenoh-pico's `_Z_DBUF_STATE_NULL`
+check). The handle is one word, the record's address, so a first reach needs the region's base
+and its rows in RAM beside the handle and a call at every site. Its access function, linked by the
+experiment and called by nothing (`first_reach_probe`), measured 55 B fixed before any site; the
+two stores at the open cost no site. The shape laid through a handle of the record and its shape
+widens every copy of a handle, `ByteBuf` among them, by 8 B of RAM; a descriptor table walked at
+the open (as `write_laid_out` walks the region's columns, 98 / 194) keeps a row of rodata per
+table and shape.
 
-**(4) Completion proof.** One experiment, one form, no `dyn` and no closure of its own: the
-transport's tables of cells reached through `ArenaTables::cells` and their make at the open
-deleted, measured by the size verdict against its base. The images are built remotely and keep
-their symbol table alone, so the instruction-level reading (the offset and shape folded to
-immediates, the check's bytes) is taken from an `#[inline(never)]` function of the experiment that
-reaches one table and nothing else: its symbol's bytes are the cost of a site, and the access
-function's are the fixed cost. (b) is the fixed cost plus a site's cost times the sites the
-completed replacement has; (a) is (2)'s:
+**(4) Completion proof.** Measured by the size verdict of the experiment's tip against its merge
+base, every build bound to one toolchain; the probe's 55 B are taken out of (b), and the offsets'
+rodata is OI-R2's line:
 
-| image | (a) deleted at completion | (b) new path | (b) - (a) |
-|---|---:|---:|---:|
-| nostd (client) | 1,427 | read at the experiment | |
-| peer | 2,506 | read at the experiment | |
-| api | 2,713 | read at the experiment | |
-| pdef | 0 | 0 | 0 |
-| ship | not measured | read at the experiment | |
+| image | (a) deleted | (b) new path | (b) - (a) | of it, OI-R2's offsets (rodata) |
+|---|---:|---:|---:|---:|
+| nostd (client) | 1,427 | | -839 (text -871) | +32 |
+| api | 2,713 | | -359 (text -887) | +528 |
+| pdef | 0 | 0 | 0 | 0 |
+| ship | | | not measured: its base does not build | |
+| RAM, every image | | | 0 | |
 
-The steps start when (b) - (a) is at most 0 in every image and RAM does not grow.
+What grew, nostd / api: `TransportRows::laid` 470 / 559, `RuntimeTables::laid_runtime`
+373 / 373, `PlaceRow::lend` 79 / 325, `PicoPlaces::laid` 71 / 216. What went: the runtime's
+closure 484 / 573, `TransportRows::lent_from` 438 / 517, `Placer` 631 / 621, `assemble` 243 /
+423, `PicoPlaces::lent_from` 57 / 175, `LentOnceRows::placed` - / 79. The peer's pools
+(`lend_peer_pools`, 489 in peer and api) are lent as before; they are the next step.
 
-**(5) Steps.** Z1: the access function, its first-reach lay, and the transport's tables of cells
-(transmit rings, drivers' cells, reassembly) reached through it; their make at the open deleted.
-Z2: the receive pool (counted cells), the endpoints' tables of rows and the ABI's places. Z3:
-the places of one value (rooms, admission, the runtime's span, kept Requests) and the faces' and
-ports' rows. Z4: `Placer`, `TableLender`'s lend of a set and `SessionArena::placer` deleted,
-`lend_session` left with the image's take and the region's columns. Each step lands as it is
-ready and records its measured deltas in its register row; the replacement is judged at Z4.
+**(5) Steps.** Z1 (this tip): every table of the open but the peer's pools made at its offset by
+its shape, the runtime made untested in its span, `Placer` and the lend's refusals deleted. Z2:
+the peer's pools (`lend_peer_pools`) made the same way. Each step lands as it is ready and
+records its measured deltas in its register row; the replacement is judged at Z2.
 
 ## 9. What this note does not claim
 

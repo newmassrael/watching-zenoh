@@ -146,11 +146,6 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid() };
-    // A measurement's link of the first-reach access function, called by nothing.
-    core::hint::black_box(
-        wz_session_core::bounded::first_reach_probe
-            as unsafe fn(_, &[[u32; 3]], usize) -> wz_session_core::byte_cells::LentByteCells,
-    );
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().laid(&laid);
