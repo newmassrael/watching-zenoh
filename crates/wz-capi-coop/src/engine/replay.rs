@@ -1594,7 +1594,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline]
     fn told_every_link(&self) -> bool {
-        self.faces.faces().all(|face| face.up.replay.finished())
+        // A face that no longer stands, its session over while its link drains, is owed nothing:
+        // no change is told to it, and a replay its Close cut short begins again on the next link.
+        self.faces
+            .faces()
+            .all(|face| face.up.facts.get().is_none() || face.up.replay.finished())
     }
 
     #[cfg(all(wz_told_at_once, feature = "query"))]
