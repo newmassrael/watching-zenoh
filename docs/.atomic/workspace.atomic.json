@@ -9576,6 +9576,36 @@
       "carry_forward_bullets": [
         "ship reading after 2810."
       ]
+    },
+    "Round 6300": {
+      "decision_summary": "Design note close-P1: the pico preset closes as zenoh-pico does (no read to the peer end, no linger); the present drain becomes the named policy close-drain (zenoh and zenoh-c on, pico off). Estimate 130..260 B per image.",
+      "changes_bullets": [
+        "docs/size/steps/close-drain.md section 5; deploy/size-steps/register/close-P1.toml."
+      ],
+      "verification_bullets": [
+        "Docs and register only; 14 static gates rc 0, pre-commit passed (lane). Stacked on item 2817."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "close-P1 implementation with its tests."
+      ]
+    },
+    "Round 6301": {
+      "decision_summary": "Register: record what codec-tx S4 to S7c measured together into the S7a, S7b, S7c rows.",
+      "changes_bullets": [
+        "deploy/size-steps/register S7a, S7b, S7c comments."
+      ],
+      "verification_bullets": [
+        "size-verdict ebc5c4a84d against its merge-base: api -6840, pdef -6576, nostd -4464, RAM 0. size_register_gate --check ok (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
