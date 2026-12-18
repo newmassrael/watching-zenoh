@@ -1,0 +1,4 @@
+step = "TB-1"
+change = "Ib9d15ed45c49636bdecb9ba8199555846a4deda3"
+commit = "e2e14700e8"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
