@@ -130,9 +130,8 @@
 //! status. That is a real seam, not a cost, and it is a follow-up round.
 
 use core::ffi::c_void;
-use wz_capi_port::lodge::Strong;
 
-use wz_capi_port::cancellation::{CancellationToken, TokenRef};
+use wz_capi_port::cancellation::TokenRef;
 use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::policy::HeldPayloadPieces;
 
@@ -152,7 +151,6 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::wire_key_of;
 use crate::option_defaults::{write_defaults, Defaults};
-use crate::option_fields::{field, field_at};
 use crate::pubsub::{z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
@@ -536,7 +534,7 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 // Without `local-queryable`, only the drive thread: every face of a session is
 // driven on ONE task, `on_reply` runs at a `drain_deferred_fires` site, and the
 // one drain site reachable from the C APPLICATION thread is `Session::query`'s
-// own tail, gated on `allows_local` — closed, because `GetMoved::ask` gives a
+// own tail, gated on `allows_local` — closed, because `write_query` gives a
 // get `Locality::Remote` in that arm and the queryables are Remote too
 // (`faces::queryable_options`). With `local-queryable`, a get that reaches the
 // session's own queryable is answered inside the calls that make it, on the
@@ -854,44 +852,39 @@ const _: () = {
 #[cfg(doc)]
 pub struct GetOptionsLayoutProvenance;
 
-/// A get's shape at pico's defaults ([`GetShape::defaults`]), each field where `$options` holds it,
-/// and with `local-queryable` the destination pico's default reaches every queryable by
-/// (`Z_LOCALITY_ANY`): the fields a default lays in every options struct that states a get's
-/// shape, so its default reads back through its row as the shape a NULL pointer means.
+/// zenoh-pico's default of each field of an options struct that states a get's query, each where
+/// `$options` holds it, and with `local-queryable` the destination pico's default reaches every
+/// queryable by (`Z_LOCALITY_ANY`): the fields a default lays in `z_get_options_t` and
+/// `z_querier_options_t` alike, so either default reads back as what a NULL pointer means
+/// ([`QueryStated::DEFAULT`]).
 macro_rules! shape_defaults {
     ($options:ty) => {
         [
             $crate::option_defaults::preset!(
                 $options,
-                target: $crate::get::z_query_target_t = $crate::get::GetShape::defaults().target
+                target: $crate::get::z_query_target_t = $crate::get::Z_QUERY_TARGET_BEST_MATCHING
             ),
             $crate::option_defaults::preset!(
                 $options,
                 consolidation.mode: $crate::get::z_consolidation_mode_t =
-                    $crate::get::GetShape::defaults().consolidation
+                    $crate::get::Z_CONSOLIDATION_MODE_AUTO
             ),
-            $crate::option_defaults::preset!(
-                $options,
-                timeout_ms: u64 = $crate::get::GetShape::defaults().timeout_ms
-            ),
+            $crate::option_defaults::preset!($options, timeout_ms: u64 = 0),
             $crate::option_defaults::preset!(
                 $options,
                 accept_replies: $crate::reply_keyexpr::z_reply_keyexpr_t =
-                    $crate::get::GetShape::defaults().accept_replies
+                    $crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY
             ),
             $crate::option_defaults::preset!(
                 $options,
                 congestion_control: $crate::qos::z_congestion_control_t =
-                    $crate::get::GetShape::defaults().qos.congestion_control
+                    $crate::get::DEFAULT_GET_CONGESTION
             ),
             $crate::option_defaults::preset!(
                 $options,
-                priority: $crate::qos::z_priority_t = $crate::get::GetShape::defaults().qos.priority
+                priority: $crate::qos::z_priority_t = $crate::qos::Z_PRIORITY_DEFAULT
             ),
-            $crate::option_defaults::preset!(
-                $options,
-                is_express: bool = $crate::get::GetShape::defaults().qos.is_express
-            ),
+            $crate::option_defaults::preset!($options, is_express: bool = false),
             #[cfg(feature = "locality-options-query")]
             $crate::option_defaults::preset!(
                 $options,
@@ -903,6 +896,13 @@ macro_rules! shape_defaults {
 }
 
 pub(crate) use shape_defaults;
+
+/// The congestion a get's options default to, read from the request default
+/// (`CongestionControl::DEFAULT_REQUEST`): pico's request default is BLOCK where the wire's DEFAULT
+/// byte is DROP, so a default `z_get` puts a QoS ext on the wire, as pico's own does
+/// (`vendor/zenoh-pico/src/api/api.c` @ `z_get_options_default`).
+pub(crate) const DEFAULT_GET_CONGESTION: crate::qos::z_congestion_control_t =
+    crate::qos::congestion_to_pico(wz_session_core::qos::CongestionControl::DEFAULT_REQUEST);
 
 /// The defaults [`z_get_options_default`] writes: a get's shape at pico's defaults, the moved
 /// fields null.
@@ -940,13 +940,23 @@ pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
 /// `u32::MAX` (~49 days) saturates rather than wrapping — wrapping could turn a
 /// huge timeout into a tiny one and expire a get almost immediately, which is
 /// the one failure mode worth spending a `min` on.
-fn get_timeout_ms(timeout_ms: u64) -> u32 {
+const fn get_timeout_ms(timeout_ms: u64) -> u32 {
     let effective = if timeout_ms == 0 {
         Z_GET_TIMEOUT_DEFAULT
     } else {
         timeout_ms
     };
-    effective.min(u32::MAX as u64) as u32
+    saturated_ms(effective)
+}
+
+/// `ms` as wz's `u32` field holds it, saturated rather than wrapped, for the reason
+/// [`get_timeout_ms`] records.
+const fn saturated_ms(ms: u64) -> u32 {
+    if ms > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        ms as u32
+    }
 }
 
 /// pico's `Z_SELECTOR_TIME` = `"_time="` (`api/constants.h:17`) — the selector
@@ -967,16 +977,15 @@ fn parameters_has_time_selector(parameters: &[u8]) -> bool {
         .any(|window| window == SELECTOR_TIME)
 }
 
-/// The mode a get's replies are consolidated with, on the wire and at its row.
+/// The mode pico's `consolidation` names, `None` for AUTO, which each get resolves on its own
+/// parameters ([`write_query`]).
 ///
 /// pico resolves AUTO on the CLIENT before encoding
 /// (`src/net/primitives.c:567-573`): `_time=` in the selector → NONE (a
 /// time-ranged query wants every matching sample), else LATEST. So AUTO never
 /// reaches the wire, which is why wz's `ConsolidationMode` has no `Auto`
 /// variant to map onto. MONOTONIC is the one mode that deliberately diverges from
-/// pico: see the module doc.
-///
-/// The rule is `ConsolidationMode::resolve_auto_on`, the one the Rust API
+/// pico: see the module doc. The rule is `ConsolidationMode::resolve_auto_on`, the one the Rust API
 /// resolves by; what is pico's here is only the READING of the time range
 /// (`parameters_has_time_selector`, an unanchored `_z_strstr`).
 ///
@@ -984,370 +993,276 @@ fn parameters_has_time_selector(parameters: &[u8]) -> bool {
 /// pico's encode predicate is `_consolidation != Z_CONSOLIDATION_MODE_DEFAULT`
 /// (`codec/message.c:401`) and DEFAULT is AUTO = -1 (`constants.h:184,188`), so pico writes the
 /// raw byte, which wz's closed enum has no arm for.
-fn consolidation_from_pico(
-    consolidation: z_consolidation_mode_t,
-    parameters: &[u8],
-) -> ConsolidationMode {
-    let named = match consolidation {
+const fn named_consolidation(consolidation: z_consolidation_mode_t) -> Option<ConsolidationMode> {
+    match consolidation {
         Z_CONSOLIDATION_MODE_NONE => Some(ConsolidationMode::None),
         Z_CONSOLIDATION_MODE_MONOTONIC => Some(ConsolidationMode::Monotonic),
         Z_CONSOLIDATION_MODE_LATEST => Some(ConsolidationMode::Latest),
         _ => None,
-    };
-    ConsolidationMode::resolve_auto_on(named, parameters_has_time_selector(parameters))
-}
-
-/// Whether a get sends pico's implicit `_anyke` after its parameters
-/// (`src/net/primitives.c:575-578` + `codec/message.c:413-425`).
-///
-/// `accept_replies == Z_REPLY_KEYEXPR_ANY` is not a wire field: pico transmits
-/// it by APPENDING `_anyke` to the parameter list (with a `;` separator when the
-/// list is non-empty), and the responder recovers it by parsing the list — which
-/// is exactly what R3a's [`crate::query::parameters_has_anyke`] does on the
-/// receive side. The flag is written after the caller's parameters where the get
-/// is written (`QueryParts::anyke`), so the bytes are
-/// pico's and the caller's parameters are not copied to append it.
-///
-/// The `!_anyke_in_parameters` guard is pico's own ("extra _anyke parameter only
-/// if it's not already in the parameters list"), so a caller that wrote `_anyke`
-/// by hand AND asked for ANY does not get it twice.
-///
-/// `written` is whether the parameters carry the bare flag already ([`parameters_has_anyke`]).
-fn appends_anyke(written: bool, accept_replies: z_reply_keyexpr_t) -> bool {
-    accept_replies == crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY && !written
+    }
 }
 
 // --- z_get -----------------------------------------------------------------
 
-/// What a get's options move into the call, taken off `z_get_options_t` and
-/// `z_querier_get_options_t` alike: the value's payload and encoding, the attachment, the source
-/// info and the cancellation token. They are taken FIRST, before the null-callback return, which
-/// is a path they must also be let go of on: pico takes the closure by value up front and drops
-/// the moved bytes, the encoding and the token at every exit (`src/api/api.c:1753-1786`), so taking
-/// any of them later would leak it and leave the caller's owned struct non-null. A payload or an
-/// attachment the program moved out of a callback's sample is copied here, and with no room for
-/// the copy the get is refused once its closure is adopted ([`Self::adopt`]).
-///
-/// The one value the get carries for the length of the call: taken where the door's frame keeps
-/// it, read there by the adoption and lent from there as the get's query ([`Self::ask`]), so what
-/// the options moved in is moved once.
-pub(crate) struct GetMoved {
-    payload: Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>,
-    attachment: Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>,
-    encoding: Option<crate::encoding::OwnedEncoding>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The token the program handed the get, which the door takes before it asks.
-    pub(crate) token: Option<Strong<CancellationToken>>,
-    /// How the get asks, as its options state it: the defaults for options that state none, a
-    /// querier's get taking its querier's; of a liveliness snapshot, how long it stands alone.
-    pub(crate) shape: GetShape,
+/// Where a get door's options struct holds what it moves into the get: the value's payload and
+/// encoding, the attachment, the source info and the cancellation token, each null where the
+/// struct has no such field. Read by the arm of [`order_get`] that knows the struct, typed
+/// (`z_get_options_t::moved_at`, `z_querier_get_options_t::moved_at`,
+/// `z_liveliness_get_options_t::moved_at`), and taken there once.
+#[derive(Clone, Copy)]
+pub(crate) struct MovedAt {
+    pub(crate) payload: *mut z_moved_bytes_t,
+    pub(crate) encoding: *mut c_void,
+    pub(crate) attachment: *mut z_moved_bytes_t,
+    #[cfg(feature = "unstable-api")]
+    pub(crate) source_info: *const crate::pubsub::z_source_info_t,
+    #[cfg(feature = "unstable-api")]
+    pub(crate) token: *mut crate::cancellation::z_moved_cancellation_token_t,
 }
 
-impl GetMoved {
-    /// What a NULL options pointer moves in: nothing, the get asked at the defaults.
-    pub(crate) fn none() -> Self {
-        Self {
-            payload: Ok(None),
-            attachment: Ok(None),
-            encoding: None,
-            source_info: None,
-            token: None,
-            shape: GetShape::defaults(),
-        }
-    }
+impl MovedAt {
+    /// What NULL options hold: nothing moved in.
+    pub(crate) const NONE: Self = Self {
+        payload: core::ptr::null_mut(),
+        encoding: core::ptr::null_mut(),
+        attachment: core::ptr::null_mut(),
+        #[cfg(feature = "unstable-api")]
+        source_info: core::ptr::null(),
+        #[cfg(feature = "unstable-api")]
+        token: core::ptr::null_mut(),
+    };
+}
 
-    /// What the options at `options` move in and the shape they state, each read where `facts`
-    /// says it lies: nothing for NULL options, and nothing of a field the struct has none of. The
-    /// one reader of every get door's options, out of line so that no door holds a copy of it.
-    ///
-    /// # Safety
-    /// `options` is null or points at a live struct of the type `facts` was written for, its
-    /// moved fields null or moved values this crate produced.
-    #[inline(never)]
-    pub(crate) unsafe fn of(options: *mut c_void, facts: &GetFacts) -> Self {
-        if options.is_null() {
-            return Self::none();
-        }
-        let at = options.cast_const();
-        let pointer = |offset: Option<usize>| -> *mut c_void {
-            offset.map_or(core::ptr::null_mut(), |offset| {
-                // SAFETY: the caller's: each offset is a pointer field of the struct at `at`.
-                unsafe { field(at, offset) }
-            })
-        };
-        let mut shape = match facts.shape {
-            // SAFETY: the caller's: `at` is a live struct of the type the shape's facts name.
-            Some(shape) => unsafe { GetShape::of(at, shape) },
-            None => GetShape::defaults(),
-        };
-        if let Some(offset) = facts.timeout_ms {
-            // SAFETY: the caller's: the offset is a `u64` field of the struct at `at`.
-            shape.timeout_ms = unsafe { field(at, offset) };
-        }
-        // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
-        unsafe {
-            Self {
-                payload: crate::pubsub::take_moved_bytes(pointer(facts.payload).cast()),
-                attachment: crate::pubsub::take_moved_bytes(pointer(facts.attachment).cast()),
-                encoding: crate::encoding::take_moved_encoding(pointer(facts.encoding)),
-                source_info: crate::pubsub::source_info_hint_of(
-                    pointer(facts.source_info).cast_const().cast(),
-                ),
-                #[cfg(feature = "unstable-api")]
-                token: crate::cancellation::take_moved_cancellation_token(
-                    pointer(facts.token).cast(),
-                ),
-                #[cfg(not(feature = "unstable-api"))]
-                token: None,
-                shape,
-            }
-        }
-    }
-
-    /// The get's closure, adopted and nulled at its source as pico does. A null `callback` is
-    /// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
-    /// its code once the closure is adopted, so the closure's drop reports the get over. What was
-    /// taken stays where it lies, let go of with it on a refusal and lent as the query otherwise.
-    /// Read by the one get body alone ([`order_get`]), which holds it.
-    ///
-    /// # Safety
-    /// `callback` must be null or a valid moved reply closure.
-    #[inline]
-    pub(crate) unsafe fn adopt(
-        &self,
-        callback: *mut z_moved_closure_reply_t,
-    ) -> Result<CReplyClosure, ZResult> {
-        if callback.is_null() {
-            return Err(Z_ERR_NULL);
-        }
-        let closure = adopt_reply_closure(callback);
-        if let (Err(no_room), _) | (_, Err(no_room)) = (&self.payload, &self.attachment) {
-            return Err(no_room.code());
-        }
-        Ok(closure)
-    }
-
-    /// The query a get shaped `shape` asks with `parameters`, every slot read where the caller
-    /// and the options hold it: the parameters are the caller's, followed by pico's implicit
-    /// `_anyke` where the get accepts any key and the caller did not write it
-    /// ([`appends_anyke`]); the value, its encoding, the source info and the attachment are lent
-    /// from what the options moved in, so a get copies none of them. A get with no encoding of
-    /// its own sends its value with `fallback`, a querier's. Asked once its closure was adopted,
-    /// which refused a payload or an attachment that had no room.
-    ///
-    /// `allowed_destination` is the shape's ([`PicoQueryQos::destination`]):
-    /// the caller's own value with `locality-options-query`, and without the field
-    /// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) `Locality::Remote` where the build has
-    /// no `local-queryable`, as a default pico build has no local queryable for a get to
-    /// reach, and `Locality::Any` where it has, the session's policy deciding. A get that
-    /// reaches the session's own queryables does so inside the call, on the calling
-    /// thread, as pico's `_z_session_deliver_query_locally` does. See the
-    /// argument above [`reply_callback`] for what each arm means for the
-    /// reply callback.
-    pub(crate) fn ask<'a>(
-        &'a self,
-        parameters: &'a [u8],
-        shape: GetShape,
-        fallback: Option<&'a crate::encoding::OwnedEncoding>,
-    ) -> QueryAsk<'a> {
-        let GetShape {
-            target,
-            consolidation,
-            timeout_ms,
-            accept_replies,
-            qos,
-        } = shape;
-        let encoding = match self.encoding.as_ref().or(fallback) {
-            Some(encoding) => encoding.view(),
-            None => EncodingRef {
-                packed_id: 0,
-                schema: None,
-            },
-        };
-        let lent = |slot: &'a Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>| match slot {
-            Ok(Some(bytes)) => &**bytes,
-            _ => &[],
-        };
-        let mut parts = QueryParts::PLAIN;
-        parts.parameters = parameters;
-        // pico's `pen_qry->_anyke` is the OR of the option and the selector the
-        // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
-        // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply
-        // by the acceptance it reads off the query in the session's dialect, zenoh-pico's
-        // for this ABI, so the door judges none.
-        parts.anyke = appends_anyke(parameters_has_anyke(parameters), accept_replies);
-        parts.consolidation = Some(consolidation_from_pico(consolidation, parameters));
-        // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
-        // unknown value takes the same path. A target set here is the get's own, kept with
-        // it as pico keeps `pq->_target`; its Request carries none where the session's
-        // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
-        parts.target = match target {
-            Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
-            Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
-            _ => None,
-        };
-        parts.timeout_ms = get_timeout_ms(timeout_ms);
-        // They map onto pico's `_z_n_qos_t` on the Request (`vendor/zenoh-pico/src/api/api.c` @
-        // `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
-        parts.qos = QosLevel::from_parts(
-            crate::qos::priority_from_pico(qos.priority),
-            crate::qos::congestion_from_pico(qos.congestion_control),
-            qos.is_express,
-        );
-        // No bytes under the zero encoding are no value
-        // ([`wz_session_core::query_parts::QueryParts::value`]).
-        parts.value = Some((encoding, lent(&self.payload)));
-        parts.source_info = self.source_info.as_ref();
-        parts.attachment = lent(&self.attachment);
-        QueryAsk {
-            allowed_destination: qos.destination,
-            // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
-            // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
-            // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
-            deadline_told: wz_session_core::reply_sink::DeadlineTold::Silent,
-            parts: parts.composed(),
-            ..QueryAsk::PLAIN
+impl z_get_options_t {
+    /// Where these options hold what they move into a get.
+    pub(crate) fn moved_at(&self) -> MovedAt {
+        MovedAt {
+            payload: self.payload,
+            encoding: self.encoding.cast(),
+            attachment: self.attachment,
+            #[cfg(feature = "unstable-api")]
+            source_info: self.source_info,
+            #[cfg(feature = "unstable-api")]
+            token: self.cancellation_token,
         }
     }
 }
 
-/// How a get asks, as `z_get_options_t` and `z_querier_options_t` both state it: its target, its
-/// consolidation, its timeout, the reply keys it accepts and its request QoS. A querier keeps it
-/// for every get it issues.
+/// A payload or an attachment a get's options moved in: copied where the program moved it out
+/// of a callback's sample, and with no room for the copy refused once the get's closure is adopted
+/// ([`adopted`]).
+type MovedBytes = Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>;
+
+/// What a get's options state of the query it asks, in the form the query holds it: its target,
+/// the consolidation mode it names, its timeout, whether it accepts replies on any key, its request
+/// QoS and where it may go. Read off `z_get_options_t` by each get of the session, and off
+/// `z_querier_options_t` once, at the querier's declaration, which keeps it for every get through
+/// it ([`query_stated`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GetShape {
-    pub(crate) target: z_query_target_t,
-    pub(crate) consolidation: z_consolidation_mode_t,
-    pub(crate) timeout_ms: u64,
-    pub(crate) accept_replies: z_reply_keyexpr_t,
-    pub(crate) qos: PicoQueryQos,
+pub(crate) struct QueryStated {
+    /// `Z_QUERY_TARGET_BEST_MATCHING`, and a value pico does not name, is the default the query
+    /// leaves unset. A target set here is the get's own, kept with it as pico keeps
+    /// `pq->_target`; its Request carries none where the session's form omits it
+    /// (`request-target`, `QueryForm::carries_target`), as pico's carries none.
+    pub(crate) target: Option<QueryTarget>,
+    /// The mode named, `None` for AUTO ([`named_consolidation`]).
+    pub(crate) consolidation: Option<ConsolidationMode>,
+    /// The timeout, pico's `0` read as its default ([`get_timeout_ms`]).
+    pub(crate) timeout_ms: u32,
+    /// `accept_replies == Z_REPLY_KEYEXPR_ANY`, which is not a wire field: pico transmits it by
+    /// APPENDING `_anyke` to the parameter list (`src/net/primitives.c:575-578` +
+    /// `codec/message.c:413-425`), and the responder recovers it by parsing the list, as
+    /// [`crate::query::parameters_has_anyke`] does on the receive side.
+    pub(crate) accepts_any: bool,
+    /// The congestion, priority and express flag, packed as pico packs them onto the Request's
+    /// `_z_n_qos_t` (`vendor/zenoh-pico/src/api/api.c` @
+    /// `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
+    pub(crate) qos: QosLevel,
+    /// Where the query may go: the options' `allowed_destination` with
+    /// `locality-options-query`, and without the field (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0)
+    /// the locality of every entity of the build: `Locality::Remote` without `local-queryable`,
+    /// as a default pico build has no local queryable for a get to reach, and `Locality::Any`
+    /// with it, the session's policy deciding. A get that reaches the session's own queryables does
+    /// so inside the call, on the calling thread, as pico's `_z_session_deliver_query_locally`
+    /// does. See the argument above [`reply_callback`] for what each arm means for the reply
+    /// callback.
+    pub(crate) destination: Locality,
 }
 
-impl GetShape {
-    /// What a NULL options pointer of either door means: the values `z_get_options_default` and
+impl QueryStated {
+    /// What a NULL options pointer of either door states: the values `z_get_options_default` and
     /// `z_querier_options_default` write, as pico reads a NULL pointer as its defaults
     /// (`api.c:1756-1761`).
-    pub(crate) const fn defaults() -> Self {
-        Self {
-            target: Z_QUERY_TARGET_BEST_MATCHING,
-            consolidation: Z_CONSOLIDATION_MODE_AUTO,
-            timeout_ms: 0,
-            accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY,
-            qos: PicoQueryQos::defaults(),
-        }
-    }
+    pub(crate) const DEFAULT: Self = Self {
+        target: None,
+        consolidation: None,
+        timeout_ms: get_timeout_ms(0),
+        accepts_any: false,
+        qos: QosLevel::from_parts(
+            wz_session_core::qos::Priority::Data,
+            wz_session_core::qos::CongestionControl::DEFAULT_REQUEST,
+            false,
+        ),
+        destination: crate::locality::default_locality!("local-queryable"),
+    };
 
-    /// The shape the options at `options` state, read where `facts` says each field lies, or
-    /// [`Self::defaults`] for NULL. One reader for `z_get_options_t` and `z_querier_options_t`,
-    /// so a get of the session and one of a querier cannot read a field apart.
-    ///
-    /// # Safety
-    /// `options` must be null or point at a live struct of the type `facts` was written for.
+    /// What options holding these pico values state. Out of line: a get of the session and a
+    /// querier's declaration read it alike, one body for both.
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    pub(crate) unsafe fn of(options: *const c_void, facts: &ShapeFacts) -> Self {
-        if options.is_null() {
-            return Self::defaults();
-        }
-        // SAFETY: the caller's: `options` is a live struct of the type `facts` names.
-        unsafe {
-            Self {
-                target: field(options, facts.target),
-                consolidation: field(options, facts.consolidation),
-                timeout_ms: field(options, facts.timeout_ms),
-                accept_replies: field(options, facts.accept_replies),
-                qos: PicoQueryQos {
-                    congestion_control: field(options, facts.congestion_control),
-                    priority: field(options, facts.priority),
-                    is_express: field(options, facts.is_express),
-                    #[cfg(feature = "locality-options-query")]
-                    destination: crate::locality::locality_from_pico(field(
-                        options,
-                        facts.destination,
-                    )),
-                    // Without the field a get takes the locality of every entity of the build:
-                    // remote only without the delivery, as pico's without
-                    // `Z_FEATURE_LOCAL_QUERYABLE`, and every one with it, the session's policy
-                    // deciding.
-                    #[cfg(not(feature = "locality-options-query"))]
-                    destination: crate::locality::default_locality!("local-queryable"),
-                },
-            }
+    pub(crate) fn of(
+        target: z_query_target_t,
+        consolidation: z_consolidation_mode_t,
+        timeout_ms: u64,
+        accept_replies: z_reply_keyexpr_t,
+        congestion_control: crate::qos::z_congestion_control_t,
+        priority: crate::qos::z_priority_t,
+        is_express: bool,
+        destination: Locality,
+    ) -> Self {
+        Self {
+            target: match target {
+                Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
+                Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
+                _ => None,
+            },
+            consolidation: named_consolidation(consolidation),
+            timeout_ms: get_timeout_ms(timeout_ms),
+            accepts_any: accept_replies == crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
+            qos: QosLevel::from_parts(
+                crate::qos::priority_from_pico(priority),
+                crate::qos::congestion_from_pico(congestion_control),
+                is_express,
+            ),
+            destination,
         }
     }
 }
 
-/// Where an options struct that states a get's shape holds each field of it
-/// ([`crate::option_fields::field_at`]): `z_get_options_t` for a get of the session
-/// ([`GET_SHAPE`]), `z_querier_options_t` for every get of a querier
-/// (`crate::querier::QUERIER_SHAPE`), both read by [`GetShape::of`].
-pub(crate) struct ShapeFacts {
-    pub(crate) target: usize,
-    /// The consolidation's mode.
-    pub(crate) consolidation: usize,
-    pub(crate) timeout_ms: usize,
-    pub(crate) accept_replies: usize,
-    pub(crate) congestion_control: usize,
-    pub(crate) priority: usize,
-    pub(crate) is_express: usize,
-    /// Only with `locality-options-query`: without it the structs have no such field.
-    #[cfg(feature = "locality-options-query")]
-    pub(crate) destination: usize,
+/// What the options `$options` state of a get's query ([`QueryStated::of`]): a
+/// `z_get_options_t` or a `z_querier_options_t`, which declare these fields under one name each.
+macro_rules! query_stated {
+    ($options:expr) => {{
+        let options = $options;
+        #[cfg(feature = "locality-options-query")]
+        let destination = $crate::locality::locality_from_pico(options.allowed_destination);
+        // Without the field a get takes the locality of every entity of the build: remote only
+        // without the delivery, as pico's without `Z_FEATURE_LOCAL_QUERYABLE`, and every one with
+        // it, the session's policy deciding.
+        #[cfg(not(feature = "locality-options-query"))]
+        let destination = $crate::locality::default_locality!("local-queryable");
+        $crate::get::QueryStated::of(
+            options.target,
+            options.consolidation.mode,
+            options.timeout_ms,
+            options.accept_replies,
+            options.congestion_control,
+            options.priority,
+            options.is_express,
+            destination,
+        )
+    }};
 }
 
-/// Where `z_get_options_t` holds a get's shape.
-pub(crate) static GET_SHAPE: ShapeFacts = ShapeFacts {
-    target: field_at!(z_get_options_t, target: z_query_target_t),
-    consolidation: field_at!(z_get_options_t, consolidation.mode: z_consolidation_mode_t),
-    timeout_ms: field_at!(z_get_options_t, timeout_ms: u64),
-    accept_replies: field_at!(z_get_options_t, accept_replies: z_reply_keyexpr_t),
-    congestion_control: field_at!(z_get_options_t, congestion_control: crate::qos::z_congestion_control_t),
-    priority: field_at!(z_get_options_t, priority: crate::qos::z_priority_t),
-    is_express: field_at!(z_get_options_t, is_express: bool),
-    #[cfg(feature = "locality-options-query")]
-    destination: field_at!(z_get_options_t, allowed_destination: crate::locality::z_locality_t),
-};
+pub(crate) use query_stated;
 
-/// Where an options struct of a get door holds what the get moves in
-/// ([`crate::option_fields::field_at`]), each field's offset or `None` where the struct has
-/// none: `z_get_options_t` ([`GET_MOVED`]), `z_querier_get_options_t`
-/// (`crate::querier::QUERIER_GET_MOVED`) and `z_liveliness_get_options_t`
-/// (`crate::liveliness::LIVELINESS_GET_MOVED`), all taken by [`GetMoved::of`].
-pub(crate) struct GetFacts {
-    /// A `*mut z_moved_bytes_t`.
-    pub(crate) payload: Option<usize>,
-    /// A moved encoding's pointer.
-    pub(crate) encoding: Option<usize>,
-    /// A `*mut z_moved_bytes_t`.
-    pub(crate) attachment: Option<usize>,
-    /// A `*mut z_source_info_t`, only with `unstable-api`.
-    pub(crate) source_info: Option<usize>,
-    /// A `*mut z_moved_cancellation_token_t`: pico declares the field only with its unstable API.
-    #[cfg(feature = "unstable-api")]
-    pub(crate) token: Option<usize>,
-    /// Where the struct states the get's shape; `None` for one that states none, read as the
-    /// defaults.
-    pub(crate) shape: Option<&'static ShapeFacts>,
-    /// A `u64`: how long a liveliness snapshot stands, the one value of a shape its struct states.
-    pub(crate) timeout_ms: Option<usize>,
+/// Whether the composition of the session core's query writes each slot the options state: a
+/// build that composes no reading of `query-target`, `query-consolidation` or `query-timeout`
+/// leaves it at the query's default (`QueryParts::composed`), which this crate has no name for.
+const COMPOSED: QueryParts<'static> = QueryParts {
+    target: Some(QueryTarget::All),
+    consolidation: Some(ConsolidationMode::None),
+    timeout_ms: 1,
+    ..QueryParts::PLAIN
+}
+.composed();
+
+/// Write the query a get stated `stated` asks with `parameters` into `query`, where the get's
+/// frame holds it: the parameters are the caller's, followed by pico's implicit `_anyke` where the
+/// get accepts any key and the caller did not write it, a bare one (pico's own guard, "extra
+/// _anyke parameter only if it's not already in the parameters list"), so the caller's parameters
+/// are not copied to append it and a flag written by hand is not sent twice. An AUTO consolidation
+/// is resolved on the parameters' time range. zenoh-pico ends a get at its deadline with no reply:
+/// the pending query is dropped and its dropper is the one call
+/// (`vendor/zenoh-pico/src/session/query.c` @ `_Z_INFO("Dropping query because of timeout");`), so
+/// the C callback sees no error.
+#[inline(always)]
+fn write_query<'a>(query: &mut QueryAsk<'a>, stated: &QueryStated, parameters: &'a [u8]) {
+    let parts = &mut query.parts;
+    parts.parameters = parameters;
+    // pico's `pen_qry->_anyke` is the OR of the option and the selector the caller wrote by hand:
+    // `_anyke_in_parameters || _anyke_option` (`~/zenoh-pico/src/net/primitives.c:575-582`). The
+    // get's row judges each reply by the acceptance it reads off the query in the session's
+    // dialect, zenoh-pico's for this ABI, so the door judges none.
+    parts.anyke = stated.accepts_any && !parameters_has_anyke(parameters);
+    if COMPOSED.consolidation.is_some() {
+        parts.consolidation = Some(ConsolidationMode::resolve_auto_on(
+            stated.consolidation,
+            parameters_has_time_selector(parameters),
+        ));
+    }
+    if COMPOSED.target.is_some() {
+        parts.target = stated.target;
+    }
+    if COMPOSED.timeout_ms != 0 {
+        parts.timeout_ms = stated.timeout_ms;
+    }
+    parts.qos = stated.qos;
+    query.allowed_destination = stated.destination;
+    query.deadline_told = wz_session_core::reply_sink::DeadlineTold::Silent;
 }
 
-/// What `z_get_options_t` moves into a get.
-pub(crate) static GET_MOVED: GetFacts = GetFacts {
-    payload: Some(field_at!(z_get_options_t, payload: *mut z_moved_bytes_t)),
-    encoding: Some(field_at!(z_get_options_t, encoding: *mut crate::encoding::z_moved_encoding_t)),
-    attachment: Some(field_at!(z_get_options_t, attachment: *mut z_moved_bytes_t)),
-    #[cfg(feature = "unstable-api")]
-    source_info: Some(field_at!(z_get_options_t, source_info: *mut crate::pubsub::z_source_info_t)),
-    #[cfg(not(feature = "unstable-api"))]
-    source_info: None,
-    #[cfg(feature = "unstable-api")]
-    token: Some(field_at!(
-        z_get_options_t,
-        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
-    )),
-    shape: Some(&GET_SHAPE),
-    timeout_ms: None,
-};
+/// Lend `query` the value, its encoding, the source info and the attachment a get's options moved
+/// in, where the get's frame holds them, so a get copies none of them: a get with no encoding of
+/// its own sends its value with `fallback`, a querier's. No bytes under the zero encoding are no
+/// value (`wz_session_core::query_parts::QueryParts::value`).
+#[inline(always)]
+fn lend_value<'a>(
+    query: &mut QueryAsk<'a>,
+    payload: &'a MovedBytes,
+    attachment: &'a MovedBytes,
+    encoding: &'a Option<crate::encoding::OwnedEncoding>,
+    fallback: Option<&'a crate::encoding::OwnedEncoding>,
+    source_info: &'a Option<wz_session_core::sample::SourceInfo>,
+) {
+    let lent = |slot: &'a MovedBytes| match slot {
+        Ok(Some(bytes)) => &**bytes,
+        _ => &[],
+    };
+    let encoding = match encoding.as_ref().or(fallback) {
+        Some(encoding) => encoding.view(),
+        None => EncodingRef {
+            packed_id: 0,
+            schema: None,
+        },
+    };
+    query.parts.value = Some((encoding, lent(payload)));
+    query.parts.source_info = source_info.as_ref();
+    query.parts.attachment = lent(attachment);
+}
+
+/// The get's closure, adopted and nulled at its source as pico does. A null `callback` is
+/// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
+/// its code once the closure is adopted, so the closure's drop reports the get over.
+///
+/// # Safety
+/// `callback` must be null or a valid moved reply closure.
+#[inline(always)]
+unsafe fn adopted(
+    callback: *mut z_moved_closure_reply_t,
+    payload: &MovedBytes,
+    attachment: &MovedBytes,
+) -> Result<CReplyClosure, ZResult> {
+    if callback.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    // SAFETY: the caller's.
+    let closure = unsafe { adopt_reply_closure(callback) };
+    if let (Err(no_room), _) | (_, Err(no_room)) = (payload, attachment) {
+        return Err(no_room.code());
+    }
+    Ok(closure)
+}
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
 ///
@@ -1432,71 +1347,43 @@ pub(crate) unsafe fn adopt_reply_closure(callback: *mut z_moved_closure_reply_t)
     adopted
 }
 
-/// R311y551 — the three request-QoS option fields, bundled so the shared
-/// [`GetShape`] does not grow three more positional `c_int`s that a caller
-/// could transpose silently. `z_get_options_t` and `z_querier_options_t` both
-/// declare exactly these three, in this order, with the same pico enum types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PicoQueryQos {
-    /// pico `z_congestion_control_t` — BLOCK is **1** here (inverted vs
-    /// zenoh-c).
-    pub(crate) congestion_control: crate::qos::z_congestion_control_t,
-    /// pico `z_priority_t` — 1..=7, default `Z_PRIORITY_DATA` (5).
-    pub(crate) priority: crate::qos::z_priority_t,
-    /// Bypass batching for lower latency.
-    pub(crate) is_express: bool,
-    /// Where the query may go: the options' `allowed_destination` with
-    /// `locality-options-query`, and without it the locality of every entity of the build
-    /// (`default_locality`). Not a QoS field, but declared by
-    /// the same two structs and inherited by a querier's gets the same way.
-    pub(crate) destination: Locality,
-}
-
-impl PicoQueryQos {
-    /// The options-default triple, used when the caller passes a NULL options
-    /// pointer. Mirrors `z_get_options_default`
-    /// (`vendor/zenoh-pico/src/api/api.c`): BLOCK / DATA / not-express, the
-    /// congestion read from the request default
-    /// (`CongestionControl::DEFAULT_REQUEST`). It packs
-    /// to `QosLevel::DEFAULT`'s neighbourhood but NOT to it — pico's request
-    /// default is BLOCK where the wire DEFAULT byte is DROP — so a default
-    /// `z_get` does put a QoS ext on the wire, which is what pico itself does.
-    pub(crate) const fn defaults() -> Self {
-        Self {
-            congestion_control: crate::qos::congestion_to_pico(
-                wz_session_core::qos::CongestionControl::DEFAULT_REQUEST,
-            ),
-            priority: crate::qos::Z_PRIORITY_DEFAULT,
-            is_express: false,
-            destination: crate::locality::default_locality!("local-queryable"),
+/// The value of `$result`, or the door's return of the code it was refused with.
+macro_rules! or_answer {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(code) => return code,
         }
-    }
+    };
 }
 
 /// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
 /// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`,
-/// `zext_liveliness_get`): the get written once, on this frame, as its engine reads it
-/// (`wz_capi_port::GetOrder`), and handed to the engine's one issue of a get
-/// (`wz_capi_coop::Session::issue_get`), which reads the session's life and asks the key in the
-/// form read here. What the options move in and the shape they state are read first, by the one
-/// reader of every door's options ([`GetMoved::of`]); the closure is adopted next, so every
+/// `zext_liveliness_get`): the get written once, on this frame, where its engine reads it
+/// (`wz_capi_port::GetOrder` and the query it names), and handed to the engine's one issue of a
+/// get (`wz_capi_coop::Session::issue_get`), which reads the session's life and asks the key in the
+/// form read here. Each arm of [`GetFrom`] reads the options struct it knows, typed: what it moves
+/// in is taken first, so it is let go of on every path; the closure is adopted next, so every
 /// refusal after it reports the get over by its drop. `ext` is what a wz door adds to its twin
 /// (`crate::get_end`): the get's end told where it says, and the door's own refusal answered once
 /// the closure is adopted; every upstream door hands [`crate::get_end::GetExt::NONE`].
 ///
-/// Where the get is asked from ([`GetFrom`]) is read once: a session's get has its node and its
-/// set of links admitted, the session read open, a query's congestion admitted, the key judged by
-/// the session's gate and its form read (`crate::keyexpr::declared_form`), so a key with no form
-/// is refused whatever the session is, and the session held last, until the get's callback is let
-/// go; a querier's is asked under the querier's key, shape and encoding, as the owner the
-/// querier's release ends it by ([`crate::querier::through`]).
+/// Where the get is asked from is read next, once. A get of the session has its node and its set
+/// of links admitted before the session is read, as the zenoh-c ABI's statement doors answer
+/// theirs; a closed session issues no get; a query's congestion is admitted by the session's
+/// policy; a key the session's gate refuses, or with no canon form within the bound, is refused up
+/// front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
+/// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
+/// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
+/// liveliness snapshot, and a key asked in its canon form, name it whole. The session is held last,
+/// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
+/// callback, so the session's close waits for the closure to finish and be dropped. A querier's
+/// get is asked under the querier's key, query and encoding, as the owner the querier's release
+/// ends it by, and refused as pico refuses it ([`crate::querier::QuerierHandle::asked`]).
 ///
-/// The moved closure and the moved parts of the options are consumed on EVERY path
-/// ([`GetMoved`]), as zenoh-pico drops the moved bytes, the encoding and the token at every exit;
-/// from the adoption on the closure owns the C `drop(context)`, so every early return frees it
-/// and, because the drop IS the completion signal, reports the get over. There is no pico
-/// behaviour to mirror for a null callback (pico dereferences it and crashes); the standard is this
-/// function's own consume-on-every-path contract.
+/// There is no pico behaviour to mirror for a null callback (pico dereferences it and crashes); the
+/// standard is this function's own consume-on-every-path contract, as zenoh-pico drops the moved
+/// bytes, the encoding and the token at every exit (`src/api/api.c:1753-1786`).
 ///
 /// # Safety
 /// The pointers `from` carries are null or valid values of their types, the moved fields of its
@@ -1510,51 +1397,6 @@ pub(crate) unsafe fn order_get(
     callback: *mut z_moved_closure_reply_t,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
-    let (options, facts): (*mut c_void, _) = match &from {
-        GetFrom::Session { options, .. } => (options.cast(), &GET_MOVED),
-        GetFrom::Querier { options, .. } => (options.cast(), &crate::querier::QUERIER_GET_MOVED),
-        #[cfg(feature = "liveliness-get")]
-        GetFrom::Liveliness { options, .. } => {
-            (options.cast(), &crate::liveliness::LIVELINESS_GET_MOVED)
-        }
-    };
-    // SAFETY: the caller's.
-    let mut moved = unsafe { GetMoved::of(options, facts) };
-    // SAFETY: the caller's.
-    match unsafe { ask_order(&from, &mut moved, parameters, callback, ext) } {
-        Ok(code) | Err(code) => code,
-    }
-}
-
-/// What a get is asked under, read where it is asked from: its engine, its key, the form the key
-/// is asked in and how the wire names it, the hold the get's callback lets go of, whom it is asked
-/// for and the links it is asked on.
-struct Asked<'a> {
-    engine: &'a EngineHold,
-    keyexpr: &'a str,
-    canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
-    wire: WireKey,
-    then: Option<wz_capi_port::LetGo>,
-    owner: Option<wz_capi_port::GetsOwner>,
-    filter: Option<wz_capi_port::FilterId>,
-    links: EntityLinks,
-    target_peer: Option<SessionZid>,
-    node_fallback: NodeFallback,
-}
-
-/// [`order_get`]'s body once the options were read into `moved`: answers the code the door
-/// returns, as `Err` for a refusal.
-///
-/// # Safety
-/// [`order_get`]'s.
-#[inline(always)]
-unsafe fn ask_order(
-    from: &GetFrom,
-    moved: &mut GetMoved,
-    parameters: &[u8],
-    callback: *mut z_moved_closure_reply_t,
-    ext: crate::get_end::GetExt,
-) -> Result<ZResult, ZResult> {
     #[cfg(not(any(
         feature = "get-options",
         feature = "get-to-peer",
@@ -1562,80 +1404,176 @@ unsafe fn ask_order(
         feature = "link-report"
     )))]
     let _ = ext;
+    let mut at = MovedAt::NONE;
+    let mut stated = QueryStated::DEFAULT;
+    #[cfg(feature = "congestion-control-check")]
+    let mut congestion = None;
+    #[cfg(feature = "liveliness-get")]
+    let mut standing_ms = 0;
+    // SAFETY: the caller's: each options pointer is null or a live struct of its door.
+    match &from {
+        GetFrom::Session { options, .. } => {
+            if let Some(options) = unsafe { options.as_ref() } {
+                at = options.moved_at();
+                stated = query_stated!(options);
+                #[cfg(feature = "congestion-control-check")]
+                {
+                    congestion = Some(options.congestion_control);
+                }
+            }
+        }
+        GetFrom::Querier { options, .. } => {
+            if let Some(options) = unsafe { options.as_ref() } {
+                at = options.moved_at();
+            }
+        }
+        #[cfg(feature = "liveliness-get")]
+        GetFrom::Liveliness { options, .. } => {
+            if let Some(options) = unsafe { options.as_ref() } {
+                at = options.moved_at();
+                standing_ms = options.timeout_ms;
+            }
+        }
+    }
+    // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
+    let (payload, attachment, encoding) = unsafe {
+        (
+            crate::pubsub::take_moved_bytes(at.payload),
+            crate::pubsub::take_moved_bytes(at.attachment),
+            crate::encoding::take_moved_encoding(at.encoding),
+        )
+    };
+    // SAFETY: as above.
+    #[cfg(feature = "unstable-api")]
+    let (source_info, token) = unsafe {
+        (
+            crate::pubsub::source_info_hint_of(at.source_info),
+            crate::cancellation::take_moved_cancellation_token(at.token),
+        )
+    };
+    #[cfg(not(feature = "unstable-api"))]
+    let (source_info, token) = (
+        None,
+        None::<wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellationToken>>,
+    );
     // SAFETY: the caller's.
-    let closure = unsafe { moved.adopt(callback) }?;
+    let closure = or_answer!(unsafe { adopted(callback, &payload, &attachment) });
     #[cfg(any(
         feature = "get-options",
         feature = "get-to-peer",
         feature = "switch-doors"
     ))]
     if ext.refused() != Z_OK {
-        return Err(ext.refused());
+        return ext.refused();
     }
     #[cfg(feature = "liveliness-get")]
     let tokens = matches!(from, GetFrom::Liveliness { .. });
     #[cfg(not(feature = "liveliness-get"))]
     let tokens = false;
-    let mut shape = moved.shape;
-    let mut fallback = None;
     // Where the get is asked from, read once: one of the session's doors, or a querier.
-    let on = match from {
+    let on = match &from {
         GetFrom::Session { on, .. } => Ok(on),
         #[cfg(feature = "liveliness-get")]
         GetFrom::Liveliness { on, .. } => Ok(on),
         GetFrom::Querier { querier, .. } => Err(*querier),
     };
-    let querier;
-    let asked = match on {
-        Ok(on) => session_asked(on, &shape, tokens)?,
-        Err(at) => {
+    let held;
+    let engine: &EngineHold;
+    let keyexpr: &str;
+    let canon;
+    let wire;
+    let then;
+    let mut owner = None;
+    let mut filter = None;
+    let links: EntityLinks;
+    let mut fallback = None;
+    let mut target_peer = None;
+    let mut node_fallback = NodeFallback::Nothing;
+    match on {
+        Ok(on) => {
+            target_peer = or_answer!(on.addressed);
+            node_fallback = on.fallback;
+            links = or_answer!(on.links.admitted_links());
+            // SAFETY: the caller's: a live loan or null.
+            let handle = or_answer!(unsafe { crate::session::open_session_handle(on.zs) });
+            #[cfg(feature = "congestion-control-check")]
+            if !tokens {
+                or_answer!(crate::qos::congestion_admitted(
+                    congestion,
+                    &handle.ext.policy
+                ));
+            }
+            // SAFETY: the caller's: a live loan or null, whose text the gate reads first.
+            keyexpr = or_answer!(unsafe {
+                crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())
+            });
+            // SAFETY: as above; `keyexpr` is its text.
+            canon = or_answer!(unsafe { crate::keyexpr::declared_form(on.keyexpr, keyexpr) });
+            engine = crate::session::engine_held(handle);
+            wire = if canon.is_none() && !tokens {
+                // SAFETY: the caller's: a live loan.
+                unsafe { wire_key_of(on.keyexpr, EngineHold::as_ref(engine)) }
+            } else {
+                WireKey::literal()
+            };
+            // SAFETY: `zs` was read open above, and its handle is not let go of within the call.
+            then = Some(unsafe { crate::session::session_let_go(on.zs) });
+        }
+        Err(querier) => {
             // SAFETY: the caller's: a live loaned querier or null.
-            querier = unsafe { crate::querier::through(at) }?;
-            shape = querier.shape;
+            let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
+            held = or_answer!(handle.asked());
+            engine = &held;
+            keyexpr = handle.keyexpr();
+            // The querier's key was declared in its canon form.
+            canon = None;
+            // SAFETY: the querier stands for the call, on the session `engine` holds.
+            wire = unsafe { handle.wire(engine) };
+            // The engine's row of the get holds the closure, whatever the querier does.
+            then = None;
+            owner = Some(handle.owner());
+            filter = Some(handle.filter_id());
+            links = handle.links();
+            stated = handle.stated();
             // A get's own encoding wins; without one the value is sent with the encoding the
             // querier was declared with.
-            fallback = querier.encoding;
-            Asked {
-                engine: &querier.engine,
-                keyexpr: querier.keyexpr,
-                // The querier's key was declared in its canon form.
-                canon: None,
-                wire: querier.wire,
-                // The engine's row of the get holds the closure, whatever the querier does.
-                then: None,
-                owner: Some(querier.owner),
-                filter: Some(querier.filter),
-                links: querier.links,
-                target_peer: None,
-                node_fallback: NodeFallback::Nothing,
-            }
+            fallback = handle.encoding();
         }
-    };
-    let callback = reply_callback(closure, asked.then);
-    let token = moved.token.take().map(TokenRef::shared);
-    let request;
-    let (of, links) = if tokens {
+    }
+    let callback = reply_callback(closure, then);
+    let token = token.map(TokenRef::shared);
+    let mut query = QueryAsk::PLAIN;
+    let (of, order_links) = if tokens {
         (
             wz_capi_port::GetOf::Tokens {
-                // wz's field is a `u32`, saturated rather than wrapped, for the reason
-                // [`get_timeout_ms`] records: a wrapped huge timeout becomes a tiny one.
-                timeout_ms: shape.timeout_ms.min(u64::from(u32::MAX)) as u32,
+                #[cfg(feature = "liveliness-get")]
+                timeout_ms: saturated_ms(standing_ms),
+                #[cfg(not(feature = "liveliness-get"))]
+                timeout_ms: 0,
                 // zenoh-pico's liveliness get keeps no deadline at all
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and
                 // never hands an error reply: the deadline wz keeps ends it with the drop alone.
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
             },
             // A snapshot is asked as a declaration-plane Interest on the set of links it states.
-            asked.links.set(),
+            links.set(),
         )
     } else {
-        let mut query = moved.ask(parameters, shape, fallback);
-        // Set where the query lies, as the target is below; an engine that cannot honour a set
-        // asks no link and the get answers `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
-        query.links = asked.links.set();
+        write_query(&mut query, &stated, parameters);
+        lend_value(
+            &mut query,
+            &payload,
+            &attachment,
+            &encoding,
+            fallback,
+            &source_info,
+        );
+        // An engine that cannot honour a set asks no link and the get answers
+        // `ZEXT_ERR_UNSUPPORTED` (`refusal::refusal_code`).
+        query.links = links.set();
         #[cfg(feature = "entity-link-rules")]
         {
-            query.link_rule = asked.links.rule();
+            query.link_rule = links.rule();
         }
         // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the query lends
         // it for the call alone.
@@ -1651,92 +1589,35 @@ unsafe fn ask_order(
         // `ZEXT_ERR_UNSUPPORTED`, completed with no reply.
         const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
         if TARGETED {
-            query.target_peer = asked.target_peer;
-            query.node_fallback = asked.node_fallback;
+            query.target_peer = target_peer;
+            query.node_fallback = node_fallback;
         }
-        request = query;
-        (wz_capi_port::GetOf::Query(&request), LinkRestriction::Any)
+        (wz_capi_port::GetOf::Query(&query), LinkRestriction::Any)
     };
     // The get's end is told through the door's half `ext` names, when it names one: an engine
     // that keeps no end of a get refuses it before anything of it is asked, and the get's callback
     // keeps how the end reaches the program, told as the engine lets it go
     // (`crate::callbacks::PicoReply::told`), the door telling nothing of it after.
     #[cfg(feature = "get-options")]
-    let callback = crate::get_end::told_callback(callback, ext, asked.engine)?;
-    let callback = match asked.owner {
+    let callback = or_answer!(crate::get_end::told_callback(callback, ext, engine));
+    let callback = match owner {
         Some(owner) => callback.asked_for(owner),
         None => callback,
     };
     let order = wz_capi_port::GetOrder {
-        keyexpr: asked.keyexpr,
-        canon: asked.canon,
-        wire: asked.wire,
-        of,
-        links,
-        filter: asked.filter,
-    };
-    // The engine drops the callback once the get is over, within the call for one that reached
-    // nobody or was refused: nothing of the get is read after.
-    match asked.engine.issue_get(&order, token, callback) {
-        Ok(_) => Ok(Z_OK),
-        Err(refused) => Err(refusal_code(refused, Door::Get)),
-    }
-}
-
-/// What a get of the session `on` names is asked under. A refused target, then a refused set of
-/// links, is answered before the session is read, as the zenoh-c ABI's statement doors answer
-/// theirs; a closed session issues no get; a query's congestion is admitted by the session's
-/// policy; a key the session's gate refuses, or with no canon form within the bound, is refused up
-/// front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
-/// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
-/// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
-/// liveliness snapshot, and a key asked in its canon form, name it whole. The session is held last,
-/// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
-/// callback, so the session's close waits for the closure to finish and be dropped.
-///
-/// # Safety
-/// The session and the key of `on` are null or live loans.
-#[inline(always)]
-unsafe fn session_asked<'a>(
-    on: &'a OnSession,
-    shape: &GetShape,
-    tokens: bool,
-) -> Result<Asked<'a>, ZResult> {
-    let target_peer = on.addressed?;
-    let links = on.links.admitted_links()?;
-    // SAFETY: the caller's: a live loan or null.
-    let handle = unsafe { crate::session::open_session_handle(on.zs) }?;
-    #[cfg(feature = "congestion-control-check")]
-    if !tokens {
-        crate::qos::congestion_admitted(Some(shape.qos.congestion_control), &handle.ext.policy)?;
-    }
-    #[cfg(not(feature = "congestion-control-check"))]
-    let _ = shape;
-    // SAFETY: the caller's: a live loan or null, whose text the gate reads first.
-    let keyexpr = unsafe { crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate()) }?;
-    // SAFETY: as above; `keyexpr` is its text.
-    let canon = unsafe { crate::keyexpr::declared_form(on.keyexpr, keyexpr) }?;
-    let engine = crate::session::engine_held(handle);
-    let wire = if canon.is_none() && !tokens {
-        // SAFETY: the caller's: a live loan.
-        unsafe { wire_key_of(on.keyexpr, EngineHold::as_ref(engine)) }
-    } else {
-        WireKey::literal()
-    };
-    // SAFETY: `zs` was read open above, and its handle is not let go of within the door's call.
-    let then = unsafe { crate::session::session_let_go(on.zs) };
-    Ok(Asked {
-        engine,
         keyexpr,
         canon,
         wire,
-        then: Some(then),
-        owner: None,
-        filter: None,
-        links,
-        target_peer,
-        node_fallback: on.fallback,
-    })
+        of,
+        links: order_links,
+        filter,
+    };
+    // The engine drops the callback once the get is over, within the call for one that reached
+    // nobody or was refused: nothing of the get is read after.
+    match engine.issue_get(&order, token, callback) {
+        Ok(_) => Z_OK,
+        Err(refused) => refusal_code(refused, Door::Get),
+    }
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -2697,19 +2578,19 @@ mod tests {
     }
 
     /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with
-    /// its dropper alone, whatever else its options state. Turned red by `GetMoved::ask` leaving
+    /// its dropper alone, whatever else its options state. Turned red by `write_query` leaving
     /// the default, upstream zenoh's timeout reply.
     #[test]
     fn a_pico_get_asks_its_deadline_told_silently() {
         use wz_session_core::reply_sink::DeadlineTold;
         assert_eq!(
-            asked(&[], GetShape::defaults(), |query| query.deadline_told),
+            asked(&[], QueryStated::DEFAULT, |query| query.deadline_told),
             DeadlineTold::Silent
         );
-        let any = GetShape {
-            accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
-            ..GetShape::defaults()
-        };
+        let any = stated(
+            Z_CONSOLIDATION_MODE_AUTO,
+            crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
+        );
         assert_eq!(
             asked(b"_time=[..]", any, |query| query.deadline_told),
             DeadlineTold::Silent,
@@ -2760,17 +2641,17 @@ mod tests {
 
         // 0 is DROP in pico and BLOCK in zenoh-c. A mapping cribbed from the
         // sibling inverts the `nodrop` bit, and this assertion is what sees it.
-        let qos = PicoQueryQos {
-            congestion_control: crate::qos::Z_CONGESTION_CONTROL_DROP,
-            priority: 1, // Z_PRIORITY_REAL_TIME, distinct from the default (5).
-            is_express: true,
-            destination: Locality::Remote,
-        };
-        let shape = GetShape {
-            qos,
-            ..GetShape::defaults()
-        };
-        let packed = asked(&[], shape, |query| query.parts.qos);
+        let stated = QueryStated::of(
+            Z_QUERY_TARGET_BEST_MATCHING,
+            Z_CONSOLIDATION_MODE_AUTO,
+            0,
+            crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY,
+            crate::qos::Z_CONGESTION_CONTROL_DROP,
+            1, // Z_PRIORITY_REAL_TIME, distinct from the default (5).
+            true,
+            Locality::Remote,
+        );
+        let packed = asked(&[], stated, |query| query.parts.qos);
         assert_eq!(packed.priority(), Priority::RealTime, "priority");
         assert_eq!(packed.congestion(), CongestionControl::Drop, "congestion");
         assert!(packed.is_express(), "express");
@@ -2779,7 +2660,7 @@ mod tests {
         // request-side default is BLOCK, which is NOT the wire DEFAULT byte, so
         // a default `z_get` legitimately carries a QoS ext. Leaving it unset
         // would downgrade every default query to Drop.
-        let packed = asked(&[], GetShape::defaults(), |query| query.parts.qos);
+        let packed = asked(&[], QueryStated::DEFAULT, |query| query.parts.qos);
         assert_eq!(packed.congestion(), CongestionControl::Block);
         assert_eq!(packed.priority(), Priority::Data);
         assert!(!packed.is_express());
@@ -2796,17 +2677,17 @@ mod tests {
             schema: Some(&schema),
         };
         let params_in = b"a=1".as_slice();
-        let held = GetMoved {
-            payload: crate::bytes::ByteBuf::copy_of(b"value")
-                .and_then(crate::bytes::Flat::of)
-                .map(Some),
-            attachment: crate::bytes::ByteBuf::copy_of(b"attached")
-                .and_then(crate::bytes::Flat::of)
-                .map(Some),
-            encoding: Some(crate::encoding::hold(encoding).expect("room for the encoding")),
-            ..GetMoved::none()
-        };
-        let parts = held.ask(params_in, GetShape::defaults(), None).parts;
+        let held: MovedBytes = crate::bytes::ByteBuf::copy_of(b"value")
+            .and_then(crate::bytes::Flat::of)
+            .map(Some);
+        let attachment: MovedBytes = crate::bytes::ByteBuf::copy_of(b"attached")
+            .and_then(crate::bytes::Flat::of)
+            .map(Some);
+        let own = Some(crate::encoding::hold(encoding).expect("room for the encoding"));
+        let mut query = QueryAsk::PLAIN;
+        write_query(&mut query, &QueryStated::DEFAULT, params_in);
+        lend_value(&mut query, &held, &attachment, &own, None, &None);
+        let parts = query.parts;
         let (carried, payload) = parts.value.expect("a get states its value");
         let bytes_of = |slot: &Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>| match slot
         {
@@ -2814,15 +2695,11 @@ mod tests {
             _ => core::ptr::null(),
         };
         assert_eq!(payload, b"value");
-        assert_eq!(
-            payload.as_ptr(),
-            bytes_of(&held.payload),
-            "the value is lent"
-        );
+        assert_eq!(payload.as_ptr(), bytes_of(&held), "the value is lent");
         assert_eq!(parts.attachment, b"attached");
         assert_eq!(
             parts.attachment.as_ptr(),
-            bytes_of(&held.attachment),
+            bytes_of(&attachment),
             "the attachment is lent"
         );
         assert_eq!(
@@ -2833,10 +2710,10 @@ mod tests {
         assert_eq!(carried, encoding);
         // A get that accepts any key lends the same bytes: the flag is written after them where the
         // get is written, and only a reader that asks for them in one piece copies them.
-        let any = GetShape {
-            accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
-            ..GetShape::defaults()
-        };
+        let any = stated(
+            Z_CONSOLIDATION_MODE_AUTO,
+            crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
+        );
         asked(params_in, any, |query| {
             assert_eq!(query.parts.parameters.as_ptr(), params_in.as_ptr());
         });
@@ -2848,13 +2725,13 @@ mod tests {
 
     /// The query a get hands the core is its shape as the door read it, each field of it, and a
     /// get that states none hands zenoh-pico's defaults; what its options moved in is there too.
-    /// Turned red by a field of the shape `GetMoved::ask` leaves at the query's default, or by
-    /// one it reads from another.
+    /// Turned red by a field of the statement `write_query` leaves at the query's default, by one
+    /// it reads from another, or by a field `QueryStated::of` maps from another.
     #[test]
     fn a_get_hands_the_core_its_shape_as_read() {
         use wz_session_core::qos::{CongestionControl, Priority};
 
-        let plain = asked(b"", GetShape::defaults(), |query| {
+        let plain = asked(b"", QueryStated::DEFAULT, |query| {
             assert!(query.target_peer.is_none() && !query.links.is_restricted());
             (
                 query.allowed_destination,
@@ -2870,7 +2747,7 @@ mod tests {
         assert_eq!(
             plain,
             (
-                GetShape::defaults().qos.destination,
+                QueryStated::DEFAULT.destination,
                 None,
                 Some(ConsolidationMode::Latest),
                 10_000,
@@ -2880,23 +2757,21 @@ mod tests {
                 true,
             )
         );
-        let shape = GetShape {
-            target: Z_QUERY_TARGET_ALL_COMPLETE,
-            consolidation: Z_CONSOLIDATION_MODE_MONOTONIC,
-            timeout_ms: 1_234,
-            accept_replies: crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
-            qos: PicoQueryQos {
-                congestion_control: crate::qos::Z_CONGESTION_CONTROL_DROP,
-                priority: 1,
-                is_express: true,
-                destination: Locality::SessionLocal,
-            },
-        };
-        let held = GetMoved {
-            source_info: Some(wz_session_core::sample::SourceInfo::new(&[7; 4], 9, 11)),
-            ..GetMoved::none()
-        };
-        let query = held.ask(b"a=1", shape, None);
+        let stated = QueryStated::of(
+            Z_QUERY_TARGET_ALL_COMPLETE,
+            Z_CONSOLIDATION_MODE_MONOTONIC,
+            1_234,
+            crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
+            crate::qos::Z_CONGESTION_CONTROL_DROP,
+            1,
+            true,
+            Locality::SessionLocal,
+        );
+        let source_info = Some(wz_session_core::sample::SourceInfo::new(&[7; 4], 9, 11));
+        let none: MovedBytes = Ok(None);
+        let mut query = QueryAsk::PLAIN;
+        write_query(&mut query, &stated, b"a=1");
+        lend_value(&mut query, &none, &none, &None, None, &source_info);
         assert_eq!(query.allowed_destination, Locality::SessionLocal);
         assert_eq!(query.parts.target, Some(QueryTarget::AllComplete));
         assert_eq!(
@@ -2906,7 +2781,7 @@ mod tests {
         assert_eq!(query.parts.timeout_ms, 1_234);
         assert_eq!(query.parts.parameters, b"a=1");
         assert!(query.parts.anyke);
-        assert_eq!(query.parts.source_info, held.source_info.as_ref());
+        assert_eq!(query.parts.source_info, source_info.as_ref());
         assert_eq!(
             query.parts.qos,
             QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true)
@@ -2914,7 +2789,7 @@ mod tests {
     }
 
     /// A get with no encoding of its own sends its value with the fallback, a querier's, and one
-    /// with its own sends its own. Turned red by `GetMoved::ask` preferring the fallback or
+    /// with its own sends its own. Turned red by `lend_value` preferring the fallback or
     /// reading none.
     #[test]
     fn a_gets_own_encoding_wins_over_its_queriers() {
@@ -2926,33 +2801,31 @@ mod tests {
         }
         let (own, querier): (&[u8], &[u8]) = (b"own", b"querier");
         let fallback = crate::encoding::hold(encoding(querier)).expect("room for the encoding");
-        let sent = |held: &GetMoved| {
-            held.ask(&[], GetShape::defaults(), Some(&fallback))
+        let none: MovedBytes = Ok(None);
+        let sent = |held: &Option<crate::encoding::OwnedEncoding>| {
+            let mut query = QueryAsk::PLAIN;
+            lend_value(&mut query, &none, &none, held, Some(&fallback), &None);
+            query
                 .parts
                 .value
                 .map(|(carried, _)| carried.schema.map(<[u8]>::to_vec))
         };
         assert_eq!(
-            sent(&GetMoved::none()),
+            sent(&None),
             Some(Some(querier.to_vec())),
             "none of its own: the querier's"
         );
-        let held = GetMoved {
-            encoding: Some(crate::encoding::hold(encoding(own)).expect("room for the encoding")),
-            ..GetMoved::none()
-        };
+        let held = Some(crate::encoding::hold(encoding(own)).expect("room for the encoding"));
         assert_eq!(sent(&held), Some(Some(own.to_vec())), "its own");
     }
 
     /// The parameters a get with `parameters` and `accept_replies` sends, in one piece.
     fn sent(parameters: &[u8], accept_replies: z_reply_keyexpr_t) -> Vec<u8> {
-        let shape = GetShape {
-            accept_replies,
-            ..GetShape::defaults()
-        };
-        asked(parameters, shape, |query| {
-            query.parts.metadata().parameters.unwrap_or_default()
-        })
+        asked(
+            parameters,
+            stated(Z_CONSOLIDATION_MODE_AUTO, accept_replies),
+            |query| query.parts.metadata().parameters.unwrap_or_default(),
+        )
     }
 
     /// `accept_replies = ANY` is transmitted by APPENDING `_anyke` to the
@@ -3002,7 +2875,7 @@ mod tests {
     /// The get's row reads which reply keys the get accepts as zenoh-pico reads them, in the
     /// dialect the pico ABI opens its sessions in: the option's `_anyke` or a bare one the caller
     /// wrote is any key, and a plain get, a decoy and an `_anyke` with a value are the matching
-    /// ones, so the door judges no reply again. Turned red by `GetMoved::ask` not ORing a written flag
+    /// ones, so the door judges no reply again. Turned red by `write_query` not ORing a written flag
     /// into the query, by the query losing the appended flag, and by the row reading zenoh's
     /// dialect, which takes `_anyke=1` as any key.
     #[test]
@@ -3012,16 +2885,16 @@ mod tests {
         // What a get asks: zenoh-pico's acceptance and the row's.
         let read = |parameters: &[u8], accept_replies| {
             let written = parameters_has_anyke(parameters);
-            let anyke = appends_anyke(written, accept_replies);
-            let shape = GetShape {
-                accept_replies,
-                ..GetShape::defaults()
-            };
-            let row = asked(parameters, shape, |query| {
-                query
-                    .parts
-                    .accepts_in(wz_session_core::reply_acceptance::ReplyKeyDialect::Pico)
-            });
+            let anyke = accept_replies == any && !written;
+            let row = asked(
+                parameters,
+                stated(Z_CONSOLIDATION_MODE_AUTO, accept_replies),
+                |query| {
+                    query
+                        .parts
+                        .accepts_in(wz_session_core::reply_acceptance::ReplyKeyDialect::Pico)
+                },
+            );
             (anyke || written, row)
         };
         use wz_session_core::reply_acceptance::ReplyKeyExpr;
@@ -3070,15 +2943,37 @@ mod tests {
         assert!(!parameters_has_time_selector(b"_time"));
     }
 
-    /// What `read` reads of the query of a get that asks with `parameters`, shaped `shape`, and
+    /// What `read` reads of the query of a get that asks with `parameters`, stated `stated`, and
     /// carries nothing the options moved in.
-    fn asked<R>(parameters: &[u8], shape: GetShape, read: impl FnOnce(QueryAsk<'_>) -> R) -> R {
-        read(GetMoved::none().ask(parameters, shape, None))
+    fn asked<R>(parameters: &[u8], stated: QueryStated, read: impl FnOnce(QueryAsk<'_>) -> R) -> R {
+        let none: MovedBytes = Ok(None);
+        let mut query = QueryAsk::PLAIN;
+        write_query(&mut query, &stated, parameters);
+        lend_value(&mut query, &none, &none, &None, None, &None);
+        read(query)
+    }
+
+    /// What options at pico's defaults but for `consolidation` and `accept_replies` state, read
+    /// as a door reads them.
+    fn stated(
+        consolidation: z_consolidation_mode_t,
+        accept_replies: z_reply_keyexpr_t,
+    ) -> QueryStated {
+        QueryStated::of(
+            Z_QUERY_TARGET_BEST_MATCHING,
+            consolidation,
+            0,
+            accept_replies,
+            DEFAULT_GET_CONGESTION,
+            crate::qos::Z_PRIORITY_DEFAULT,
+            false,
+            QueryStated::DEFAULT.destination,
+        )
     }
 
     /// The consolidation an AUTO `z_get` is given, for `parameters`.
     fn auto_get_consolidation(parameters: &str) -> Option<ConsolidationMode> {
-        asked(parameters.as_bytes(), GetShape::defaults(), |query| {
+        asked(parameters.as_bytes(), QueryStated::DEFAULT, |query| {
             query.parts.consolidation
         })
     }
@@ -3130,10 +3025,7 @@ mod tests {
     #[test]
     fn a_named_consolidation_is_kept_and_a_raw_one_is_auto() {
         let named = |mode, parameters: &str| {
-            let shape = GetShape {
-                consolidation: mode,
-                ..GetShape::defaults()
-            };
+            let shape = stated(mode, crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY);
             asked(parameters.as_bytes(), shape, |query| {
                 query.parts.consolidation
             })
@@ -3321,27 +3213,28 @@ mod tests {
             "z_querier"
         );
         assert_eq!(
-            congestion_from_pico(PicoQueryQos::defaults().congestion_control),
+            QueryStated::DEFAULT.qos.congestion(),
             contract,
             "a get given no options"
         );
     }
 
-    /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
-    /// through the one reader a caller's options go through.
+    /// A NULL options pointer states what the options `z_get_options_default` writes do, read
+    /// through the one reader a caller's options go through: the get's body reads NULL options as
+    /// [`QueryStated::DEFAULT`]. Turned red by a default that `QueryStated::of` reads apart from it.
     #[test]
     fn a_null_gets_shape_is_the_default_options_shape() {
         let mut options: z_get_options_t = unsafe { core::mem::zeroed() };
-        // SAFETY: `options` is a live, writable struct; NULL is read as the defaults.
-        let (defaulted, null) = unsafe {
-            z_get_options_default(&mut options);
-            (
-                GetShape::of(core::ptr::from_ref(&options).cast(), &GET_SHAPE),
-                GetShape::of(core::ptr::null(), &GET_SHAPE),
-            )
-        };
-        assert_eq!(defaulted, GetShape::defaults());
-        assert_eq!(null, GetShape::defaults());
+        // SAFETY: `options` is a live, writable struct.
+        unsafe { z_get_options_default(&mut options) };
+        assert_eq!(query_stated!(&options), QueryStated::DEFAULT);
+        assert_eq!(
+            stated(
+                Z_CONSOLIDATION_MODE_AUTO,
+                crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY
+            ),
+            QueryStated::DEFAULT
+        );
     }
 
     /// Every field a caller sets reaches the get's shape from its own field.
@@ -3359,22 +3252,20 @@ mod tests {
         options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_DROP;
         options.priority = 2;
         options.is_express = true;
-        // SAFETY: `options` is a live struct.
-        let shape = unsafe { GetShape::of(core::ptr::from_ref(&options).cast(), &GET_SHAPE) };
-        assert_eq!(shape.target, Z_QUERY_TARGET_ALL);
-        assert_eq!(shape.consolidation, Z_CONSOLIDATION_MODE_NONE);
-        assert_eq!(shape.timeout_ms, 1234);
+        let stated = query_stated!(&options);
+        assert_eq!(stated.target, Some(QueryTarget::All));
+        assert_eq!(stated.consolidation, Some(ConsolidationMode::None));
+        assert_eq!(stated.timeout_ms, 1234);
+        assert!(stated.accepts_any);
         assert_eq!(
-            shape.accept_replies,
-            crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY
+            stated.qos,
+            QosLevel::from_parts(
+                crate::qos::priority_from_pico(2),
+                wz_session_core::qos::CongestionControl::Drop,
+                true
+            )
         );
-        assert_eq!(
-            shape.qos.congestion_control,
-            crate::qos::Z_CONGESTION_CONTROL_DROP
-        );
-        assert_eq!(shape.qos.priority, 2);
-        assert!(shape.qos.is_express);
-        assert_ne!(shape, GetShape::defaults());
+        assert_ne!(stated, QueryStated::DEFAULT);
     }
 
     /// A get's closure is adopted only from a non-null callback, and a get whose payload or
@@ -3398,8 +3289,9 @@ mod tests {
             owned
         };
 
+        let none: MovedBytes = Ok(None);
         // SAFETY: a null callback is refused before anything is adopted.
-        let refused = unsafe { GetMoved::none().adopt(core::ptr::null_mut()) };
+        let refused = unsafe { adopted(core::ptr::null_mut(), &none, &none) };
         assert!(matches!(refused, Err(Z_ERR_NULL)));
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
 
@@ -3409,13 +3301,9 @@ mod tests {
         ] {
             let before = DROPS.load(Ordering::SeqCst);
             let mut owned = closure();
-            let moved = GetMoved {
-                payload,
-                attachment,
-                ..GetMoved::none()
-            };
             // SAFETY: `owned` is a valid closure moved into the call.
-            let refused = unsafe { moved.adopt(z_closure_reply_move(&mut owned)) };
+            let refused =
+                unsafe { adopted(z_closure_reply_move(&mut owned), &payload, &attachment) };
             assert!(matches!(refused, Err(code) if code == crate::bytes::NoRoom.code()));
             assert_eq!(
                 DROPS.load(Ordering::SeqCst),
@@ -3427,35 +3315,49 @@ mod tests {
 
         let before = DROPS.load(Ordering::SeqCst);
         let mut owned = closure();
-        let held = GetMoved::none();
         // SAFETY: `owned` is a valid closure moved into the call.
-        let adopted = unsafe { held.adopt(z_closure_reply_move(&mut owned)) };
-        let cclosure = adopted.unwrap_or_else(|_| panic!("a get with room adopts"));
+        let taken = unsafe { adopted(z_closure_reply_move(&mut owned), &none, &none) };
+        let cclosure = taken.unwrap_or_else(|_| panic!("a get with room adopts"));
         assert!(owned.drop.is_none(), "the caller's closure was taken");
-        assert!(held.token.is_none());
-        let parts = held.ask(b"p=1", GetShape::defaults(), None).parts;
-        assert_eq!(parts.parameters, b"p=1");
-        let carried = parts.carried().expect("the wire carries it");
-        assert!(carried.value.is_none() && carried.attachment.is_none());
-        assert!(carried.source_info.is_none());
+        asked(b"p=1", QueryStated::DEFAULT, |query| {
+            assert_eq!(query.parts.parameters, b"p=1");
+            let carried = query.parts.carried().expect("the wire carries it");
+            assert!(carried.value.is_none() && carried.attachment.is_none());
+            assert!(carried.source_info.is_none());
+        });
         drop(cclosure);
         assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
     }
 
-    /// Each get door's options move their parts into the get through that door's facts table, at
-    /// the field it names, and once: a second take off the same options finds each moved value
-    /// gone. NULL options move nothing. Turned red by a table that names another field than the
-    /// struct holds the part in (`GET_MOVED`, `QUERIER_GET_MOVED`, `LIVELINESS_GET_MOVED`), or
-    /// a take that leaves the caller's value in place (`GetMoved::of`).
+    /// Each get door's options move their parts into the get from the field that holds each, read
+    /// typed, and once: a second take off the same options finds each moved value gone. NULL
+    /// options move nothing. Turned red by a `moved_at` that names another field than the struct
+    /// holds the part in (`z_get_options_t`'s, `z_querier_get_options_t`'s), or a take that
+    /// leaves the caller's value in place.
     #[test]
-    fn a_get_doors_options_move_their_parts_in_through_its_table_once() {
+    fn a_get_doors_options_move_their_parts_in_once() {
         use crate::abi::z_owned_bytes_t;
         use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
         use crate::{z_bytes_copy_from_str, z_bytes_move};
 
-        // SAFETY: NULL options are read as moving nothing.
-        let none = unsafe { GetMoved::of(core::ptr::null_mut(), &GET_MOVED) };
-        assert!(matches!(none.payload, Ok(None)) && none.encoding.is_none());
+        // SAFETY: each pointer is null or a moved value this test made, taken as the get's body
+        // takes it.
+        let read = |at: MovedAt| unsafe {
+            (
+                crate::pubsub::take_moved_bytes(at.payload)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.to_vec()),
+                crate::pubsub::take_moved_bytes(at.attachment)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.to_vec()),
+                crate::encoding::take_moved_encoding(at.encoding).is_some(),
+            )
+        };
+        let taken = (Some(b"v".to_vec()), Some(b"a".to_vec()), true);
+        let gone = (None, None, false);
+        assert_eq!(read(MovedAt::NONE), gone, "NULL options move nothing");
 
         let bytes = |text: &core::ffi::CStr| {
             let mut owned = z_owned_bytes_t::null_value();
@@ -3475,25 +3377,6 @@ mod tests {
             );
             owned
         };
-        let read = |moved: &GetMoved| {
-            (
-                moved
-                    .payload
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .map(|b| b.to_vec()),
-                moved
-                    .attachment
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .map(|b| b.to_vec()),
-                moved.encoding.is_some(),
-            )
-        };
-        let taken = (Some(b"v".to_vec()), Some(b"a".to_vec()), true);
-        let gone = (None, None, false);
 
         let (mut value, mut attachment, mut coding) = (bytes(c"v"), bytes(c"a"), encoding());
         let mut options: z_get_options_t = unsafe { core::mem::zeroed() };
@@ -3503,9 +3386,8 @@ mod tests {
             options.payload = z_bytes_move(&mut value);
             options.attachment = z_bytes_move(&mut attachment);
             options.encoding = z_encoding_move(&mut coding);
-            let at = core::ptr::from_mut(&mut options).cast();
-            assert_eq!(read(&GetMoved::of(at, &GET_MOVED)), taken, "a get's own");
-            assert_eq!(read(&GetMoved::of(at, &GET_MOVED)), gone, "taken once");
+            assert_eq!(read(options.moved_at()), taken, "a get's own");
+            assert_eq!(read(options.moved_at()), gone, "taken once");
         }
 
         let (mut value, mut attachment, mut coding) = (bytes(c"v"), bytes(c"a"), encoding());
@@ -3516,19 +3398,18 @@ mod tests {
             options.payload = z_bytes_move(&mut value);
             options.attachment = z_bytes_move(&mut attachment);
             options.encoding = z_encoding_move(&mut coding).cast();
-            let at = core::ptr::from_mut(&mut options).cast();
-            let facts = &crate::querier::QUERIER_GET_MOVED;
-            assert_eq!(read(&GetMoved::of(at, facts)), taken, "a querier's get's");
-            assert_eq!(read(&GetMoved::of(at, facts)), gone, "taken once");
+            assert_eq!(read(options.moved_at()), taken, "a querier's get's");
+            assert_eq!(read(options.moved_at()), gone, "taken once");
         }
     }
 
-    /// The token a get door's options move in is taken through its table, once, for a get of the
-    /// session, of a querier and of the liveliness tokens alike. Turned red by a table whose
-    /// token names another field (`GetFacts::token`).
+    /// The token a get door's options move in is taken from its field, once, for a get of the
+    /// session, of a querier and of the liveliness tokens alike. Turned red by a `moved_at` whose
+    /// token names another field.
     #[cfg(feature = "unstable-api")]
     #[test]
-    fn a_get_doors_token_is_taken_through_its_table_once() {
+    fn a_get_doors_token_is_taken_from_its_field_once() {
+        use crate::cancellation::take_moved_cancellation_token as take;
         use crate::cancellation::{
             z_cancellation_token_move, z_cancellation_token_new, z_owned_cancellation_token_t,
         };
@@ -3545,17 +3426,17 @@ mod tests {
             let mut held = token();
             let mut options: z_get_options_t = core::mem::zeroed();
             options.cancellation_token = z_cancellation_token_move(&mut held);
-            let at = core::ptr::from_mut(&mut options).cast();
-            assert!(GetMoved::of(at, &GET_MOVED).token.is_some(), "a get's own");
-            assert!(GetMoved::of(at, &GET_MOVED).token.is_none(), "taken once");
+            assert!(take(options.moved_at().token).is_some(), "a get's own");
+            assert!(take(options.moved_at().token).is_none(), "taken once");
 
             let mut held = token();
             let mut options: crate::querier::z_querier_get_options_t = core::mem::zeroed();
             options.cancellation_token = z_cancellation_token_move(&mut held);
-            let at = core::ptr::from_mut(&mut options).cast();
-            let facts = &crate::querier::QUERIER_GET_MOVED;
-            assert!(GetMoved::of(at, facts).token.is_some(), "a querier's get's");
-            assert!(GetMoved::of(at, facts).token.is_none(), "taken once");
+            assert!(
+                take(options.moved_at().token).is_some(),
+                "a querier's get's"
+            );
+            assert!(take(options.moved_at().token).is_none(), "taken once");
 
             #[cfg(feature = "liveliness-get")]
             {
@@ -3563,13 +3444,11 @@ mod tests {
                 let mut options: crate::liveliness::z_liveliness_get_options_t =
                     core::mem::zeroed();
                 options.cancellation_token = z_cancellation_token_move(&mut held);
-                let at = core::ptr::from_mut(&mut options).cast();
-                let facts = &crate::liveliness::LIVELINESS_GET_MOVED;
                 assert!(
-                    GetMoved::of(at, facts).token.is_some(),
+                    take(options.moved_at().token).is_some(),
                     "a liveliness get's"
                 );
-                assert!(GetMoved::of(at, facts).token.is_none(), "taken once");
+                assert!(take(options.moved_at().token).is_none(), "taken once");
             }
         }
     }
@@ -3579,15 +3458,17 @@ mod tests {
     /// cancels, drops, gets of the session, of a querier and of the liveliness tokens, and ends of
     /// those gets: after each step the pool holds one slot for each token a handle or a get still
     /// holds. Turned red by a get door that takes no count of the token it is handed
-    /// (`GetMoved::of`), or a token whose slot its last count keeps (`give_back_token`).
+    /// (`moved_at`), or a token whose slot its last count keeps (`give_back_token`).
     #[cfg(feature = "object-pool")]
     #[test]
     fn a_pooled_tokens_slot_goes_back_once_its_handles_and_gets_let_go() {
         use crate::cancellation::{
-            z_cancellation_token_cancel, z_cancellation_token_clone, z_cancellation_token_drop,
-            z_cancellation_token_loan, z_cancellation_token_loan_mut, z_cancellation_token_move,
-            z_cancellation_token_new, z_owned_cancellation_token_t,
+            take_moved_cancellation_token, z_cancellation_token_cancel, z_cancellation_token_clone,
+            z_cancellation_token_drop, z_cancellation_token_loan, z_cancellation_token_loan_mut,
+            z_cancellation_token_move, z_cancellation_token_new, z_owned_cancellation_token_t,
         };
+        use wz_capi_port::cancellation::CancellationToken;
+        use wz_capi_port::lodge::Strong;
         /// A token of the run: the handles the program holds and the counts its gets hold.
         struct Held {
             handles: std::vec::Vec<z_owned_cancellation_token_t>,
@@ -3601,35 +3482,27 @@ mod tests {
         ) -> Strong<CancellationToken> {
             // SAFETY: each options struct is a live local, every moved field null but the token.
             unsafe {
-                let mut moved = match door {
+                let at = match door {
                     0 => {
                         let mut options: z_get_options_t = core::mem::zeroed();
                         options.cancellation_token = z_cancellation_token_move(handle);
-                        GetMoved::of(core::ptr::from_mut(&mut options).cast(), &GET_MOVED)
+                        options.moved_at()
                     }
                     #[cfg(feature = "liveliness-get")]
                     2 => {
                         let mut options: crate::liveliness::z_liveliness_get_options_t =
                             core::mem::zeroed();
                         options.cancellation_token = z_cancellation_token_move(handle);
-                        GetMoved::of(
-                            core::ptr::from_mut(&mut options).cast(),
-                            &crate::liveliness::LIVELINESS_GET_MOVED,
-                        )
+                        options.moved_at()
                     }
                     _ => {
                         let mut options: crate::querier::z_querier_get_options_t =
                             core::mem::zeroed();
                         options.cancellation_token = z_cancellation_token_move(handle);
-                        GetMoved::of(
-                            core::ptr::from_mut(&mut options).cast(),
-                            &crate::querier::QUERIER_GET_MOVED,
-                        )
+                        options.moved_at()
                     }
                 };
-                moved
-                    .token
-                    .take()
+                take_moved_cancellation_token(at.token)
                     .expect("the door takes the token it is handed")
             }
         }

@@ -475,29 +475,21 @@ pub struct z_liveliness_get_options_t {
     pub cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t,
 }
 
-/// What `z_liveliness_get_options_t` moves into a get ([`crate::get::GetMoved::of`]): its
-/// cancellation token alone, beside how long the snapshot stands. R311y575 -- taken before the null-callback refusal, which is a path
-/// it must also be freed on: upstream drops it unconditionally once the call is made
-/// (`src/api/liveliness.c:146`), so taking it later would leak one token per
-/// `z_liveliness_get(zs, ke, NULL, &opts)`.
 #[cfg(feature = "liveliness-get")]
-pub(crate) static LIVELINESS_GET_MOVED: crate::get::GetFacts = crate::get::GetFacts {
-    payload: None,
-    encoding: None,
-    attachment: None,
-    source_info: None,
-    #[cfg(feature = "unstable-api")]
-    token: Some(crate::option_fields::field_at!(
-        z_liveliness_get_options_t,
-        cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
-    )),
-    shape: None,
-    // A NULL options pointer is pico's "defaults", a zero timeout, not an error.
-    timeout_ms: Some(crate::option_fields::field_at!(
-        z_liveliness_get_options_t,
-        timeout_ms: u64
-    )),
-};
+impl z_liveliness_get_options_t {
+    /// Where these options hold what they move into a get: the cancellation token alone, beside how
+    /// long the snapshot stands. R311y575 -- taken before the null-callback refusal, which is a path
+    /// it must also be freed on: upstream drops it unconditionally once the call is made
+    /// (`src/api/liveliness.c:146`), so taking it later would leak one token per
+    /// `z_liveliness_get(zs, ke, NULL, &opts)`.
+    pub(crate) fn moved_at(&self) -> crate::get::MovedAt {
+        crate::get::MovedAt {
+            #[cfg(feature = "unstable-api")]
+            token: self.cancellation_token,
+            ..crate::get::MovedAt::NONE
+        }
+    }
+}
 
 /// The upstream layout this struct must match, measured against the reference
 /// build's header. Pinned by OFFSET as well as size, because a

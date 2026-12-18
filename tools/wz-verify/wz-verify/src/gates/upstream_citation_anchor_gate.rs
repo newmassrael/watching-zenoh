@@ -1846,7 +1846,7 @@ impl Budgets {
                 .collect(),
             rootless_total: 433,
             pico_line: 278,
-            pico_bare: 117,
+            pico_bare: 116,
             basename_line: 981,
         }
     }
