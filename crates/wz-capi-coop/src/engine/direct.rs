@@ -16193,13 +16193,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have the dial role's life looked at by the next read: its entry armed at once
     /// (`Self::arm_life`).
-    #[cfg(all(test, not(any(feature = "listen", feature = "group"))))]
+    #[cfg(all(test, feature = "std", not(any(feature = "listen", feature = "group"))))]
     pub(crate) fn arm_the_dial_roles_life(&self) {
         self.arm_life(self.direct.dial(), 0);
     }
 
     /// Whether the open's wait for the dial role is over (`Self::open_links`).
-    #[cfg(all(test, not(any(feature = "listen", feature = "group"))))]
+    #[cfg(all(test, feature = "std", not(any(feature = "listen", feature = "group"))))]
     pub(crate) fn opened_its_dial_role(&self) -> bool {
         self.dial_opened.load(Ordering::Acquire)
     }
