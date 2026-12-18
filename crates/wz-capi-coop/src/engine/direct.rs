@@ -10063,8 +10063,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             // A port whose time to be listened on again came is listened on where ports are asked.
             #[cfg(feature = "listen")]
-            accepts: core.engine.transport.links.ports_to_ask()
-                || core.engine.transport.links.port_due_again(now_us).is_some(),
+            accepts: core.engine.transport.links.ports_to_ask() || {
+                #[cfg(feature = "listen-in-background")]
+                let again = core.engine.transport.links.port_due_again(now_us).is_some();
+                #[cfg(not(feature = "listen-in-background"))]
+                let again = false;
+                again
+            },
             #[cfg(feature = "gossip")]
             gossip: core.engine.gossip_owes(),
             #[cfg(feature = "router")]
@@ -13971,13 +13976,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::take_link`). Called with no face's slot held. A connection the session has no room for is closed, told why first under the
     /// session's `link-refusal` policy (`refuse_with_reason`); none is taken while the
     /// handshakes under way are as many as the session takes at once, and those wait on their
-    /// port (`AddedFaces::hold_ports_while_handshaking`). The ports whose time to be listened on again
-    /// came are listened on first (`LinkPlan::listen_again`). A port whose open under way was refused
-    /// is judged as the open judges one (`LinkPlan::port_refused`), held or not: `Err` when that ends
-    /// the session, which a handle reads closed from then on.
+    /// port (`AddedFaces::hold_ports_while_handshaking`). Under `listen-in-background`, the ports
+    /// whose time to be listened on again came are listened on first (`LinkPlan::listen_again`). A
+    /// port whose open under way was refused is retried as the session's policy says
+    /// (`LinkPlan::after_open`) and judged as the open judges one (`LinkPlan::port_refused`), held
+    /// or not: `Err` when that ends the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
     fn accept_links(&self, found: &mut PortsFound) -> Result<(), SessionClosed> {
         let mut port = 0;
+        #[cfg(feature = "listen-in-background")]
         let mut again = true;
         loop {
             let (opened, endpoint, at) = {
@@ -13985,8 +13992,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return Ok(());
                 };
                 let core = &mut held.0;
-                let now_us = core.now_us();
-                if core::mem::take(&mut again) && core.listen_again(now_us).is_err() {
+                #[cfg(feature = "listen-in-background")]
+                if core::mem::take(&mut again) && core.listen_again(core.now_us()).is_err() {
                     self.end_with_links();
                     return Err(SessionClosed);
                 }
@@ -14001,10 +14008,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Err(untaken) => match self.refuse_unplaced(core, &mut port, found, untaken) {
                         Some(Ok(())) => continue,
                         Some(Err(refused)) => {
-                            if core
-                                .port_refused(refused, PortRetry::Behind { now_us })
-                                .is_err()
-                            {
+                            let retry = core.after_open();
+                            if core.port_refused(refused, retry).is_err() {
                                 self.end_with_links();
                                 return Err(SessionClosed);
                             }
@@ -14027,10 +14032,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (opened, endpoint, row) = match taken {
                     Ok(taken) => taken,
                     Err(refused) => {
-                        if core
-                            .port_refused(refused, PortRetry::Behind { now_us })
-                            .is_err()
-                        {
+                        let retry = core.after_open();
+                        if core.port_refused(refused, retry).is_err() {
                             self.end_with_links();
                             return Err(SessionClosed);
                         }

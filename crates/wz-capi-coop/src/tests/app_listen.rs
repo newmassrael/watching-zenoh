@@ -787,7 +787,9 @@ mod under_way {
     /// by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
     /// the port's time left out of the session's dues), and by a refused port's listener held
     /// until the next replaces it (`LinkSupervisor::port_refused`), whose row the port's own
-    /// reservation did not count.
+    /// reservation did not count. Only under the session's `listen-in-background` policy, which a
+    /// build without the capability does not hold.
+    #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_port_refused_after_the_open_is_listened_on_again_at_the_opens_pace() {
         let sim = Sim::new(SEED);
@@ -797,7 +799,13 @@ mod under_way {
             listen: OpenRetry::For { ms },
             ..OpenPersistence::default()
         };
-        let engine = open_listening(&sim, &transport, vec![late.clone()], retried(1_000));
+        let engine = open_listening_under(
+            &sim,
+            &transport,
+            vec![late.clone()],
+            retried(1_000),
+            background_on(),
+        );
         assert_eq!(transport.link_count(), 1, "CONTROL: the port's row");
         transport
             .event(asked.port(&late), ProgramEvent::Closed)
@@ -834,7 +842,13 @@ mod under_way {
 
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
-        let engine = open_listening(&sim, &transport, vec![late.clone()], retried(150));
+        let engine = open_listening_under(
+            &sim,
+            &transport,
+            vec![late.clone()],
+            retried(150),
+            background_on(),
+        );
         for (wait_ms, opens) in [(100, 2), (50, 3)] {
             transport
                 .event(asked.port(&late), ProgramEvent::Closed)
@@ -851,6 +865,121 @@ mod under_way {
             SessionDrive::step_once(&*engine, 0),
             Err(StepRefused::Closed),
             "the retry is over and the port was required"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// The session's policy with `listen-in-background` off, as the zenoh-pico preset states it,
+    /// the one value a build without the capability holds.
+    fn background_off() -> wz_session_core::policy::SessionPolicy {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        #[cfg(feature = "listen-in-background")]
+        let policy = {
+            let mut policy = policy;
+            policy
+                .select_listen_in_background(wz_session_core::policy::ListenInBackground::Off)
+                .expect("a build carrying listen-in-background admits off");
+            policy
+        };
+        policy
+    }
+
+    /// The session's policy with `listen-in-background` on, as the zenoh and zenoh-c presets
+    /// state it.
+    #[cfg(feature = "listen-in-background")]
+    fn background_on() -> wz_session_core::policy::SessionPolicy {
+        let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+        policy
+            .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
+            .expect("a build carrying listen-in-background admits on");
+        policy
+    }
+
+    /// [`open_listening`] under `policy`.
+    fn open_listening_under(
+        sim: &Sim,
+        transport: &Arc<AppTransport>,
+        listen: Vec<String>,
+        persistence: OpenPersistence,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> Held {
+        let config = CoopConfig {
+            listen,
+            persistence,
+            ..client_config()
+        };
+        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        match Session::open_with_policy(links, sim.clock(), sim.entropy(), config, policy) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("a port under way refused the open: {refused:?}"),
+        }
+    }
+
+    /// A port the program reports failed after the open returned, where the session's
+    /// `listen-in-background` policy is off (the zenoh-pico preset), is let go of at once and the
+    /// session judged without it as the open judges a port it could not listen on, as zenoh-pico's
+    /// accept task ends with its socket: a port the open does not require is never listened on
+    /// again, and the session goes on on the port beside it; a port the open requires ends the
+    /// session at that step. The CONTROL is both ports' rows of the program's table before the
+    /// refusal. Turned red by a refused port kept to be listened on again with the policy off
+    /// (`PortRetry::Behind` taken whatever the policy), and by a required port's refusal that
+    /// leaves the session standing.
+    #[test]
+    fn a_port_refused_after_the_open_is_let_go_of_where_the_policy_is_off() {
+        let sim = Sim::new(SEED);
+        let late = format!("tcp/{LATE}");
+        let up = String::from("tcp/127.0.0.1:7448");
+        let retried = |listen_required| OpenPersistence {
+            listen: OpenRetry::For { ms: 1_000 },
+            listen_required,
+            ..OpenPersistence::default()
+        };
+
+        let (transport, asked, word) = bound_transport();
+        let engine = open_listening_under(
+            &sim,
+            &transport,
+            vec![late.clone(), up.clone()],
+            retried(false),
+            background_off(),
+        );
+        assert_eq!(transport.link_count(), 2, "CONTROL: both ports' rows");
+        transport
+            .event(asked.port(&late), ProgramEvent::Closed)
+            .unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Ok(()),
+            "the port beside it holds the session"
+        );
+        assert_eq!(
+            transport.link_count(),
+            1,
+            "the refused port gave its row of the program's table back"
+        );
+        sim.advance_ms(1_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(&late), 1, "never listened on again");
+        assert_eq!(engine.listening(), core::slice::from_ref(&up));
+        drop(engine);
+        transport.release_drive(word);
+
+        let (transport, asked, word) = bound_transport();
+        let engine = open_listening_under(
+            &sim,
+            &transport,
+            vec![late.clone()],
+            retried(true),
+            background_off(),
+        );
+        transport
+            .event(asked.port(&late), ProgramEvent::Closed)
+            .unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "a required port's refusal ends the session at that step"
         );
         drop(engine);
         transport.release_drive(word);
