@@ -63,10 +63,10 @@ impl AbiCallbacks for PicoCallbacks {
 
 /// The row of a get before its holders folded into it, read at 2075c50226 (the fold's base on main)
 /// by `bx -- cargo check -p wz-capi-pico` on x86_64: 192 bytes, its legs 4, its key 16, with the
-/// columns `liveliness-get` and `storage-profile` add. The library builds for no 32-bit target
-/// there, so none is read.
+/// columns `liveliness-get` and `storage-profile` add: 172 bytes else. The library builds for no
+/// 32-bit target there, so none is read.
 #[cfg(feature = "query")]
-const BEFORE_FOLD: [wz_capi_coop::GetRowReading; 1] = [(64, 0b11, 192 - 4 - 16)];
+const BEFORE_FOLD: [wz_capi_coop::GetRowReading; 1] = [(64, 0b11, 172)];
 
 #[cfg(feature = "query")]
 const _: () = assert!(

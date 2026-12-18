@@ -228,15 +228,14 @@ const fn row_form() -> u8 {
 /// of is not judged.
 pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> bool {
     let bytes = size_of::<CoopGet<Abi>>()
-        - size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>()
-        - size_of::<Option<<crate::RowPolicy as Storage>::Key>>();
-    let mut at = 0;
-    while at < before.len() {
-        let (bits, form, was) = before[at];
-        if bits == usize::BITS && form == row_form() && bytes > was {
+        .saturating_sub(size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>())
+        .saturating_sub(size_of::<Option<<crate::RowPolicy as Storage>::Key>>());
+    let mut rest = before;
+    while let [(bits, form, was), after @ ..] = rest {
+        if *bits == usize::BITS && *form == row_form() && bytes > *was {
             return false;
         }
-        at += 1;
+        rest = after;
     }
     true
 }
@@ -244,8 +243,8 @@ pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> boo
 /// The row of a get before the fold, read at 2075c50226 (its base on main) by
 /// `bx -- cargo check -p wz-capi-coop --features query` on x86_64 and with
 /// `--no-default-features --features query --target thumbv7em-none-eabihf`: 200 and 144 bytes, its
-/// legs 8 and 4, its key 16 and 12, with the column `storage-profile` adds.
-const BEFORE_FOLD: [GetRowReading; 2] = [(64, 0b10, 200 - 8 - 16), (32, 0b10, 144 - 4 - 12)];
+/// legs 8 and 4, its key 16 and 12, with the column `storage-profile` adds: 176 and 128 bytes else.
+const BEFORE_FOLD: [GetRowReading; 2] = [(64, 0b10, 176), (32, 0b10, 128)];
 
 const _: () = assert!(
     get_row_fits::<wz_capi_port::PortCallbacks>(&BEFORE_FOLD),
