@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Documentation: the owner step of the generic LendTx::new::call (api over by 729 B, 5 copies) is G0-lt: the five places that lend a row's send part each make a closure copy of call; they become one body over an enum of the lending purpose, and the three same-shape session.live() reads become one. Registered not-started, estimate 300 to 700 B.
+'''
+changes = '''
+docs/size/win-design/group-one-face.md 2.1; deploy/size-steps/register/G0-lt.toml; deploy/size_register.toml generic row names its step.
+'''
+verification = '''
+Lane and coordinator: size_register_gate --check rc 0 on the merged tree.
+'''
+carry = '''
+G0-lt implementation with or before G0-L.
+'''
