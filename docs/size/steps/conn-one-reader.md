@@ -1,6 +1,6 @@
 # CONN: the faces' rows read by one body
 
-Status: design, 2026-12-18, lane rx-deliver-1218 (replacement RXD, its CONN part). Read from the
+Status: measured, 2026-12-18, lane rx-deliver-1218 (lane RXD, its CONN part). Read from the
 explain report of main `40e52bfc6e` for `pico-api-coop-nostd` (measured commit `e54abad383`,
 zenoh-pico pin `6a881c21dad1`), the same report `docs/size/steps/sessions-map.md` reads. The
 experiment of section 5 is committed and not measured by this lane: its figures are the
@@ -94,6 +94,11 @@ the change's hand-out, the history and every read of the standing rows call one 
 engine's hand-out already has (`crates/wz-capi-coop/src/engine/pinned.rs` @ `fn call_pinned`,
 one out-of-line body every producer calls).
 
+The ask is a value already (`AskedRow`, a plain enum argument, no type parameter): the three
+copies were not made by a generic, they were the one function inlined into its callers, each copy
+folded on the constant ask its caller passes. A body kept out of line reads the ask at run time,
+so the value form of the ask needs no change of its type; the out-of-line body is that form.
+
 | what goes | B (by line, report of section 2) |
 |---|---:|
 | the copy of `read_row` in `Session::tell_faces` | 1,238 |
@@ -102,37 +107,49 @@ one out-of-line body every producer calls).
 | the copy of `face_link_at` in `z_info_transports` | 135 |
 | total | 2,902 |
 
-What grows (estimate): the body of `read_row` takes the untold and the announced reads beside the
-standing one, about 650 to 850 B over its 1,827 (`take_first`, `of_seat`, `announced` and their
-arms of `read_row`); `face_link_at` becomes a body of about 250 to 300 B; each caller keeps a call
-and its row's copy, about 40 B each. Target: the api image about 1,000 to 1,500 B smaller
-(estimate). The reader then is about 2,900 B against zenoh-pico's four walks, 1,750: what is left is
-the group member's read off the group's peer table, which WW-ROW (`docs/size/steps/ww-u-row.md`)
-reads as one row with the face's.
-
-No body is deleted whole: the copies are deleted, and the bodies that held them stay with their own
-work.
+The estimate made before the measurement (the api image 1,000 to 1,500 B smaller) took the three
+copies for one walk written three times. Section 5 measured otherwise.
 
 ## 5. Completion proof
 
 Experiment `7618019c48` on `rx-deliver-1218` (parent `8203e02153`, origin/main merged): the
 structure of section 4 whole, as two lines, `#[inline(never)]` on `read_row` and on
-`Session::face_link_at` (the build of `connectivity`). Asked of the coordinating session: the
-size verdict of `nostd` and `api` against the parent. Expected: `api` falls by the estimate of
-section 4, `nostd` 0 (it builds no `connectivity`). Its figures go to the step's row
-(`measured`) when they come; a growth of either image withdraws the step.
+`Session::face_link_at` (the build of `connectivity`). The size verdict the coordinating session
+ran against the parent:
+
+| image | flash | RAM | symbols |
+|---|---:|---:|---:|
+| api | -288 (text -288) | +0 | -306 |
+| nostd | +0 | +0 | +0 |
+
+By symbol on api: `read_row` +2,770 (a body of its own; on the parent the reader had none, every
+caller held its copy), `Session::face_link_at` +297, `Session::tell_faces` -1,512,
+`connectivity::declare_listener` -1,441, `z_info_links` -252, `z_info_transports` -89,
+`EngineRows::row_at` (the admin space) -79.
+
+Why it was smaller than the estimate: the one body chooses among three reads at run time, and the
+three share little. The untold change's take, the announced row and the standing row (with the
+group member's read off its group's table) meet only in the copy of a row's texts out, so the body
+of all three (2,770 B) is about the sum of the three copies it replaces (3,373 B) less that shared
+tail; the calls and `face_link_at`'s own body pay part of the rest back. "One walk compiled three
+times" holds of the shared tail only, about 300 B. RXD-C1 is a diet (kind 1), not a structural
+replacement: no image grows (api -288, nostd 0, RAM 0), and it is applied as a measured gain.
 
 ## 6. Steps
 
-| step | what | after | estimate |
-|---|---|---|---:|
-| RXD-C1 | the faces' rows read by one body (section 4), the experiment of section 5 | - | 1,000 to 1,500 |
+| step | what | kind | measured |
+|---|---|---|---|
+| RXD-C1 | the faces' rows read by one body (section 4), the experiment of section 5 | diet | api -288, nostd 0 |
 
-RXD-C1 is CONN's one step: after it CONN is over by about 400 to 900 B by whole bodies (estimate),
-the member's read (WW-ROW's) and the doors' shapes. The history's hold per row is a time residue,
-not a size step; it is not registered.
+After RXD-C1 CONN is over zenoh-pico by about 1,650 B by whole bodies, and no further cause of
+this lane's kind (a key looked up again, a row walked again, a lock taken again) is left in it.
+What is left reads apart: the group member's row read off its group's peer table (`group::member`,
+`from_wire`, `member_zid`, about 600 B in the reader), which WW-ROW
+(`docs/size/steps/ww-u-row.md`) reads as one row with the face's; and the doors' shapes
+(`link_of_row` 1,170 B and the 43 doors against zenoh-pico's `_z_info_link_*` and its doors).
+Neither is registered by this lane. The history's hold per row is a time residue, not a size step.
 
 The other two jobs of this lane, REMOTE and DELIVER, have notes of their own, each before its first
-step. `OL-2b` (one dispatcher and one hand-out of what a peer declared) and `OL-2d` (the engine's
-row view out) name no body and are this lane's from today: each is replaced by the rows of its
-note, or withdrawn by it.
+step, in that order. `OL-2b` (one dispatcher and one hand-out of what a peer declared) and
+`OL-2d` (the engine's row view out) name no body and are this lane's from today: each is replaced
+by the rows of its note, or withdrawn by it.

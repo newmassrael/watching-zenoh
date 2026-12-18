@@ -242,7 +242,8 @@ undeclares' 568.
 Hypothesis (estimate): the key resolved once, by the dispatch, and handed with the record to the
 token's hand-out takes out the second and third resolve (up to 364 B of `resolve_parts` and
 `of_aliases`) and the token path's own read; this is OL-2b's "one dispatcher, one hand-out", read
-by line. Not measured.
+by line. Not measured. Replaced by `docs/size/steps/remote-one-relation.md` section 3: the three
+resolves are three paths, not one repeated, and the find that is repeated is the row's.
 
 ## 5. What the map does not say
 

@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reading: remote declarations already live in one relation with the kind a value; what is left is width, and three behaviours outside pico's contract.
+'''
+changes = '''
+- New note remote-one-relation.md; RXD-R1 row; WP-3 and OL-2b withdrawn.
+- conn-one-reader.md 5 corrected to the measured -288; sessions map pointer.
+'''
+verification = '''
+- Static gates rc0; docs and register only.
+- Kind: reading, no image change.
+'''
+carry = '''
+- Three behaviour switches off in pico presets; RXD-R1 spike.
+'''

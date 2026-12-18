@@ -7,6 +7,8 @@ change = "I6f3b25cf87a4926ca62dcd1bf323a201d4e868de"
 families = ["connectivity", "declare", "rest", "doors"]
 cases = ["pico-api-coop-nostd"]
 owner = "rx-deliver-1218"
-estimate = [1000, 1500]
+estimate = [250, 350]
 # Deletes no body whole: the inlined copies of read_row in tell_faces (1,238 B by line) and
 # declare_listener (1,236), and of face_link_at in z_info_links (293) and z_info_transports (135).
+# A diet: the size verdict of 7618019c48 against its parent read api -288, nostd 0, RAM 0
+# (conn-one-reader.md section 5); estimated 1,000 to 1,500 before it.
