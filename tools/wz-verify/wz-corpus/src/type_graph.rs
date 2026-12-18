@@ -1134,12 +1134,15 @@ impl TypeGraph {
 /// The associated types a parameter is used through (`P::Row`, `P::Told<K>`, `T::Links::Body`),
 /// each with its own arguments, written in the type `at`, and the type that keeps what those
 /// arguments name where the associated type keeps it in a collection (`keeper`): `at`, or, where
-/// `at` is an alias, the type that names the alias.
+/// `at` is an alias, the type that names the alias. `scope` is what the parameters of the
+/// types those arguments are written in stood for where the use was found (an alias's, read
+/// for the type naming it), so they are read as given there once the use is.
 #[derive(Clone, Debug, PartialEq)]
 struct Projection {
     names: Vec<(String, Vec<Shape>)>,
     at: DefId,
     keeper: DefId,
+    scope: Vec<(DefId, Bound)>,
 }
 
 /// The associated types `segments` names after its first, ahead of `then`.
@@ -1239,6 +1242,25 @@ impl Walker<'_> {
             .map(|(_, shape, written)| (shape.clone(), *written))
     }
 
+    /// The bindings in force, each parameter's latest alone: what a use found here reads the
+    /// arguments it carries by once a user of the walked type reads it.
+    fn scope(&self) -> Vec<(DefId, Bound)> {
+        let mut seen: BTreeSet<(DefId, &str)> = BTreeSet::new();
+        let mut out: Vec<(DefId, Bound)> = Vec::new();
+        for (def, bound) in self.bindings.iter().rev() {
+            let kept: Bound = bound
+                .iter()
+                .filter(|(name, _, _)| seen.insert((*def, name.as_str())))
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                out.push((*def, kept));
+            }
+        }
+        out.reverse();
+        out
+    }
+
     /// The types `idents` names, written in the type `at`.
     fn resolve(&mut self, at: DefId, idents: Vec<String>) -> Vec<DefId> {
         let graph = self.graph;
@@ -1314,6 +1336,7 @@ impl Walker<'_> {
                             names: chain(segments, &[]),
                             at,
                             keeper: at,
+                            scope: Vec::new(),
                         };
                         self.project(at, q, &projection, mode, to);
                     }
@@ -1329,6 +1352,7 @@ impl Walker<'_> {
                                 names: chain(segments, &[]),
                                 at,
                                 keeper: at,
+                                scope: Vec::new(),
                             };
                             self.project(written, &shape, &projection, mode, to);
                         }
@@ -1344,6 +1368,7 @@ impl Walker<'_> {
                             names: chain(segments, &[]),
                             at,
                             keeper: at,
+                            scope: Vec::new(),
                         });
                         let holder = to.or_else(|| self.collects(at, mode));
                         self.out.uses.push((
@@ -1422,7 +1447,10 @@ impl Walker<'_> {
                             match &used.projection {
                                 None => self.walk(written_in, arg, next_mode, next_to),
                                 Some(projection) => {
+                                    let depth = self.bindings.len();
+                                    self.bindings.extend(projection.scope.iter().cloned());
                                     self.project(written_in, arg, projection, next_mode, next_to);
+                                    self.bindings.truncate(depth);
                                 }
                             }
                         }
@@ -1470,6 +1498,7 @@ impl Walker<'_> {
                     names: chain(segments, &projection.names),
                     at: projection.at,
                     keeper: projection.keeper,
+                    scope: projection.scope.clone(),
                 };
                 self.depth += 1;
                 self.project(at, q, &through, mode, to);
@@ -1482,6 +1511,7 @@ impl Walker<'_> {
                 names: chain(segments, &projection.names),
                 at: projection.at,
                 keeper: projection.keeper,
+                scope: projection.scope.clone(),
             };
             self.depth += 1;
             self.project(written, &shape, &through, mode, to);
@@ -1501,6 +1531,7 @@ impl Walker<'_> {
                     names: chain(segments, &projection.names),
                     at: projection.at,
                     keeper,
+                    scope: self.scope(),
                 };
                 self.out.uses.push((
                     index,
@@ -1557,6 +1588,7 @@ impl Walker<'_> {
                             names: rest.to_vec(),
                             at: projection.at,
                             keeper: projection.keeper,
+                            scope: projection.scope.clone(),
                         };
                         self.project(assoc, shape, &next, mode, to);
                     }
@@ -1895,6 +1927,47 @@ mod tests {
             })
             .collect();
         assert_eq!(placed, ["a::Dispatcher.members", "a::Rows"]);
+    }
+
+    #[test]
+    fn a_use_found_through_an_alias_reads_its_arguments_as_the_alias_was_given_them() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub trait Storage { type Cols<T>; }\n\
+             pub struct Heap;\n\
+             impl Storage for Heap { type Cols<T> = Vec<T>; }\n\
+             pub struct Map<T, P: Storage> { cols: P::Cols<T> }\n\
+             pub struct Row { sn: u32 }\n\
+             pub type Filters<P> = Map<Row, P>;\n\
+             pub trait Presence { type Table<T>; }\n\
+             pub struct Present;\n\
+             impl Presence for Present { type Table<T> = T; }\n\
+             pub trait Callbacks { type Presence: Presence; }\n\
+             pub struct App;\n\
+             impl Callbacks for App { type Presence = Present; }\n\
+             pub type Kept<F, P> = <<F as Callbacks>::Presence as Presence>::Table<Filters<P>>;\n\
+             pub struct Tables<F: Callbacks, P: Storage> { filters: Kept<F, P> }\n\
+             pub struct Hold { tables: Tables<App, Heap> }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        let found: Vec<String> = g
+            .holders(&holdings, &owner, &owner)
+            .keys()
+            .map(|&h| g.defs[h].key())
+            .collect();
+        assert_eq!(found, ["a::Row"]);
+        // The policy `Hold` gives the tables keeps the rows in the map's columns: `P` of
+        // `Filters` is read as `Kept` was given it, and `Kept`'s as `Hold` gave the tables.
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|&(t, f)| match f {
+                Some(f) => format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name),
+                None => g.defs[t].key(),
+            })
+            .collect();
+        assert_eq!(placed, ["a::Map"]);
     }
 
     #[test]
