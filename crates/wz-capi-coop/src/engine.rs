@@ -13509,10 +13509,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// in its row by the look that answered it, so the wait reads no face's life.
     fn until_due_us(&self, bound: u64, due_us: Option<u64>) -> u64;
 
-    /// Answer the Scouts `wait` found on the scouting group the session answers on
-    /// (`scout-answer`), as the session stands now: its role, its zid and the ports it listens on.
+    /// Answer the Scouts queued on the scouting group the session answers on (`scout-answer`),
+    /// where the read's wait `found` its socket ready, as the session stands now: its role, its
+    /// zid and the ports it listens on.
     #[cfg(feature = "scout-answer")]
-    fn answer_scouts(&mut self, wait: &IdleWait);
+    fn answer_scouts(&mut self, found: bool);
 
     /// The counts of the changes the step's bookkeeping follows, as they stand.
     fn seen(&self) -> Seen;
@@ -13881,14 +13882,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "scout-answer")]
-    fn answer_scouts(&mut self, wait: &IdleWait) {
+    fn answer_scouts(&mut self, found: bool) {
         let engine = &mut self.engine;
         let Some(answer) = engine.scout_answer.as_mut() else {
             return;
         };
         let whatami = engine.config.whatami;
         let transport = &engine.transport;
-        answer.answer_found(wait, || {
+        answer.answer_found(found, || {
             crate::scout_answer::identity(
                 whatami,
                 transport.wire_zid.as_slice(),
