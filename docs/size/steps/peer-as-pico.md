@@ -88,6 +88,41 @@ that build compiles none of its code:
 The host lock (P9, 423 B) is read before it is claimed. Both cases are single-threaded, so a lock
 that only the peer case links is a dependency to remove, not a policy.
 
+### 3.1 B1 by body, against zenoh-pico's accept
+
+Read off the explain reports of `docs/design/read-life-by-events.md` 8.4.2 (`a1bca3395f`) by
+body **L**, api / peer; the bytes by line are M3's (that note's 8.4.3), asked with these bodies.
+
+What the accept is in zenoh-pico, `src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`
+(757 / 516), one task run when the executor gives it its turn:
+
+| step | zenoh-pico's lines | wz's lines doing it now | wz body |
+|---|---|---|---|
+| take one connection | `_z_tcp_accept(&listen_socket, &con_socket)` (284); a closed socket ends the task, any other failure waits 1 s | `next_accepted`'s walk of the ports (inlined), `LinkSupervisor::accept_at`: the port's row, its state (`Ask::Port`, `Not`, `Open`), an open still under way or refused, the found-ready filter, the stack's accept into the place, the port asked at every step after an accept that started work | `accept_links`, `accept_at` 401 / 410 |
+| refuse past the bound | `_z_transport_peer_unicast_slist_len(ztu->_peers) >= Z_LISTEN_MAX_CONNECTION_NB`, close, wait 1 s | `room_for_taken` (`handshakes_full`, `faces_full`, `place_for`), `refuse_unplaced` (the connection taken into a frame and closed, told why under `link-refusal`), `hold_ports_while_handshaking` | `accept_links`, `refuse_unplaced` 389, `hold_ports_while_handshaking` 130 |
+| the handshake | `_z_socket_set_blocking` (83), `_z_unicast_handshake_listen` (610) blocking, then non-blocking again | `take_link` (inlined): the face's slot and the session's lock, the link put in the row's place, `begin_handshake`, the life told `Taken` and armed; the handshake's steps are read by the row's read from then on | `accept_links`; `begin_handshake` 809 / 650 is the dial's too and stays |
+| the peer kept | `_z_transport_peer_unicast_add` (931 / 322), `_z_interest_push_declarations_to_peer` (251 / 78) | `take_face` (the link's times, `push_face`), the replay at the handshake's end | `accept_links` |
+| a port that fails | none: the listen is made at the open, which fails with it | `listen_again` (ports due again), the session's `port_refused` (the retry's pace, `listen_next`), `Ports::settle` (the ports' `asked` and `again` read again at each change) | `port_refused` 801 / 794, `Ports::settle` 255 / 255 |
+
+Of wz's bodies, the accept's own are `accept_links` 2,419 / 2,038, `port_refused` 801 / 794,
+`accept_at` 401 / 410, `refuse_unplaced` 389 / 389, `Ports::settle` 255 / 255,
+`hold_ports_while_handshaking` 130 / 130: 4,395 / 4,016. zenoh-pico's for the same steps, the
+handshake and the peer's add apart: 1,165 / 924 (the task, `_z_tcp_accept`, `_z_socket_set_blocking`,
+`_z_socket_close` 41).
+
+What is over is the same form as the look's (P2) and the session's due (P4): the ports are a state
+machine read at every turn (`Ports::settle` reads every row again at each change, `accept_at`
+asks each row its state, `ports_to_ask` and `port_due_again` are polled by the session's turn), and
+a port's failure after the open has a pacing of its own. In B1 the port is an entry of the session's
+table (read-life-by-events.md 8.4.3), armed by the wait that found it readable and by nothing
+else; `accept_one` takes one connection off it, refuses it past the bound as zenoh-pico does,
+puts it in a row and begins its handshake; a port that fails is judged once, as the open judges
+it, where `listen-in-background` is off (the zenoh-pico preset), and its pacing is that policy's.
+
+The target **R**, api / peer: B1 900 to 1,500 / 800 to 1,400 (zenoh-pico's 1,165 / 924, plus the
+row's place and the life told `Taken`, which a blocking handshake does not need); taken back
+2,895 to 3,495 / 2,616 to 3,216, before `listen_row` (B5's) is counted. M3's lines replace these.
+
 ## 4. The estimate
 
 Each new body is estimated at what its zenoh-pico body takes, times the client case's own ratio
