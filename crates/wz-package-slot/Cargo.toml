@@ -29,3 +29,9 @@ unsafe_code = "forbid"
 
 [dependencies]
 wz-package-face = { path = "../wz-package-face" }
+
+# A workspace of its own, with nothing in it but this crate: cargo asked of this manifest alone
+# (`manifest_package` of scripts/lib/wz_config.py) looks for the workspace that holds it from its
+# directory up and, the tree's root excluding it, past the tree, into the manifests of whatever
+# directories hold the tree (an image's driver among them). Here that search ends.
+[workspace]
