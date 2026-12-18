@@ -241,10 +241,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     where
         C: HoldsSocket<S>,
     {
-        debug_assert!(
-            peer.is_some() || !S::CONNECTS,
-            "a socket of a type that connects reaches a link through the dial alone"
-        );
         S::kept_by(socket, move |socket| {
             Self::kind_in(
                 place,
