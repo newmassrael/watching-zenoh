@@ -215,12 +215,14 @@ column "after" adds it to FD-2's measured cumulative.
 |---|---|---|---|
 | DS-6 (`c8fcc2f912`, measured in line) | `PublisherQos::plain_way`'s put-options round, `PublisherQos::apply` | -100 to -200 each | -12 to -112 / +448 to +548 / +352 to +452 |
 | D1-a (`dc0165561f`, measured in line) | `canonized_then` of the publisher's (227) and the querier's (529) declarations; adds `KeySpace`/`BudgetKeys::canon_key`, `canon_len`, `is_form_of`, the door's `declared_form` (250 to 450) | +23 to +223 / -306 to -506 / -306 to -506 | -89 to +211 / -58 to +242 / -154 to +146 |
-| FD-3 (next) | the way's making carried by value through the put: the row is put with no way, and `PlainWay::of` is written once into the row the put answers, out of line, the one body `keep_write_filter_plain` makes too | -250 to -450 each | -539 to -39 / -508 to -8 / -604 to -104 |
+| FD-3 | the way's making inlined into the declaration and carried through the put as a made way: the put carries the facts and the declaration (12 bytes, not the way's 24), and `PlainWay::of` is one body out of line, which `keep_write_filter_plain` calls too | -50 to -250 each | -339 to +161 / -308 to +192 / -404 to +96 |
 | D5-door (after FD-3) | the publisher's three door bodies made one: `PlainPublisher::declare` (1,167 nostd, 944 api), `write_filter::declare_filtered` (507 api), the filtered half of `door::declare_entity` (861) | -600 to -1,000 | all images under their base |
 
 So D1-a alone does not take nostd below its base: that image keeps the publisher's
-`canonized_then` only (227), and the canon path D1-a adds is about as large. FD-3 is the step
-that brings every image to 0 or under at the same structure: the excess of `SessionTables::declare`
-over the body it replaced. The door's merge is D5's next reading (section 7.3's last paragraph).
-It is what brings the publisher's declaration toward zenoh-pico's 1,442. RAM stays 0 in every
+`canonized_then` only (227), and the canon path D1-a adds is about as large. FD-3 takes the way's
+making out of the declaration's body. How much of the +910 that is, the receipts cannot say: they
+hold sizes, not code (`lay_push` is apart in both, so `PutHead::new` inlined is its small part).
+So FD-3 is drawn at -50 to -250, and it need not take every image under its base. The door's merge
+(D5-door) is the step that does in every case: section 7.3's last paragraph, and what brings the
+publisher's declaration toward zenoh-pico's 1,442. RAM stays 0 in every
 step: the way is written in the row the put makes, which keeps it today.
