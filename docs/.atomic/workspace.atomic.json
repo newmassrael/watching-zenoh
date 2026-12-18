@@ -11140,6 +11140,66 @@
       "carry_forward_bullets": [
         "b2 on-use form and b1 fold into the one-owner design; size verdict by the coordinator."
       ]
+    },
+    "Round 6404": {
+      "decision_summary": "Structural replacement codec AX-8a (1 of 2): transport control messages are read by the generated TransportMessageView::dispatch_with and one visitor; Frame, Fragment and unnamed ids answer unread before the dispatch.",
+      "changes_bullets": [
+        "wz-session-core inbound and control read; out/wz-codecs regenerated; register AX-8a/8b owner and pending record. Deleted: inbound::read_keep_alive and the hand id match dispatch of read_control."
+      ],
+      "verification_bullets": [
+        "check wz-codecs and wz-session-core; control_read_tests 7 and 10 in two forms; clippy -D warnings per crate and form; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AX-8b and the receive chain fold into the one-owner design; size verdict by the coordinator."
+      ]
+    },
+    "Round 6405": {
+      "decision_summary": "One-owner completion proof for the doors cell by layer: the excess is a second form the wz doors build of work zenoh-pico hands to net and session, and three records of one entity across three layers.",
+      "changes_bullets": [
+        "docs/size/steps/doors-by-layer.md; size_register document entry."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Entity steps of the one-owner design take these bodies."
+      ]
+    },
+    "Round 6406": {
+      "decision_summary": "Structural replacement get-order step 3 of 3: every get is one GetOrder issued through one port body; the per-kind get entries in port, engine, core and router leave.",
+      "changes_bullets": [
+        "wz-capi-port issue_get; coop Session::issue_order; core query_reaching; zenoh, ext and capi-c callers. Deleted: GetAsk, SessionApi::get, get_through_filter, get_on_link_set, coop get and get_on and their forwarders, core get, get_reaching, RouterState::get."
+      ],
+      "verification_bullets": [
+        "Merged tip: clippy -D warnings in 10 forms rc 0; core 3, coop 77, port 1 tests passed; before the merge pico lib 47, pico it 16, zenoh 2, ext 3; 17 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size verdict by the coordinator; the closed-session liveliness get code red in wz-capi-c is owned separately."
+      ]
+    },
+    "Round 6407": {
+      "decision_summary": "Structural replacement RD-1-P2 step 1 of 3: the client read turn is the one body listen uses: step first, look only when an event of its life came; the ledger arm moves to one serve_ledger every form shares.",
+      "changes_bullets": [
+        "wz-capi-coop engine.rs, engine/direct.rs, tests/direct_receive.rs; register RD-1-P2 status branch and its pending record. Deleted: the client row_turn form, the client look books arm, the client look replay reread, Looked::At now_ms and jobs_due_ms, RowsWalked::jobs_due_ms."
+      ],
+      "verification_bullets": [
+        "Named tests: default form 15 passed, std form 7 passed; clippy -D warnings rc 0 in default, std, listen, std+listen; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size verdict of the step by the coordinator; the client services and link_polls count tests are the least sure; steps 2 and 3 fold into the one-owner design."
+      ]
     }
   },
   "inventory_entries": {
