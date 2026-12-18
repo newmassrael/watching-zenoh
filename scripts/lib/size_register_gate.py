@@ -73,7 +73,8 @@ of work inside one area of one case, read from the explain report the size ledge
   `<case>=+-bytes` of a case of the ledger it names; the view gives each image a column), its `owner`, the
   `change` that carries it (the Change-Id of the commit that completes it, or of the last one built
   of it), which a step on a branch names, the
-  bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
+  bodies it deletes (`deletes`), the bodies it makes (`adds`, which entity_image_gate.py holds to
+  the image), the steps it follows (`after`) and, on a withdrawn step only,
   why it was withdrawn (`reason`).
 - `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
 - `[[generic]]`: the owner of one generic function's copies (`function`, the name the explain
@@ -247,7 +248,7 @@ KEYS = {
     "family": {"id": str, "kind": str, "areas": list, "wz": list, "pico": list, "about": str},
     "step": {"id": str, "title": str, "design": str, "status": str, "families": list,
              "cases": list, "owner": str, "section": str, "branch": str,
-             "estimate": list, "measured": list, "deletes": list, "after": list,
+             "estimate": list, "measured": list, "deletes": list, "adds": list, "after": list,
              "into": list, "reason": str, "change": str},
     "accept": {"case": str, "area": str, "family": str, "reason": str},
     "generic": {"function": str, "cases": list, "owner": str, "steps": list, "reason": str},
