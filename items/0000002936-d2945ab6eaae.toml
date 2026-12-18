@@ -6,3 +6,9 @@ commit = "209625aae58e7052a003e010604db06aa87a6185"
 base = "517e85dbb0dd37ede8e99bc673259c2701bdd2a0"
 machine = "mf977c53d872e"
 at = 1797600438
+
+[return]
+reason = "derive-failed"
+detail = "the actions wz-config-write abi-file file-round size-file size-view: the judge ended with status 2"
+report = "m4ebcafa55b94:0000002936-d2945ab6eaae/attempt-6.log"
+at = 1797601121
