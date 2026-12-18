@@ -12342,7 +12342,7 @@ mod group_tx_tests {
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
-        use crate::tx_deadline::DeadlineAsk;
+        use crate::tx_deadline::PushDeadline;
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
         let probed = core::cell::Cell::new(None);
@@ -12369,7 +12369,7 @@ mod group_tx_tests {
                     mtu: limits().frame_budget,
                     sn_mask: limits().sn_mask,
                     max_reassembly_bytes: usize::MAX,
-                    deadline: DeadlineAsk::new(true, &waits()),
+                    deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
                 &probe_body,
@@ -16629,7 +16629,7 @@ mod ring_lend {
                 mtu: 1024,
                 sn_mask: crate::sn::mask_from_res(2),
                 max_reassembly_bytes: usize::MAX,
-                deadline: crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
+                deadline: PushDeadline::new(false, &tx_queue()),
             },
             &Put { value },
         );

@@ -2631,7 +2631,7 @@ enum DispatchStage {
     /// (`SessionLinkActions::set_chain_sender`), holding the room it states: no ask waits, a
     /// chain's fragment past that room is kept in the conduit's place with the rest of the chain
     /// until the sender is back, and neither the message's deadline nor another sender cuts it
-    /// ([`crate::tx_deadline::PushDeadline::to_the_end`]).
+    /// ([`PushDeadline::to_the_end`]).
     #[cfg(wz_chain_to_end)]
     ToEnd(HeldRoom),
 }
@@ -3388,7 +3388,7 @@ pub enum EgressAsk {
 // R2928 — the outcome and the deadline moved to `crate::tx_deadline`, which
 // the multicast transmission pipeline shares.
 #[cfg(wz_data_send)]
-use crate::tx_deadline::DeadlineAsk;
+use crate::tx_deadline::PushDeadline;
 use crate::tx_deadline::TxExpiry;
 
 impl<R: SessionRuntime, T: TimeSource> Deref for SessionLinkActions<R, T> {
@@ -11454,33 +11454,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`transport/link/tx/queue/congestion_control/*`), upstream's
         // defaults unless the operator set them.
         //
-        // R2926 — held as ONE deadline for the message (`PushDeadline`):
+        // R2926 — held as ONE deadline for the message ([`PushDeadline`]):
         // this first ask spends from it, and a fragment chain spends the rest.
         #[cfg(feature = "alloc")]
         let probing = stage == DispatchStage::Probe;
         #[cfg(wz_chain_to_end)]
         let probing = probing || to_end == Some(HeldRoom::Spent);
-        // Stated here and made where a frame opens or a wait for the conduit begins
-        // (`DeadlineAsk`): a message that joins the frame its window holds open makes none.
-        let tx_queue = &self.params.tx_queue;
         let deadline = if covered {
-            DeadlineAsk::covered(droppable, tx_queue)
+            PushDeadline::covered(droppable, &self.params.tx_queue)
         } else {
-            DeadlineAsk::new(droppable, tx_queue)
+            PushDeadline::new(droppable, &self.params.tx_queue)
         };
         // Named in one place for every way of asking: only a probe keeps a chain by the name and
         // only a spent send cuts another's by it, and a send that waits goes on with its own.
         #[cfg(feature = "alloc")]
         let deadline = if probing {
-            DeadlineAsk::probe(droppable, tx_queue)
+            PushDeadline::probe(droppable, &self.params.tx_queue)
         } else if stage == DispatchStage::Spent {
-            DeadlineAsk::spent(droppable, tx_queue)
+            PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
         };
         #[cfg(wz_chain_to_end)]
         let deadline = match to_end {
-            Some(held) => DeadlineAsk::to_the_end(droppable, tx_queue, held == HeldRoom::Whole),
+            Some(held) => {
+                PushDeadline::to_the_end(droppable, &self.params.tx_queue, held == HeldRoom::Whole)
+            }
             None => deadline,
         };
         #[cfg(feature = "tx-kept-chain")]
@@ -11805,7 +11804,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// conduit was taken and drained: `false` when a sender held one.
     ///
     /// A sender holds its conduit's lock across its wait for room on the link
-    /// ([`crate::tx_deadline::PushDeadline`]: the wait is part of the congestion decision that precedes the
+    /// ([`PushDeadline`]: the wait is part of the congestion decision that precedes the
     /// frame's sequence number), and room is what the writer makes by sending what is queued.
     /// A writer that waited for that lock in its idle flush, while the sender waited for
     /// room, would wait for the sender, who waits for it (measured: a publisher of kilobyte
@@ -12834,7 +12833,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
-        let mut deadline = crate::tx_deadline::PushDeadline::new(false, &self.params.tx_queue);
+        let mut deadline = PushDeadline::new(false, &self.params.tx_queue);
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested

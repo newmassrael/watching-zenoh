@@ -2226,18 +2226,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         take: ConduitTake,
         on: PushOn,
-        emit: FrameEmit<'_>,
+        emit: FrameEmit,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Pushed {
-        // What a wait for the lock left of the deadline, made once the wait begins.
         #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-        let left = core::cell::Cell::new(None);
+        let left = core::cell::Cell::new(emit.deadline);
         let write = |batch: &mut BatchTx| {
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-            let waited = left.take();
-            #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
-            let waited = None;
-            self.write(batch, on, emit, body, waited)
+            let emit = FrameEmit {
+                deadline: left.get(),
+                ..emit
+            };
+            self.write(batch, on, emit, body)
         };
         let conduits = &self.tx.conduits;
         // A probe's one try is the first try of a take that tries until the lock is free, through
@@ -2268,11 +2268,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                let mut spent = left.take().unwrap_or_else(|| emit.deadline.made());
+                let mut spent = left.get();
                 let reliability =
                     crate::reliability::Reliability::from_reliable_bool(emit.reliable);
                 let room = self.room_within(reliability, on.priority, false, &mut spent);
-                left.set(Some(spent));
+                left.set(spent);
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
@@ -2316,9 +2316,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         batch: &mut BatchTx,
         on: PushOn,
-        emit: FrameEmit<'_>,
+        emit: FrameEmit,
         encode_body: &dyn crate::tx_buf::WireWrite,
-        waited: Option<crate::tx_deadline::PushDeadline>,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
         let PushOn {
@@ -2328,32 +2327,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ..
         } = on;
         let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
-        let wire = LinkWire::new(self);
-        let message = PlaceMessage {
-            priority,
-            reliable: emit.reliable,
-            express: false,
-            droppable: emit.deadline.droppable(),
-            #[cfg(feature = "link-loss-detail")]
-            control: on.control,
-        };
         #[cfg(feature = "transport-batching")]
         let windows = self.tx.conduits.windows();
         #[cfg(feature = "transport-batching")]
         let in_window = window_joins(windows, held);
-        // A lean message is a batch of its own, which joins no frame.
-        #[cfg(all(feature = "transport-batching", feature = "transport-lowlatency"))]
-        let joins = in_window && !on.lean;
-        #[cfg(all(feature = "transport-batching", not(feature = "transport-lowlatency")))]
-        let joins = in_window;
-        // A message of a window first joins the frame its lane holds open, the one decision made
-        // before anything a frame's opening asks: its limits, its number and the deadline.
-        #[cfg(feature = "transport-batching")]
-        if joins {
-            if let Some(joined) = batch.place.join_window(&wire, message, encode_body) {
-                return Pushed::Written(joined);
-            }
-        }
         // A frame the link fails ahead of the message is told with the message, as a batch the
         // message itself sends ahead is (`PushOutcome::Lost`).
         #[cfg(feature = "transport-batching")]
@@ -2374,11 +2351,19 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
-        let deadline = waited.unwrap_or_else(|| emit.deadline.made());
+        let wire = LinkWire::new(self);
+        let message = PlaceMessage {
+            priority,
+            reliable: emit.reliable,
+            express: false,
+            droppable: emit.deadline.droppable(),
+            #[cfg(feature = "link-loss-detail")]
+            control: on.control,
+        };
         // A lean message is a batch of its own, which leaves no frame open behind it.
         #[cfg(feature = "transport-lowlatency")]
         if on.lean {
-            let pushed = place.push_lean(&wire, message, encode_body, reserved, deadline);
+            let pushed = place.push_lean(&wire, message, encode_body, reserved, emit.deadline);
             return Pushed::Written(pushed);
         }
         let pushed = place.push_riding(
@@ -2389,7 +2374,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 in_window,
                 reserved,
             },
-            deadline,
+            emit.deadline,
         );
         match pushed {
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
@@ -3121,7 +3106,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         try_lock: bool,
         reserved: bool,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        use crate::tx_deadline::{DeadlineAsk, PushOutcome};
+        use crate::tx_deadline::{PushDeadline, PushOutcome};
         if !self.link.transport_available.is_open() {
             return Err(crate::send_wire_error::SendWireError::TransportUnavailable);
         }
@@ -3135,9 +3120,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             }
         }
         let deadline = if reserved {
-            DeadlineAsk::covered(message.droppable(conf), conf)
+            PushDeadline::covered(message.droppable(conf), conf)
         } else {
-            DeadlineAsk::new(message.droppable(conf), conf)
+            PushDeadline::new(message.droppable(conf), conf)
         };
         let route = self.route();
         let take = if try_lock {
@@ -4758,7 +4743,7 @@ pub(crate) enum Pushed {
 /// and a group's send alike. All `Copy`, so the grouping is free.
 #[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
-pub(crate) struct FrameEmit<'c> {
+pub(crate) struct FrameEmit {
     /// Reliable vs best-effort — selects the channel and the frame's R flag.
     pub(crate) reliable: bool,
     /// The outbound budget one frame may occupy; over it, the message
@@ -4769,11 +4754,10 @@ pub(crate) struct FrameEmit<'c> {
     /// This profile's reassembly cap — a chain longer than this is refused,
     /// because no same-profile peer could rejoin it. `usize::MAX` = no cap.
     pub(crate) max_reassembly_bytes: usize,
-    /// R2926 — how the message's congestion deadline is made: what is left of it after the ask
-    /// for the first frame's room, which a fragment chain asks again against before each further
-    /// fragment. Made where a frame opens or a wait for the conduit begins, not for a message that
-    /// joins the frame its window holds open.
-    pub(crate) deadline: crate::tx_deadline::DeadlineAsk<'c>,
+    /// R2926 — the message's congestion deadline, what is left of it after the
+    /// ask for the first frame's room: a fragment chain asks again before each
+    /// further fragment, against the same deadline.
+    pub(crate) deadline: crate::tx_deadline::PushDeadline,
     /// The bound the message's codec gives its bytes: a frame sent whole asks a slot of it. A
     /// lend-only build measures nothing.
     #[cfg(not(feature = "tx-lend-only"))]

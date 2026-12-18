@@ -1720,24 +1720,6 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         )
     }
 
-    /// `message`, of the window its sender rides, written into the frame its lane holds open with
-    /// nothing a frame's opening asks: the answer of the push where it joined, `None`, with
-    /// nothing written, where it opens a frame, which [`Self::push_riding`] then sends.
-    #[cfg(feature = "transport-batching")]
-    pub(crate) fn join_window<W: PlaceWire + ?Sized>(
-        &mut self,
-        wire: &W,
-        message: PlaceMessage,
-        body: &dyn WireWrite,
-    ) -> Option<Result<PushOutcome, SendWireError>>
-    where
-        L: BatchLend<W>,
-    {
-        let Self { lend, state, .. } = self;
-        let mut io = IoOf { lend, wire };
-        state.join_window(as_body(&mut io), message, body)
-    }
-
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
     /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
     /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
@@ -1860,12 +1842,26 @@ impl PlaceState {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        match self.join(io, lane, ride.in_window, body) {
-            Some(Ok(())) => return Ok(self.written(io, message.express, ride.in_window, may_wait)),
-            // The open frame has no room for it: the frame leaves, and the message opens one of
-            // its own.
-            None | Some(Err(CodecError::BufferOverflow)) => {}
-            Some(Err(error)) => return Ok(PushOutcome::Refused(error)),
+        // A message of a window joins the frame its lane holds open with nothing a frame's opening
+        // asks: no room of the link and no number.
+        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
+            let at = self.len;
+            match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
+                Ok(((), written)) => {
+                    self.len = at.saturating_add(written);
+                    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                    {
+                        self.messages = self.messages.saturating_add(1);
+                    }
+                    #[cfg(feature = "link-loss-detail")]
+                    self.loss.joined();
+                    return Ok(self.written(io, message.express, ride.in_window, may_wait));
+                }
+                // The open frame has no room for it: the frame leaves, and the message opens one
+                // of its own.
+                Err(CodecError::BufferOverflow) => {}
+                Err(error) => return Ok(PushOutcome::Refused(error)),
+            }
         }
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
@@ -2181,66 +2177,6 @@ impl PlaceState {
         }
         #[cfg(feature = "link-loss-count")]
         self.loss.opened();
-    }
-
-    /// `body`, a message of `lane` riding a window where `in_window` says so, written into the
-    /// frame open at the end of the batch: `None`, with nothing written, where it joins none, the
-    /// codec's answer where it does, [`CodecError::BufferOverflow`] where the frame has no room
-    /// for it. The one join of every push ([`Self::push_within`], [`Self::join_window`]).
-    fn join<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        lane: Lane,
-        in_window: bool,
-        body: &dyn WireWrite,
-    ) -> Option<Result<(), CodecError>> {
-        if !self.joins(lane, in_window) || !self.claim_holds(io) {
-            return None;
-        }
-        let at = self.len;
-        let joined = self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)));
-        Some(joined.map(|((), written)| {
-            self.len = at.saturating_add(written);
-            #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
-            {
-                self.messages = self.messages.saturating_add(1);
-            }
-            #[cfg(feature = "link-loss-detail")]
-            self.loss.joined();
-        }))
-    }
-
-    /// `message`, of the window its sender rides, written into the frame its lane holds open
-    /// and kept there for the messages after it, asking nothing a frame's opening asks: no
-    /// limits, no number, no deadline, no room. `None`, with nothing written, for a message
-    /// that opens a frame ([`Self::push_within`] then sends it): no frame of its lane open, a
-    /// datagram or a chain kept, a frame without room for it, an express message, and a lender
-    /// that keeps no frame open.
-    #[cfg(feature = "transport-batching")]
-    fn join_window<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        message: PlaceMessage,
-        body: &dyn WireWrite,
-    ) -> Option<Result<PushOutcome, SendWireError>> {
-        if message.express || !io.keeps_open() {
-            return None;
-        }
-        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-        if self.kept.is_some() {
-            return None;
-        }
-        let lane = Lane {
-            priority: self.limits.conduit_of(message.priority),
-            reliable: message.reliable,
-        };
-        #[cfg(feature = "link-loss-detail")]
-        self.loss.writes(&message);
-        match self.join(io, lane, true, body)? {
-            Ok(()) => Some(Ok(PushOutcome::Pushed)),
-            Err(CodecError::BufferOverflow) => None,
-            Err(error) => Some(Ok(PushOutcome::Refused(error))),
-        }
     }
 
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
@@ -4769,102 +4705,6 @@ mod tests {
         }
     }
 
-    /// A message of a window joins the frame its lane holds open asking nothing of what a frame's
-    /// opening asks: no room of the link, no number. A message of another lane, an express one
-    /// and one past the frame's room join nothing and write nothing, each left to the push that
-    /// opens a frame. Turned red by a join that asks the link for room or takes a number, by one
-    /// that writes what the frame has no room for, or by a join of an express message or of
-    /// another lane's.
-    #[cfg(feature = "transport-batching")]
-    #[test]
-    fn a_message_of_a_window_joins_the_open_frame_asking_nothing() {
-        let windowed = PlaceRide {
-            in_window: true,
-            ..ALONE
-        };
-        let join =
-            |place: &mut Place, socket: &Socket, message: PlaceMessage, bytes: &'static [u8]| {
-                let body = body(bytes);
-                place.join_window(socket, message, &body as &dyn WireWrite)
-            };
-        let socket = Socket::with_room(8);
-        let mut place = place(16, false);
-        assert_eq!(
-            join(&mut place, &socket, message(true, false), b"a"),
-            None,
-            "no frame is open yet"
-        );
-        assert_eq!(
-            ride(&mut place, &socket, message(true, false), b"a", windowed),
-            Ok(PushOutcome::Pushed),
-            "CONTROL: the window's frame opens"
-        );
-        let asks = socket.room_asks.get();
-        let numbered = place.next_sn(Priority::DEFAULT, true);
-        assert_eq!(
-            join(&mut place, &socket, message(true, false), b"b"),
-            Some(Ok(PushOutcome::Pushed))
-        );
-        assert_eq!(socket.room_asks.get(), asks, "no room asked");
-        assert_eq!(
-            place.next_sn(Priority::DEFAULT, true),
-            numbered,
-            "no number taken"
-        );
-        let written = place.batch_len();
-        let express = PlaceMessage {
-            express: true,
-            ..message(true, false)
-        };
-        for (refused, message, bytes) in [
-            ("another lane", message(false, true), &b"c"[..]),
-            ("express", express, &b"d"[..]),
-            (
-                "past the frame's room",
-                message(true, false),
-                &b"efghijklmnopq"[..],
-            ),
-        ] {
-            let body = body(bytes);
-            assert_eq!(
-                place.join_window(&socket, message, &body as &dyn WireWrite),
-                None,
-                "{refused}"
-            );
-            assert_eq!(place.batch_len(), written, "nothing written: {refused}");
-        }
-        place.flush(&socket);
-        assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b"])]);
-    }
-
-    /// A message of a window joins nothing behind a datagram its full socket refused and its
-    /// place keeps, and writes nothing: the push that opens a frame offers the kept one first.
-    /// Only where a place keeps one, as a flush elsewhere waits on the full socket until it takes
-    /// the frame. Turned red by a join that writes behind the kept datagram.
-    #[cfg(all(feature = "transport-batching", wz_place_keeps))]
-    #[test]
-    fn a_message_of_a_window_joins_nothing_behind_a_kept_datagram() {
-        let windowed = PlaceRide {
-            in_window: true,
-            ..ALONE
-        };
-        let full = Socket::with_room(0);
-        let mut holding = place(16, true);
-        assert_eq!(
-            ride(&mut holding, &full, message(true, false), b"a", windowed),
-            Ok(PushOutcome::Pushed)
-        );
-        holding.flush(&full);
-        let written = holding.batch_len();
-        let body = body(b"b");
-        assert_eq!(
-            holding.join_window(&full, message(true, false), &body as &dyn WireWrite),
-            None,
-            "behind the kept datagram"
-        );
-        assert_eq!(holding.batch_len(), written, "nothing written");
-    }
-
     /// The frames a place sends whole through one call of its lender
     /// (`BatchLend::send_whole`), where the build has that call.
     #[cfg(wz_whole_frames)]
@@ -5532,6 +5372,51 @@ mod tests {
             [frame(true, 0, &[b"a", b"b"]), frame(true, 1, &[b"c"])]
         );
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
+    }
+
+    /// A message of a window joins the frame its lane holds open asking nothing of what a frame's
+    /// opening asks: no room of the link, no number. A message of another lane joins nothing and
+    /// opens a frame of its own, asking its room. Turned red by a join that asks the link for room
+    /// or takes a number, or by a message joining another lane's frame.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_message_of_a_window_joins_the_open_frame_asking_nothing() {
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let socket = Socket::with_room(8);
+        let mut place = place(16, false);
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"a", windowed),
+            Ok(PushOutcome::Pushed),
+            "CONTROL: the window's frame opens"
+        );
+        let asks = socket.room_asks.get();
+        let numbered = place.next_sn(Priority::DEFAULT, true);
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"b", windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert_eq!(socket.room_asks.get(), asks, "no room asked");
+        assert_eq!(
+            place.next_sn(Priority::DEFAULT, true),
+            numbered,
+            "no number taken"
+        );
+        assert_eq!(
+            ride(&mut place, &socket, message(false, false), b"c", windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert!(
+            socket.room_asks.get() > asks,
+            "another lane's message opens a frame, asking its room"
+        );
+        place.flush(&socket);
+        assert_eq!(
+            socket.seen(),
+            [frame(true, 0, &[b"a", b"b"]), frame(false, 0, &[b"c"])]
+        );
     }
 
     /// The place counts the messages of the frame open in it: none before one opens, one more

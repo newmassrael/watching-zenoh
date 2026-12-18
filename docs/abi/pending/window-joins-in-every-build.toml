@@ -1,14 +1,14 @@
 summary = '''
 A put of the program's batch window is appended to the frame its peer's link holds open in every
-build, by the one send every put makes, asking the link for nothing: no room, no number and no
-deadline. The capability `window-joins` that named this behaviour is retired:
-`ZEXT_CAP_WINDOW_JOINS` and `ZEXT_FEATURE_WINDOW_JOINS` are gone, its id is never given again, and
-`zext_capability_present` answers false for it. What reaches the peer is what it was.
+build, by the one send every put makes, asking the link for no room and taking no number. The
+capability `window-joins` that named this behaviour is retired: `ZEXT_CAP_WINDOW_JOINS` and
+`ZEXT_FEATURE_WINDOW_JOINS` are gone, its id is never given again, and `zext_capability_present`
+answers false for it. What reaches the peer is what it was.
 '''
 change = "break"
 reason = '''
 Every build of the library compiles the batch window, and the one send of a put joins the frame its
-link holds open before anything a frame's opening asks, whatever form the faces' send places take.
+link holds open with no room asked and no number taken, whatever form the faces' send places take.
 The capability chose a second body for such a put, which is gone with it: a name that chooses
 nothing would be a false surface, so the capability goes. Its header value of 0 in the zenoh-pico
 arm said that arm had no such body, which now no arm has.
