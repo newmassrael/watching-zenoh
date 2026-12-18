@@ -253,7 +253,13 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
             let sim = Sim::new(seed);
             let (first, second, engine) = on_two_faces(&sim, under(scope));
             let filter = publisher_filter(&engine);
-            engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+            engine.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    WireKey::literal().declared(),
+                )),
+            );
             let bare =
                 wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
             assert_eq!(

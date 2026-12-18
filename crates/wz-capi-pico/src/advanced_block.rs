@@ -45,7 +45,7 @@ use crate::advanced::AdvPubState;
 use crate::history_storage::HistoryStorage;
 use crate::last_timestamp::SessionTime;
 use crate::pubsub::{
-    z_publisher_options_default, z_publisher_options_t, PlainPublisher, QosLevels,
+    z_publisher_options_default, z_publisher_options_t, PicoLevels, PlainPublisher, QosLevels,
 };
 use crate::query::PlainQueryable;
 #[cfg(feature = "advanced-lent-storage")]
@@ -1489,11 +1489,14 @@ mod tests {
         let defaults = QosLevels::pico_default();
         let periodic = beacon_qos(false);
         assert_eq!(periodic, defaults);
-        assert_eq!(periodic.congestion_control(), CongestionControl::Drop);
+        assert_eq!(periodic.congestion_control, CongestionControl::Drop);
         let sporadic = beacon_qos(true);
-        assert_eq!(sporadic.congestion_control(), CongestionControl::Block);
+        assert_eq!(sporadic.congestion_control, CongestionControl::Block);
         assert_eq!(
-            sporadic.with_congestion_control(CongestionControl::Drop),
+            QosLevels {
+                congestion_control: CongestionControl::Drop,
+                ..sporadic
+            },
             defaults,
             "only the congestion control differs"
         );

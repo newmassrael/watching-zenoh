@@ -1042,6 +1042,117 @@ impl PlainPutParams {
     }
 }
 
+/// The QoS and the destination a declared entity sends every write with: what its declaration
+/// states in the fields every options struct of the C ABIs shares, as zenoh-pico's publisher
+/// keeps them (`vendor/zenoh-pico/include/zenoh-pico/net/publish.h` @ `_congestion_control`).
+/// Kept as the low [`Self::BITS`] bits of the facts word of the entity's write filter's row
+/// (`crate::session_tables::FilterFacts::word`), the one place they are kept: the row reads its
+/// plain way off them ([`Self::plain_params`]) and the entity's door lays them over a write
+/// ([`Self::apply`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QosLevels {
+    /// What a write does on a link with no room.
+    pub congestion_control: crate::qos::CongestionControl,
+    /// The priority it rides.
+    pub priority: Priority,
+    /// Whether it drains the open batch after it is sent.
+    pub is_express: bool,
+    /// The channel it rides.
+    pub reliability: Reliability,
+    /// Where it may go.
+    pub destination: Locality,
+}
+
+impl QosLevels {
+    /// How many low bits of a word the levels take ([`Self::to_bits`]).
+    pub const BITS: u32 = 9;
+
+    /// The low bits of a word the levels take.
+    pub const MASK: u32 = (1 << Self::BITS) - 1;
+
+    /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
+    /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
+    /// (6) and the destination (7, 8).
+    pub fn to_bits(self) -> u32 {
+        u32::from(self.priority.wire_byte() & 0b111)
+            | u32::from(self.congestion_control.nodrop_flag()) << 3
+            | u32::from(self.congestion_control.block_first_flag()) << 4
+            | u32::from(self.is_express) << 5
+            | u32::from(self.reliability == Reliability::Reliable) << 6
+            | u32::from(self.destination as u8 & 0b11) << 7
+    }
+
+    /// The levels [`Self::to_bits`] wrote in the low bits of `bits`; the bits above are not read.
+    pub fn of_bits(bits: u32) -> Self {
+        let bit = |at: u32| bits >> at & 1 == 1;
+        Self {
+            congestion_control: crate::qos::CongestionControl::from_flags(bit(3), bit(4)),
+            // Three bits, the mask's: the cast keeps them all.
+            priority: Priority::from_wire((bits & 0b111) as u8),
+            is_express: bit(5),
+            reliability: Reliability::from_reliable_bool(bit(6)),
+            destination: match bits >> 7 & 0b11 {
+                1 => Locality::SessionLocal,
+                2 => Locality::Remote,
+                _ => Locality::Any,
+            },
+        }
+    }
+
+    /// The levels a plain Put sent from `params` rides with: its priority, congestion control and
+    /// express flag read off its QoS byte, and where it carries none its own priority and express
+    /// flag and the default byte's congestion control.
+    pub fn of_plain(params: &PlainPutParams) -> Self {
+        Self {
+            congestion_control: params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+            priority: params.qos.map_or(params.priority, |qos| qos.priority()),
+            is_express: params.qos.map_or(params.express, |qos| qos.is_express()),
+            reliability: Reliability::from_reliable_bool(params.reliable),
+            destination: params.destination,
+        }
+    }
+
+    /// The plain way a write of these levels that brings nothing of its own is sent: read off them
+    /// as a put they are laid over ([`Self::apply`]) states it, with no put made to read it from.
+    /// `None` in a build with no Push codec, as [`PlainPutParams::of_qos`] answers.
+    pub fn plain_params(self) -> Option<PlainPutParams> {
+        PlainPutParams::of_qos(
+            self.destination,
+            self.reliability == Reliability::Reliable,
+            Some(QosLevel::from_parts(
+                self.priority,
+                self.congestion_control,
+                self.is_express,
+            )),
+        )
+    }
+
+    /// These, of an entity addressed to one node: its writes reach none of the session's own
+    /// subscribers, so its destination is `Remote`. `None` for an entity declared for the
+    /// session's own subscribers alone, which no node is.
+    pub fn addressed(self) -> Option<Self> {
+        (self.destination != Locality::SessionLocal).then_some(Self {
+            destination: Locality::Remote,
+            ..self
+        })
+    }
+
+    /// Lay these over `opts`, where they lie: one body for every door that sends with them, out
+    /// of line so that none holds a copy of the five setters. A build with no QoS byte
+    /// (`pubsub-qos`) lays its reliability and destination alone.
+    #[inline(never)]
+    pub fn apply(self, opts: &mut PublishOptions<'_>) {
+        #[cfg(feature = "pubsub-qos")]
+        {
+            opts.set_priority(self.priority);
+            opts.set_congestion_control(self.congestion_control);
+            opts.set_express(self.is_express);
+        }
+        opts.reliability = self.reliability;
+        opts.allowed_destination = self.destination;
+    }
+}
+
 /// W3 (SCE pin 7a94d084a) — typed reject from the literal / direct-aliased publish path (the
 /// tokio engine's `Session::publish` / `Session::publish_aliased` and its `Publisher` handles).
 /// These paths do not resolve the outbound mapping table (so they cannot produce
@@ -1279,6 +1390,60 @@ metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
 #[cfg(test)]
 mod plain_put_tests {
     use super::*;
+
+    /// The levels a write is sent with are read back off the bits they are kept in and off the
+    /// plain facts they make, and a plain Put that carries no QoS byte rides its own priority and
+    /// express flag. Turned red by a `QosLevels::of_plain` that reads the priority or the express
+    /// flag apart from the QoS byte it carries, or by bits that lose a level.
+    #[test]
+    fn qos_levels_read_back_off_their_bits_and_their_plain_facts() {
+        let levels = QosLevels {
+            congestion_control: crate::qos::CongestionControl::Block,
+            priority: Priority::from_wire(6),
+            is_express: true,
+            reliability: Reliability::BestEffort,
+            destination: Locality::SessionLocal,
+        };
+        assert_eq!(QosLevels::of_bits(levels.to_bits()), levels, "bits");
+        assert_eq!(levels.to_bits() & !QosLevels::MASK, 0, "within the mask");
+        #[cfg(feature = "codec-push")]
+        assert_eq!(
+            levels
+                .plain_params()
+                .map(|params| QosLevels::of_plain(&params)),
+            Some(levels),
+            "facts"
+        );
+        let bare = PlainPutParams {
+            destination: Locality::Any,
+            qos: None,
+            reliable: true,
+            express: true,
+            priority: Priority::from_wire(1),
+        };
+        assert_eq!(
+            QosLevels::of_plain(&bare),
+            QosLevels {
+                congestion_control: QosLevel::DEFAULT.congestion(),
+                priority: Priority::from_wire(1),
+                is_express: true,
+                reliability: Reliability::Reliable,
+                destination: Locality::Any,
+            },
+            "no QoS byte"
+        );
+        assert_eq!(levels.addressed(), None, "the session's own alone");
+        assert_eq!(
+            QosLevels {
+                destination: Locality::Any,
+                ..levels
+            }
+            .addressed()
+            .map(|addressed| addressed.destination),
+            Some(Locality::Remote),
+            "addressed"
+        );
+    }
 
     /// A lent encoding is what the publish carries, read where its holder keeps it, and options
     /// kept past the call keep a copy of it: the holder's own is left as it was.

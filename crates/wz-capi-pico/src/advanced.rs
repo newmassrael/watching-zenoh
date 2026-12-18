@@ -694,11 +694,13 @@ pub(crate) unsafe fn declare_advanced_publisher(
             // options, read by the one function that reads them for a plain
             // publisher, and consumed at the point pico's `z_declare_publisher`
             // consumes them.
-            let declared = crate::pubsub::QosLevels::declared_by(if options.is_null() {
-                core::ptr::null()
-            } else {
-                &(*options).publisher_options
-            });
+            let declared = <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(
+                if options.is_null() {
+                    core::ptr::null()
+                } else {
+                    &(*options).publisher_options
+                },
+            );
             // The publisher's own and, where it keeps one, its cache's.
             #[cfg(feature = "congestion-control-check")]
             if !options.is_null() {

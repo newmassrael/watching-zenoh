@@ -2416,9 +2416,18 @@ fn a_puts_way_is_read_off_its_filters_word() {
     };
     tables.keep_write_filter_plain(
         to_peers,
-        Some((way(Locality::Remote), KeyexprRef::by_id(0))),
+        Some((
+            crate::publish_options::QosLevels::of_plain(&way(Locality::Remote)),
+            KeyexprRef::by_id(0),
+        )),
     );
-    tables.keep_write_filter_plain(to_all, Some((way(Locality::Any), KeyexprRef::by_id(0))));
+    tables.keep_write_filter_plain(
+        to_all,
+        Some((
+            crate::publish_options::QosLevels::of_plain(&way(Locality::Any)),
+            KeyexprRef::by_id(0),
+        )),
+    );
     let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
         verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
             holds_back,
@@ -2930,7 +2939,13 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
             express: false,
             priority: crate::qos::Priority::DEFAULT,
         };
-        tables.keep_write_filter_plain(filter, Some((way, KeyexprRef::by_id(0))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&way),
+                KeyexprRef::by_id(0),
+            )),
+        );
         assert!(tables
             .write_filters()
             .get(filter)
@@ -9848,14 +9863,26 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
             express: false,
             priority: crate::qos::Priority::DEFAULT,
         };
-        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(declared.id))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&params),
+                KeyexprRef::by_id(declared.id),
+            )),
+        );
         assert_eq!(
             head(&tables),
             PutHead::new(declared.id, qos.unwrap_or(QosLevel::DEFAULT)),
             "the head of the declaration, qos {qos:?}"
         );
         assert!(head(&tables).is_some(), "a declared id has a head");
-        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&params),
+                KeyexprRef::by_id(0),
+            )),
+        );
         assert_eq!(head(&tables), None, "the whole key has none");
     }
 }
@@ -9890,7 +9917,13 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
         priority: crate::qos::Priority::DEFAULT,
     };
     for filter in [listed, other] {
-        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&params),
+                KeyexprRef::by_id(0),
+            )),
+        );
     }
     let row = |filter| tables.write_filters().get(filter).expect("declared");
     let head = |filter| row(filter).plain().expect("a way kept").head;
@@ -9939,7 +9972,10 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         priority: crate::qos::Priority::DEFAULT,
     };
     let at = KeyexprRef::by_id(declared.id);
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     let row = tables.write_filters().get(filter).unwrap();
     assert!(row.planned_put("demo/x").is_none(), "no plan yet");
     assert!(
@@ -9982,7 +10018,10 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         "a forgotten plan is not taken"
     );
     assert!(row.keep_plan(named), "planned again");
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     let row = tables.write_filters().get(filter).unwrap();
     assert!(
         row.planned_put("demo/x").is_none(),
@@ -10037,7 +10076,10 @@ fn a_key_is_named_at_its_declarations_row() {
         KeyexprRef::by_id(0),
         KeyexprRef::by_id(99),
     ] {
-        tables.keep_write_filter_plain(filter, Some((params, key)));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((crate::publish_options::QosLevels::of_plain(&params), key)),
+        );
         assert!(way(&tables).is_some(), "a way kept for {key:?}");
     }
     tables.keep_write_filter_plain(filter, None);
@@ -10071,7 +10113,13 @@ fn a_key_is_named_at_its_declarations_row() {
 
     // A filter the tables no longer hold keeps nothing, and its row reads as none.
     let _ = tables.undeclare_write_filter(filter, |_, _| {});
-    tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(other.id))));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((
+            crate::publish_options::QosLevels::of_plain(&params),
+            KeyexprRef::by_id(other.id),
+        )),
+    );
     assert!(way(&tables).is_none());
 }
 
@@ -12140,6 +12188,44 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     );
 }
 
+/// A write filter's plain way is read off the levels its facts word keeps: the levels stated are
+/// kept in the word's low bits, the bits above them as the entity's ABI left them, and the facts a
+/// bare put is sent from are those the levels make; a general way keeps none. Turned red by a
+/// `SessionTables::keep_write_filter_plain` that writes the levels over the ABI's bits or keeps
+/// none, or a `WriteFilterRow::plain_params` read from anything but the word.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
+    use crate::publish_options::QosLevels;
+    use core::sync::atomic::Ordering;
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/x", false)
+        .unwrap()
+        .handle;
+    let levels = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(2),
+        is_express: true,
+        reliability: crate::sample::Reliability::BestEffort,
+        destination: Locality::Remote,
+    };
+    let above = 0b1_0110 << FilterFacts::KIND_AT
+        | FilterFacts::HAS_ENCODING
+        | 7 << FilterFacts::ENCODING_AT;
+    let row = tables.write_filters().get(filter).unwrap();
+    row.filter_facts().word().store(above, Ordering::Relaxed);
+    tables.keep_write_filter_plain(filter, Some((levels, KeyexprRef::by_id(0))));
+    let word = row.filter_facts().word().load(Ordering::Relaxed);
+    assert_eq!(word & !QosLevels::MASK, above, "the ABI's bits");
+    assert_eq!(row.filter_facts().levels(), levels, "levels");
+    assert_eq!(row.filter_facts().encoding(), Some(7), "encoding");
+    assert!(row.plain_params().is_some(), "CONTROL: a way kept");
+    assert_eq!(row.plain_params(), levels.plain_params(), "the way");
+    tables.keep_write_filter_plain(filter, None);
+    assert_eq!(row.plain_params(), None, "the general way");
+}
+
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
 /// while the row stands whatever is asked after, and none before it is asked; a filter the tables
 /// do not hold is refused.
@@ -13231,12 +13317,18 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     };
     let at = KeyexprRef::by_id(declared.id);
     let plain = |tables: &Tables| tables.write_filters().get(filter).unwrap().plain();
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     assert!(plain(&tables).is_some(), "CONTROL: kept for every node");
     let node = SessionZid::new(&[0xc7]).expect("a zid");
     assert!(tables.address_write_filter(filter, node));
     assert!(plain(&tables).is_none(), "let go of by the address");
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     assert!(plain(&tables).is_none(), "not kept once addressed");
 }
 
@@ -15656,7 +15748,10 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", own, KeyexprRef::default()),
-        filter("demo/p", Some(params)),
+        filter(
+            "demo/p",
+            Some(crate::publish_options::QosLevels::of_plain(&params)),
+        ),
     )
     .expect("a filter with room");
     let mine = made.own.expect("its own declaration");
@@ -15667,7 +15762,13 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let facts = unsafe { row.facts().as_ptr().read() };
     assert_eq!(facts, [made.id as usize], "facts");
     let way = row.plain().expect("a way kept from the put");
-    assert_eq!(way.params, params, "params");
+    assert_eq!(
+        row.filter_facts().levels(),
+        crate::publish_options::QosLevels::of_plain(&params),
+        "levels"
+    );
+    #[cfg(not(feature = "codec-push"))]
+    let _ = way;
     #[cfg(feature = "codec-push")]
     assert_eq!(
         way.head,
@@ -15693,7 +15794,10 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", KeyStated::Given { retraction: None }, given),
-        filter("demo/p", Some(params)),
+        filter(
+            "demo/p",
+            Some(crate::publish_options::QosLevels::of_plain(&params)),
+        ),
     )
     .expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();

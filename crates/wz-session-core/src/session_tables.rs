@@ -61,6 +61,8 @@ use core::fmt;
 // Chosen by what the target has and not by the profile, since the module is built on every core:
 // one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
 // for every core with no 64-bit atomic, and so for that one.
+#[cfg(not(target_has_atomic = "32"))]
+use crate::atomic_update::TryUpdate;
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
 #[cfg(not(target_has_atomic = "32"))]
@@ -80,6 +82,7 @@ use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
 use crate::policy_binding::{Bound, PolicyValue};
+use crate::publish_options::QosLevels;
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
@@ -1577,8 +1580,13 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// words, read where they lie while the row stands, so the ABI keeps no record of the entity of
 /// its own: the entity's id, written as the row is put by the entity's one declaration
 /// ([`SessionTables::declare`]), zero for a filter declared apart from an entity; and beside them
-/// the ABI's one word of what every write of the entity is sent with ([`Self::word`]). The core
-/// never reads them; they hold nothing to let go of.
+/// the one word of what every write of the entity is sent with ([`Self::word`]). They hold nothing
+/// to let go of.
+///
+/// The word's layout is the core's below bit [`Self::KIND_AT`]: the entity's QoS and destination
+/// ([`QosLevels`], which the row reads its plain way off), whether it was declared with an
+/// encoding ([`Self::HAS_ENCODING`]) and that encoding's packed id. The bits from
+/// [`Self::KIND_AT`] up are the declaring ABI's, of its entity's kind.
 // `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
@@ -1589,17 +1597,54 @@ pub struct FilterFacts {
 }
 
 impl FilterFacts {
+    /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
+    /// [`Self::ENCODING_AT`].
+    pub const HAS_ENCODING: u32 = 1 << QosLevels::BITS;
+
+    /// Where the word keeps the packed id of the encoding the entity was declared with.
+    pub const ENCODING_AT: u32 = QosLevels::BITS + 1;
+
+    /// How many bits the packed id takes: an encoding's id of 16 bits and its schema's mark.
+    pub const ENCODING_BITS: u32 = 17;
+
+    /// The first of the word's bits the declaring ABI keeps of its entity's kind.
+    pub const KIND_AT: u32 = Self::ENCODING_AT + Self::ENCODING_BITS;
+
     /// No fact written yet: every word zero.
     pub const fn zero() -> Self {
-        Self::of(0)
+        Self::of(0, 0)
     }
 
-    /// The facts of the entity numbered `entity`.
-    const fn of(entity: EntityId) -> Self {
+    /// The facts of the entity numbered `entity`, its word `word`.
+    const fn of(entity: EntityId, word: u32) -> Self {
         Self {
             words: core::cell::UnsafeCell::new([entity as usize]),
-            word: AtomicU32::new(0),
+            word: AtomicU32::new(word),
         }
+    }
+
+    /// The QoS and the destination every write of the entity is sent with, as its word keeps them.
+    pub fn levels(&self) -> QosLevels {
+        QosLevels::of_bits(self.word.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The packed id of the encoding the entity was declared with, as its word keeps it; `None`
+    /// for none.
+    pub fn encoding(&self) -> Option<u32> {
+        let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
+        (word & Self::HAS_ENCODING != 0)
+            .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
+    }
+
+    /// Keep `levels` in the word, its other bits as they are.
+    fn keep_levels(&self, levels: QosLevels) {
+        let bits = levels.to_bits();
+        // The closure always answers a word, so the update cannot fail.
+        let _ = self.word.try_update(
+            core::sync::atomic::Ordering::Relaxed,
+            core::sync::atomic::Ordering::Relaxed,
+            |word| Some(word & !QosLevels::MASK | bits),
+        );
     }
 
     /// The words, where they lie.
@@ -2194,14 +2239,13 @@ enum FilterNumber<'a> {
 }
 
 /// How a write of a write filter's entity that brings nothing of its own is sent the plain way:
-/// the facts it is sent from and the head they write. The declaration that names the entity's key
-/// is not kept here: the entity names it on every write (its wire key), and the row holds it
-/// (`WriteFilterRow::own`).
+/// the head the facts it is sent from write. The facts are not kept here: the row's facts word
+/// keeps the levels they are read off ([`WriteFilterRow::plain_params`]). Nor is the declaration
+/// that names the entity's key: the entity names it on every write (its wire key), and the row
+/// holds it (`WriteFilterRow::own`).
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
 pub struct PlainWay {
-    /// The facts the Put is sent from.
-    pub params: crate::publish_options::PlainPutParams,
     /// The Put's bytes up to its payload's length, written once here for the declaration that
     /// names the entity's key and the QoS: `None` for a key no declaration names by an id.
     #[cfg(feature = "codec-push")]
@@ -2210,13 +2254,15 @@ pub struct PlainWay {
 
 #[cfg(feature = "alloc")]
 impl PlainWay {
-    /// The way a write of an entity on `key` is sent the plain way from `params`, named by the
+    /// The way a write of an entity on `key` is sent the plain way with `levels`, named by the
     /// declaration `named`: the one making of a way, whether the entity's declaration keeps it as
     /// its row is put ([`SessionTables::declare`]) or its entity states it again
-    /// ([`SessionTables::keep_write_filter_plain`]). Out of line: the declaration's one body
-    /// would otherwise make the way inline, beside every other kind it declares.
+    /// ([`SessionTables::keep_write_filter_plain`]). `None` in a build that sends no plain Put
+    /// ([`QosLevels::plain_params`]). Out of line: the declaration's one body would otherwise make
+    /// the way inline, beside every other kind it declares.
     #[inline(never)]
-    fn of(params: crate::publish_options::PlainPutParams, named: KeyexprRef, key: &str) -> Self {
+    fn of(levels: QosLevels, named: KeyexprRef, key: &str) -> Option<Self> {
+        let params = levels.plain_params()?;
         // A key named by no declaration is named by its id in the build's key table on a link
         // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
         // written for that id here, once, so a put planned for links that all name it so reads the
@@ -2231,15 +2277,14 @@ impl PlainWay {
         let _ = key;
         // A build with no Push codec writes no head, and reads nothing of the declaration.
         #[cfg(not(feature = "codec-push"))]
-        let _ = named;
-        Self {
-            params,
+        let _ = (named, params);
+        Some(Self {
             #[cfg(feature = "codec-push")]
             head: crate::lent_push::PutHead::new(
                 named.id,
                 params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
             ),
-        }
+        })
     }
 }
 
@@ -2461,6 +2506,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plain.get()
     }
 
+    /// The facts a write that brings nothing of its own is sent the plain way from, when its
+    /// entity said: read off the levels the row's facts word keeps ([`FilterFacts::levels`]).
+    #[cfg(feature = "alloc")]
+    pub fn plain_params(&self) -> Option<crate::publish_options::PlainPutParams> {
+        self.plain.get()?;
+        self.words.facts.levels().plain_params()
+    }
+
     /// Whether the session's own entities count.
     pub fn count_local(&self) -> bool {
         self.count_local.get().get()
@@ -2507,12 +2560,11 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if !same {
             return None;
         }
-        let way = self.plain.get()?;
-        let head = way.head?;
+        let head = self.plain.get()?.head?;
         Some(PlannedPut {
             key: crate::named_key::NamedKey::by_head(key, &head)?,
             head,
-            params: way.params,
+            params: self.words.facts.levels().plain_params()?,
         })
     }
 
@@ -4259,7 +4311,7 @@ struct FilterAsk<'a> {
     schema: Option<&'a [u8]>,
     entity: EntityId,
     #[cfg(feature = "alloc")]
-    plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
+    plain: Option<(QosLevels, KeyexprRef)>,
 }
 
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
@@ -6494,7 +6546,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         .admit(filters, filters_lend, key, form)?;
         #[cfg(feature = "alloc")]
-        let plain = plain.map(|(params, named)| PlainWay::of(params, named, key));
+        #[cfg(feature = "alloc")]
+        let levels = plain.map_or(0, |(levels, _)| levels.to_bits());
+        #[cfg(feature = "alloc")]
+        let plain = plain.and_then(|(levels, named)| PlainWay::of(levels, named, key));
+        #[cfg(not(feature = "alloc"))]
+        let levels = 0;
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
             named: match name.map(|name| HeldInterest {
@@ -6520,7 +6577,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             listeners: 0,
             words: FilterWords {
                 loan: KeyLoan::zero(),
-                facts: FilterFacts::of(entity),
+                facts: FilterFacts::of(entity, levels),
             },
             schema,
             #[cfg(feature = "filter-room")]
@@ -7089,14 +7146,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Keep how a write of write filter `filter`'s entity that brings nothing of its own is sent
-    /// the plain way, `None` for the general way: the facts it is sent from, and the head they
-    /// write for the declaration naming its key, which only its id is read of. A filter the tables
-    /// do not hold keeps nothing.
+    /// the plain way, `None` for the general way: the levels it is sent with, kept in the row's
+    /// facts word, and the head they write for the declaration naming its key, which only its id
+    /// is read of. A filter the tables do not hold keeps nothing.
     #[cfg(feature = "alloc")]
     pub fn keep_write_filter_plain(
         &self,
         filter: WriteFilterHandle,
-        plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
+        plain: Option<(QosLevels, KeyexprRef)>,
     ) {
         let Some(row) = self
             .kept_write_filters()
@@ -7109,8 +7166,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
+        if let Some((levels, _)) = plain {
+            row.words.facts.keep_levels(levels);
+        }
         row.plain
-            .set(plain.map(|(params, named)| PlainWay::of(params, named, row.key.as_str())));
+            .set(plain.and_then(|(levels, named)| PlainWay::of(levels, named, row.key.as_str())));
     }
 
     /// The next write filter at or after `cursor` that has a listener and whose status changed,

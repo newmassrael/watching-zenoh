@@ -3224,7 +3224,13 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             .with_congestion_control(CongestionControl::Drop)
             .plain_put_params()
             .expect("a plain put");
-        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        listener.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         sim.turns_to_rest();
         let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
         let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
@@ -3364,7 +3370,13 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         .with_congestion_control(CongestionControl::Block)
         .plain_put_params()
         .expect("a plain put");
-    listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    listener.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            wire.declared(),
+        )),
+    );
     sim.turns_to_rest();
     let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
@@ -3571,7 +3583,13 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
             .with_congestion_control(CongestionControl::Drop)
             .plain_put_params()
             .expect("a plain put");
-        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        listener.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                wire.declared(),
+            )),
+        );
         sim.turns_to_rest();
         let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
         let heard_each = || {

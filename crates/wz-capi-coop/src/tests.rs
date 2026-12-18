@@ -5058,7 +5058,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
     engine.keep_write_filter_plain(
         filter,
         Some((
-            params,
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
             wz_session_core::session_tables::KeyexprRef::by_id(0),
         )),
     );
