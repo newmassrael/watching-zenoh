@@ -11674,6 +11674,21 @@
       "carry_forward_bullets": [
         "A field that projects an impl associated alias whose body names a generic carrier (type Cfg = Head<Value>) is not marked as carrying by the old or the new walk; that hole is the gate lane's next item."
       ]
+    },
+    "Round 6439": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check now marks the generic carriers inside an impl associated type a field projects (type Cfg = Head<Value> carries through Head), and counts a generic as carrying its parameter only when it keeps that parameter by value under the same rules the holders follow: a pointer, a borrow, a shared count or a marker keeps nothing, and a NonNull a Drop frees keeps.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: each impl associated type is walked once for whether it carries, the generics its body gives a value and what it projects; the projections a field reaches are gathered on a work list and their generics become carriers. params_kept computes which parameters a generic keeps by value to a fixpoint; carried_in follows only those arguments. Tests for both, positive and negative."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests pass; clippy wz-corpus -D warnings rc 0; on a throwaway merge with a register carrying two rows, the entity listing passed with carried findings 0 (the pointer handle that was counted as carrying a row is no longer)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Counting a place nested in another place once, and counting an owner's parts by part, are the gate lane's next items."
+      ]
     }
   },
   "inventory_entries": {
