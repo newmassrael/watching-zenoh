@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: a unit that establishes its link has the session served in its walk (took && !settled && established), as InputTurn::end does, so the first keep-alive tick placed at establishment (c7e2ca1322) is judged in that turn and a quiet read no longer ends with a zero wait; plus the rearms_read <= polls counter fix.
+'''
+changes = '''
+wz-session-core walk.rs run_rx serve rule; the rearms counter; test a_unit_that_establishes_its_link_has_the_session_served_in_its_walk.
+'''
+verification = '''
+Lane: new test passes; walk 18/18; c7e2ca1322 tests ok (session-unicast,codec-open-body,codec-init-body,transport-keepalive); a_connection c3, c1 ok; clippy session-core and coop c3, c1 rc 0; 14 static gates rc 0. Wire: the first KeepAlive after establishment now leaves before the declaration replay, the pico task order.
+'''
+carry = '''
+c1 a_round_trip red since before c7e2ca1322: read-turn lane bisects. Size of the serve rule measured by the coordinator.
+'''
