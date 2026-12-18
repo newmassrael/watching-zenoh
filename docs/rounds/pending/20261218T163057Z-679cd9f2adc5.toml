@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the wz-capi-coop lib tests did not compile in the shipped image forms (client: dead_code; pdef and api: E0599 up_wires_at), because test helpers used only by the std-gated tests module carried a plain cfg(test). Each helper now carries the cfg of its users; only cfg(test) attributes narrow, no shipped body moves.
+'''
+changes = '''
+crates/wz-capi-coop: cfg attributes of LifeWords, life_words, copies_of_the_state, the dial-role test helpers, lend_exhausted, put.rs test counters and Takes.plans/namings, Reach::every, NoChildren.
+'''
+verification = '''
+check --lib --profile test and check --tests rc 0 in the client, pdef and api image forms (first errors before: client 4 dead_code, pdef and api E0599); clippy --all-targets -D warnings rc 0 in those three forms and the default; 14 static gates pass.
+'''
+carry = '''
+Legs that run these forms' lib tests come in a following item; in no-std forms only the inline unit tests compile, the simulated suite needs std.
+'''
