@@ -1,0 +1,9 @@
+title = "a reply's extensions written from its fields, no entry list"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+estimate = [900, 1800]
+after = ["codec-tx-S2"]
