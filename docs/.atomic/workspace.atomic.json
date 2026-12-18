@@ -11756,6 +11756,21 @@
       "carry_forward_bullets": [
         "The query entity keeps GetSend's fields that hold rows by value as a second place; that is the query lane's. The declaration branch lands next, as the first entity with one holder and one place."
       ]
+    },
+    "Round 6444": {
+      "decision_summary": "Build fix: wz-session-core failed in the router forms of wz-capi-coop with a method never used. The trait's default forgets_first was gated on four features while its one caller and its impl also needed carries-interest-answer; the five-feature predicate had been copied by hand to twenty places in pubsub.rs and the trait method got a shorter copy. The predicate is now one build cfg, wz_owes_interest, set once in build.rs, and every place, the trait method included, reads that name.",
+      "changes_bullets": [
+        "crates/wz-session-core/build.rs declares and sets wz_owes_interest; crates/wz-session-core/src/pubsub.rs reads it at the twenty sites and on forgets_first (one not() form). scripts/lib/feature_gate_diagnostic.py moves carries-interest-answer from the compound-cfg deferral to its own no-public-path row, as session-unicast-open moved when wz_held_answer named it."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0; feature_public_surface_census --check rc 0. Lane: wz-capi-coop check --tests in threads,router, threads,router,query and listen,threads,router rc 0; wz-session-core check default and carries-interest-answer rc 0; wz-session-core clippy --all-targets -D warnings rc 0; feature_gate_diagnostic --selftest and --check rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The red came in with 4c37a08e9e, landed by another session; its forms were not among those it checked."
+      ]
     }
   },
   "inventory_entries": {
