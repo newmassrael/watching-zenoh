@@ -698,7 +698,7 @@ fn lend_parts(
     crate::bytes::lend_runs(
         &view.payload,
         [&attachment, &schema, &ReplyRun::EMPTY],
-        pieces == HeldPayloadPieces::Whole,
+        wz_session_core::policy_binding::in_build(pieces) == HeldPayloadPieces::Whole,
         &mut |payload, [attachment, schema, _]| {
             then(&ReplyParts {
                 payload,
@@ -2226,8 +2226,8 @@ mod tests {
     /// Under `held-payload-pieces` at `fragments` a reply's payload its answerer lends along a chain
     /// of its chunks is lent as a chain of those pieces, no byte copied, and refused the contiguous
     /// view, while its attachment lent so is laid whole; a reply kept past the call lays its payload
-    /// whole; and a payload too long for any block is lent all the same, as nothing copies it.
-    /// Turned red by a payload laid whole under `fragments` (`lend_parts`), a marshal that views
+    /// whole; and a payload too long for any block is lent all the same, as nothing copies it. A
+    /// build whose domain leaves `fragments` out reads it as `whole`. Turned red by a payload laid whole under `fragments` (`lend_parts`), a marshal that views
     /// its sample's slice in place of the chain (`ReplyMarshal::lent`), or a kept copy that reads
     /// that slice (`SampleParts::write_kept`).
     #[test]
@@ -2274,11 +2274,19 @@ mod tests {
             });
         });
         assert!(lent);
+        // A build whose domain leaves `fragments` out lays the payload whole, as it reads `whole`.
+        let fragments = wz_session_core::policy_binding::in_build(HeldPayloadPieces::Fragments)
+            == HeldPayloadPieces::Fragments;
+        let (pieces, flat) = if fragments {
+            (slices, false)
+        } else {
+            (1, true)
+        };
         assert_eq!(
             read,
             Some((
-                slices,
-                false,
+                pieces,
+                flat,
                 b"PAYLOAD".to_vec(),
                 Some(b"ATTACHED".to_vec()),
                 Some(b"PAYLOAD".to_vec())
@@ -2298,14 +2306,16 @@ mod tests {
             ..stamped(None)
         };
         let mut len = None;
-        assert!(lend_parts(
-            &too_long,
-            HeldPayloadPieces::Fragments,
-            &mut |parts| {
-                len = Some(parts.payload.len());
-            }
-        ));
-        assert_eq!(len, Some(1 << 40), "lent where it lies, not copied");
+        let lent = lend_parts(&too_long, HeldPayloadPieces::Fragments, &mut |parts| {
+            len = Some(parts.payload.len());
+        });
+        if fragments {
+            assert!(lent);
+            assert_eq!(len, Some(1 << 40), "lent where it lies, not copied");
+        } else {
+            assert!(!lent, "laid whole, no block holds it");
+            assert_eq!(len, None);
+        }
     }
 
     /// A reply and a reply error are cloned through one body: each owned copy holds a kept reply

@@ -49,6 +49,7 @@ use crate::limit_binding::Quota;
 #[cfg(feature = "alloc")]
 use crate::limits::SessionLimits;
 use crate::policy::{LinkTakeover, LinkTieOrder};
+use crate::policy_binding::PolicyValue;
 
 mod generated {
     // Emitted by the xtask (`regen_statecharts_and_pools`) into one directory, so each unit names
@@ -102,9 +103,11 @@ pub fn held_link(zid: &[u8], dialled: bool, established: bool) -> HeldLink {
 }
 
 /// What answers, under `takeover`, whether a link taken off a port takes the place of a link held
-/// to its node in this build, whose package is the slot's ([`takeover_by`]).
+/// to its node in this build, whose package is the slot's ([`takeover_by`]). The value is read by
+/// the build's domain here and not in [`takeover_by`], whose package a test chooses: `package` is in
+/// the domain only where the slot's package answers.
 pub fn takeover(takeover: LinkTakeover) -> Option<TakesOver> {
-    takeover_by::<wz_package_slot::Selected>(takeover)
+    takeover_by::<wz_package_slot::Selected>(takeover.in_build())
 }
 
 /// What answers, under `takeover`, whether a link taken off a port takes the place of a link held
@@ -129,9 +132,10 @@ struct Ranks {
 }
 
 impl Ranks {
-    /// The ranks under `order` in this build, whose package is the slot's.
+    /// The ranks under `order` in this build, whose package is the slot's: `order` read by the
+    /// build's domain here, as [`takeover`] reads its value, and not in [`Self::by`].
     fn of(order: LinkTieOrder, local_zid: &[u8], remote_zid: &[u8]) -> Self {
-        Self::by::<wz_package_slot::Selected>(order, local_zid, remote_zid)
+        Self::by::<wz_package_slot::Selected>(order.in_build(), local_zid, remote_zid)
     }
 
     /// The ranks under `order` in a build that links the package `P`: the zids as zenoh's numbers,

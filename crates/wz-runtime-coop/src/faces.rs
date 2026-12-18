@@ -1845,7 +1845,7 @@ impl SiteFacts {
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     pub fn tell_crossing(&self, crossing: Option<CrossingLinks>) {
         let _one = self.one_teller();
-        let code = match crossing {
+        let code = match crossing.map(PolicyValue::in_build) {
             None => 0,
             Some(CrossingLinks::TieByZid) => 1,
             Some(CrossingLinks::KeepEach) => 2,
@@ -4006,7 +4006,7 @@ impl<
     /// where no admission refuses a second link.
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     fn keeps_each(&self, stated: Option<CrossingLinks>) -> bool {
-        stated.unwrap_or_else(|| self.crossing.get()) == CrossingLinks::KeepEach
+        stated.unwrap_or_else(|| self.crossing.get()).in_build() == CrossingLinks::KeepEach
             && !self.refuses_second_links()
     }
 

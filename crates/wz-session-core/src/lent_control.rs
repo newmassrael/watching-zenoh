@@ -502,7 +502,10 @@ impl<'k> DeclarationFields<'k> {
         Self {
             envelope: envelope_header(form, interest_id),
             interest_id,
-            qos: matches!(form, DeclareQosExt::Stamped),
+            qos: matches!(
+                crate::policy_binding::in_build(form),
+                DeclareQosExt::Stamped
+            ),
             header,
             id: None,
             key: None,
@@ -1140,7 +1143,7 @@ impl LentDeclaration<'_> {
         namespace: KeyNamespace<'_>,
         out: &mut Layout<'_>,
     ) -> Result<(), CodecError> {
-        let form = crate::declare_ext_qos::written_form(form);
+        let form = crate::policy_binding::in_build(form);
         // A build of answers and retractions alone writes no envelope of its own interest.
         let _ = interest;
         #[cfg(not(feature = "routing-namespace"))]
@@ -1676,7 +1679,7 @@ mod tests {
             None => declare,
         };
         owned_declare(&fx::stamped_if(
-            crate::declare_ext_qos::written_form(form) == DeclareQosExt::Stamped,
+            crate::policy_binding::in_build(form) == DeclareQosExt::Stamped,
             declare,
         ))
     }

@@ -284,7 +284,7 @@ where
 /// `if (setsockopt(con_socket, SOL_SOCKET, SO_KEEPALIVE, (void *)&flags, sizeof(flags)) < 0) {`),
 /// and not at `os-default`, where lwIP's own is none, as zenoh's TCP link sets none.
 fn keeps_alive(keepalive: TcpKeepalive) -> bool {
-    keepalive == TcpKeepalive::On
+    wz_session_core::policy_binding::in_build(keepalive) == TcpKeepalive::On
 }
 
 /// What a failed connect means to the stack: a table without room is worth a retry, a receive
@@ -781,6 +781,14 @@ mod tests {
             (TcpKeepalive::On, true, &KEPT_LISTENER, 47_521),
             (TcpKeepalive::OsDefault, false, &UNKEPT_LISTENER, 47_522),
         ] {
+            // A value the build's domain leaves out is read as the build's.
+            let on = if <TcpKeepalive as wz_session_core::policy_binding::PolicyValue>::DOMAIN
+                .contains(keepalive)
+            {
+                on
+            } else {
+                build
+            };
             listener.listen(port).unwrap();
             let listen = LwipTcpListen::new(link, listener);
             assert_eq!(listener.keeps_alive(), build, "a port of the build's value");
