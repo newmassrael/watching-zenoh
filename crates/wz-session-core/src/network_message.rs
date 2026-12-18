@@ -5487,6 +5487,46 @@ mod record_walk_tests {
             assert_eq!(taken, vec![('s', 7), ('s', 7)], "one record each time");
         }
 
+        /// A record the session's namespace drops is read and handed to `refuse_record`, not taken,
+        /// and the pull reads on to the records after it, which are taken. Turned red by a hand-over
+        /// that takes a dropped record, or refuses a kept one.
+        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+        #[test]
+        fn a_record_the_namespace_drops_is_refused_and_the_pull_reads_on() {
+            #[derive(Default)]
+            struct DropsSecond {
+                asked: usize,
+                taken: Vec<(char, u64)>,
+                refused: Vec<(char, u64)>,
+            }
+            impl<'f> EachRecord<'f> for DropsSecond {
+                fn take_record(
+                    &mut self,
+                    one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    self.taken.push(tag(one));
+                    Ok(())
+                }
+                fn admit(
+                    &mut self,
+                    _ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
+                ) -> bool {
+                    self.asked += 1;
+                    self.asked != 2
+                }
+                fn refuse_record(&mut self, one: WalkedRecord<'_, 'f>) {
+                    self.refused.push(tag(one));
+                }
+            }
+            let payload = [subscriber(7), subscriber(8), subscriber(9)].concat();
+            let mut each = DropsSecond::default();
+            let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut each);
+            assert_eq!(read.ok(), Some((payload.len(), false)), "read whole");
+            assert_eq!(each.asked, 3, "the namespace is asked of each record");
+            assert_eq!(each.taken, vec![('s', 7), ('s', 9)], "the kept ones");
+            assert_eq!(each.refused, vec![('s', 8)], "the dropped one");
+        }
+
         /// A consumer is asked of each record that follows another and of each Request, the first
         /// too, with nothing of it read: a Request it does not take is left though it does not
         /// decode, and of the first record of any other kind nothing is asked. Turned red by a pull
