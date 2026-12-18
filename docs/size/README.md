@@ -15,7 +15,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 124,482 to 208,178 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 124,582 to 208,378 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -484,6 +484,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | text-1: an address, a row's texts, a span's pairs and an asking socket one body each | landed `I8d455598389` | text, scouting, interfaces | pico-client-coop-nostd, pico-api-coop-nostd | - | -16 | - | -1680 | - | - | [steps/step-choice.md 4](steps/step-choice.md) | a27f |
 | text-2: one question of the interface walk, and names and metadata only where a link has them | landed `Ib32d5ee60f7` | text, scouting, interfaces | pico-client-coop-nostd, pico-api-coop-nostd | - | -352 | - | -4184 | - | - | [steps/step-choice.md 4](steps/step-choice.md) | a27f |
 | OL-2a: one relation: one declare and undeclare over the per-kind slot tables | branch `l3-decl-c` | declare, matching | * | 500 to 1,500 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | decl-table-1218 |
+| RXD-C2: a listener of the faces let go of by one body | branch `rx-conn2-1218` | connectivity | pico-api-coop-nostd | 100 to 200 | - | - | - | - | - | [steps/conn-one-reader.md 6.1](steps/conn-one-reader.md) | rx-deliver-1218 |
 | AC-1: a connection taken off a port in one outcome, from the socket to the walk | not-started | read-turn, links | pico-api-coop-nostd, pico-peer-coop | 250 to 400 | - | - | - | - | - | [steps/accept-one-outcome.md 5](steps/accept-one-outcome.md) | sz-get |
 | AC-2: a port asked for a connection by one word of its state and hold | not-started | read-turn, peers | pico-api-coop-nostd, pico-peer-coop | 150 to 250 | - | - | - | - | - | [steps/accept-one-outcome.md 5](steps/accept-one-outcome.md) | sz-get |
 | AC-4: an accepted socket's options as one row | not-started | links | pico-api-coop-nostd, pico-peer-coop | 50 to 150 | - | - | - | - | - | [steps/accept-one-outcome.md 5](steps/accept-one-outcome.md) | sz-get |
