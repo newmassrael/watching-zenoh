@@ -1,0 +1,15 @@
+title = "a publisher's and a querier's key kept in its canon form where the keys are kept"
+design = "docs/c-abi-migration/doors-l4.md"
+section = "12.7"
+status = "branch"
+branch = "doors-d1a-1218"
+change = "I8b5616862b7a1f9a7eb7a2367ea0991cce279619"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "doors-struct-1218"
+estimate = [100, 200]
+after = ["DS-6"]
+# The door measures the form and hands the engine the caller's text; the engine writes the form
+# into its own block of the key arena under the take that declares the entity, so no declaration
+# holds a room of the bound on its frame or compiles its body twice.
+deletes = ["canonized_then of declare_publisher_into", "canonized_then of declare_querier_into"]

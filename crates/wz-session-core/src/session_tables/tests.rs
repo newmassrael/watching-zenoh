@@ -9352,6 +9352,8 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 name: InterestName::whole(key),
                 asks: own_key::Asking::Always,
                 schema: None,
+                #[cfg(feature = "alloc")]
+                plain: None,
             }),
         )
         .expect("a filter with room");
@@ -14665,6 +14667,8 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         name: InterestName::whole("demo/f"),
         asks: own_key::Asking::Never,
         schema: None,
+        #[cfg(feature = "alloc")]
+        plain: None,
     })
 }
 
@@ -14862,6 +14866,48 @@ fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
     );
 }
 
+/// An order moved onto another key reads that key alone: it is cut again, measured against the
+/// session's bound as an order made on it is, and keeps what it was made with beside the key, the
+/// links the take set among them. Turned red by `DeclareOrder::keyed` keeping the cut of the key
+/// it was made on, or the links `DeclareOrder::new` starts from.
+#[test]
+fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
+    use crate::limit_binding::Quota;
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    use crate::wire_key::KeyText;
+    let bound = Quota::at_most(8);
+    let mut given = own_key::DeclareOrder::new(
+        "demo/$*$*$*/a",
+        own_stated(OwnPrefix::NonWild, None, false),
+        bound,
+        KeyexprRef::default(),
+        KeyexprRef::default(),
+        false,
+        false,
+    );
+    assert_eq!(
+        given.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
+        "CONTROL: the text as given is past the bound"
+    );
+    given.links = RowLinks::keeping(crate::link_restriction::LinkRestriction::Only(0b10));
+    let form = given.keyed("demo/*/a", bound);
+    assert_eq!(form.key(), "demo/*/a");
+    assert_eq!(form.links, given.links, "the links the take set");
+    assert_eq!(
+        form.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Closed),
+        "the form is within the bound"
+    );
+    let name = form.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole("x"));
+    assert_eq!(
+        (name.mapping_id, name.suffix.map(KeyText::as_str)),
+        (7, Some("/*/a")),
+        "the rest past the form's own cut"
+    );
+}
+
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
 /// empty declaration, which declares nothing, and the rest is the whole key, a declaration the
 /// caller holds of the whole key not taken for the cut. Turned red by a cut of `Nothing` that
@@ -14950,6 +14996,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             name: InterestName::whole("demo/f"),
             asks: own_key::Asking::Never,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         }
         .retract(),
         Ok(RetractAs::ById)
@@ -15308,6 +15356,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             name,
             asks: own_key::Asking::Always,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         })
     };
     let ask = |key, stated, given| Asked {
@@ -15380,6 +15430,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             name: InterestName::whole("demo/f/c"),
             asks: own_key::Asking::Always,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         })
     };
     let given = || ask("demo/f/c", KeyStated::Given { retraction: None }, given);
@@ -15398,6 +15450,113 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
         "an entity that does not send to its own session counts none of it"
+    );
+}
+
+/// A filter declared for its entity keeps, from its put, the entity's id in its facts and its plain
+/// way, its head written for the entity's own declaration, where that declaration names the key;
+/// on a key the caller named it keeps no way and no id, and asked none it keeps none. The
+/// declaration answers the words the key is lent in, the row's own, a subscriber's as a filter's.
+/// Turned red by facts left zero or holding another id, a way kept where no own declaration names
+/// the key, a head of another declaration, or a loan of other words (`SessionTables::declare`,
+/// `SessionTables::put_filter`, `PlainWay::of`, `EntityPlace::write`).
+#[cfg(feature = "alloc")]
+#[test]
+fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
+    use crate::link_restriction::RowLinks;
+    use crate::publish_options::PlainPutParams;
+    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    let mut tables = of_build::<Calls>();
+    let params = PlainPutParams {
+        destination: Locality::Remote,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    let filter = |key, plain| {
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            count_local: false,
+            count_peers: true,
+            name: InterestName::whole(key),
+            asks: own_key::Asking::Never,
+            schema: None,
+            plain,
+        })
+    };
+    let ask = |key, stated, given| Asked {
+        key,
+        stated,
+        given,
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        links: RowLinks::ANY,
+        restricted: false,
+    };
+    let own = own_stated(OwnPrefix::Whole, None, false);
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/p", own, KeyexprRef::default()),
+        filter("demo/p", Some(params)),
+    )
+    .expect("a filter with room");
+    let mine = made.own.expect("its own declaration");
+    assert_ne!(made.id, 0, "a filter's entity is numbered");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
+    let facts = unsafe { row.facts().as_ptr().read() };
+    assert_eq!(facts, [made.id as usize], "facts");
+    let way = row.plain().expect("a way kept from the put");
+    assert_eq!(way.params, params, "params");
+    #[cfg(feature = "codec-push")]
+    assert_eq!(
+        way.head,
+        crate::lent_push::PutHead::new(mine.id, crate::sample::QosLevel::DEFAULT),
+        "head"
+    );
+    assert_eq!(made.entity.loan, row.key_loan(), "loan");
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/q", own, KeyexprRef::default()),
+        filter("demo/q", None),
+    )
+    .expect("a second filter with room");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.plain().is_none(), "asked none, kept none");
+
+    let given = KeyexprRef {
+        id: mine.id,
+        row: mine.row,
+    };
+    let made = declare_in(
+        &mut tables,
+        ask("demo/p", KeyStated::Given { retraction: None }, given),
+        filter("demo/p", Some(params)),
+    )
+    .expect("a third filter with room");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.plain().is_none(), "a key the caller named keeps no way");
+    // SAFETY: as above.
+    let facts = unsafe { row.facts().as_ptr().read() };
+    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "no entity numbered");
+    assert_eq!(made.entity.loan, row.key_loan(), "its loan");
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/s", own, KeyexprRef::default()),
+        Entity::Listener(ListenerAsk::subscriber(Locality::Any, 7)),
+    )
+    .expect("a subscriber with room");
+    assert_eq!(
+        Some(made.entity.loan),
+        tables.entity_key_loan(made.entity.row),
+        "a subscriber's loan"
     );
 }
 
@@ -15514,6 +15673,8 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 name: InterestName::whole(key),
                 asks,
                 schema: None,
+                #[cfg(feature = "alloc")]
+                plain: None,
             });
             let made = declare_routed(tables, given(key), filter, &mut move || {
                 router.expect("the router is read for the rule that asks it alone")
@@ -15646,6 +15807,8 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             name: InterestName::whole(key),
             asks,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         });
         let made = declare_routed(&mut tables, given(key), filter, side).expect("room");
         assert!(made.interest.is_some(), "{key}: its groups are asked");

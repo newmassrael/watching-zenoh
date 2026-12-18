@@ -378,6 +378,25 @@ impl<'k> DeclareOrder<'k> {
         self.key
     }
 
+    /// This order on `key` in place of the key it was made on, cut again as [`Self::new`] cuts
+    /// it, the session holding keys up to `longest`: for a key the session keeps in another form
+    /// than the caller handed (its canon form, kept under the take that declares it), which every
+    /// reader of the order then reads.
+    pub fn keyed<'f>(&self, key: &'f str, longest: Quota) -> DeclareOrder<'f> {
+        DeclareOrder {
+            links: self.links,
+            ..DeclareOrder::new(
+                key,
+                self.stated,
+                longest,
+                self.given,
+                self.given_own,
+                self.given_hands,
+                self.restricted,
+            )
+        }
+    }
+
     /// `why`, a refusal before the key step, at the step the key step answers it at: a key the
     /// entity's own declaration names past the session's bound first, at the key; a kind this
     /// build keeps no row of at the entity; any other at the key where the step would declare
@@ -499,7 +518,9 @@ pub enum RowAsk<'k, 's, C> {
     /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
     /// session's own entities and the peers' declarations count, how its Interest names its key
     /// where the filter's own declaration does not ([`DeclareOrder::interest_name`]), when the
-    /// session's faces are asked it, and the schema of its entity's encoding.
+    /// session's faces are asked it, and the schema of its entity's encoding; and how a write of
+    /// its entity that brings nothing of its own is sent plain, `None` for the general way, which
+    /// its row keeps where the entity's own declaration names its key.
     WriteFilter {
         plane: Plane,
         count_local: bool,
@@ -507,6 +528,8 @@ pub enum RowAsk<'k, 's, C> {
         name: InterestName<'k>,
         asks: Asking,
         schema: Option<&'k [u8]>,
+        #[cfg(feature = "alloc")]
+        plain: Option<crate::publish_options::PlainPutParams>,
     },
 }
 
@@ -644,6 +667,23 @@ pub struct Made<'k> {
     pub interest: Option<InterestName<'k>>,
     /// What an entity's row keeps beside its callback, `None` for a write filter.
     pub listener: Option<ListenerFacts>,
+}
+
+impl Made<'_> {
+    /// What a caller keeps of the declaration past the take that made it: all of it but the name
+    /// its Interest was asked by ([`Self::interest`]), which borrows the order's key and is read
+    /// under that take.
+    pub fn past_take(self) -> Made<'static> {
+        Made {
+            entity: self.entity,
+            own: self.own,
+            made: self.made,
+            id: self.id,
+            told: self.told,
+            interest: None,
+            listener: self.listener,
+        }
+    }
 }
 
 /// A declaration refused ([`SessionTables::declare`]): the step that refused, and the key
@@ -834,14 +874,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 name,
                 asks,
                 schema,
+                #[cfg(feature = "alloc")]
+                plain,
             } => {
                 let rules = self.declare_rules;
+                // The row keeps the entity's id and its plain way as it is put, under this take:
+                // the way only where the entity's own declaration names its key, whose head a
+                // plain Put writes.
                 let filter = FilterAsk {
                     plane,
                     key: order.key,
                     count_local: count_local && rules.counts_own(plane),
                     count_peers,
                     schema,
+                    entity: step.entity,
+                    #[cfg(feature = "alloc")]
+                    plain: plain
+                        .zip(step.own.filter(|own| own.id != 0))
+                        .map(|(params, own)| super::PlainWay::of(params, own, order.key)),
                 };
                 interest = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
