@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: pico_windows_package --selftest failed on main. b55f78097f made group-port-kept and multicast-loopback capabilities the release DLL carries without naming them in RELEASE_*; af372a5b46 made the wz-tls-mbedtls build script print rustc-env, which a links override cannot stand in for.
+'''
+changes = '''
+scripts/lib/pico_windows_package.py RELEASE_DOORS gains group-port-kept, RELEASE_BEHAVIOURS multicast-loopback; deploy/pico_host_ceiling.json rows; docs/release-proof-pico-windows.md 9.1; wz-tls-mbedtls build.rs builds cmake into OUT_DIR and prints no rustc-env, its tests find the library under OUT_DIR lib or lib64.
+'''
+verification = '''
+pico_windows_package --selftest OK, --check 228 cases OK; release_proof_ledger_gate --check rc 0; wz-tls-mbedtls vendored and vendored,psk named tests 1+1 passed; clippy wz-tls-mbedtls three forms rc 0; 14 static gates rc 0. Windows not measured: the new ceiling rows carry no reading.
+'''
+carry = '''
+Windows readings for the four new pico_host_ceiling rows.
+'''
