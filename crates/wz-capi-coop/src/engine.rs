@@ -3703,8 +3703,7 @@ pub(crate) struct Takes {
     /// so worked out no wait (`direct`).
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
     /// The turns of a face a read or the open made that looked at the face's life for its own sake
-    /// (`direct`): its entry came, its link's end is over or the open waits for it, where faces may
-    /// be many; every turn, made before the step, where the dial role's face is the only face.
+    /// (`direct`): its entry came, its link's end is over or the open waits for it.
     pub(crate) face_turns: core::sync::atomic::AtomicUsize,
     /// The turns of a group's row a read or the open made through the one turn of a row, each a
     /// look at the group and a step of its session where it runs (`direct`).
@@ -3946,7 +3945,6 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) served_at_us: core::sync::atomic::AtomicU64,
     /// The faces a read stepped with no look (`direct`, `Session::row_turn`).
-    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
     #[cfg(any(not(wz_leaders), feature = "listen", feature = "group"))]
@@ -13881,7 +13879,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // Out of line: the open's look and the read's look each settle the ledger, and each inlined
+    // Out of line: the open and the session's bookkeeping each settle the ledger, and each inlined
     // carried the read of the replays' turns and the ledger's settle of its own.
     #[inline(never)]
     fn settle_ledger(&mut self) {
