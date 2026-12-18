@@ -8889,6 +8889,23 @@
       "carry_forward_bullets": [
         "None in this lane."
       ]
+    },
+    "Round 6256": {
+      "decision_summary": "Reading: the sessions area's bodies by job against zenoh-pico, with each job's owning rows and the jobs no row names.",
+      "changes_bullets": [
+        "New note sessions-map.md: 22 jobs, wz and pico bytes, owners, and cause hypotheses for CONN, DELIVER, REMOTE.",
+        "size_register document row for the note."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "CONN, DELIVER and REMOTE get a structural lane."
+      ]
     }
   },
   "inventory_entries": {
