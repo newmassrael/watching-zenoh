@@ -1888,8 +1888,7 @@ pub struct FilterFacts {
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
     /// The timeout every get of a querier is asked with, written as it is declared; zero for every
-    /// other entity. It lies where the word leaves the facts' last bytes to their alignment on a
-    /// 64-bit target.
+    /// other entity. Its four bytes are the ones the entity's id gave back as a 32-bit word.
     #[cfg(feature = "storage-profile")]
     timeout_ms: AtomicU32,
 }

@@ -266,11 +266,11 @@ pub const fn filter_row_fits(before: &[FilterRowReading]) -> bool {
     true
 }
 
-/// The row of a write filter as the fold's steps hold it, read by `bx -- cargo check` of
+/// The row of a write filter as the merge-base d06ef06537 held it, read by `bx -- cargo check` of
 /// `-p wz-capi-coop --features query` on x86_64, of `--no-default-features --features query
-/// --target thumbv7em-none-eabihf`, and of `-p wz-capi-pico`: 160, 112 and 152 bytes. The
-/// finished fold is judged at the merge-base d06ef06537's 152, 104 and 144.
-const FILTER_ROW_HELD: [FilterRowReading; 3] = [(64, 1248, 160), (32, 1056, 112), (64, 1121, 152)];
+/// --target thumbv7em-none-eabihf`, and of `-p wz-capi-pico`: 152, 104 and 144 bytes, which the
+/// finished fold holds with the querier's timeout in the row.
+const FILTER_ROW_HELD: [FilterRowReading; 3] = [(64, 1248, 152), (32, 1056, 104), (64, 1121, 144)];
 
 const _: () = assert!(
     filter_row_fits(&FILTER_ROW_HELD),
