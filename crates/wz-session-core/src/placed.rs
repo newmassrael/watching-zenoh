@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::NonNull;
 
-use crate::bounded::{Arena, LendRefused, Placer, TableLender, ARENA_ALIGN};
+use crate::bounded::{Arena, At, Laid, LendRefused, TableLender, ARENA_ALIGN};
 
 /// One value of `T` in a span of an [`Arena`], owned here: dropped where it lies when this is.
 pub struct Placed<T> {
@@ -207,20 +207,17 @@ impl Arena {
     }
 }
 
-impl Placer<'_> {
-    /// The next span of the arena, placed for one `T` its plan counted and left unwritten
-    /// ([`Vacant`]); refused, taking nothing, once a table was short, this one among them, with
-    /// why the first that was ([`Placer::whole`]).
-    pub fn vacant<T>(&mut self) -> Result<Vacant<T>, LendRefused> {
+impl Laid {
+    /// The span at `at` its plan laid out for one `T`, left unwritten ([`Vacant`]).
+    pub fn vacant<T>(&self, at: At) -> Vacant<T> {
         const {
             assert!(
                 core::mem::align_of::<T>() <= ARENA_ALIGN,
                 "a placed value asks for more alignment than an arena's spans start on"
             )
         };
-        match self.place(Some(core::mem::size_of::<T>()), false) {
-            Some(at) => Ok(Vacant { at: at.cast::<T>() }),
-            None => Err(self.shortfall()),
+        Vacant {
+            at: self.span(at, core::mem::size_of::<T>()).cast::<T>(),
         }
     }
 }
@@ -359,6 +356,40 @@ mod tests {
         assert_eq!(drops.get(), 1, "dropped once, by its owner");
         let refused = arena.vacant::<[u8; 64]>();
         assert!(matches!(refused, Err(LendRefused::Exhausted { .. })));
+    }
+
+    /// A laid arena's vacant span lies at the offset its plan gave it and holds nothing until it is
+    /// filled, the span before it left as it was. Turned red by a span made anywhere but its
+    /// offset.
+    #[test]
+    fn a_laid_vacant_span_lies_at_its_offset_and_holds_nothing_until_filled() {
+        let mut memory = [Block {
+            _bytes: [0; ARENA_ALIGN],
+        }; 2];
+        let drops = Cell::new(0);
+        let bytes = core::mem::size_of_val(&memory);
+        let base = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: the blocks are aligned to `ARENA_ALIGN`, hold `bytes` zero bytes and outlive the
+        // arena and the value placed in it, which nothing else uses.
+        let arena = unsafe { Arena::over_zeroed(base, bytes) };
+        let second = At::laid(ARENA_ALIGN).expect("an offset on the alignment");
+        // SAFETY: the one span asked lies inside the arena, apart from any other.
+        let laid = unsafe { Laid::over(&arena) };
+        let vacant = laid.vacant::<Counted<'_>>(second);
+        assert_eq!(
+            vacant.at.as_ptr().cast::<u8>(),
+            base.as_ptr().wrapping_add(ARENA_ALIGN),
+            "the span lies at its offset"
+        );
+        // SAFETY: the closure writes a whole value.
+        let placed = unsafe { vacant.fill(|at| at.write(Counted(&drops, 4))) };
+        assert_eq!((placed.1, drops.get()), (4, 0));
+        drop(placed);
+        assert_eq!(drops.get(), 1, "dropped once, by its owner");
+        assert!(
+            memory[0]._bytes.iter().all(|&b| b == 0),
+            "the span before it is left as it was"
+        );
     }
 
     /// Says a number, as the trait a handle is mapped to reads it.

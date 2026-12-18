@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::SESSION_TX_SLOTS;
 use super::{TxLent, TxSlot, TxSlotGrant};
-use crate::bounded::Placer;
+use crate::bounded::{At, Laid};
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
 use crate::tx_ring::{Clear, Reservation, RingBroken, Through, TxRing};
@@ -1032,7 +1032,7 @@ impl<F: CellFlag> LinkTables<F> {
 }
 
 /// The rows of a session's links: how many links it holds and how long their buffers are, which
-/// its plan counts and its links' records are lent from ([`Self::lent_from`]).
+/// its plan counts and lays out, and its links' records are made of ([`Self::laid`]).
 #[derive(Clone, Copy, Debug)]
 pub struct LinkRows {
     /// The links the session may hold, each with an outbound buffer of its own.
@@ -1050,18 +1050,24 @@ pub struct LinkRows {
     pub cells: usize,
     /// The bytes of each, `0` where the plan holds no table of them.
     pub cell_bytes: usize,
+    /// Where the plan laid the receive pool out.
+    pub rx_at: At,
+    /// Where it laid the rings out.
+    pub tx_at: At,
+    /// Where it laid the cells out, read only where it holds them.
+    pub cells_at: At,
 }
 
 impl LinkRows {
-    /// The links' records, placed by `lend` as the session's plan counted them: the receive pool,
-    /// a ring for each link, then the cells of their drivers.
-    pub fn lent_from<F: CellFlag>(&self, lend: &mut Placer<'_>) -> LinkRecords<F> {
-        let rx = lend.counted_cells_of::<F>(self.rx_len, self.rx_buffers);
-        let tx = lend.byte_cells_of::<F>(self.ring_len, self.links);
+    /// The links' records, made in `laid` where the session's plan laid each out: the receive
+    /// pool, a ring for each link, and the cells of their drivers.
+    pub fn laid<F: CellFlag>(&self, laid: &Laid) -> LinkRecords<F> {
+        let rx = laid.counted_cells_of::<F>(self.rx_at, self.rx_len, self.rx_buffers);
+        let tx = laid.byte_cells_of::<F>(self.tx_at, self.ring_len, self.links);
         LinkRecords {
             tables: LinkTables::new(rx, tx, self.slot_len),
             cells: (self.cell_bytes != 0)
-                .then(|| lend.byte_cells_of::<F>(self.cell_bytes, self.cells)),
+                .then(|| laid.byte_cells_of::<F>(self.cells_at, self.cell_bytes, self.cells)),
         }
     }
 }
@@ -1097,6 +1103,14 @@ mod tests {
         // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
         // `bytes` bytes, and is leaked, so nothing else uses it and it outlives every table.
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
+    }
+
+    /// [`arena_of`] said zero, as a laid arena's memory is (`Laid::over`): its region is.
+    fn zeroed_arena_of(bytes: usize) -> Arena {
+        let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
+        let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
+        // SAFETY: as `arena_of`'s, its region made of zero blocks.
+        unsafe { Arena::over_zeroed(NonNull::from(region).cast::<u8>(), bytes) }
     }
 
     /// A table of `count` buffers of `size` bytes, lent from an arena of its own.
@@ -1534,13 +1548,17 @@ mod tests {
         );
     }
 
-    /// The rows of a session's links lend every record they count and nothing else: the receive
-    /// pool, a ring of its length for each link and the drivers' cells, no cell table for a plan of
-    /// none, and all of it in the bytes the three tables' spans come to. Turned red by a table of
-    /// another count or length (a ring of one outbound buffer where the rows count two), or a table
-    /// of cells lent where the plan holds none.
+    /// The rows of a session's links make every record they count and nothing else, each where its
+    /// offset names: the receive pool, a ring of its length for each link and the drivers' cells,
+    /// no cell table for a plan of none, in an arena of the spans the offsets lay. Turned red by a
+    /// table of another count or length (a ring of one outbound buffer where the rows count two),
+    /// or a table of cells made where the plan holds none.
     #[test]
-    fn a_sessions_rows_lend_its_links_their_records() {
+    fn a_sessions_rows_make_its_links_their_records_where_laid() {
+        let rx = Arena::counted_cells_bytes(16, 1).expect("a test's pool fits");
+        let rx_at = At::START;
+        let tx_at = rx_at.past(rx);
+        let cells_at = tx_at.past_cells(16, 2);
         let rows = LinkRows {
             links: 2,
             rx_buffers: 1,
@@ -1549,16 +1567,15 @@ mod tests {
             ring_len: 16,
             cells: 3,
             cell_bytes: 32,
+            rx_at,
+            tx_at,
+            cells_at,
         };
-        let buffers = Arena::counted_cells_bytes(16, 1)
-            .zip(Arena::byte_cells_bytes(16, 2))
-            .map(|(rx, tx)| rx + tx)
-            .expect("a test's tables fit");
-        let cells = Arena::byte_cells_bytes(32, 3).expect("a test's cells fit");
-        let mut arena = arena_of(buffers + cells);
-        let mut lend = Placer::over(&mut arena);
-        let records: LinkRecords = rows.lent_from(&mut lend);
-        lend.whole().expect("every table fits the spans it counts");
+        let bytes = cells_at.past_cells(32, 3).offset();
+        let arena = zeroed_arena_of(bytes);
+        // SAFETY: the offsets lay the three tables apart, inside the arena's bytes.
+        let laid = unsafe { Laid::over(&arena) };
+        let records: LinkRecords = rows.laid(&laid);
         assert_eq!((records.tables.links(), records.tables.rx_len()), (2, 16));
         assert_eq!(records.tables.rx().capacity(), 1);
         let lent = records.cells.expect("a table of cells");
@@ -1566,14 +1583,14 @@ mod tests {
         let (_rx, tx) = records.tables.claim().expect("a link's buffers");
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
-        let mut arena = arena_of(buffers);
-        let mut lend = Placer::over(&mut arena);
+        let arena = zeroed_arena_of(cells_at.offset());
+        // SAFETY: the offsets lay the two tables apart, inside the arena's bytes.
+        let laid = unsafe { Laid::over(&arena) };
         let none = LinkRows {
             cell_bytes: 0,
             ..rows
         };
-        let records: LinkRecords = none.lent_from(&mut lend);
-        lend.whole().expect("no cell is asked of the arena");
+        let records: LinkRecords = none.laid(&laid);
         assert!(records.cells.is_none());
     }
 
@@ -1584,6 +1601,8 @@ mod tests {
     #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_ring_the_rows_lend_holds_the_batches_they_count() {
+        let rx = Arena::counted_cells_bytes(16, 1).expect("a test's pool fits");
+        let tx_at = At::START.past(rx);
         let rows = LinkRows {
             links: 1,
             rx_buffers: 1,
@@ -1592,14 +1611,14 @@ mod tests {
             ring_len: 48,
             cells: 0,
             cell_bytes: 0,
+            rx_at: At::START,
+            tx_at,
+            cells_at: At::START,
         };
-        let bytes = Arena::counted_cells_bytes(16, 1)
-            .zip(Arena::byte_cells_bytes(48, 1))
-            .map(|(rx, tx)| rx + tx)
-            .expect("a test's tables fit");
-        let mut arena = arena_of(bytes);
-        let mut lend = Placer::over(&mut arena);
-        let records: LinkRecords = rows.lent_from(&mut lend);
+        let arena = zeroed_arena_of(tx_at.past_cells(48, 1).offset());
+        // SAFETY: the offsets lay the two tables apart, inside the arena's bytes.
+        let laid = unsafe { Laid::over(&arena) };
+        let records: LinkRecords = rows.laid(&laid);
         let (_rx, region) = records.tables.claim().expect("a link's buffers");
         assert_eq!((region.slots(), region.slot_len()), (3, 16));
         let mut left = std::vec::Vec::new();

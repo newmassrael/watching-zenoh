@@ -23,7 +23,7 @@ use core::ptr::NonNull;
 use wz_capi_port::{AbiPlaces, KindRows, PlaceRow, PlacesPer};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
-use wz_session_core::bounded::Placer;
+use wz_session_core::bounded::{At, Laid};
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::session_tables::EntityKind;
 
@@ -454,9 +454,9 @@ impl AbiPlaces for PicoPlaces {
         Some(unsafe { wz_capi_port::Orphan::new(lender.cast(), crate::object_slot::retire_orphan) })
     }
 
-    fn lent_from(lend: &mut Placer<'_>, rows: &KindRows) -> Self {
+    fn laid(laid: &Laid, mut at: At, rows: &KindRows) -> Self {
         Self::of(ROWS.map(|row| Table {
-            cells: row.lend(lend, rows),
+            cells: row.lend(laid, &mut at, rows),
             #[cfg(feature = "tables-on-use")]
             own: OwnTable::NONE,
         }))
