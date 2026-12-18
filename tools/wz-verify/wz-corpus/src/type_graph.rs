@@ -1918,7 +1918,7 @@ mod tests {
         // that hold the table by value (the replies, the tables, a wrapper of them) keep it.
         assert_eq!(found(&[]), ["a::Bounded", "a::Reply"]);
         // A row store's rows are its user's: the replies are the table, and no more.
-        assert_eq!(found(&["a::Bounded"]), ["a::Replies", "a::Reply"]);
+        assert_eq!(found(&["a::Bounded"]), ["a::Reply", "a::Replies"]);
     }
 
     #[test]

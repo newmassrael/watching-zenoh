@@ -1183,31 +1183,24 @@
       "holders": [
         "wz-capi-coop::engine::Face",
         "wz-capi-coop::engine::FaceUp",
-        "wz-capi-coop::engine::direct::Claim",
+        "wz-capi-coop::engine::Session",
         "wz-capi-coop::engine::direct::Column",
         "wz-capi-coop::engine::direct::DirectFace",
-        "wz-capi-coop::engine::direct::DirectIo",
         "wz-capi-coop::engine::direct::LinkRx",
         "wz-capi-coop::engine::direct::ReadColumn",
-        "wz-capi-coop::engine::direct::RowPlacing",
-        "wz-capi-coop::engine::registry::ReplyFace",
         "wz-capi-coop::engine::registry::RowHold",
         "wz-capi-coop::engine::registry::placed::RegistryRegion",
-        "wz-runtime-coop::faces::PlaceMut",
         "wz-runtime-coop::link_body::LinkBody",
         "wz-runtime-coop::owned_session::GatedActions",
         "wz-runtime-coop::owned_session::OwnedPump",
         "wz-runtime-coop::session_drive::LinkRecord",
         "wz-runtime-coop::session_drive::LinkSession",
         "wz-runtime-coop::session_drive::PumpCell",
-        "wz-runtime-coop::session_drive::PumpRx",
         "wz-runtime-coop::session_drive::PumpSlots",
         "wz-runtime-coop::session_drive::RouterSessionTask",
         "wz-runtime-coop::session_drive::SessionPump",
         "wz-runtime-coop::stream_link::StreamFlow",
         "wz-runtime-coop::transport::state::ActionsCell",
-        "wz-runtime-coop::transport::state::PlacedWire",
-        "wz-runtime-coop::transport::state::PumpPlace",
         "wz-runtime-coop::transport::state::RowSession",
         "wz-session-core::face_rejoin::FaceRejoin",
         "wz-session-core::face_row::FaceRow",
@@ -1261,7 +1254,13 @@
         "wz-session-core::session_tables::DeclaredRow",
         "wz-session-core::session_tables::KeyexprRow"
       ],
-      "placement": [],
+      "placement": [
+        "wz-capi-coop::engine::aggregation::Aggregation.retired",
+        "wz-capi-coop::engine::aggregation::Held.holders",
+        "wz-capi-coop::engine::registry::AppHold.app",
+        "wz-capi-core::faces::Inner.tables",
+        "wz-router-core::local_face::LocalFace.owed"
+      ],
       "lane": "ONE-decl",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1289,11 +1288,8 @@
         "wz-capi-coop::engine::aggregation::Left",
         "wz-capi-coop::engine::get::EndedBy",
         "wz-capi-coop::engine::get::EndedGet",
-        "wz-capi-coop::engine::pinned::Walk",
-        "wz-capi-coop::engine::plan::Draft",
         "wz-capi-coop::engine::plan::Plan",
         "wz-capi-coop::engine::plan::PlanRoom",
-        "wz-capi-coop::engine::replay::Copying",
         "wz-capi-coop::engine::replay::Legs",
         "wz-capi-pico::advanced_block::AdvPubKept",
         "wz-capi-pico::keyexpr::DeclaredKeyexpr",
@@ -1305,9 +1301,9 @@
         "wz-session-core::session_tables::DeclaredEntity",
         "wz-session-core::session_tables::DeclaredRow",
         "wz-session-core::session_tables::KeyexprRow",
+        "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::own_key::Made",
-        "wz-session-core::session_tables::told::Owed",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::session_tables::told::Owed"
       ]
     },
     {
@@ -1319,7 +1315,10 @@
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::SubscriberRow"
       ],
-      "placement": [],
+      "placement": [
+        "wz-capi-coop::engine::registry::AppHold.app",
+        "wz-capi-core::faces::Inner.tables"
+      ],
       "lane": "ONE-sub",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1331,9 +1330,8 @@
       "holders": [
         "wz-capi-c::sub::SubscriberHolder",
         "wz-capi-c::sub::SubscriberState",
-        "wz-capi-coop::engine::push::published::RowList",
-        "wz-session-core::session_tables::SubscriberRow",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::SubscriberRow"
       ]
     },
     {
@@ -1345,7 +1343,10 @@
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::WriteFilterRow"
       ],
-      "placement": [],
+      "placement": [
+        "wz-capi-coop::engine::registry::AppHold.app",
+        "wz-capi-core::faces::Inner.tables"
+      ],
       "lane": "ONE-put",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1364,8 +1365,8 @@
         "wz-capi-pico::pubsub::PlainPublisher",
         "wz-capi-pico::pubsub::PublisherHandle",
         "wz-capi-pico::pubsub::PublisherQos",
-        "wz-session-core::session_tables::WriteFilterRow",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::WriteFilterRow"
       ]
     },
     {
@@ -1379,7 +1380,15 @@
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::session_tables::GetRow"
       ],
-      "placement": [],
+      "placement": [
+        "wz-capi-coop::engine::GetSend.answered",
+        "wz-capi-coop::engine::GetSend.ended",
+        "wz-capi-coop::engine::GetSend.left",
+        "wz-capi-coop::engine::GetSend.took",
+        "wz-capi-coop::engine::registry::AppHold.app",
+        "wz-capi-core::faces::Inner.tables",
+        "wz-session-core::session_tables::SessionRows.held"
+      ],
       "lane": "ONE-query",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1391,29 +1400,11 @@
       "seeds_from": "entity-holders-1218, read from the query rows",
       "identity": [],
       "holders": [
-        "wz-capi-coop::engine::Dropping",
-        "wz-capi-coop::engine::GetSend",
-        "wz-capi-coop::engine::Session",
-        "wz-capi-coop::engine::direct::row_site::PlaceSession",
-        "wz-capi-coop::engine::registry::AppHold",
-        "wz-capi-coop::engine::registry::ControlParts",
-        "wz-capi-coop::engine::registry::Dispatch",
-        "wz-capi-coop::engine::registry::ReplyFace",
-        "wz-capi-coop::engine::registry::placed::RegistryRegion",
-        "wz-capi-coop::region::StateRegion",
-        "wz-capi-core::faces::Inner",
-        "wz-capi-core::faces::SharedSession",
         "wz-capi-pico::get::KeptReply",
         "wz-capi-pico::get::QueryStated",
         "wz-capi-pico::querier::QuerierHandle",
         "wz-session-core::get_legs::OwedLegs",
-        "wz-session-core::reply_hold::HeldReplies",
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::session_tables::LivelinessSubscribers",
-        "wz-session-core::session_tables::OwnMatching",
-        "wz-session-core::session_tables::OwnQueryables",
-        "wz-session-core::session_tables::OwnTokens",
-        "wz-session-core::session_tables::SessionRows",
         "wz-session-core::session_tables::SessionTables"
       ]
     },
@@ -1425,7 +1416,9 @@
       "owner": [
         "wz-session-core::session_state::SessionState"
       ],
-      "placement": [],
+      "placement": [
+        "wz-capi-coop::engine::Session.state"
+      ],
       "lane": "ONE-session",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1448,11 +1441,27 @@
       "seeds_from": "the session lane's table, as the coordinator relayed it",
       "identity": [],
       "holders": [
-        "wz-capi-coop::engine::Dropping",
+        "wz-capi-c::session::coop_engine::SessionHandle",
+        "wz-capi-coop::engine::CoopConfig",
+        "wz-capi-coop::engine::CoopDrive",
+        "wz-capi-coop::engine::EngineHalf",
+        "wz-capi-coop::engine::EngineParts",
+        "wz-capi-coop::engine::ProgramDrive",
         "wz-capi-coop::engine::Session",
-        "wz-capi-coop::engine::direct::row_site::PlaceSession",
-        "wz-capi-coop::engine::registry::Dispatch",
-        "wz-session-core::session_state::SessionState"
+        "wz-capi-coop::open_plan::PlannedOpen",
+        "wz-capi-coop::open_source::OpenInput",
+        "wz-capi-pico::advanced::AdvPubState",
+        "wz-capi-pico::advanced_block::Block",
+        "wz-capi-pico::drive_mode::DriveThread",
+        "wz-capi-pico::last_timestamp::SessionTime",
+        "wz-capi-pico::session::PicoSessionHandle",
+        "wz-capi-pico::session::SessionTail",
+        "wz-capi-pico::session_ext::PicoSessionExt",
+        "wz-capi-pico::session_value::SessionValue",
+        "wz-capi-pico::session_value::TimeHold",
+        "wz-session-core::session_state::SessionState",
+        "wz-zenoh::api::session::Engine",
+        "wz-zenoh::api::session::coop_engine::CoopSession"
       ]
     },
     {
@@ -1464,7 +1473,11 @@
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::OpenedInterest"
       ],
-      "placement": [],
+      "placement": [
+        "wz-capi-coop::engine::registry::AppHold.app",
+        "wz-capi-core::faces::Inner.tables",
+        "wz-session-core::session_tables::Watching.interest"
+      ],
       "lane": "ONE-interest",
       "lane_owner": "one-owner-1218",
       "seeds": [
@@ -1477,11 +1490,9 @@
       "identity": [],
       "holders": [
         "wz-capi-coop::engine::CoopConfig",
-        "wz-capi-coop::engine::Dropping",
         "wz-capi-coop::engine::EngineHalf",
         "wz-capi-coop::engine::InterestTimeout",
         "wz-capi-coop::engine::Session",
-        "wz-capi-coop::engine::direct::row_site::PlaceSession",
         "wz-capi-coop::open_plan::PlannedOpen",
         "wz-capi-coop::open_source::OpenInput",
         "wz-session-core::app_link_table::LinkInterest",
@@ -1492,7 +1503,7 @@
         "wz-session-core::reconnect::Retraction",
         "wz-session-core::session_slot::SessionSlots",
         "wz-session-core::session_tables::OpenedInterest",
-        "wz-session-core::session_tables::Watching"
+        "wz-session-core::session_tables::SessionTables"
       ]
     },
     {
@@ -1553,24 +1564,16 @@
       "holders": [
         "wz-capi-c::bytes::BytesState",
         "wz-capi-c::encoding::EncodingState",
-        "wz-capi-c::fetching::MergeQueue",
-        "wz-capi-c::get::ReplyMarshal",
-        "wz-capi-c::query::QueryMarshal",
-        "wz-capi-c::sample::EscapedSample",
-        "wz-capi-c::sample::MarshalCache",
-        "wz-capi-c::sample::SampleMarshal",
+        "wz-capi-pico::bytes::Block",
+        "wz-capi-pico::bytes::ByteBuf",
+        "wz-capi-pico::bytes::Flat",
         "wz-capi-pico::encoding::ConstantState",
-        "wz-capi-pico::encoding::ConstantView",
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
-        "wz-capi-pico::get::KeptReply",
-        "wz-capi-pico::get::ReplyMarshal",
-        "wz-capi-pico::publisher_record::Fields",
-        "wz-capi-pico::publisher_record::Stored",
-        "wz-capi-pico::pubsub::KeptSample",
-        "wz-capi-pico::pubsub::SampleMarshal",
-        "wz-capi-pico::pubsub::Views",
-        "wz-capi-pico::query::QueryMarshal"
+        "wz-capi-pico::get::ReplyParts",
+        "wz-capi-pico::pubsub::Moved",
+        "wz-capi-pico::pubsub::SampleParts",
+        "wz-capi-pico::query::EscapedParts"
       ]
     }
   ],
@@ -1582,36 +1585,31 @@
     {"kind": "fields", "types": ["wz-runtime-tokio::session::queryable::OwnedQueryEvent", "wz-session-core::reply_hold::HeldReply"]},
     {"kind": "fields", "types": ["wz-session-core::session_slot::SlotCell", "wz-session-mcu::slot_group::GroupState"]},
     {"kind": "name", "types": ["wz-app-frame::e2e_receiver::Plan", "wz-capi-coop::engine::plan::Plan", "wz-capi-pico::config::entries::Plan", "wz-capi-pico::process_pool::Plan", "wz-host-net::multicast::Plan", "wz-replay::Plan", "wz-runtime-posix::multicast::Plan", "wz-session-mcu::slot_getter::Plan"]},
-    {"kind": "name", "types": ["wz-app-frame::message_payload::Inner", "wz-capi-core::faces::Inner", "wz-capi-port::cancellation::Inner", "wz-link-lwip::Inner", "wz-runtime-tokio::node_stats::Inner", "wz-zenoh-sync::signal::Inner"]},
-    {"kind": "name", "types": ["wz-app-schema::proto_descriptor::Fields", "wz-capi-pico::publisher_record::Fields", "wz-session-core::ws_link::Fields"]},
     {"kind": "name", "types": ["wz-app-schema::proto_descriptor::Held", "wz-capi-c::log::handed::Held", "wz-capi-coop::engine::aggregation::Held", "wz-capi-coop::engine::direct::Held", "wz-capi-coop::engine::owed::Held", "wz-capi-core::column::Held", "wz-capi-core::drive::router_node::engine::Held", "wz-capi-pico-ext::instance_key::Held", "wz-capi-pico-ext::message_catalog::Held", "wz-capi-pico-ext::message_payload::Held", "wz-capi-pico-ext::transfer_endpoint::Held", "wz-capi-pico::instance_key::Held", "wz-capi-pico::log_sink::Held", "wz-capi-pico::memory_provider::Held", "wz-capi-pico::message_catalog::Held", "wz-capi-pico::message_payload::Held", "wz-capi-pico::process_pool::Held", "wz-capi-pico::transfer_endpoint::Held", "wz-capi-port::cancellation::Held", "wz-capture::field_values::Held", "wz-capture::selector_term::soundness::Held", "wz-ext-pubsub::advanced_subscriber::held::Held", "wz-ext-pubsub::group::host::Held", "wz-host-sync::once::Held", "wz-router-core::router_forward::egress::Held", "wz-router-core::router_forward::routing_spans::Held", "wz-router-core::router_forward::shed::Held", "wz-runtime-coop::app_link::Held", "wz-runtime-coop::kept::Held", "wz-runtime-posix::multicast::Held", "wz-runtime-tokio::advanced_subscriber::Held", "wz-runtime-tokio::sync::Held", "wz-session-core::byte_cells::Held", "wz-session-core::delivery_lane::copied::Held", "wz-session-core::face_table::Held", "wz-session-core::group_hold::Held", "wz-session-mcu::connect_manager::Held", "wz-tls-rustls::channel::Held"]},
     {"kind": "name", "types": ["wz-app-schema::transfer_endpoint::Owed", "wz-capi-coop::engine::owners::Owed", "wz-own::owed::Owed", "wz-router-core::gossip::rows::Owed", "wz-router-core::router_forward::local_publish::Owed", "wz-runtime-coop::held_gates::Owed", "wz-runtime-tokio::session::sample_round::Owed", "wz-session-core::session_tables::told::Owed"]},
     {"kind": "name", "types": ["wz-capi-c::advanced::AdvPubState", "wz-capi-pico::advanced::AdvPubState"]},
     {"kind": "name", "types": ["wz-capi-c::advanced::AdvSubState", "wz-capi-pico::advanced::AdvSubState"]},
+    {"kind": "name", "types": ["wz-capi-c::drive_mode::DriveThread", "wz-capi-pico::drive_mode::DriveThread"]},
     {"kind": "name", "types": ["wz-capi-c::encoding::EncodingState", "wz-capi-pico::encoding::EncodingState"]},
-    {"kind": "name", "types": ["wz-capi-c::fetching::MergeQueue", "wz-zenoh-ext::querying_subscriber::MergeQueue"]},
-    {"kind": "name", "types": ["wz-capi-c::get::ReplyMarshal", "wz-capi-pico::get::ReplyMarshal"]},
     {"kind": "name", "types": ["wz-capi-c::keyexpr::DeclaredKeyexpr", "wz-capi-pico::keyexpr::DeclaredKeyexpr"]},
-    {"kind": "name", "types": ["wz-capi-c::query::QueryMarshal", "wz-capi-pico::query::QueryMarshal"]},
-    {"kind": "name", "types": ["wz-capi-c::sample::SampleMarshal", "wz-capi-pico::pubsub::SampleMarshal"]},
     {"kind": "name", "types": ["wz-capi-c::scout::HelloState", "wz-capi-pico::scout::HelloState"]},
-    {"kind": "name", "types": ["wz-capi-coop::arena::SessionRows", "wz-session-core::session_tables::SessionRows"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::CoopSession", "wz-zenoh::api::session::coop_engine::CoopSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Face", "wz-capi-coop::engine::owners::Face", "wz-runtime-tokio::accept_loop::Face", "wz-zenoh::api::info::Face"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::FaceUp", "wz-session-core::face_table::FaceUp"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::LinkSession", "wz-runtime-coop::session_drive::LinkSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::aggregation::Left", "wz-capi-coop::engine::direct::Left", "wz-capture::selection_json::Left", "wz-runtime-coop::executor::Left"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::direct::Claim", "wz-capture::payload_decode::Claim", "wz-own::claim::Claim"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::Column", "wz-capi-port::column::Column"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::pinned::Walk", "wz-capi-coop::engine::replay::at_once::Walk", "wz-capi-pico::config::entries::Walk", "wz-capi-pico::config_members::Walk", "wz-capture::payload_cbor::Walk", "wz-capture::pcap::Walk", "wz-capture::pcapng::Walk", "wz-router-core::keyexpr_index::Walk", "wz-session-core::app_link_table::rows::Walk", "wz-session-core::passive_messages::Walk", "wz-zenoh-keyexpr::keyexpr_tree::iters::Walk"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::plan::Draft", "wz-router-core::route_cache::Draft", "wz-router-core::router_forward::tables_cell::Draft"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::registry::Dispatch", "wz-session-core::replay_publisher::Dispatch"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::registry::RowHold", "wz-session-core::row_link::RowHold"]},
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},
+    {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-pico::bytes::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
+    {"kind": "name", "types": ["wz-capi-pico::bytes::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},
+    {"kind": "name", "types": ["wz-capi-pico::bytes::Flat", "wz-session-core::slot_map::Flat"]},
     {"kind": "name", "types": ["wz-capi-pico::door::Retraction", "wz-capi-port::engine::Retraction", "wz-session-core::multicast_member_scope::Retraction", "wz-session-core::reconnect::Retraction", "wz-session-core::session_tables::Retraction"]},
     {"kind": "name", "types": ["wz-capi-pico::encoding::HeldEncoding", "wz-capture::field_values::HeldEncoding"]},
+    {"kind": "name", "types": ["wz-capi-pico::get::ReplyParts", "wz-session-core::reply_stage::ReplyParts"]},
+    {"kind": "name", "types": ["wz-capi-pico::pubsub::Moved", "wz-capture::field_values::Moved"]},
     {"kind": "name", "types": ["wz-capture::agg::KeyexprRow", "wz-session-core::session_tables::KeyexprRow"]},
     {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]},
     {"kind": "name", "types": ["wz-capture::transfer_ledger::Made", "wz-runtime-tokio::sync::Made", "wz-session-core::session_tables::own_key::Made"]},
