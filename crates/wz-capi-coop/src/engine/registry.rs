@@ -324,7 +324,7 @@ impl Sets {
     /// How many places the session's faces take: the places of every table of the session's faces,
     /// as the table made by these sets has them (`FaceTable::places`). Read by the tests that build
     /// a face table of their own (`test_faces`).
-    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
     pub(super) fn face_places(&self) -> usize {
         self.source.places()
     }
@@ -3161,7 +3161,7 @@ unsafe fn let_go<Abi: EngineCallbacks>(app: &mut ManuallyDrop<App<Abi>>) {
 
 /// A face table of the registry's tests, as the engine's is to the registry: each face's set built
 /// where its place lies by the registry under test, and released with the face.
-#[cfg(all(test, any(wz_face_spans, wz_on_use)))]
+#[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
 pub(super) mod test_faces {
     use super::*;
     #[cfg(any(

@@ -1,0 +1,18 @@
+summary = '''
+A publisher's plain put on a link at rest is sent by the one send every put makes, which lays it
+into the record its link lends wherever the link lends one, in every build. The capability
+`rest-puts` that named this behaviour is retired: `ZEXT_CAP_REST_PUTS` and
+`ZEXT_FEATURE_REST_PUTS` are gone, its id is never given again, and `zext_capability_present`
+answers false for it. What reaches the peer is what it was.
+'''
+change = "break"
+reason = '''
+Every put of a link is sent by one body, the send place's, which writes the frame's header and
+lays the put behind it into what the link lends; where that is a record of the link's ring it is
+handed over in the same call. The capability chose a second way of sending such a put, which is
+gone, and what a build does there is a fact of its links, not a choice a program makes: no switch,
+no crate feature and no policy are left for it. A name that chooses nothing would be a false
+surface, so the capability goes.
+'''
+approved_by = "the owner, 2026-12-18"
+retires = ["rest-puts"]

@@ -523,18 +523,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "`EgressVerdict` and statements of the sends that apply it, which the census "
             "re-derives every run"
         ),
-        # A Put written from its publisher's head sent in one step on a link at rest. Its condition
-        # is stated once in the build script, as the build cfg `wz_rest_puts` (`build.rs`), so no
-        # `#[cfg]` in the package names the feature: what that cfg gates is crate-private items of
-        # the step (`send_place::RestFrame`, `TxRoute::one_step`), statements in the body of the
-        # public `push_in_one_step`, and the `cfg!` of `session_actions::PUSHES_AT_REST`, a
-        # constant every build has.
-        "rest-puts": (
-            "no `#[cfg]` in this package names this feature; its condition is the build cfg "
-            "`wz_rest_puts` (`build.rs`), which gates crate-private items of a put's one step and "
-            "statements of public bodies, and the `cfg!` of a constant every build has, which the "
-            "census re-derives every run"
-        ),
     } | {
         # The carriers of a capability a policy turns on (`carries-<capability>`): each is read
         # only as `cfg!(feature = ..)` in the generated domain of its policy

@@ -151,6 +151,15 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         self.kept.clear();
     }
 
+    /// Whether a put may be kept for the row `filter` names, read with no lock: a row whose place
+    /// is not marked keeps none, and one marked is read under the lock (`Self::read`), which finds
+    /// it gone where a forget cleared the mark since. What lets a put no plan stands for take no
+    /// lock to learn so.
+    #[inline(always)]
+    pub fn marked(&self, filter: WriteFilterHandle) -> bool {
+        self.kept.contains(filter.place(), Ordering::Relaxed)
+    }
+
     /// The put kept for the row `filter` names, as it lies.
     ///
     /// # Safety
@@ -315,6 +324,31 @@ mod tests {
         assert_eq!(groups(row).map(|put| put.mapping_id()), Some(0));
         puts.forget_all();
         assert!(groups(row).is_none(), "forgotten");
+    }
+
+    /// The mark a put reads with no lock says whether a put may be kept at a row's place: none
+    /// before a keep, one from the keep until every put is forgotten. It names the place alone, so
+    /// a later row at the same place is marked, and the read under the lock reads none for it.
+    /// Turned red by a mark a keep leaves unset or a forget leaves set (`HeldPuts::marked`).
+    #[test]
+    fn a_held_put_is_marked_from_its_keep_until_it_is_forgotten() {
+        let puts = HeldPuts::<WORDS>::new();
+        let row = handle(3);
+        assert!(!puts.marked(row), "nothing kept yet");
+        // SAFETY: one thread keeps and reads, and the key outlives every read.
+        unsafe { puts.keep(row, "demo/marked", head(7), params(None), &reached(1, &[0])) };
+        assert!(puts.marked(row), "kept");
+        assert!(
+            puts.marked(handle(4)),
+            "the place's mark, whichever row stands there"
+        );
+        // SAFETY: as above.
+        assert!(
+            unsafe { puts.read(handle(4)) }.is_none(),
+            "which the read under the lock tells apart"
+        );
+        puts.forget_all();
+        assert!(!puts.marked(row), "forgotten");
     }
 
     /// Puts made again where others lay keep none of them, though the slots lie as they were.

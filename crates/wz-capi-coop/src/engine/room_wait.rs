@@ -276,13 +276,6 @@ impl SendWait {
         }
     }
 
-    /// A frame a face's link holds open in the program's batch window took the message, with
-    /// nothing asked of the link.
-    #[cfg(wz_window_joins)]
-    pub(super) fn joined(&self) {
-        self.took.set(true);
-    }
-
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
     /// (`FanoutError::HeldConduit`), a group whose link was lost (`FanoutError::LinkLost`), a

@@ -352,15 +352,12 @@ fn main() {
     }
     println!("cargo:walk_repeats={}", u8::from(walk_repeats));
 
-    // Whether a Put written from its publisher's head is sent in one step on a conduit at rest
-    // (`SessionLinkActions::push_in_one_step`), where `rest-puts` is named: over links that each
-    // lend a record of their ring, which the step writes and hands over in one call.
+    // Whether a put on a conduit at rest is laid into the one ring record its link lends and handed
+    // over in the call that sends it (`session_actions::PUSHES_AT_REST`): a frame the link's send
+    // place opens is written whole in that record and leaves from it, over links that each lend a
+    // record of their ring. Never a behaviour a build names: it is what the send place does there.
     println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
-    if ring_place
-        && unicast_runtime_items
-        && on("CARGO_FEATURE_CODEC_PUSH")
-        && on("CARGO_FEATURE_REST_PUTS")
-    {
+    if ring_place && unicast_runtime_items && on("CARGO_FEATURE_CODEC_PUSH") {
         println!("cargo:rustc-cfg=wz_rest_puts");
     }
 

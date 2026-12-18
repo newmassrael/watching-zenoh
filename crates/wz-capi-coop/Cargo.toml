@@ -213,8 +213,6 @@ default = [
     "keep-alive-after-send",
     "face-send-places",
     "reader-never-waits",
-    "window-joins",
-    "rest-puts",
     "prepared-group-puts",
     "push-runs",
     "concurrent-reads",
@@ -1119,28 +1117,6 @@ face-send-places = ["reader-never-waits"]
 # in its call comes back for a chain its link found no room for, so the chain is kept for it
 # (`wz-session-core/tx-kept-chain`).
 reader-never-waits = ["wz-session-core/tx-kept-chain"]
-# `window-joins`: a put sent after its take while the program's batch window is open appended to
-# the frame its face's link holds open, with nothing asked of the link (`build.rs`,
-# `wz_window_joins`), in the builds that send such a put under its face's place alone: each face's
-# own place (`face-send-places`) or the session's send lock (`threads` with the faces past the dial
-# role's). What reaches the peer is the same either way: the window's frame holds the put. A
-# behaviour zenoh-pico does not have: its batch writes every put through its transport's
-# serialization of a message. On in this crate's own build and named by the pico ABI's capability
-# of the same name, which the zenoh-pico preset leaves off: without it each put of the window is
-# sent as any send is, the link asked for its room, and the library links none of the join's bodies.
-# Under the send lock it also asks for a put its plan prepared before the put's way is read, as the
-# form of each face's own place always does (`Session::put_on_links`).
-window-joins = []
-# `rest-puts`: a plain put of a publisher sent on a link at rest in one step, its frame written from
-# the publisher's head into the bytes the link lends and handed over in the same call
-# (`build.rs`, `wz_rest_puts`; `wz-session-core`'s `rest-puts`), in the builds that send such a put
-# with its face's place alone (`face-send-places`) over links that lend their one ring record
-# (`tx-lend-only`). What reaches the peer is the same either way. A behaviour zenoh-pico does not
-# have: each of its puts goes through its transport's serialization of a message. On in this crate's
-# own build and named by the pico ABI's capability of the same name, which the zenoh-pico preset
-# leaves off: without it each such put is sent as any send is, and the library links none of the
-# step's bodies.
-rest-puts = ["wz-session-core/rest-puts"]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
 # of the session taken but the place it is sent under: each group row's own where each face has its
 # place (`face-send-places`), or the session's send lock where every face shares it (`build.rs`,

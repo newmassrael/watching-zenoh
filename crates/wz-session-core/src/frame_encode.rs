@@ -346,11 +346,10 @@ pub(crate) mod frame_head {
     /// # Errors
     ///
     /// `BufferOverflow` for an `out` shorter than [`FRAME_HEAD_ROOM`].
-    // Out of line where a put at rest writes its frame's header beside the send places: the codec's
-    // body then has this one caller, where a build that writes no extension leaves out the walk of
-    // them, which a body called from two places keeps.
-    #[cfg_attr(wz_rest_puts, inline(never))]
-    #[cfg_attr(not(wz_rest_puts), inline(always))]
+    // Inlined into its one caller (`super::begin_frame`), the encoding's loop out of line, for
+    // what the image holds: a body of its own with the loop inline costs every image its bytes for
+    // a few instructions of the put that opens a frame.
+    #[inline(always)]
     pub(crate) fn lay_frame_head(
         out: &mut [u8],
         sn: u64,
@@ -397,8 +396,7 @@ pub(crate) mod frame_head {
         }
 
         // Every width's encoding is the 64-bit one (`TxSink::write_vle_inner`), encoded where it
-        // lies: by the loop's one body out of line, but in a build that names `rest-puts`, which
-        // takes a copy of it here for what a put costs.
+        // lies by the loop's one body out of line.
         #[inline(always)]
         fn write_vle_inner(&mut self, value: u64, _max_bits: u32) -> Result<(), CodecError> {
             let out = self
@@ -406,11 +404,7 @@ pub(crate) mod frame_head {
                 .get_mut(self.at..)
                 .and_then(<[u8]>::first_chunk_mut)
                 .ok_or(CodecError::BufferOverflow)?;
-            let len = if cfg!(wz_rest_puts) {
-                wz_codecs::vle::encode_zint(out, value)
-            } else {
-                wz_codecs::vle::encode_zint_out(out, value)
-            };
+            let len = wz_codecs::vle::encode_zint_out(out, value);
             self.at = self.at.saturating_add(len);
             Ok(())
         }

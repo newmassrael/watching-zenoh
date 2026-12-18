@@ -1948,11 +1948,6 @@ tx-lend-only = ["transport-tx-lend"]
 # decides; a statement of the count is refused by name and a build that states one does not
 # compile.
 tx-expiry-run = []
-# `rest-puts`: a Put written from its publisher's head on a conduit at rest, sent in one step in a
-# build whose links each lend their one ring record (`SessionLinkActions::push_in_one_step`,
-# `build.rs`, `wz_rest_puts`): the bytes a send of it writes, for less time. Without it, and in
-# every other build whatever is named, such a put is sent as any.
-rest-puts = []
 # `serialize-quota`: a serializer held to the quota of its storage's bytes the process's runtime
 # limits state (`SERIALIZE_QUOTA_BYTES`, `serde_format::Quota`), a value past it refused whole
 # and counted. Without it a serializer keeps no quota and no count, as upstream's refuse no value:

@@ -584,9 +584,8 @@ mod tests {
     /// otherwise, which loses a close asked inside a send or pays for one that cannot be.
     #[test]
     fn a_one_holder_place_keeps_a_change_only_where_one_is_asked_inside_a_hold() {
-        use wz_runtime_coop::sync::{NextWord, PlaceNext};
         assert_eq!(
-            <<super::OneHolderPlace as PlaceNext>::Next as NextWord>::KEEPS,
+            <super::OneHolderPlace as wz_host_sync::NotedRawMutex>::KEEPS,
             cfg!(all(feature = "app-transport", not(feature = "threads")))
         );
     }
