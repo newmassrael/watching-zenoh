@@ -1284,7 +1284,7 @@ impl PairRule {
 impl crate::policy::EndpointPairRule {
     /// The rule this value of `endpoint-pair-rule` names.
     pub const fn rule(self) -> PairRule {
-        match self {
+        match crate::policy_binding::in_build(self) {
             Self::Pico => PairRule::PICO,
             Self::Zenoh => PairRule::ZENOH,
         }
