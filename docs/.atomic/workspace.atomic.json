@@ -8822,6 +8822,23 @@
       "carry_forward_bullets": [
         "The last PlacedActions::row word."
       ]
+    },
+    "Round 6252": {
+      "decision_summary": "Reading: DT-1's measurement recorded, the layer-records premise withdrawn, and D1 read before its code.",
+      "changes_bullets": [
+        "one-declaration-table.md sections 3 to 5 and one-session-layer.md section 6 rewritten from the measurement.",
+        "Rows DT-1 to DT-3 withdrawn; DT-4 estimate 100 to 200."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs and register only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Line reading of the declare bodies, then DT-4."
+      ]
     }
   },
   "inventory_entries": {
