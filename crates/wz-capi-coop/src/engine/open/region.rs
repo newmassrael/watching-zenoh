@@ -207,9 +207,9 @@ pub(in crate::engine) fn lend_session<
         plan.transport().port_rows_at(),
         plan.transport().port_rows(),
     );
-    // The span of the session's runtime, made in it with `tables`: the open's one refusal here, a
-    // runtime larger than the span the plan laid out for it. Nothing the open fills or keeps is
-    // made after it.
+    // The span of the session's runtime, made in it with `tables`, which the plan laid out of the
+    // runtime's bytes (`RuntimeTables::placed_bytes`, refused where it is none when the plan is
+    // laid out), so nothing is refused here.
     // SAFETY: the plan laid the span out for the runtime alone.
     let place = unsafe {
         arena.runtime_place(
@@ -217,11 +217,9 @@ pub(in crate::engine) fn lend_session<
             from.runtime_bytes(),
         )
     };
-    let (runtime, local) = tables.runtime(clock.clone(), place).ok_or_else(|| {
-        tables
-            .placed_bytes::<C>()
-            .map_or(ArenaRefused::TooLarge, lend_exhausted)
-    })?;
+    // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
+    // alignment.
+    let (runtime, local) = unsafe { tables.laid_runtime(clock.clone(), place) };
     // The places the open fills once nothing after it refuses: the link admission's
     // (`ArenaPlan::lay_admission`) and the faces' rooms'.
     let places = OpenPlaces {

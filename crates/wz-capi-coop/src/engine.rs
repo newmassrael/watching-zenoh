@@ -11152,15 +11152,32 @@ impl RuntimeTables {
     };
 
     /// The runtime these tables are reserved for, placed in `place`, the span of the session's
-    /// arena the open lent it ([`Self::placed_bytes`]), with the session's local set: nothing of
-    /// them is of the heap. `None` for a span short of it.
+    /// arena its plan laid out for it ([`Self::placed_bytes`]), with the session's local set:
+    /// nothing of them is of the heap, and nothing is tested or refused, the plan having laid the
+    /// span out once. Out of line, one body, so its layout folds to the constant of its rows.
+    ///
+    /// # Safety
+    /// `place` is the span a plan laid out of [`Self::placed_bytes`], which is not `None`, at an
+    /// arena's alignment, as `CoopRuntime::placed_laid` asks.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn runtime<C: ClockSource>(
+    #[inline(never)]
+    pub(crate) unsafe fn laid_runtime<C: ClockSource>(
         self,
         clock: C,
         place: RuntimePlace,
-    ) -> Option<(CoopRuntime<C>, CoopLocalSet<C>)> {
-        CoopRuntime::placed(clock, Self::ROWS, place)
+    ) -> (CoopRuntime<C>, CoopLocalSet<C>) {
+        const {
+            assert!(
+                match CoopRuntime::<C>::placed_layout(Self::ROWS) {
+                    Some(layout) => layout.align() <= wz_session_core::bounded::ARENA_ALIGN,
+                    None => true,
+                },
+                "a runtime's span starts on an arena's alignment"
+            )
+        };
+        // SAFETY: the caller's: the span holds the runtime's layout, on an arena's alignment,
+        // which is at least the layout's (asserted above).
+        unsafe { CoopRuntime::placed_laid(clock, Self::ROWS, place) }
     }
 
     /// The runtime of a session whose tables take their memory on use, and its local set, of the

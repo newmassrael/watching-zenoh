@@ -28,9 +28,9 @@ fn assert_no_cell(tables: RuntimeTables) {
         let at = unsafe { arena.laid() }.span(plan.places().runtime_at(), bytes);
         // SAFETY: the plan laid the span out for this runtime alone.
         let place = unsafe { arena.runtime_place(at, bytes) };
-        tables
-            .runtime(host::Clock, place)
-            .expect("the span fits the runtime")
+        // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
+        // alignment.
+        unsafe { tables.laid_runtime(host::Clock, place) }
     };
     #[cfg(wz_on_use)]
     let (runtime, local) = tables

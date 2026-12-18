@@ -91,7 +91,9 @@ impl PlaceRow {
     /// The row's table, made in `laid` at `*at`, where the session's plan laid it out:
     /// [`Self::count`] cells of [`Self::bytes`], each flagged as `F` flags it, and the table of none
     /// for a row of no place, which takes no byte of the arena. `*at` is stepped past it, to the
-    /// next row's table, as the plan lays the rows out one after another.
+    /// next row's table, as the plan lays the rows out one after another. Out of line: an ABI's
+    /// rows are made by one body each, not a body unrolled for every row.
+    #[inline(never)]
     pub fn lend<F: CellFlag>(&self, laid: &Laid, at: &mut At, rows: &KindRows) -> LentByteCells<F> {
         let (bytes, count) = (self.bytes(rows), self.count(rows));
         let table = laid.byte_cells_of::<F>(*at, bytes, count);
