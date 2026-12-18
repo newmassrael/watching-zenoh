@@ -1,8 +1,6 @@
 title = "the readers of a chain walk its pieces with no dyn closure"
 design = "docs/size/steps/byte-writer-loop.md"
 section = "6"
-status = "branch"
-branch = "doors-bw3-1218"
 change = "I27d4269960705d051eae787ecd633a21639843c0"
 families = ["doors"]
 cases = ["*"]
@@ -11,6 +9,6 @@ owner = "doors-struct-1218"
 # (byte_run, agreed with the row owner of TB-PUT); every other reader is one Reading.
 estimate = [300, 500]
 # BW-3's own share: the BW-3 tip measured with BW-2 under it, less BW-2's; RAM 0.
-measured = ["pico-client-coop-nostd=-600", "pico-default=-600", "pico-api-coop-nostd=-584"]
+# Measured on its branch, RAM 0: nostd -600, pdef -600, api -584; its landing's record measures it.
 deletes = ["ByteBuf::walk", "the closures and vtable shims of ByteBuf::piece, ByteBuf::copy_to and ByteBuf::joined"]
 after = ["BW-2"]

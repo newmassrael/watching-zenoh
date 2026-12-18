@@ -1,8 +1,6 @@
 title = "a chain's count is read from its table, and one body lets the pieces past a count go"
 design = "docs/size/steps/byte-writer-loop.md"
 section = "6"
-status = "branch"
-branch = "doors-bw2-1218"
 change = "I66e5ba382f3fd68a70335119d3481aa098eb84ce"
 families = ["doors"]
 cases = ["*"]
@@ -11,7 +9,7 @@ owner = "doors-struct-1218"
 # cut back through cut_back +648; with the last piece widened in its own block (gather) -8, the
 # widening alone +173. The tip measured against its base by the coordinator, RAM 0.
 estimate = [100, 250]
-measured = ["pico-client-coop-nostd=-328", "pico-default=-376", "pico-api-coop-nostd=-376"]
+# Measured on its branch, RAM 0: nostd -328, pdef -376, api -376; its landing's record measures it.
 # Performance cost, kept by the coordinator's ruling of 2026-12-18 for the bytes: past
 # MOST_PIECES pieces a short last piece is widened by laying it into a block of twice its cut,
 # where zenoh-pico opens another slice and copies none:

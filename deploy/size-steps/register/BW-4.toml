@@ -1,8 +1,6 @@
 title = "an owned payload, slice and string are stored by one body"
 design = "docs/size/steps/byte-writer-loop.md"
 section = "6"
-status = "branch"
-branch = "doors-bw4-1218"
 change = "I213b63a4b444cec6686bf2382538978d65c7fa23"
 families = ["doors"]
 cases = ["*"]
@@ -12,6 +10,6 @@ owner = "doors-struct-1218"
 estimate = [150, 300]
 # BW-4's own share: BW-2 to BW-4 measured against the merge-base (nostd -1,072, pdef -1,120,
 # api -1,104), less BW-2's and BW-3's; RAM 0.
-measured = ["pico-client-coop-nostd=-144", "pico-default=-144", "pico-api-coop-nostd=-144"]
+# Measured on its branch, RAM 0: nostd -144, pdef -144, api -144; its landing's record measures it.
 deletes = ["store_kept", "store_aliased_payload", "slice_from's calls of store_slice"]
 after = ["BW-3"]
