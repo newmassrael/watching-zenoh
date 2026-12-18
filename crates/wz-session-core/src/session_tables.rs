@@ -9920,11 +9920,13 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 #[cfg(feature = "entity-change")]
 pub mod change;
 mod get_end;
+mod get_row;
 pub mod own_key;
 mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
+pub use get_row::{GetFate, GetRow};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

@@ -177,6 +177,46 @@ impl<R: PortReply> RowRecord<R, GetShown, ()> {
     }
 }
 
+/// A get's one row as the engine keeps it once the records it keeps of a get fold into that row
+/// (`wz_session_core::session_tables::GetRow`): the ABI's callback beside the token link and the
+/// column hold [`GetShown`] keeps today, under the latch of its calls. What [`GetShown`] keeps
+/// beside them (the timestamp's showing, the stop, the stack's arrival) and the record around it
+/// are columns of the one row.
+type OneGetRow<Abi> = wz_session_core::session_tables::GetRow<
+    <crate::RowPolicy as wz_session_core::bounded::Storage>::Key,
+    wz_session_core::row_callback::Latched<
+        OneGetSink<Abi>,
+        <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::Latch,
+    >,
+    <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::GetLegs,
+>;
+
+/// What the ABI keeps of a get in its one row: its callback, the get's link to its token, and the
+/// engine's hold of the column that owns it.
+#[cfg(feature = "advanced")]
+type OneGetSink<Abi> = (
+    <Abi as wz_session_core::callbacks::AbiCallbacks>::Reply,
+    Option<TokenLink>,
+    Option<wz_capi_port::column::ColumnHold>,
+);
+/// What the ABI keeps of a get in its one row: its callback and the get's link to its token.
+#[cfg(not(feature = "advanced"))]
+type OneGetSink<Abi> = (
+    <Abi as wz_session_core::callbacks::AbiCallbacks>::Reply,
+    Option<TokenLink>,
+);
+
+/// Whether a get's one row takes no more bytes than the get's row of the tables with the records
+/// the engine keeps in it today: a get's RAM does not grow as its holders fold into one row.
+const fn one_get_row_fits<Abi: EngineCallbacks>() -> bool {
+    core::mem::size_of::<OneGetRow<Abi>>() <= core::mem::size_of::<super::CoopGet<Abi>>()
+}
+
+const _: () = assert!(
+    one_get_row_fits::<wz_capi_port::PortCallbacks>(),
+    "a get's one row takes more bytes than the records of the get it folds"
+);
+
 /// A call of a get's callback the session began under its lock and makes after it, by the one
 /// hand-out (`Session::call_pinned`), riding in the walk it hands: a reply let through, a reply the
 /// get held back, or its timeout. One pointer, the row's. Neither copied nor dropped unended: each
