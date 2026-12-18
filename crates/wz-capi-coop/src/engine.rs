@@ -21274,11 +21274,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each group in a round of its own, its row's send place taken first and then the session, as
         // every send on the row takes them. A get addressed to one node falls back to the groups that
         // hold it only where no link took it: a link that reaches the node is its one leg.
-        #[cfg(feature = "group")]
+        #[cfg(feature = "multicast-beside-unicast")]
         let mut rows = self.direct.group_rows();
         #[cfg(feature = "group")]
         let mut row = if asks_groups && !(issued > 0 && reach.fallback_node().is_some()) {
-            rows.next()
+            #[cfg(feature = "multicast-beside-unicast")]
+            {
+                rows.next()
+            }
+            // The session's one transport, at the place the open fixed for it: one round, and no
+            // walk of the rows, as a put on it reads it (`Self::put_on_group_rows`).
+            #[cfg(not(feature = "multicast-beside-unicast"))]
+            {
+                self.direct.get(GROUP_PLACE).map(|row| (GROUP_PLACE, row))
+            }
         } else {
             None
         };
@@ -21412,7 +21421,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         );
                     }
                 }
-                row = rows.next();
+                #[cfg(feature = "multicast-beside-unicast")]
+                {
+                    row = rows.next();
+                }
+                #[cfg(not(feature = "multicast-beside-unicast"))]
+                {
+                    row = None;
+                }
             }
             #[cfg(feature = "group")]
             {
