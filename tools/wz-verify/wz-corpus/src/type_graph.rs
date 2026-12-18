@@ -214,11 +214,11 @@ pub struct TypeGraph {
     assocs: HashMap<(DefId, String), Vec<DefId>>,
 }
 
-fn table<'a>(value: Option<&'a toml::Value>) -> Option<&'a toml::Table> {
+fn table(value: Option<&toml::Value>) -> Option<&toml::Table> {
     value.and_then(toml::Value::as_table)
 }
 
-fn text<'a>(value: Option<&'a toml::Value>) -> Option<&'a str> {
+fn text(value: Option<&toml::Value>) -> Option<&str> {
     value.and_then(toml::Value::as_str)
 }
 
@@ -1017,10 +1017,14 @@ fn chain(
         .collect()
 }
 
+/// What each generic parameter of an impl or an alias being read stands for: its name, the shape
+/// given for it and the type that shape is written in.
+type Bound = Vec<(String, Shape, DefId)>;
+
 /// What an impl's generic parameters (and `Self`) stand for where its associated type is read
 /// for `arg` (written in `at`): each parameter that is an argument of the type the impl is for,
 /// bound to the argument in that place.
-fn bind(def: &Def, arg: &Shape, at: DefId) -> Vec<(String, Shape, DefId)> {
+fn bind(def: &Def, arg: &Shape, at: DefId) -> Bound {
     let mut out = vec![("Self".to_string(), arg.clone(), at)];
     let (Some(Shape::Path(own)), Some(given)) = (&def.impl_self, arg.last()) else {
         return out;
@@ -1081,7 +1085,7 @@ struct Walker<'g> {
     /// The associated types being read through, so one that names itself ends.
     expanding: Vec<DefId>,
     /// What the generic parameters of each impl whose associated type is being read stand for.
-    bindings: Vec<(DefId, Vec<(String, Shape, DefId)>)>,
+    bindings: Vec<(DefId, Bound)>,
 }
 
 impl Walker<'_> {
@@ -1328,7 +1332,7 @@ impl Walker<'_> {
                     continue;
                 };
                 let given = segments.last().map_or(&[][..], |s| s.args.as_slice());
-                let bound: Vec<(String, Shape, DefId)> = def
+                let bound: Bound = def
                     .params
                     .iter()
                     .filter(|p| p.kind == ParamKind::Type)
