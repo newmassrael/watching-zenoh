@@ -8811,6 +8811,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// A face's row stands for no group of its own: a group's members are the rows of the group's
     /// member table, which the group's face holds.
     type Group = ();
+    /// The gates of the face's peer, which the row's receive judges each frame of the link by
+    /// and every session placed in the row is lent: one for the row's life, ready again for each
+    /// link placed in it (`Session::place_link_session`).
+    type Common = wz_session_core::peer_row::PeerCommon<direct::LinkWord>;
     type Words = direct::DirectWords<L, C, Abi>;
 
     fn drop_row(row: &mut PeerRow<Self>) {

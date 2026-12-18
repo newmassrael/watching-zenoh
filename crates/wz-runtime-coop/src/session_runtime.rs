@@ -156,6 +156,10 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // could name itself.
     type IterationWork = ();
 
+    // Each peer's gates are its row's (`PeerRow`) or, for a pump that keeps no row, the pump's:
+    // the kernel keeps none, so no link's gates are kept twice.
+    type KernelPeer = ();
+
     // What the session's holders write without a lock, and what they reach one at a time, are the
     // lock kind's (`LockKind::Flag`, `Word`, `Local`): cells where one task holds them (no atomic
     // instruction, and none of 64 bits that an ARMv6-M or a Cortex-M7 lacks), atomics and a lock of

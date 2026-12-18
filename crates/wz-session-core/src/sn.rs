@@ -710,9 +710,8 @@ impl<W: WordCell> RxSnWords<W> {
 /// channel's word. The receives of an aggregated session's links judge one set of gates; the
 /// compare-and-swap orders two that judge one channel at once.
 ///
-/// A link's ring is the one the peer's capabilities give, and the writer of those capabilities
-/// keeps it in step with them, so a frame reads no row of the session's facts for it; a member's
-/// is the one its JOIN states. A seed and a clear write every channel, and neither runs while a
+/// A link's ring is the one the peer's capabilities give, set with the seed of its admitted Open,
+/// so a frame reads no row of the session's facts for it; a member's is the one its JOIN states. A seed and a clear write every channel, and neither runs while a
 /// frame of the same transport is judged: a link's seed is the admitted Open's, before any data
 /// frame, and its clear a reopen's, once the transport is gone; a member's seed is each of its
 /// JOINs', made under the hold of the group's dispatcher its frames are judged under.

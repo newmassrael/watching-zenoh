@@ -1035,6 +1035,7 @@ impl PeerParts for NoLink {
     type Session = ();
     type Body = ();
     type Group = ();
+    type Common = ();
 }
 
 /// Where the places of the session's table of faces lie: each is the locked part of its face's

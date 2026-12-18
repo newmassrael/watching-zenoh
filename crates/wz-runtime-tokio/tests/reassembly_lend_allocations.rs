@@ -248,7 +248,15 @@ fn read_a_lent_frame(actions: &Actions, engine: &mut Engine, unit: &[u8]) -> usi
                 seen = Some(put);
             }
         };
-        dispatch_datagram(unit, actions, engine, &mut reader, 0, &mut sink);
+        dispatch_datagram(
+            unit,
+            actions,
+            actions.kernel_peer(),
+            engine,
+            &mut reader,
+            0,
+            &mut sink,
+        );
     }
     let spent = allocations() - before;
     let (at, intact) = seen.expect("the frame's Put was lent");

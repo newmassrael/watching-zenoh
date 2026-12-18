@@ -6230,6 +6230,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     impl PeerLink for TestFace {
@@ -7921,6 +7922,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     impl PeerLink for ApartFace {
@@ -8198,6 +8200,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     impl PeerLink for DrainFace {
@@ -10326,6 +10329,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     #[cfg(any(unix, windows))]
@@ -10614,6 +10618,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     #[cfg(feature = "lifetime-counts")]
@@ -10946,6 +10951,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     impl PeerLink for Keeping {

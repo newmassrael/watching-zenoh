@@ -159,6 +159,15 @@ impl<W: WordCell> PeerCommon<W> {
         self.patch.store(u64::from(patch), Ordering::Relaxed);
     }
 
+    /// The peer's link is gone and the next one is not yet admitted: every channel back to having
+    /// admitted nothing, on the ring of `mask`, and the chains read under no markers. The identity
+    /// and the lease are left to the admission that follows.
+    pub fn reopen(&self, mask: Sn) {
+        self.gates.clear();
+        self.gates.set_ring(mask);
+        self.read_chains_at(crate::extpatch::NO_PATCH);
+    }
+
     /// Whether the peer's fragment chains are read under the start and drop markers.
     #[inline]
     pub fn honours_fragment_markers(&self) -> bool {
@@ -194,6 +203,23 @@ impl<W: WordCell> PeerCommon<W> {
                 .heard_ms
                 .load(Ordering::Relaxed)
                 .saturating_add(lease_ms)
+    }
+}
+
+/// What a session's kernel keeps of its peer (`SessionRuntime::KernelPeer`): nothing where the
+/// peer's row keeps it, the peer itself where no row does.
+pub trait KernelPeer<W: WordCell> {
+    /// What the kernel keeps for a peer not yet admitted, its gates on the ring of `mask`.
+    fn of_ring(mask: Sn) -> Self;
+}
+
+impl<W: WordCell> KernelPeer<W> for () {
+    fn of_ring(_mask: Sn) -> Self {}
+}
+
+impl<W: WordCell> KernelPeer<W> for PeerCommon<W> {
+    fn of_ring(mask: Sn) -> Self {
+        Self::new(mask)
     }
 }
 
@@ -318,6 +344,29 @@ mod common_tests {
         peer.clear();
         assert!(!peer.honours_fragment_markers());
     }
+
+    /// A reopen leaves the gates admitting the first frame they see on the ring it names, the
+    /// chains under no markers, and the peer's identity as it was. Turned red by a reopen that keeps
+    /// a baseline, the old ring or the markers, or that forgets the peer.
+    #[test]
+    fn a_reopen_clears_the_gates_onto_its_ring_and_keeps_the_peer() {
+        let peer = admitted(100, 0);
+        peer.gates().seed(from_wire(5));
+        peer.read_chains_at(1);
+        assert_eq!(
+            peer.admit_head(head(true, 3)),
+            RxAdmit::Stale,
+            "CONTROL: seeded at 5"
+        );
+        peer.reopen(mask_from_res(0));
+        assert_eq!(peer.gates().ring(), mask_from_res(0));
+        assert_eq!(peer.admit_head(head(true, 3)), RxAdmit::Accept);
+        assert!(!peer.honours_fragment_markers());
+        assert!(
+            peer.zid().is_some(),
+            "the identity is the next admission's to write"
+        );
+    }
 }
 
 /// The types an engine lays one peer's row out of ([`PeerRow`]).
@@ -355,6 +404,9 @@ pub trait PeerParts: 'static {
     type Body: 'static;
     /// What the row holds of the group a group's row stands for: its members' rows.
     type Group: 'static;
+    /// What every transport keeps alike of the row's peer (`PeerCommon`), for a row that stands
+    /// for one peer; nothing for a row that stands for many.
+    type Common: 'static;
 
     /// Let go of what the row holds that its fields do not drop by themselves, before they drop:
     /// the row's last act ([`PeerRow`]'s drop).
@@ -414,6 +466,9 @@ pub struct PeerRow<K: PeerParts> {
     pub body: K::Body,
     /// What the row holds of the group a group's row stands for: its members' rows.
     pub group: K::Group,
+    /// What every transport keeps alike of the row's peer: its gates, read by the row's receive
+    /// under no hold of the session and lent to each step of the link's session.
+    pub common: K::Common,
     /// What the engine keeps beside the row's parts. Declared last, so the parts whose drop may
     /// reach the words (the read slot's, the send place's) go before them; what the words hold that
     /// must go before the send place, the engine lets go of first ([`PeerParts::drop_row`]).
@@ -432,6 +487,7 @@ where
     K::Session: Sync,
     K::Body: Sync,
     K::Group: Sync,
+    K::Common: Sync,
 {
 }
 
@@ -446,6 +502,7 @@ where
     K::Session: Send,
     K::Body: Send,
     K::Group: Send,
+    K::Common: Send,
 {
 }
 
@@ -693,6 +750,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     /// The times a test's row counts its life in: none of them is reached, as nothing steps the
@@ -784,6 +842,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
 
         fn drop_row(row: &mut PeerRow<Self>) {
             assert_eq!(row.words, 9, "the engine's drop sees the row whole");
@@ -805,6 +864,7 @@ mod tests {
             session: (),
             body: (),
             group: (),
+            common: (),
         };
         // SAFETY: the row is this test's alone and its locked part is written once through the
         // place, then read through the cell.
@@ -873,6 +933,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     /// A group's row of the two ranges' test: a group part and nothing of a link.
@@ -894,6 +955,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = u64;
+        type Common = ();
     }
 
     /// A table of a links' range and a groups' range over rows of two kinds: each range's places
@@ -919,6 +981,7 @@ mod tests {
             session: (),
             body: (),
             group: (),
+            common: (),
             words,
         };
         let mut links = [link_row(1), link_row(2)];
@@ -929,6 +992,7 @@ mod tests {
             session: (),
             body: (),
             group: 30,
+            common: (),
             words: (),
         }];
         let link_places: [*const PeerLocked<Linked>; 2] = [

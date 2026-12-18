@@ -155,6 +155,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     chain: C,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
 ) -> DriverLoopOutcome {
     // Every event this function hands the engine is a handshake's, an accepting side's or an
     // establishment extension's refusal (the auth and multilink stages, which name it even where no
@@ -481,7 +482,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         ..
     }) = facts
     {
-        if !actions.admit_open_ack(*lease, *initial_sn, chain.remote_bound()) {
+        if !actions.admit_open_ack(peer, *lease, *initial_sn, chain.remote_bound()) {
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::OpenRemoteBoundRejected;
         }
@@ -497,7 +498,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         ..
     }) = facts
     {
-        actions.admit_open_syn(*lease, *initial_sn);
+        actions.admit_open_syn(peer, *lease, *initial_sn);
     }
     // transport-lowlatency — AND the peer's lowlatency offer into
     // the session capability on every admitted Init frame (zenoh
@@ -982,6 +983,7 @@ fn admit_head_in_place<
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     head: HeadGates,
     on_event: &mut F,
@@ -997,11 +999,11 @@ fn admit_head_in_place<
     note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
     let known = actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
-    let verdict = known.then(|| actions.admit_rx_head(head));
+    let verdict = known.then(|| actions.admit_rx_head(peer, head));
     if verdict == Some(crate::sn::RxAdmit::Accept) {
         return HeadAdmission::Admitted { follows: true };
     }
-    refuse_frame(actions, engine, head, fragment, verdict, on_event)
+    refuse_frame(actions, peer, engine, head, fragment, verdict, on_event)
 }
 
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
@@ -1027,6 +1029,7 @@ fn admit_head_in_place<
 #[inline(never)]
 fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     head: crate::peer_row::RxHead,
     fragment: bool,
@@ -1061,7 +1064,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             }
             if !fragment
                 && !actions.peer_declarations_settled()
-                && actions.first_frame_since_open(head, missing)
+                && actions.first_frame_since_open(peer, head, missing)
             {
                 return HeadAdmission::Admitted { follows: false };
             }
@@ -1090,6 +1093,7 @@ fn stale_ends_chain<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActio
 #[inline(never)]
 fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
     received_ms: u64,
@@ -1104,7 +1108,7 @@ fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         received_ms,
         fragment: true,
     };
-    admit_head_in_place(actions, engine, gates, on_event)
+    admit_head_in_place(actions, peer, engine, gates, on_event)
 }
 
 /// Which path [`dispatch_datagram`] took one unit down: the count a profile
@@ -1312,6 +1316,7 @@ pub fn dispatch_datagram<
 >(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     reader: &mut DatagramReader,
     now_ms: u64,
@@ -1320,6 +1325,7 @@ pub fn dispatch_datagram<
     dispatch_datagram_in(
         LentDatagram::bytes(unit),
         actions,
+        peer,
         engine,
         reader,
         &mut (),
@@ -1389,6 +1395,7 @@ pub fn dispatch_datagram_in<
 >(
     datagram: LentDatagram<'_>,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     reader: &mut DatagramReader,
     stage: &mut G,
@@ -1425,7 +1432,16 @@ pub fn dispatch_datagram_in<
                 may_stop: kept,
                 received_ms: now_ms,
             };
-            dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
+            dispatch_unit(
+                unit,
+                frame,
+                step,
+                actions,
+                peer,
+                engine,
+                &mut *stage,
+                on_event,
+            )
         },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
@@ -1591,6 +1607,7 @@ fn dispatch_unit<
     frame: UnitFrame<'_>,
     step: UnitStep,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     stage: &mut G,
     on_event: &mut F,
@@ -1600,7 +1617,9 @@ fn dispatch_unit<
     // and an open session, which takes its data, judges the units that carry none below.
     let at = crate::link_step::LinkStep::of(engine.get_current_state());
     if at != crate::link_step::LinkStep::Open {
-        if let Some(used) = control_unit(unit, ControlRead::Step(at), actions, engine, on_event) {
+        if let Some(used) =
+            control_unit(unit, ControlRead::Step(at), actions, peer, engine, on_event)
+        {
             return (DatagramPath::Control, used, false);
         }
     }
@@ -1614,6 +1633,7 @@ fn dispatch_unit<
                 head,
                 step.frame_at(payload_at),
                 actions,
+                peer,
                 engine,
                 on_event,
             );
@@ -1630,7 +1650,7 @@ fn dispatch_unit<
                 payload_at,
                 step,
             };
-            return stage.take_fragment(fragment, actions, engine, on_event);
+            return stage.take_fragment(fragment, actions, peer, engine, on_event);
         }
         #[cfg(feature = "transport-lowlatency")]
         Unit::Lean => {
@@ -1643,7 +1663,7 @@ fn dispatch_unit<
         }
     };
     // Only a step's verdict passes a unit back unread.
-    let used = control_unit(unit, read, actions, engine, on_event).unwrap_or(unit.len());
+    let used = control_unit(unit, read, actions, peer, engine, on_event).unwrap_or(unit.len());
     (path, used, false)
 }
 
@@ -1688,12 +1708,14 @@ pub(crate) fn fragment_without_router<
 >(
     fragment: &FragmentUnit<'_>,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> UnitRead {
     if matches!(
         admit_fragment(
             actions,
+            peer,
             engine,
             &fragment.head,
             fragment.step.received_ms,
@@ -1749,6 +1771,7 @@ pub fn dispatch_datagram_reassembling<
 >(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     reader: &mut DatagramReader,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
@@ -1764,6 +1787,7 @@ where
     dispatch_datagram_in(
         LentDatagram::bytes(unit),
         actions,
+        peer,
         engine,
         reader,
         reasm,
@@ -1795,6 +1819,7 @@ pub(crate) fn fragment_in_face<
 >(
     fragment: FragmentUnit<'_>,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
     on_event: &mut F,
@@ -1819,7 +1844,7 @@ where
     if leaves_last_fragment(step.may_stop, more, on_event) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
-    let follows = match admit_fragment(actions, engine, &head, step.received_ms, on_event) {
+    let follows = match admit_fragment(actions, peer, engine, &head, step.received_ms, on_event) {
         HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
             if stale_ends_chain(actions) {
@@ -1839,7 +1864,7 @@ where
         follows,
         more,
         priority,
-        markers: actions.rx_fragment_markers().then_some(markers),
+        markers: peer.honours_fragment_markers().then_some(markers),
         first_after_gap: crate::reassembly_dispatch::FirstAfterGap::of_policy(
             actions.params.policy.fragment_first_after_gap(),
         ),
@@ -1960,13 +1985,14 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     unit: &[u8],
     read: ControlRead,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> Option<usize> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (outcome, decided, used) = match read {
         ControlRead::Step(at) => step_verdict(at, unit, actions)?,
-        ControlRead::Message(at) => read_control_in_place(unit, at, actions),
+        ControlRead::Message(at) => read_control_in_place(unit, at, actions, peer),
         ControlRead::Refused(Some(error)) => (
             DriverLoopOutcome::ParseError(error),
             Some(E::FramingError),
@@ -2009,6 +2035,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     at: crate::link_step::LinkStep,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
 ) -> (
     DriverLoopOutcome,
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
@@ -2069,7 +2096,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     }
     let mut decided = None;
     let outcome = match crate::inbound::control_event(facts) {
-        Some(event) => decide_admitted(event, facts, message.chain(), &mut decided, actions),
+        Some(event) => decide_admitted(event, facts, message.chain(), &mut decided, actions, peer),
         None => match facts {
             #[cfg(feature = "codec-keep-alive")]
             crate::inbound::ControlFacts::KeepAlive => DriverLoopOutcome::SideEffectOnly,
@@ -2241,6 +2268,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     head: crate::inbound::FrameHead<crate::inbound::InPlaceExtChain>,
     read: FrameRead,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> (bool, usize, bool) {
@@ -2269,7 +2297,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             received_ms,
             fragment: false,
         };
-        match admit_head_in_place(actions, engine, gates, on_event) {
+        match admit_head_in_place(actions, peer, engine, gates, on_event) {
             HeadAdmission::Admitted { .. } => {}
             // A frame the SN gate refused is dropped with its records, and the batch goes on
             // behind them: a frame of the other reliability may follow it in the same batch.
@@ -2488,6 +2516,7 @@ pub(crate) fn fragment_in_place<
 >(
     fragment: FragmentUnit<'_>,
     actions: &SessionLinkActions<R, T>,
+    peer: &crate::peer_row::PeerCommon<R::Word>,
     engine: &mut SessionEngine<R, T>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     on_event: &mut F,
@@ -2519,14 +2548,14 @@ where
     }
     // Copied out of the facts first: the Router delivers a completed chain from inside the
     // ingest, and what the delivery dispatches must not run under the facts' lock.
-    let (peer, peer_len) = chain_peer::<R, T, P>(actions);
-    let peer = peer.get(..peer_len).unwrap_or_default();
+    let (peer_key, peer_len) = chain_peer::<R, T, P>(actions);
+    let peer_key = peer_key.get(..peer_len).unwrap_or_default();
     // What the handshake settled, read off the receive state the admitted Open wrote it in, as
     // the copying loop's report reads it: the markers rule and the SN ring; and the session's
     // configured message bound.
-    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
+    reasm.set_fragmentation_markers(peer.honours_fragment_markers());
     let fragment = ReassemblyFragment {
-        peer_key: peer,
+        peer_key,
         reliable,
         sn,
         more: u8::from(more),
@@ -2547,7 +2576,7 @@ where
     let plan = reasm.plan(&fragment);
     if reliable
         && reasm.waits_for_buffer(&fragment, &plan)
-        && actions.rx_frame_sn_admits(priority, reliable, sn)
+        && actions.rx_frame_sn_admits(peer, priority, reliable, sn)
     {
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
@@ -2560,7 +2589,7 @@ where
     }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
-    match admit_fragment(actions, engine, &head, now_ms, on_event) {
+    match admit_fragment(actions, peer, engine, &head, now_ms, on_event) {
         HeadAdmission::Admitted { .. } => {}
         HeadAdmission::Dropped => {
             if stale_ends_chain(actions) {
@@ -2574,7 +2603,7 @@ where
         unit, payload_at, &head,
     ));
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
-    let sn_mask = actions.rx_ring();
+    let sn_mask = peer.gates().ring();
     // A rejoined message's records count nothing: its fragments were counted as they came. Held
     // here, as the chain's face lends it past this statement.
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]

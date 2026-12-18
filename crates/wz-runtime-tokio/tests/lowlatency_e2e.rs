@@ -396,6 +396,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
             dispatch_datagram(
                 unit,
                 &actions,
+                actions.kernel_peer(),
                 &mut engine,
                 &mut reader,
                 0,
@@ -435,6 +436,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
         dispatch_datagram(
             unit,
             &actions,
+            actions.kernel_peer(),
             &mut engine,
             &mut reader,
             0,
@@ -455,6 +457,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
     let path = dispatch_datagram(
         &keep_alive,
         &actions,
+        actions.kernel_peer(),
         &mut engine,
         &mut reader,
         0,

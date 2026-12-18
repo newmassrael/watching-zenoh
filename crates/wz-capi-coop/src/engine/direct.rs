@@ -116,7 +116,7 @@ use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
-use wz_session_core::peer_row::PeerRow;
+use wz_session_core::peer_row::{PeerCommon, PeerRow};
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
@@ -3648,47 +3648,67 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     }
 }
 
+/// A link's receive as one walk of its row reads it: the row's receive and the gates of the row's
+/// peer (`PeerRow::common`), which every unit of the link is judged by, lent for the walk alone.
+pub(super) struct RowRx<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+{
+    rx: &'r mut LinkRx<L, C, Abi>,
+    peer: &'r PeerCommon<LinkWord>,
+}
+
+impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    RowRx<'r, L, C, Abi>
+{
+    /// The receive `rx` of the row whose peer's gates are `peer`.
+    pub(super) fn of(rx: &'r mut LinkRx<L, C, Abi>, peer: &'r PeerCommon<LinkWord>) -> Self {
+        Self { rx, peer }
+    }
+}
+
 // A link's receive: a group's row is stepped by one walk of its own reads (`Session::step_group`).
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
-    for LinkRx<L, C, Abi>
+    for RowRx<'_, L, C, Abi>
 {
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        self.stepped(|pump| pump.take_input_now(now_ms, sink))
+        let peer = self.peer;
+        self.rx
+            .stepped(|pump| pump.take_input_now(peer, now_ms, sink))
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
-        unsafe { self.column.link_mut() }
+        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
+        unsafe { self.rx.column.link_mut() }
             .service_due(now_ms, sink)
             .is_some()
     }
 
     fn time_now(&mut self) -> (u64, bool) {
-        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
-        let pump = unsafe { self.column.link_mut() };
+        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
+        let pump = unsafe { self.rx.column.link_mut() };
         let now_ms = pump.now_ms();
         let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
         (now_ms, due)
     }
 
     fn holds_input(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.link().holds_input() && !self.waits_for_chain_buffer()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
     }
 
     fn holds_whole_unit(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.link().holds_whole_unit() && !self.waits_for_chain_buffer()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.link().holds_whole_unit()
+            && !self.rx.waits_for_chain_buffer()
     }
 
     fn established(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.handshake_completed()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.handshake_completed()
     }
 
     fn stands(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.is_established()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.is_established()
     }
 }
 
@@ -6321,6 +6341,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).session).write(RowRoom::empty());
             addr_of_mut!((*at).body).write(RowRoom::empty());
             addr_of_mut!((*at).group).write(());
+            // No link is placed yet: each placing readies the gates for its own link.
+            addr_of_mut!((*at).common).write(PeerCommon::new(0));
             #[cfg(wz_face_joins)]
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));
@@ -12911,10 +12933,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'_, L, C, Abi>>,
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> Option<Walked> {
-        #[cfg(not(any(wz_owes_answers, feature = "router")))]
-        let _ = face;
+        // The row's receive judges each unit by the gates of the row's peer.
+        let as_rx = |rx| RowRx::of(rx, &face.common);
         #[cfg(not(feature = "router"))]
-        let walked = read.walk_beside(input, now_ms, |records| {
+        let walked = read.walk_beside(input, now_ms, as_rx, |records| {
             self.hand_of(
                 #[cfg(wz_owes_answers)]
                 face,
@@ -12927,6 +12949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let walked = read.walk_beside_through(
             input,
             now_ms,
+            as_rx,
             |records| {
                 self.hand_of(
                     #[cfg(wz_owes_answers)]
@@ -14355,6 +14378,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = Some(link_cell.place());
+        // The row's gates are the new link's from here: nothing admitted until its Open is.
+        session.actions.reopen_peer(&face.common);
         // The face's place among the rooms is made with its link, not as the face comes up: an
         // accepting face comes up after its last answer, which its peer's open may return on.
         #[cfg(wz_on_use)]
