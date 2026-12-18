@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reading: the driver links area, what part of its excess is contract and what structure would remove the rest.
+'''
+changes = '''
+- New note driver-links.md: J1 to J4 by job, the stream flow's contract share, and K1 to K3 as the proposed open structure.
+- size_register document row for the note.
+'''
+verification = '''
+- Static gates rc0; docs only.
+- Kind: reading, no image change.
+'''
+carry = '''
+- K1 spike; the host_sync lock call sites.
+'''
