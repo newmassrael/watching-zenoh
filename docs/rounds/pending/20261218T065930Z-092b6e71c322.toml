@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement in-build (policy branches read as the build's one value): step lopen-4 (the links open policies read by the build domain) and the gate that tracks every policy branch site against its row. Measured at lopen-4 against the merge-base: nostd -144, pdef -176, api -144, RAM 0.
+'''
+changes = '''
+links open policy reads through in_build; scripts/lib/policy_fold gate with its site table; register lopen-4 and in-build rows with pending records.
+'''
+verification = '''
+Coordinator size-verdict at b21952f25d: nostd -144, pdef -176, api -144, RAM 0; size_register_gate --check rc 0 on the merged tree. Lane: policy_fold selftest and --check, 14 static gates, named tests and clippy of the touched crates rc 0.
+'''
+carry = '''
+ib-3 (5a172643fe, measured next), ib-4, ib-5.
+'''
