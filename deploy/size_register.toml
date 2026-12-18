@@ -489,6 +489,10 @@ path = "docs/size/steps/codec-rx.md"
 about = "the codec's receive side against zenoh-pico's decode: where its bytes are and the steps that cut them"
 
 [[document]]
+path = "docs/size/steps/one-chain-walker.md"
+about = "one chain walker an image, the wz side of C2': the walk's four arguments, the shared admission, a read into the slot"
+
+[[document]]
 path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
 
