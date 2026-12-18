@@ -1267,15 +1267,12 @@
         "wz-session-core::session_tables::DeclaredRow",
         "wz-session-core::session_tables::KeyexprRow",
         "wz-capi-pico::keyexpr::DeclaredKeyexpr",
-        "wz-capi-c::keyexpr::DeclaredKeyexpr",
         "wz-capi-coop::engine::RowRecord"
       ],
       "seeds_from": "entity-holders-1218, read from the declaration rows",
       "identity": [],
       "holders": [
         "wz-capi-c::advanced::AdvPubState",
-        "wz-capi-c::advanced::AdvSubState",
-        "wz-capi-c::keyexpr::DeclaredKeyexpr",
         "wz-capi-c::querier::QuerierState",
         "wz-capi-c::query::QueryableState",
         "wz-capi-c::sub::SubscriberState",
