@@ -839,11 +839,14 @@ mod tests {
     }
 
     /// A subscriber's key is lent where the engine's record of the subscription keeps it: the
-    /// accessor answers the record's text, not the caller's nor a copy of the subscriber's own,
-    /// and answers null once the session's close let the record go.
+    /// accessor answers the record's text, not the caller's nor a copy of the subscriber's own.
+    /// Past the session's close it answers that text still where the close keeps the record
+    /// (`closed-entity-key` = `keep`, zenoh-c's, which the build's zenoh-session-rules carry),
+    /// and null where the close let the record go; the undeclaration lets the record go.
     ///
-    /// Turned red by a state that keeps a copy of the key (another address than the record's), or
-    /// an accessor that answers the key past its record.
+    /// Turned red by a state that keeps a copy of the key (another address than the record's), an
+    /// accessor that answers the key past its record, a close that lets go of a record it keeps,
+    /// or an undeclaration that leaves the kept record.
     #[cfg(feature = "peer")]
     #[test]
     fn a_subscribers_key_is_lent_from_the_engines_record() {
@@ -886,17 +889,34 @@ mod tests {
                 Some(wz_session_core::session_tables::KeyLoan::lent_text(words).as_ptr()),
                 "the key lies in the record"
             );
-            let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-            assert!(
-                z_subscriber_keyexpr(z_subscriber_loan(&owned)).is_null(),
-                "no key past the record the close let go"
+            let (engine, row) = (
+                session_handle(z_session_loan(&session))
+                    .expect("an open session")
+                    .engine(),
+                state.holder.row,
             );
+            let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+            let after = z_subscriber_keyexpr(z_subscriber_loan(&owned));
+            if cfg!(feature = "zenoh-session-rules") {
+                assert_eq!(
+                    keyexpr_str(after).map(str::as_ptr),
+                    Some(wz_session_core::session_tables::KeyLoan::lent_text(words).as_ptr()),
+                    "the close keeps the key in the record, as zenoh-c's handle keeps it"
+                );
+            } else {
+                assert!(after.is_null(), "no key past the record the close let go");
+            }
             assert_eq!(
                 z_undeclare_subscriber(
                     (&mut owned as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
                 ),
                 Z_OK
             );
+            assert!(
+                wz_capi_port::SessionApi::entity_key_loan(&*engine, row).is_none(),
+                "the record goes with the subscriber"
+            );
+            drop(engine);
             crate::session::z_session_drop(
                 (&mut session as *mut crate::abi::z_owned_session_t)
                     .cast::<crate::abi::z_moved_session_t>(),

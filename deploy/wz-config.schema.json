@@ -1233,6 +1233,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "closed-entity-key": {
+              "description": "What the close of a session leaves of the rows of its subscribers, liveliness subscribers, liveliness tokens and queryables.",
+              "enum": [
+                "take",
+                "keep"
+              ],
+              "default": "take",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "liveliness-interest-keyexprs": {
               "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
               "enum": [

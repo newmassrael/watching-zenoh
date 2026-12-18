@@ -4197,6 +4197,51 @@ config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_CLOSED_ENTITY_KEY
+	prompt "closed-entity-key"
+	default WZ_POLICY_CLOSED_ENTITY_KEY_TAKE
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  What the close of a session leaves of the rows of its subscribers, liveliness
+	  subscribers, liveliness tokens and queryables. `take`, as zenoh-pico does,
+	  lets go of each row whole, its key with it, so the key accessor of a handle
+	  kept past the close answers none. `keep`, as zenoh-c does, lets go of each
+	  row's callback and tells no peer, as `take` does, while the row keeps its key
+	  and the words the handle's accessor reads until the handle is undeclared or
+	  dropped, so the accessor answers the key it was declared on after the close
+	  too. Either value lets go of every callback at the close.
+	  A build without the zenoh-session-rules capability has only take.
+	  Upstream: Takes the states of the subscribers and the queryables out of the
+	  session at its close, each one's key staying with its handle
+	  (`zenoh/src/api/session.rs` @
+	  `let _subscribers = std::mem::take(&mut state.subscribers);`), so an accessor
+	  of a handle reads the key it was declared on after the close as before.
+
+config WZ_POLICY_CLOSED_ENTITY_KEY_TAKE
+	bool "take"
+
+config WZ_POLICY_CLOSED_ENTITY_KEY_KEEP
+	bool "keep"
+
+endchoice
+
+config WZ_POLICY_CLOSED_ENTITY_KEY_ALLOWS_TAKE
+	bool "closed-entity-key allows take" if !WZ_POLICY_CLOSED_ENTITY_KEY_TAKE
+	default y
+	help
+	  Whether `take` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CLOSED_ENTITY_KEY_ALLOWS_KEEP
+	bool "closed-entity-key allows keep" if !WZ_POLICY_CLOSED_ENTITY_KEY_KEEP
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `keep` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
 	prompt "liveliness-interest-keyexprs"
 	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK

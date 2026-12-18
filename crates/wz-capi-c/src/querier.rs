@@ -1053,6 +1053,47 @@ mod engine_tests {
         }
     }
 
+    /// A querier's key past its session's close is lent where its record lies while the close
+    /// keeps the records (`closed-entity-key` = `keep`, zenoh-c's, which the build's
+    /// zenoh-session-rules carry), as zenoh-c's handle keeps its key, and is null where it does
+    /// not.
+    ///
+    /// Turned red by an accessor that reads the record of an open session alone (null past the
+    /// close under `keep`), or one that answers a key past the close under `take`.
+    #[test]
+    fn a_queriers_key_past_the_close_is_lent_where_the_close_keeps_it() {
+        use crate::session::{z_close, z_session_drop, z_session_loan_mut};
+
+        // SAFETY: a session and a querier this test declares, loaned for each call and moved once.
+        unsafe {
+            let mut session = open();
+            let mut querier: z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                declare(&session, &mut querier, crate::publisher::ZC_LOCALITY_ANY),
+                Z_OK
+            );
+            let lent = || {
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(z_querier_loan(&querier)))
+                    .map(str::as_ptr)
+            };
+            let before = lent();
+            assert!(before.is_some(), "CONTROL: lent while the session is open");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                Z_OK
+            );
+            if cfg!(feature = "zenoh-session-rules") {
+                assert_eq!(lent(), before, "the record's key, where it lay");
+            } else {
+                assert_eq!(lent(), None, "no key past the close");
+            }
+            let _ = z_undeclare_querier(
+                (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>(),
+            );
+            z_session_drop((&mut session as *mut z_owned_session_t).cast());
+        }
+    }
+
     /// A closed session refuses a querier whatever it asks, and the slot stays the gravestone.
     #[test]
     fn a_closed_session_declares_no_querier() {

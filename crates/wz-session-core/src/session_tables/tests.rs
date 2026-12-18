@@ -16372,3 +16372,148 @@ fn a_canon_form_not_kept_is_refused_as_its_key() {
         RegisterError::TableFull
     );
 }
+
+/// The close under `closed-entity-key` = `keep` (`Going::Closed`) takes an entity's callback
+/// and keeps its row for the key its handle reads: the row leaves every lookup, its words stay
+/// where they lay, read by its word, and its handle's undeclaration lets it go. A key
+/// expression's row is no row the close keeps, and a standing row's word lends nothing through
+/// the closed read.
+///
+/// Turned red by a close that takes the row whole ("the key stays where it lay"), one that keeps
+/// the callback ("the callback goes at the close"), or an undeclaration that leaves the row ("the
+/// row goes at its handle's undeclaration").
+#[cfg(feature = "carries-zenoh-session-rules")]
+#[test]
+fn a_row_the_close_keeps_lends_its_key_until_its_handle_lets_it_go() {
+    let (mut tables, _) = placed::<Calls>(&rows(), 256);
+    let sub = tables
+        .declare_subscriber("k/kept", Locality::Any, KeyForm::default(), 4)
+        .expect("under the subscribers' bound")
+        .handle;
+    let other = tables
+        .declare_subscriber("k/open", Locality::Any, KeyForm::default(), 6)
+        .expect("under the subscribers' bound")
+        .handle;
+    let (row, open) = (DeclaredRow::of(sub), DeclaredRow::of(other));
+    let word = tables.entity_word(row).expect("a standing entity's word");
+    let open_word = tables.entity_word(open).expect("a standing entity's word");
+    let at = tables
+        .entity_key_loan(row)
+        .expect("CONTROL: a standing row's words");
+    assert_eq!(
+        tables.closed_entity_key_loan(open_word),
+        None,
+        "a standing row lends through its own read alone"
+    );
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, Going::Closed) else {
+        panic!("the row stood");
+    };
+    assert!(
+        matches!(gone.taken, Some(TakenRow::Subscriber(4))),
+        "the callback goes at the close"
+    );
+    assert!(gone.facts.is_none() && !gone.tells, "no retraction is told");
+    assert!(tables.entity_of(row).is_none(), "it leaves every lookup");
+    assert_eq!(
+        tables.closed_entity_key_loan(word),
+        Some(at),
+        "the key stays where it lay"
+    );
+    // SAFETY: the words are the kept row's loan, whose text stands with the row.
+    assert_eq!(unsafe { KeyLoan::lent_text(at) }, "k/kept", "text");
+    assert!(tables.holds_row(row), "the row keeps its slot");
+    let key = DeclaredRow::of(
+        tables
+            .declare_keyexpr("k/held")
+            .expect("under the key expressions' bound")
+            .handle,
+    );
+    assert!(
+        tables.release_closed(key).is_none(),
+        "a key expression's row is no row the close keeps"
+    );
+    assert!(
+        matches!(tables.release_closed(row), Some(TakenRow::Token)),
+        "what the close left calls nothing"
+    );
+    assert!(
+        !tables.holds_row(row),
+        "the row goes at its handle's undeclaration"
+    );
+    assert_eq!(tables.closed_entity_key_loan(word), None, "no key past it");
+    assert!(
+        tables.entity_of(open).is_some(),
+        "CONTROL: the other row stands"
+    );
+}
+
+/// A row the close keeps while a call of it runs keeps its callback until that call ended, which
+/// the end of the call takes then, by where the row lies, the row left for its key; a handle let
+/// go of meanwhile leaves the row to the call, whose end lets it go whole.
+///
+/// Turned red by a callback taken while its call runs ("a call of it runs"), one never taken
+/// after ("its last call ended"), or a row the handle's undeclaration let go of under its call
+/// ("the call keeps it").
+#[cfg(feature = "carries-zenoh-session-rules")]
+#[test]
+fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
+    let mut tables = latched_tables();
+    let kept = tables
+        .declare_queryable(
+            "q/kept",
+            Locality::Any,
+            false,
+            KeyForm::default(),
+            latched(5),
+        )
+        .unwrap();
+    let row = DeclaredRow::of(kept.handle);
+    let word = tables.entity_word(row).expect("a standing entity's word");
+    let call = begun(&tables, kept.handle).unwrap();
+    let at = call.place();
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, Going::Closed) else {
+        panic!("the row stood");
+    };
+    assert!(gone.taken.is_none(), "a call of it runs");
+    assert!(
+        tables.release_entity_over(at).is_none(),
+        "a call of it runs"
+    );
+    assert!(ended(call));
+    let Some(TakenRow::Queryable(callback)) = tables.release_entity_over(at) else {
+        panic!("its last call ended");
+    };
+    assert_eq!(callback.call(), 5, "the row's own callback");
+    assert!(
+        tables.closed_entity_key_loan(word).is_some(),
+        "the key stays"
+    );
+    assert!(matches!(tables.release_closed(row), Some(TakenRow::Token)));
+    assert!(!tables.holds_row(row));
+
+    let left = tables
+        .declare_queryable(
+            "q/left",
+            Locality::Any,
+            false,
+            KeyForm::default(),
+            latched(7),
+        )
+        .unwrap();
+    let row = DeclaredRow::of(left.handle);
+    let call = begun(&tables, left.handle).unwrap();
+    let at = call.place();
+    assert!(tables.undeclare(row, Going::Closed).is_some());
+    assert!(tables.release_closed(row).is_none(), "a call of it runs");
+    assert!(tables.holds_row(row), "the call keeps it");
+    assert!(ended(call));
+    let Some(TakenRow::Queryable(callback)) = tables.release_entity_over(at) else {
+        panic!("the end of its last call lets it go");
+    };
+    assert_eq!(
+        callback.call(),
+        7,
+        "the row's own callback, never taken by the close"
+    );
+    assert!(!tables.holds_row(row), "the row went whole");
+}

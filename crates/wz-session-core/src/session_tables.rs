@@ -3699,6 +3699,17 @@ impl<T, K> RowGone<T, K> {
     }
 }
 
+/// Whether the session's close keeps the row of an entity of `kind` for its key under
+/// `closed-entity-key` = `keep` ([`Going::Closed`]): a subscriber's, a liveliness subscriber's, a
+/// token's and a queryable's, whose handles read their keys. A matching listener has no key, and an
+/// aggregate's declaration no handle.
+const fn kept_at_close(kind: ListenerKind) -> bool {
+    matches!(
+        kind,
+        ListenerKind::Samples | ListenerKind::Tokens | ListenerKind::Token | ListenerKind::Queries
+    )
+}
+
 /// How a row goes ([`SessionTables::undeclare`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Going<'t> {
@@ -3709,6 +3720,14 @@ pub enum Going<'t> {
     /// the row but told to no peer ([`own_key::KeyTold::rows`]), are held `Local` again first, so
     /// their going retracts nothing.
     Untold(&'t [Option<KeyexprHandle>]),
+    /// The session's close where it keeps the rows a handle reads its key from
+    /// (`closed-entity-key` = `keep`): told to no one, as [`Self::Untold`] naming no key. The row
+    /// of a subscriber, a liveliness subscriber, a token or a queryable keeps its slot, its key,
+    /// its loan and the declarations it holds, its callback alone taken
+    /// ([`SessionTables::release_entity`]); the row goes at its handle's undeclaration. A
+    /// matching listener's goes whole, as it has no key.
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    Closed,
 }
 
 /// What [`SessionTables::undeclare`] made of a row that stood.
@@ -3758,6 +3777,9 @@ impl<F: RowCallbacks> TakenRow<F> {
             }
             #[cfg(feature = "declaration-aggregation")]
             Listener::Aggregate => Self::Aggregate,
+            // What the close left of a row it kept calls nothing, as a token.
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Listener::Closed(_) => Self::Token,
         }
     }
 }
@@ -6586,6 +6608,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(self.entity_row(row)?.loan.words())
     }
 
+    /// The words of the entity whose word is `word` ([`Self::row_of_entity_word`]) in the row the
+    /// session's close kept for its key ([`Going::Closed`]): what a handle's accessor reads past
+    /// the close, where they lie until the handle's undeclaration lets the row go. `None` for a
+    /// word of no row the close kept, a standing row's among them.
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    pub fn closed_entity_key_loan(
+        &self,
+        word: u64,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        let (row, generation) = DeclaredRow::in_word(word)?;
+        let handle = SubscriberHandle::from_bits(row.row)?;
+        let entities = self.subscribers();
+        if entities.slots().retired_generation(handle.place()) != Some(generation) {
+            return None;
+        }
+        let found = entities.retired(handle)?;
+        (found.callback.closed() && row.table.listener() == Some(found.callback.kind()))
+            .then(|| found.loan.words())
+    }
+
     /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
     /// the row is the one the one table of entities keeps at the place over that address (the
     /// table's base and stride, or its chunk's, [`SlotsRef::handle_over`]), named as its declaration
@@ -6692,7 +6734,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
                 false
             }
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Going::Closed => false,
         };
+        #[cfg(feature = "carries-zenoh-session-rules")]
+        let keeps = going == Going::Closed;
+        #[cfg(not(feature = "carries-zenoh-session-rules"))]
+        let keeps = false;
         let mut gone = RowGone::nothing();
         let mut holds = (None, None);
         // The write filter that goes: the row's own, or the one a matching listener owns, which
@@ -6708,7 +6756,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 holds.0 = self.kept_write_filter(handle)?.own;
                 filter = Some(handle);
             }
-            _ => (holds, filter) = self.end_entity(row, tell, &mut gone)?,
+            _ => (holds, filter) = self.end_entity(row, tell, keeps, &mut gone)?,
         }
         if let Some(filter) = filter {
             gone.interest = self.end_filter(filter);
@@ -6727,13 +6775,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// with the write filter a matching listener owns, which goes with it.
     /// The row's key goes to the retraction: moved out of a row that leaves its slot now, held once
     /// more for one a call of which runs, which keeps its key in its slot until that call ends.
+    /// A row the close keeps (`keeps`, [`Going::Closed`]) is pinned once more, so it keeps its
+    /// slot, its key and its holds past its calls, and hands only its callback, taken now where no
+    /// call of it runs, else once the last one ended.
     fn end_entity(
         &mut self,
         row: DeclaredRow,
         tell: bool,
+        keeps: bool,
         gone: &mut RowGone<TakenRow<F>, P::Key>,
     ) -> Option<(HeldKeyexprs, Option<WriteFilterHandle>)> {
         let kind = row.table.listener()?;
+        let keeps = keeps && kept_at_close(kind);
         // A kind the tables keep no row of names none, read before the table is.
         if !Self::keeps(kind) {
             return None;
@@ -6759,15 +6812,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.published.withdrawn(handle.place());
         }
         let idle = found.callback.retire();
-        let kept = (!idle).then(|| found.key.key.clone());
+        let kept = (!idle && !keeps).then(|| found.key.key.clone());
         let mut table = self.subscribers.lend(entities);
-        // A row a call of which runs is kept, retired, for the call that ends last to let go of.
-        if !idle && table.pin(handle).is_none() {
+        // A row a call of which runs is kept, retired, for the call that ends last to let go of;
+        // a row the close keeps holds one pin more, given back at its handle's undeclaration.
+        let pins = u8::from(!idle) + u8::from(keeps);
+        if !(0..pins).all(|_| table.pin(handle).is_some()) {
             // Refused, the row stands where it was read: it is told again, so no reader misses it.
             if let Some(row) = told {
                 self.published.written(handle.place(), row);
             }
             return None;
+        }
+        #[cfg(feature = "carries-zenoh-session-rules")]
+        if keeps && idle {
+            gone.taken = table
+                .get_mut(handle)
+                .map(|row| TakenRow::of_listener(row.callback.close()));
         }
         let key = match table.remove(handle)? {
             Removal::Taken(row) => {
@@ -6799,7 +6860,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.listeners = row.listeners.saturating_sub(1);
         }
         let owned = listens.and_then(|(filter, owned)| owned.then_some(filter));
-        Some((holds, owned))
+        // A row the close keeps holds its declarations on, as its loan names them.
+        Some((if keeps { (None, None) } else { holds }, owned))
     }
 
     /// Settle what [`Self::undeclare`] answered of the row `row` named, once the caller told the
@@ -8591,12 +8653,46 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// entity.
     pub fn release_entity(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
         row.table.listener()?;
-        Some(TakenRow::of_listener(
-            self.subscribers_mut()
-                .release(SubscriberHandle::from_bits(row.row)?)?
-                .into_callback()
-                .into_callback(),
-        ))
+        let handle = SubscriberHandle::from_bits(row.row)?;
+        let mut entities = self.subscribers_mut();
+        match entities.release(handle) {
+            Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
+            // A row the close kept holds a pin past this one: its callback goes, the row stays.
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            None => Self::close_kept(entities, handle),
+            #[cfg(not(feature = "carries-zenoh-session-rules"))]
+            None => None,
+        }
+    }
+
+    /// Let go of the row `row` names, one the session's close kept for its key ([`Going::Closed`]),
+    /// at its handle's undeclaration: the row leaves its slot, its key let go of here, under the
+    /// lock the tables are held by, and what is left of its callback handed back to drop where no
+    /// lock is held. A call of it that still runs keeps it until that call ends. `None` for a row
+    /// of a kind the close keeps none of, whose going waits on its calls alone.
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    pub fn release_closed(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
+        if !kept_at_close(row.table.listener()?) {
+            return None;
+        }
+        self.release_entity(row)
+    }
+
+    /// Take the callback out of the row `handle` names, one the session's close kept for its key
+    /// ([`Going::Closed`]) and whose last call ended: the callback, to drop where no lock is held,
+    /// the row left in its slot with its key. `None` for a row a call of which still runs, which
+    /// the call's end takes it from, one taken already, and a handle of no retired row.
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    fn close_kept(
+        mut entities: SubscribersMut<'_, F, P>,
+        handle: SubscriberHandle,
+    ) -> Option<TakenRow<F>> {
+        let row = entities.retired_mut(handle)?;
+        // A call reads the callback where it lies, so it is taken only once none runs.
+        if row.callback.running() || row.callback.closed() {
+            return None;
+        }
+        Some(TakenRow::of_listener(row.callback.close()))
     }
 
     /// Let go of the entity whose row lies over `at`, undeclared while a call of it ran with no
@@ -8605,12 +8701,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// thing a call keeps of it, so no walk of the table looks for it. `None` for an address no
     /// retired row of the one table of entities covers.
     pub fn release_entity_over(&mut self, at: core::ptr::NonNull<u8>) -> Option<TakenRow<F>> {
-        Some(TakenRow::of_listener(
-            self.subscribers_mut()
-                .release_over(at.as_ptr().cast_const())?
-                .into_callback()
-                .into_callback(),
-        ))
+        let mut entities = self.subscribers_mut();
+        match entities.release_over(at.as_ptr().cast_const()) {
+            Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
+            // As in `Self::release_entity`.
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            None => {
+                let handle = entities.retired_handle_over(at.as_ptr().cast_const())?;
+                Self::close_kept(entities, handle)
+            }
+            #[cfg(not(feature = "carries-zenoh-session-rules"))]
+            None => None,
+        }
     }
 
     // ---- the tables, to read ---------------------------------------------------------------

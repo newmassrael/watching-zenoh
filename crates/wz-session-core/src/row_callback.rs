@@ -602,6 +602,11 @@ pub enum Listener<
     /// the aggregate, it calls nothing and hears nothing.
     #[cfg(feature = "declaration-aggregation")]
     Aggregate,
+    /// A row the session's close keeps for the key a handle reads (`closed-entity-key` =
+    /// `keep`), its callback let go of: it calls nothing and hears nothing, and says the kind it
+    /// was declared as.
+    #[cfg(feature = "carries-zenoh-session-rules")]
+    Closed(ListenerKind),
 }
 
 /// The callback a declaration of an entity hands its row, its kind the variant: the kinds of
@@ -693,6 +698,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Matching(_) => ListenerKind::Matching,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => ListenerKind::Aggregate,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(kind) => *kind,
         }
     }
 
@@ -703,6 +710,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 
@@ -713,6 +722,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 
@@ -723,6 +734,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 
@@ -733,6 +746,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 
@@ -743,6 +758,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 
@@ -753,6 +770,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 
@@ -763,6 +782,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => None,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => None,
         }
     }
 }
@@ -785,6 +806,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             // No call runs on it: its retirer lets it go.
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => false,
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => false,
         }
     }
 
@@ -798,6 +821,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Matching(callback) => callback.retiring(),
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => {}
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => {}
         }
     }
 
@@ -810,6 +835,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Matching(callback) => callback.numbered(id),
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => {}
+            #[cfg(feature = "carries-zenoh-session-rules")]
+            Self::Closed(_) => {}
         }
     }
 }
@@ -940,6 +967,23 @@ impl<
             return None;
         }
         self.begin()
+    }
+}
+
+#[cfg(feature = "carries-zenoh-session-rules")]
+impl<S, L, T, Q, M, Lt> Latched<Listener<S, L, T, Q, M>, Lt> {
+    /// Take the callback out of a row the session's close keeps for its key, the row left
+    /// [`Listener::Closed`] as the kind it was: the callback, for the caller to let go of with no
+    /// lock held. Called once no call of the row runs, since a call reads the callback where it
+    /// lies.
+    pub fn close(&mut self) -> Listener<S, L, T, Q, M> {
+        let kind = self.callback.kind();
+        core::mem::replace(&mut self.callback, Listener::Closed(kind))
+    }
+
+    /// Whether the row's callback was taken by the session's close ([`Self::close`]).
+    pub fn closed(&self) -> bool {
+        matches!(self.callback, Listener::Closed(_))
     }
 }
 

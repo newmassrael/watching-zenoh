@@ -4948,6 +4948,81 @@ mod tests {
         }
     }
 
+    /// A queryable's closure is let go of at its session's close, and its key is lent past the
+    /// close where the close keeps its record (`closed-entity-key` = `keep`, zenoh-c's, which the
+    /// build's zenoh-session-rules carry), until its undeclaration lets the record go; where the
+    /// close takes the record the key is null past it.
+    ///
+    /// Turned red by a close that keeps the closure ("at the close"), one that lets go of a record
+    /// it keeps ("where it lay"), or a closure let go of twice ("let go of once").
+    #[cfg(all(feature = "peer", feature = "queryable"))]
+    #[test]
+    fn a_queryables_key_past_the_close_is_lent_until_its_undeclaration() {
+        use crate::abi::{
+            z_moved_closure_query_t, z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{keyexpr_str, z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::query::{
+            z_declare_queryable, z_queryable_keyexpr, z_queryable_loan, z_undeclare_queryable,
+        };
+        use crate::session::{z_close, z_session_loan_mut};
+        use std::sync::atomic::Ordering;
+
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let dropped: &'static std::sync::atomic::AtomicUsize = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/kept").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure = query_closure(dropped);
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&peer),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let lent =
+                || keyexpr_str(z_queryable_keyexpr(z_queryable_loan(&queryable))).map(str::as_ptr);
+            let before = lent();
+            assert!(before.is_some(), "CONTROL: lent while the session is open");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut peer), std::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                1,
+                "the closure goes at the close"
+            );
+            if cfg!(feature = "zenoh-session-rules") {
+                assert_eq!(lent(), before, "the record's key, where it lay");
+            } else {
+                assert_eq!(lent(), None, "no key past the close");
+            }
+            assert_eq!(
+                z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// What a get's reply closure was handed: how many replies were ok, the bytes the last one
     /// carried, and how many of its gets ended (its `drop`).
     #[cfg(feature = "query")]

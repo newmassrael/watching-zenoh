@@ -18341,6 +18341,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (!guard.0.engine.released).then_some(guard)
     }
 
+    /// The session's state past its close where the close kept the rows of its entities for the
+    /// keys their handles read (`closed-entity-key` = `keep`): what an accessor of a key reads and
+    /// an undeclaration lets go of past the close. `None` for a session not closed, and for one
+    /// whose close took its rows.
+    #[cfg(feature = "zenoh-session-rules")]
+    fn kept_past_close(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
+        let guard = self.lock_called();
+        let kept = guard.0.engine.released
+            && guard.0.engine.policy.closed_entity_key()
+                == wz_session_core::policy::ClosedEntityKey::Keep;
+        kept.then_some(guard)
+    }
+
     /// `f` on the session's state under the hold [`Self::live`] takes, else, on a session a step
     /// ended, under the one [`Self::unreleased`] takes. `None` once the close let go of it.
     // One call of `f` whichever hold it runs under: a call in each arm would carry `f` inlined
@@ -20291,6 +20304,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
             // table, where no call of it runs, so its going waits for nothing.
             None => {
+                // A row the close kept for its key goes at its handle's undeclaration.
+                #[cfg(feature = "zenoh-session-rules")]
+                drop(
+                    self.kept_past_close()
+                        .and_then(|mut core| tables_mut(&mut core.0.app).release_closed(row)),
+                );
                 if !DETACHED && row.table.listener().is_some() {
                     self.join(&mut || {
                         let still_held = {
@@ -20477,6 +20496,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(row) = tables(&guard.0.app).first_entity() else {
                     break;
                 };
+                // Under `closed-entity-key` = `keep` the row of an entity whose handle reads its
+                // key stays for that key, its callback alone taken, as zenoh's handle keeps its key
+                // past the close.
+                #[cfg(feature = "zenoh-session-rules")]
+                let going = match guard.0.engine.policy.closed_entity_key() {
+                    wz_session_core::policy::ClosedEntityKey::Keep => Going::Closed,
+                    wz_session_core::policy::ClosedEntityKey::Take => Going::Untold(&[]),
+                };
+                #[cfg(not(feature = "zenoh-session-rules"))]
+                let going = Going::Untold(&[]);
                 // The one undeclaration of a row, through legs that tell no one: the close tells
                 // no peer, no matching listener and no subscriber of the session's own anything
                 // of the rows it takes, as zenoh's close takes its listeners and subscribers out
@@ -20484,12 +20513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`).
                 guard
                     .0
-                    .undo(
-                        row,
-                        Going::Untold(&[]),
-                        joins,
-                        &mut Legs::untold(self.unheld_tx()),
-                    )
+                    .undo(row, going, joins, &mut Legs::untold(self.unheld_tx()))
                     .and_then(Result::ok)
                     .map(|(taken, joined)| {
                         let taken = taken.map(|taken| (taken, self.under_way()));
@@ -23351,10 +23375,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id: FilterId,
     ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
         let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.app)
-            .write_filter(handle)
-            .map(|row| row.key_loan())
+        if let Some(guard) = self.live() {
+            return tables(&guard.0.app)
+                .write_filter(handle)
+                .map(|row| row.key_loan());
+        }
+        // The close leaves the write filters' rows where they lie: where it keeps its entities'
+        // keys, a filter's is lent past it too, until the session goes.
+        #[cfg(feature = "zenoh-session-rules")]
+        if let Some(core) = self.kept_past_close() {
+            return tables(&core.0.app)
+                .write_filter(handle)
+                .map(|row| row.key_loan());
+        }
+        None
     }
 
     /// The session's [`SessionApi::filter_facts`].
@@ -24395,9 +24429,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
         // The words lie in the row, which stands where it was put until it is retracted, so they
         // are answered where they lie, with no lock kept past the lookup.
-        let guard = self.live()?;
-        let tables = tables(&guard.0.app);
-        tables.entity_key_loan(tables.row_of_entity_word(row.bits()).ok()?)
+        if let Some(guard) = self.live() {
+            let tables = tables(&guard.0.app);
+            return tables.entity_key_loan(tables.row_of_entity_word(row.bits()).ok()?);
+        }
+        // Past the close, a row the close kept lends its key until its handle's undeclaration.
+        #[cfg(feature = "zenoh-session-rules")]
+        if let Some(core) = self.kept_past_close() {
+            return tables(&core.0.app).closed_entity_key_loan(row.bits());
+        }
+        None
     }
 
     /// The judge the session was opened with ([`CoopConfig::sample_judge`]), which protects what
