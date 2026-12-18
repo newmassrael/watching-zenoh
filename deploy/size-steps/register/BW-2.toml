@@ -1,9 +1,23 @@
 title = "a chain's count is read from its table, and one body lets the pieces past a count go"
 design = "docs/size/steps/byte-writer-loop.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "doors-bw2-1218"
+change = "I66e5ba382f3fd68a70335119d3481aa098eb84ce"
 families = ["doors"]
 cases = ["*"]
 owner = "doors-struct-1218"
-estimate = [500, 800]
+# Read on the way, nostd against 66c2aa5f70: one move-or-share loop in own_table and an append
+# cut back through cut_back +648; with the last piece widened in its own block (gather) -8, the
+# widening alone +173; the tip, without it, not yet measured (the workstation's disk was full).
+estimate = [100, 250]
+# Performance cost, kept by the coordinator's ruling of 2026-12-18 for the bytes: past
+# MOST_PIECES pieces a short last piece is widened by laying it into a block of twice its cut,
+# where zenoh-pico opens another slice and copies none:
+# `vendor/zenoh-pico/src/collections/bytes.c` @ `_z_slice_t s = _z_slice_make(writer->cache->len * 2);`
+# A rare path; from a piece of one
+# byte to the largest room the bytes copied are fewer than twice the largest room (8,704) and the
+# blocks taken one per doubling (13), held by the test
+# a_last_piece_widened_past_the_most_pieces_copies_less_than_twice_the_largest_room.
+deletes = ["ByteBuf::pieces's closure and its shim", "the inlined drop of a table's pieces in Block::drop, ChainWriter::cut_back and ChainWriter::append", "ChainWriter::owns_last inlined at each write"]
 after = ["BW-1"]

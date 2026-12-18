@@ -167,7 +167,7 @@ Each lands as it is ready, with its tests green; the replacement is judged at BW
 | step | what | deletes | estimate (B, each image) |
 |---|---|---|---:|
 | BW-1 | the write as one fill-and-open loop (section 4) | `plan`, `write_planned`, `widen_last`, the first write's path | measured, section 5 |
-| BW-2 | the count of a chain read from its table (`pieces` walks only a lent run); one out-of-line body lets the pieces past a count go, which `cut_back`, `gather`, `append` and `own_table` share; `append` puts its shares past the count and is cut back by `cut_back`; `own_table`'s three arms one move-or-share loop | the `pieces` closure and shim, `append`'s own unwinding, three inlined copies of the pieces' drop | -500 to -800 (estimate) |
+| BW-2 | the count of a chain read from its table (`pieces` walks only a lent run); one out-of-line body (`Block::let_go_past`) lets a table's pieces past a count go, which `Block`'s drop, `cut_back` and a refused `append` share; `own_room` one out-of-line body | the `pieces` closure and shim, three inlined copies of the pieces' drop, `owns_last` inlined at each write | -100 to -250 (estimate, section 6.1) |
 | BW-3 | the readers' walk without `dyn`: one iterator over the pieces of an owned chain or one piece, the lender's walk alone through `RunRef::each` | the closures and shims of `walk`, `piece`, `copy_to`, `joined` (546) | -300 to -500 (estimate) |
 | BW-4 | `slice_from`'s five modes read as one table of facts | the per-mode arms of `slice_from` | -200 to -400 (estimate) |
 
@@ -180,3 +180,22 @@ BW-4's tip, by body, and its step named then, not promised now. The other
 losing bodies of the area have their own rows (ADV-2 for the advanced subscriber, KH-1 and KH-2 for
 the declared key, TB-PUT for the put's join); `place_session` has none and is the next design of
 this lane.
+
+### 6.1 BW-2 as measured, and the widening it does not restore
+
+BW-2's first form was read at nostd +648 against 66c2aa5f70: `own_table`'s arms as one
+move-or-share loop +222 and an `append` unwound through `cut_back`, which was then laid into it,
++290. Those two keep their own bodies; the step is what is left: `pieces` reads a table's count
+(-18 and its vtable), the pieces past a count go through `Block::let_go_past` (+67, `Block`'s drop
+-36, `append` -16) and `own_room` is one out-of-line body (`write_all` -283 with it, the body
++122). The estimate of -500 to -800 was wrong: what BW-2 takes is about -180.
+
+BW-1 lays a widening last piece into a new block every time, where the code before it grew it in
+its own block when the pools' block was larger than the cut. Growing it in place again cost
+`gather` +173 in nostd, and is not restored (coordinator, 2026-12-18). zenoh-pico has no such
+path to lose to: its slices have no limit and its writer opens another slice, copying none
+(`vendor/zenoh-pico/src/collections/bytes.c` @ `_z_slice_t s = _z_slice_make(writer->cache->len * 2);`).
+So the path is a performance cost of the piece limit, recorded in BW-2's row: it is taken only
+past `MOST_PIECES` pieces with a last piece cut short, and from a piece of one byte to the largest
+room it copies fewer than twice the largest room in all and takes one block per doubling, which
+`a_last_piece_widened_past_the_most_pieces_copies_less_than_twice_the_largest_room` holds.
