@@ -1351,20 +1351,12 @@
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-session-core::session_tables::WriteFilterRow",
-        "wz-capi-pico::pubsub::PlainPublisher",
-        "wz-capi-pico::pubsub::PublisherQos",
         "wz-capi-c::publisher::PublisherState"
       ],
       "seeds_from": "entity-holders-1218, read from the declaration rows",
       "identity": [],
       "holders": [
         "wz-capi-c::publisher::PublisherState",
-        "wz-capi-pico::advanced::AdvPubState",
-        "wz-capi-pico::advanced_block::AdvPubKept",
-        "wz-capi-pico::advanced_block::Beacon",
-        "wz-capi-pico::pubsub::PlainPublisher",
-        "wz-capi-pico::pubsub::PublisherHandle",
-        "wz-capi-pico::pubsub::PublisherQos",
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::session_tables::WriteFilterRow"
       ]
