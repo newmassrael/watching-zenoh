@@ -1,9 +1,11 @@
 title = "an accepted socket's options as one row"
 design = "docs/size/steps/accept-one-outcome.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["PF-4"]
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "sz-get"
 estimate = [50, 150]
-deletes = ["PosixTcpListener::accept"]
+# Folded into PF-4 (peer-as-pico.md 3.1) by the coordinator, 2026-12-18; PosixTcpListener::accept
+# is PF-4's to delete.
