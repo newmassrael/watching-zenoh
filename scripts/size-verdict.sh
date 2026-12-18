@@ -56,8 +56,12 @@
 #
 # Prints, per image, its flash and RAM at the base and at HEAD with the parts that moved, what is
 # not judged (the other allocated sections, the sum of the symbols), the symbols that grew most when
-# the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, beside the
-# receipts read, $WZ_SIZE_RECEIPTS/<tree>/<image>.r3.<key>.
+# the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, the one
+# thing a verdict keeps on the machine it runs on, held to its budget (scripts/lib/cache_budget.py).
+# The receipts it compares are laid in its scratch and go with it: bx keeps each at the site as the
+# product of its action, and `bx --product size-<image> --at <driver> --source measured=<commit>
+# --source toolchain=<commit> --into <dir>` lays one again without building it
+# (docs/design/workstation-cache-placement.md).
 # Exit: 0 no image grew; 1 an image grew, or the DLL has a capability turned on whose value is not
 # stated; 2 a measurement could not be made, or its pair was built by different tools.
 set -euo pipefail
@@ -65,6 +69,7 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 RECEIPTS="${WZ_SIZE_RECEIPTS:-$HOME/.cache/watching-zenoh/size-receipts}"
+DIFFS="$RECEIPTS/diff"
 BX="$(command -v bx || printf '%s' "$HOME/.local/bin/bx")"
 
 # The bx action of each image (bx.toml [actions.size-*]).
@@ -76,6 +81,8 @@ die() { echo "size-verdict: $*" >&2; exit 2; }
 # What a verdict lays and writes for itself, taken away at its exit; a product is laid read-only.
 scratch="$(mktemp -d)"
 trap 'chmod -R u+w "$scratch" 2>/dev/null || true; rm -rf "$scratch"' EXIT
+# The receipts of this verdict, by tree, as size_verdict.py keeps them; they go with the scratch.
+held="$scratch/receipts"
 
 cases=("$@")
 [ ${#cases[@]} -gt 0 ] || cases=(nostd pdef api ship)
@@ -118,9 +125,9 @@ fi
 
 # lay <image> <kept as> <commit> <toolchain commit> [peer commit]: the receipt of <image> built from
 # <commit> with <toolchain commit>'s rust-toolchain.toml (and, for the DLL, with the capabilities
-# <peer commit>'s profile shares, <commit>'s own when none is named), taken from bx and kept under
-# <kept as> and <commit>'s tree; its path in $kept. A product bx could not make or lay is exit 2,
-# with what bx said.
+# <peer commit>'s profile shares, <commit>'s own when none is named), taken from bx and kept for
+# this verdict under <kept as> and <commit>'s tree; its path in $kept. A product bx could not make or
+# lay is exit 2, with what bx said.
 kept=""
 lay() {
     local c="$1" as="$2" rev="$3" tc="$4" peer="${5:-$3}" into said rc=0 rec tree made
@@ -140,9 +147,9 @@ lay() {
     [ -f "$rec" ] || die "bx laid no receipt of $c of $(git rev-parse --short=10 "$rev") in $into"
     tree="$(git rev-parse "$rev^{tree}")"
     { printf 'HOST -\nTOOLCHAIN %s\n' "${BX_TOOLCHAIN:--}"; cat "$rec"; } >"$scratch/receipt"
-    kept="$(python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$RECEIPTS" --tree "$tree" \
+    kept="$(python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$held" --tree "$tree" \
         --image "$as" "$scratch/receipt")" || die "the receipt of $c of $(git rev-parse --short=10 "$rev") does not read"
-    echo "size-verdict: $as of $(git rev-parse --short=10 "$rev") ($made by bx): $kept"
+    echo "size-verdict: $as of $(git rev-parse --short=10 "$rev") ($made by bx, kept at the site)"
 }
 
 # share <image> <judged base receipt>: print the toolchain's share of <image>, from the base built by
@@ -165,7 +172,7 @@ share() {
 grew=0
 judge() {
     local c="$1" diff_file rc=0
-    diff_file="$RECEIPTS/diff/${base_tree:0:12}-${head_tree:0:12}-$c.txt"
+    diff_file="$DIFFS/${base_tree:0:12}-${head_tree:0:12}-$c.txt"
     python3 "$ROOT/scripts/lib/size_verdict.py" compare --label "$c" --diff "$diff_file" \
         "$base_sym" "$head_sym" || rc=$?
     case "$rc" in
@@ -183,7 +190,7 @@ judge() {
 # such file).
 ship_verdict() {
     local base_whole="$base_sym" head_whole="$head_sym" step verb name common at_base at_head rc=0
-    step="$(python3 "$ROOT/scripts/lib/size_verdict.py" common --receipts "$RECEIPTS" --image ship \
+    step="$(python3 "$ROOT/scripts/lib/size_verdict.py" common --receipts "$held" --image ship \
         --base-tree "$base_tree" --head-tree "$head_tree" "$base_whole" "$head_whole")" \
         || die "the ship receipts could not be read"
     IFS=$'\t' read -r verb name common at_base at_head <<<"$step"
@@ -212,7 +219,7 @@ ship_verdict() {
     esac
 }
 
-mkdir -p "$RECEIPTS/diff"
+mkdir -p "$DIFFS"
 [ "$toolchain_moved" -eq 0 ] \
     || echo "size-verdict: the toolchain moves ($base_channel -> $head_channel): the base is judged built by $head_channel"
 echo "size-verdict: HEAD $(git rev-parse --short=10 "$head") against merge base $(git rev-parse --short=10 "$base"), every build bound to toolchain ${BX_TOOLCHAIN:-none}"
@@ -224,4 +231,12 @@ for c in "${cases[@]}"; do
     [ "$toolchain_moved" -eq 0 ] || share "$c" "$base_sym"
     if [ "$c" = ship ]; then ship_verdict; else judge "$c"; fi
 done
+# The diffs kept are held to their budget, the ones just written spared by their age, and the
+# receipts an older verdict kept here are let go (scripts/lib/cache_budget.py). A store that cannot
+# be held is said and judges nothing.
+budget="$ROOT/scripts/lib/cache_budget.py"
+python3 "$budget" prune size-receipts/diff --dir "$DIFFS" \
+    || echo "size-verdict: the diffs kept could not be held to their budget" >&2
+python3 "$budget" prune size-receipts --dir "$RECEIPTS" \
+    || echo "size-verdict: the receipts an older verdict kept could not be let go" >&2
 exit "$grew"

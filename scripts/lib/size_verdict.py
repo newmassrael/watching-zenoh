@@ -40,8 +40,8 @@ loader and its unwinder, which the device images these libraries stand for do no
 
 ## The receipt
 
-What one build of an image prints, which bx keeps as the product of the image's action
-(scripts/lib/size_image.py) and `scripts/size-verdict.sh` keeps here: one `RSEC <line>` for each
+What one build of an image prints, which bx keeps at the site as the product of the image's action
+(scripts/lib/size_image.py) and `scripts/size-verdict.sh` lays in its scratch to read: one `RSEC <line>` for each
 line of `readelf -SW` of the library, one `SYM <size> <kind> <name>` for each defined symbol of
 `nm -S -C --defined-only` (kinds tTrRdDbB), and `FP <key> <value>` lines, the fingerprint of the
 machine that built it. The section lines are kept as readelf writes them and read here, so the
@@ -50,10 +50,12 @@ are the verdict's: `HOST <alias>`, the machine bx placed the build on (`-` when 
 nothing reads, and `TOOLCHAIN <fingerprint>`, what bx calls the set of system tools the build was
 bound to (bx docs/rfc/0078, 4.10; `-` when the verdict bound none).
 
-A receipt is kept under `<receipts>/<tree>/<image>.r3.<key>` (`keep`), `<key>` the digest of its
-fingerprint (`fingerprint_key`): one tree has a receipt for each fingerprint it was built under,
-and a build under a new one replaces none. The receipts are the verdict's record of what it read;
-what is built again is bx's to say, by the product's key.
+A verdict keeps each receipt it read under `<receipts>/<tree>/<image>.r3.<key>` (`keep`), `<key>` the
+digest of its fingerprint (`fingerprint_key`): one tree has a receipt for each fingerprint it was
+built under, and a build under a new one replaces none. `<receipts>` is the verdict's scratch, which
+goes with it: bx keeps the product at the site, and what is built again is bx's to say, by the
+product's key. What the verdict leaves on its machine is the per-symbol difference alone
+(docs/design/workstation-cache-placement.md).
 
 ## A capability turned on
 
@@ -896,7 +898,8 @@ def selftest_script(expect: Callable[..., None]) -> None:
         commit("B", 4000)
         lib = repo / "scripts" / "lib"
         lib.mkdir(parents=True)
-        for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "row_table.py", "tool_memory.py"):
+        for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "row_table.py", "tool_memory.py",
+                     "cache_budget.py"):
             (lib / tool).write_text((Path(__file__).resolve().parent / tool).read_text())
 
         rc, said, calls, store = _script_verdict(root, "plain", ["nostd"])
@@ -906,9 +909,10 @@ def selftest_script(expect: Callable[..., None]) -> None:
                    "--explain-toolchain bound=-",
                    f"--product size-nostd --at B --source measured=A --source toolchain=B bound={ta}",
                    f"--product size-nostd --at B --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
-        kept_base = list((store / git("rev-parse", "HEAD~1^{tree}")).glob(f"nostd.{FORM}.*"))
-        expect("... and each receipt is kept under its tree, with the toolchain it was bound to",
-               len(kept_base) == 1 and kept_base[0].read_text().startswith(f"HOST -\nTOOLCHAIN {ta}\n"), kept_base)
+        # Red if a receipt is kept on the machine the verdict runs on: bx keeps it at the site.
+        expect("... and no receipt is kept here, the diffs alone",
+               sorted(p.name for p in store.iterdir() if not p.name.endswith(".lock")) == ["diff"]
+               and "kept at the site" in said, sorted(p.name for p in store.iterdir()))
         expect("... and the diff is written where it was",
                any(p.name.endswith("-nostd.txt") for p in (store / "diff").iterdir()), list((store / "diff").iterdir()))
 
