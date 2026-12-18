@@ -3270,16 +3270,13 @@ impl ArenaMemory for Recorded {
     }
 }
 
-/// An open refused once its arena has lent every table (an endpoint's text longer than a row,
-/// which the lend writes into its row after its one pass) lets go of what it was lent whole: the
-/// runtime the lend made in its span and the places it reserved, its tables, then the arena, given
-/// back once and every byte of it; where the block holds the tables the refusal comes before any
-/// part is written where the engine is kept, and where they take their memory on use the lend's
-/// hold lets go of the parts written. Turned red by a value of the lent tables that keeps the arena
-/// past a refusal, a refusal that passes over the runtime (which holds a count of the arena's
-/// memory), or one that gives it back twice.
+/// An open whose endpoint's text is longer than a row is refused before it takes anything: the
+/// texts are judged against their rows before the image is taken (`OpenEndpoints::admit`), so
+/// the refusal has nothing to give back. A refusal after the lend letting go of what it was lent
+/// once is the udp ports' book's (`an_open_refused_at_its_ports_book_gives_its_arena_back_once`).
+/// Turned red by the texts judged after the take, whose refusal then reserves a block.
 #[test]
-fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
+fn an_open_refused_for_a_texts_row_takes_nothing() {
     use crate::arena::{OpenStorage, PlanFrom};
     use crate::{EndpointAt, EndpointRefusal, Refusal};
 
@@ -3308,7 +3305,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
                 Refusal::TextTooLong
             )))
         );
-        recorded.given_back_once();
+        recorded.never_taken();
     });
 }
 
