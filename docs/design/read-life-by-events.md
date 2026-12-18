@@ -542,6 +542,59 @@ its first step.
 `session_turn` is named by three rows (`WP-1` 9,000 to 15,000, `OL-8b` 3,354 to 3,764, and W1's
 before 8): its bytes are counted once here, in P4.
 
+#### 8.4.2 The M1 reading, by line
+
+The explain reading of origin/main `a1bca3395f` with `--bodies` (the patterns of 8.6), read
+2026-12-18 **L**. Between 8's reading and this one the read's seat landed, which moved
+`accept_links` out of `session_turn` into a body of its own and the session's entries into
+`seat_wait`. The parts of 8.4.1 again, api / client / peer:
+
+| part | wz | zenoh-pico | over |
+|---|---:|---:|---:|
+| P1 (`pump`, `link_wait`, `seat_wait`, `end_wait`) | 7,974 / 1,301 / 3,107 | 2,648 / 1,273 / 2,453 | 5,326 / 28 / 654 |
+| P2 (`look`, `look_input`, `row_turn`) | 4,776 / 2,290 / 3,473 | 0 | 4,776 / 2,290 / 3,473 |
+| P3 (`SessionState::look`, `begin_handshake`) | 6,084 / 1,581 / 2,932 | 2,828 / 1,876 / 2,326 | 3,256 / -295 / 606 |
+| P4 (`session_turn` 2,379 / none / 805, `accept_links` 2,419 / none / 2,038, the besides, tokens, tickers, dues and matching) | 9,045 / 350 / 4,962 | 3,116 / 472 / 2,341 | 5,929 / -122 / 2,621 |
+| the read | 27,879 / 5,522 / 14,474 | 8,592 / 3,621 / 7,120 | 19,287 / 1,901 / 7,354 |
+
+**P2 by line.** The lines of the look that are its own, choosing an input apart from the event:
+`Session::look`'s own lines and the reads of a face, a node and a link it makes to choose
+(`direct::look`, `faces::read_face`, `faces::read_node`, `faces::node_is_held`,
+`link_life::read_link`, `link_life::first_row`), `look_input`'s and `next_input`'s own with
+`link_life::read_departure` and `group::life_input`, and `row_turn`'s own lines, where its test
+to look is:
+
+| | api | client | peer |
+|---|---:|---:|---:|
+| `Session::look`, own | 701 of 1,787 | 598 of 1,433 | 894 of 2,419 |
+| `Session::look_input`, own | 712 of 1,689 | in `look` | in `look` |
+| `Session::row_turn`, `direct::row_turn`'s lines | 150 of 1,300 | 202 of 857 | 150 of 1,054 |
+| at most deleted | 1,563 | 800 | 1,044 |
+
+The rest of P2 is work that moves to the event that makes it: the replay's turn (`turn_replay`
+60 to 83), the place read after the carry, the life's next due (`arm_life`, `session_timers::arm`),
+the dial a life owes (`dial_left`, `dial_in_room`, `dial_row`), the facts a loss ends
+(`end_closed_facts`), the standing-by read (`standing`). `direct::look`'s own lines hold the
+carry's call too, which stays in the one body each event calls.
+
+**P4 by line**, `session_turn` of the api (2,379): the periodic jobs inlined, 928
+(`periodic_jobs::take_next_due` 403, `run_due_tickers` 158, `rearm` 153, `jobs_due_at` 57,
+the rest of `periodic_jobs` 124, `take_next_where` 33); the wiring, 637 (`session_turn`'s own 243,
+no line 164, the wait's buffer put back 82, `serve_session` 71, `make_seat_calls` 33, the wait's
+reads 44); the ledger's work (`wake_standing_by` 77, `ledger::owes`, the gets ended, the
+deliveries) the rest. Peer (805): the wiring about 470, the ledger's work the rest.
+
+zenoh-pico's same lines: the client's read task tells its loss in three lines,
+`src/transport/unicast/read.c` @ `if (_z_unicast_process_messages(ztu, curr_peer, to_read) != _Z_RES_OK) {`
+and the return after it, 49 B; its lease task tells an expiry in two lines,
+`src/transport/unicast/lease.c` @ `if (curr_peer->common._received) {` (17 B) and the call of
+`_zp_unicast_failed_result` (13 B). That is the size an event's call is to be.
+
+**8.4's bounds read again.** (a), at most: api 1,563 + 637 = 2,200, client 800, peer 1,044 + 470 =
+1,514, less the carry's call each `direct::look` keeps (**M2**). (b) as 8.4. So (b) - (a) is
+-2,100 to -1,950 api, -600 to -250 client, -1,414 to -1,264 peer, at most, before the carry's
+call is counted back: the client is now read to win, and the spike of 8.5 measures it.
+
 ### 8.5 The proof
 
 A step of W1 starts only where (b) - (a) is at most 0 in every verdict image and RAM does not grow
