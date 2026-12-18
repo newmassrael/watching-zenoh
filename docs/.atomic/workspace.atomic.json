@@ -11599,6 +11599,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6434": {
+      "decision_summary": "Defect fix: the test accessor Session::a_read_waits_on_the_wake was built under all(test, wz_tx_coalesce), but its one caller, tests::group, builds only with group, app-transport and threads. The access-acl-multicast,router form turns wz_tx_coalesce on without app-transport, so the accessor alone was built and clippy -D warnings failed with dead_code. Its cfg is now the caller's predicate.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: the accessor's cfg matches tests::group's."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-capi-coop --all-targets -D warnings rc 0 in the access-acl-multicast,router form and in the group,app-transport form; the three woken tests by exact name: ran 3 passed 3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6435": {
+      "decision_summary": "Defect fix (test): the held-publish-drop default moved to every-face (zenoh-pico's value, 99dc861e6f, 12-12), and the coop test sessions open at the build default. The listen test that expects a held face alone to drop the put, with another face taking it, therefore read HeldConduit. The behaviour change was intended; the test now names held-faces, the value it asserts, as its neighbours do.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests::listen: the session of a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans states held-publish-drop = held-faces."
+      ],
+      "verification_bullets": [
+        "In the listen,threads,query,queryable,shared-key-ids form: the test 1/1 (red on origin/main before); clippy --all-targets -D warnings rc 0; the other 434 tests of that form were green on the run that found it. Static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
