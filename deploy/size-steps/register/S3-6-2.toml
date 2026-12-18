@@ -1,10 +1,10 @@
 title = "a link's dispatch plan read once and one hold of the face's place"
 design = "docs/size/steps/s3-6-put-lane.md"
-section = "7.2"
+section = "8.2"
 status = "not-started"
 families = ["transport"]
 cases = ["*"]
 owner = "perf-tx"
 estimate = [500, 2000]
-deletes = ["SessionLinkActions::put_by", "SessionLinkActions::dispatch_asked", "PutOnRow", "SenderInside"]
+deletes = ["SessionLinkActions::put_by", "SessionLinkActions::dispatch_asked", "SenderInside", "FaceSite::taken_called", "FaceSite::let_go_called", "FaceSite::look_after_let_go", "told_owes", "StreamFlow::owes_write_if_free"]
 after = ["S3-6-1c"]

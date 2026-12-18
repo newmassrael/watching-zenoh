@@ -286,7 +286,7 @@ Each is a row of the size register:
 |---|---|---|---|
 | `S3-6-1b` | 1b | the lane in the row | section 7.2, in both forms below |
 | `S3-6-1c` | 1c | every put through `write_lane` | section 7.2 |
-| `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4 and 7.2 |
+| `S3-6-2` | 2 and 2b | the dispatch plan and one hold | sections 2.4, 7.2 and 8.2 |
 | `S3-6-3` | 3 | the link's one write | section 2.5 |
 | `S3-6-4` | 4 | the window's door | section 8.1 |
 
@@ -331,3 +331,56 @@ in `batch_written` and a third time in `has_transport`. The step: a start is the
 alone, which a face's first write of the window reads to open its own window; a stop flushes each
 face that wrote in the window and reads what a client's link owes in the same take. The target is
 `batch_door` at or under 45 a put.
+
+### 8.2 One hold of a face's place (2b)
+
+The default arm at `47ef228c58` (2026-12-18, `PICO_CMP_OPPROF_INCLUSIVE=150`, function by
+function; the run gives no line counts yet): a put 2,520, of which `put_on_links` less the one
+send below it (`LinkLeg::send_as`) is 414. About 222 of that is the hold of the face's place a
+put's send is made under, in both arms, as each lends the face's place for the send:
+
+| body, per put | what it does | instructions |
+|---|---|---:|
+| `FaceSite::lend`, inlined in `put_on_links` | the place's lock taken, the next change looked at, the parts and the wire matched, the write's mark read, the drain stored, the lock let go | 91 |
+| `FaceSite::taken_called` | the take, out of line | 20 |
+| `FaceSite::let_go_called` | the let-go, out of line, the next change looked at again | 32 |
+| `FaceSite::look_after_let_go` | a sequentially consistent fence and a third look at the next change | 5 |
+| `told_owes` | through `dyn LinkReadiness` and the link's kind to `StreamFlow::owes_write_if_free`: the failed write, the opening, a try of the stream's send half (21), `owes_held`, its let-go (15) | 74 |
+
+zenoh-pico holds one lock for a send: `_z_transport_tx_send_n_msg` takes its transmit lock,
+waiting for it or trying it as the message's congestion control says, encodes and flushes, and
+lets it go (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`); its keep-alive
+takes the same lock (`_z_transport_tx_send_t_msg`) and its reader writes nothing.
+
+wz holds four below a session's send lock: the face's place, the next-change word beside it, the
+conduit's lock in the transport (`TxRoute::write`, which marks the sender inside it,
+`SenderInside`) and the stream's send half (`StreamFlow::tx`), the last tried again after the send
+only to read what the link owes. The step makes the place the one hold of what lies under it:
+
+- **The place's word carries its next change.** The bits that `NEXT_CLOSE`, `NEXT_EMPTY` and
+  `NEXT_TELL` name today in a word beside the lock lie in the lock's own word: a leaver sets its
+  bit where the place is held and takes the place where it is free; a holder lets go by one
+  compare-and-swap that fails where a bit was left, and carries the change out first. No fence and
+  no look after the let-go are left, and the take and the let-go are a few instructions inline.
+- **What the link owes is read under the hold.** A holder of the place holds the stream's send
+  half with it, so the owed write is read off the ring as the let-go tells it, with no try and no
+  answer of "another holder has it". Every write of the stream is made under the place: the read's
+  write of what a link owes takes the place as a send does, and one that finds it held leaves the
+  tell it leaves today (`FaceSite::tell_reader_or_next`).
+- **The conduit is the place's.** A writer of a conduit holds the place, so the conduit needs no
+  lock of its own and no mark of a sender inside it; a droppable send that finds the place held
+  reads the place's holder, as one that finds the session's send lock held reads `SendingOn`.
+
+What it deletes, each confirmed by a walk of every hold of it before the commit that removes it:
+`FaceSite::taken_called`, `FaceSite::let_go_called`, `FaceSite::after_let_go`,
+`FaceSite::look_after_let_go`, `FaceSite::carry_after`, the next-change word (`PlaceNext`),
+`told_owes`, `owes_write_if_free` of `LinkReadiness`, `SessionDatagramLink` and `StreamFlow`,
+`SiteFacts::read_wrote`, the stream's send-half lock (`StreamFlow::tx` and its twenty holds,
+each moved under the place or shown to be made under it), the conduit's lock and
+`SenderInside`. The target is the hold at or under 40 a put in both arms, about 180 off a put and
+off a put of the window, and no byte of RAM: the place's word replaces two words.
+
+The step lands in parts, each green: the place's word first (the take, the let-go and the leave,
+with the model checker's schedules of a leaver against a holder), then the stream's writes under
+the place and the owed write read under it, then the conduit's lock.
