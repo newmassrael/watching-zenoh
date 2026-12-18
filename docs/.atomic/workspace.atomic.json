@@ -9456,6 +9456,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6292": {
+      "decision_summary": "Docs and register: fold WP-2 into PF-2 (the table body one, region by pool policy) and PF-4 (accept one), with the completion-proof bytes of PF-2 step (2) read off the 12-18 line table: 3,106 / 0 / 2,594 B (api / client / peer).",
+      "changes_bullets": [
+        "deploy/size-steps/register PF-2, PF-4, WP-2 folded; docs/size/steps/peer-as-pico.md section 6 proof table."
+      ],
+      "verification_bullets": [
+        "Docs and register only. 14 static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RAM proof of PF-2 at the spike; E1 on-use peer case."
+      ]
     }
   },
   "inventory_entries": {
