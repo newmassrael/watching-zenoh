@@ -1,0 +1,12 @@
+title = "an Interest's and a ResponseFinal's fields written by hand"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "branch"
+branch = "codec-tx-s6-1218"
+change = "I950e8f600182fdc8c8394cda444f7713d86c9a93"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+estimate = [300, 900]
+deletes = ["InterestWire::write_printed", "InterestBodyWire::write_printed_in", "WireexprWire::write_printed", "WireexprLocalWire::write_printed", "ResponseFinalWire::write_printed", "lent_control::local_parts", "lent_control::local_wireexpr", "lent_control::qos_entry_parts", "lent_control::DECLARE_QOS_CHAIN"]
+after = ["codec-tx-S5"]

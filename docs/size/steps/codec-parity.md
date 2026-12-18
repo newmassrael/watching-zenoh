@@ -907,6 +907,8 @@ Del's printed writers on the send, and `EntrySlots`, `UNUSED_ENTRY` and `frame_r
 user); codec-tx-S5 declare (it deletes `DeclareWire::write_envelope`, each
 `DeclareWire::encode_codec_zenoh_decl_*` and `_undecl_*` entry and the bodies' printed writers on the
 send, and `KeyexprExt`'s parts entry); codec-tx-S6 the Interest and the `ResponseFinal`, whose QoS
-chain is the last parts chain of a session's control messages; codec-tx-S7 the handshake's chain;
+chain is the last parts chain of a session's control messages (it deletes the parts forms of
+`InterestWire::write_printed`, the Interest body's, the wireexpr's and `ResponseFinalWire::write_printed`
+on the send, and `local_parts`, `qos_entry_parts` and `DECLARE_QOS_CHAIN`); codec-tx-S7 the handshake's chain;
 codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.
