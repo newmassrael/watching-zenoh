@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement RD-1, design steps (docs and rows only): the read as zenoh-pico tasks, the line read of M1, and P4 the session duties as armed entries.
+'''
+changes = '''
+read-life-by-events.md 8.4.2 and 8.4.3: bodies by line against zenoh-pico, P4 structure (one time entry per duty kind, armed where the duty arises), targets, every body deleted; RD-1 row and its deletes.
+'''
+verification = '''
+Lane: 14 static gates rc 0, pre-commit passes; docs only.
+'''
+carry = '''
+M3 explain for P4 line table, then api and peer spike.
+'''
