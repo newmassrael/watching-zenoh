@@ -3421,10 +3421,17 @@ mod tests {
             crate::publisher::publisher_handle(crate::publisher::z_publisher_loan(publisher))
         };
         let state = held.expect("a declared publisher");
-        let (_, facts) = state.row().expect("a publisher of an open session");
-        state
-            .put_bare(b"v", facts)
-            .expect("a put to no one is sent");
+        let mut payload = payload_of(1);
+        // SAFETY: the publisher is the caller's, live for the call; the payload is a local moved in.
+        let put = unsafe {
+            crate::publisher::z_publisher_put(
+                crate::publisher::z_publisher_loan(publisher),
+                (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                    .cast::<crate::abi::z_moved_bytes_t>(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(put, Z_OK, "a put to no one is sent");
         state.keeps_plain()
     }
 
