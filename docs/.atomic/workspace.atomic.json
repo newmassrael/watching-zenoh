@@ -9876,6 +9876,21 @@
       "carry_forward_bullets": [
         "SCE request with SR31."
       ]
+    },
+    "Round 6320": {
+      "decision_summary": "Reading M1/M2 of open-close: assemble by kind of line (refusals and the drops at their scope ends about a fifth, api 1,034); new step OI-10 «judge, then make»: one body judges and takes every refusal before any value that drops exists, one body makes and writes without refusing.",
+      "changes_bullets": [
+        "open-close-one-image.md section 10.8; register OI-10."
+      ],
+      "verification_bullets": [
+        "Docs and register only; 16 static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OI-10 spike; the inlined makers."
+      ]
     }
   },
   "inventory_entries": {
