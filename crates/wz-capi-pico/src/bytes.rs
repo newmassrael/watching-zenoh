@@ -662,6 +662,75 @@ const MOST_PIECES: usize = wz_session_core::caps::PAYLOAD_CHAIN_PIECES;
 unsafe impl Send for ByteBuf {}
 unsafe impl Sync for ByteBuf {}
 
+/// What one walk of a payload's pieces reads ([`ByteBuf::read`]): it passes `skip` pieces, or
+/// `skip` bytes, then copies up to `max` bytes to `out` piece after piece, or, with no `out`,
+/// finds the piece it starts in (`whole`) or the `max` bytes it starts at where they lie in one
+/// piece. Each reader of more than one piece is one of these, read by one body.
+struct Reading {
+    /// The pieces (`whole`) or the bytes still to pass before the reading starts.
+    skip: usize,
+    /// Whether `skip` counts pieces, and what is found is the whole piece the reading starts in.
+    whole: bool,
+    /// Where the bytes are copied to; null for a reading that finds them where they lie.
+    out: *mut u8,
+    /// The most bytes copied, or the bytes found in one piece.
+    max: usize,
+    /// The bytes copied so far.
+    copied: usize,
+    /// The bytes found where they lie, as their start and length.
+    found: Option<(*const u8, usize)>,
+}
+
+impl Reading {
+    fn new(skip: usize, whole: bool, out: *mut u8, max: usize) -> Self {
+        Self {
+            skip,
+            whole,
+            out,
+            max,
+            copied: 0,
+            found: None,
+        }
+    }
+
+    /// Read one piece; `false` once the reading is done. Out of line: a chain's pieces and a lent
+    /// chain's slices are both read here.
+    #[inline(never)]
+    fn step(&mut self, bytes: &[u8]) -> bool {
+        let passed = if self.whole { 1 } else { bytes.len() };
+        if self.skip >= passed {
+            self.skip = self.skip.wrapping_sub(passed);
+            return true;
+        }
+        let here = if self.whole {
+            bytes
+        } else {
+            bytes.get(self.skip..).unwrap_or_default()
+        };
+        self.skip = 0;
+        if self.out.is_null() {
+            let found = if self.whole {
+                Some(here)
+            } else {
+                here.get(..self.max)
+            };
+            self.found = found.map(|run| (run.as_ptr(), run.len()));
+            return false;
+        }
+        // `copied` never passes `max`: each run is cut to what is left of it.
+        let run = here
+            .get(..self.max.wrapping_sub(self.copied))
+            .unwrap_or(here);
+        // SAFETY: the copier's (`ByteBuf::copy_to`): `out` has room for `max` bytes, apart from
+        // the payload's.
+        unsafe {
+            core::ptr::copy_nonoverlapping(run.as_ptr(), self.out.add(self.copied), run.len());
+        }
+        self.copied = self.copied.wrapping_add(run.len());
+        self.copied < self.max
+    }
+}
+
 impl core::fmt::Debug for ByteBuf {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ByteBuf")
@@ -858,18 +927,18 @@ impl ByteBuf {
         })
     }
 
-    /// Hand `f` the bytes of each piece in order, until it answers `false`: a chain's, a lent
+    /// Read the payload's pieces in order with `reading`, until it is done: a chain's, a lent
     /// chain's slices along its lender's chunks, or the one piece; none for an empty payload. The one
-    /// walk of the pieces every reader of more than one reads them by.
+    /// walk of the pieces every reader of more than one reads them by, each reader a `Reading`.
     #[inline(never)]
-    fn walk(&self, f: &mut dyn FnMut(&[u8]) -> bool) {
+    fn read(&self, reading: &mut Reading) {
         if let Some(run) = self.run() {
             let mut going = true;
-            run.each(&mut |slice| going = going && f(slice));
+            run.each(&mut |slice| going = going && reading.step(slice));
             return;
         }
         for piece in self.piece_bufs() {
-            if !f(piece.one()) {
+            if !reading.step(piece.one()) {
                 return;
             }
         }
@@ -903,7 +972,7 @@ impl ByteBuf {
             Some(table) => unsafe {
                 core::slice::from_raw_parts(table.pieces_at(), table.count_word().read())
             },
-            // A lent chain's pieces lie along its lender's chunks, which `Self::walk` reads.
+            // A lent chain's pieces lie along its lender's chunks, which `Self::read` reads.
             None if self.size() == 0 || self.run().is_some() => &[],
             None => core::slice::from_ref(self),
         }
@@ -930,18 +999,13 @@ impl ByteBuf {
     /// The bytes of piece `idx`, or `None` past the last: what `z_bytes_slice_iterator_next`
     /// yields.
     pub(crate) fn piece(&self, idx: usize) -> Option<&[u8]> {
-        let (mut before, mut found) = (idx, None);
-        self.walk(&mut |bytes| {
-            if before == 0 {
-                found = Some((bytes.as_ptr(), bytes.len()));
-                return false;
-            }
-            before = before.wrapping_sub(1);
-            true
-        });
+        let mut reading = Reading::new(idx, true, core::ptr::null_mut(), 0);
+        self.read(&mut reading);
         // SAFETY: the bytes of one of the payload's pieces, which live as long as it: in a block it
         // holds, or in its lender's, which outlive it.
-        found.map(|(at, len)| unsafe { core::slice::from_raw_parts(at, len) })
+        reading
+            .found
+            .map(|(at, len)| unsafe { core::slice::from_raw_parts(at, len) })
     }
 
     /// The bytes in one slice where they lie in one piece, or in none; `None` for a chain of more,
@@ -971,22 +1035,9 @@ impl ByteBuf {
     /// `out` is valid for writes of `max` bytes and lies apart from the payload's bytes.
     #[inline(never)]
     pub(crate) unsafe fn copy_to(&self, at: usize, out: *mut u8, max: usize) -> usize {
-        let (mut skip, mut copied) = (at, 0usize);
-        self.walk(&mut |bytes| {
-            let Some(here) = bytes.get(skip..) else {
-                // A piece that ends before `skip` is shorter than it.
-                skip = skip.wrapping_sub(bytes.len());
-                return true;
-            };
-            skip = 0;
-            // `copied` never passes `max`: each run is cut to what is left of it.
-            let run = here.get(..max.wrapping_sub(copied)).unwrap_or(here);
-            // SAFETY: the caller's: `out` has room for `max` bytes, apart from the payload's.
-            unsafe { core::ptr::copy_nonoverlapping(run.as_ptr(), out.add(copied), run.len()) };
-            copied = copied.wrapping_add(run.len());
-            copied < max
-        });
-        copied
+        let mut reading = Reading::new(at, false, out, max);
+        self.read(&mut reading);
+        reading.copied
     }
 
     /// The `len` bytes at `at` in a block of their own, as a payload of one piece: as many of them
@@ -1010,20 +1061,9 @@ impl ByteBuf {
         if len == 0 {
             return Ok(Joined::Lies(&[]));
         }
-        let (mut skip, mut lies) = (at, None);
-        self.walk(&mut |bytes| {
-            if skip < bytes.len() {
-                lies = skip
-                    .checked_add(len)
-                    .and_then(|end| bytes.get(skip..end))
-                    .map(|run| (run.as_ptr(), run.len()));
-                return false;
-            }
-            // `skip` is at or past the end of this piece.
-            skip = skip.wrapping_sub(bytes.len());
-            true
-        });
-        match lies {
+        let mut reading = Reading::new(at, false, core::ptr::null_mut(), len);
+        self.read(&mut reading);
+        match reading.found {
             // SAFETY: bytes of one of the payload's pieces, which live as long as it.
             Some((start, len)) => Ok(Joined::Lies(unsafe {
                 core::slice::from_raw_parts(start, len)
@@ -4043,6 +4083,43 @@ mod block_tests {
             assert_eq!(writer.piece(k), Some(&part[..]), "piece {k}");
         }
         assert_eq!(writer.piece(MOST_PIECES), None);
+    }
+
+    /// One reading reads a chain for each reader: a piece by its index and none past the last,
+    /// bytes copied from a start at a piece's end, and bytes found where they lie when one piece
+    /// holds them and joined when they cross pieces. Turned red by a reading that counts a start at
+    /// a piece's end in that piece, or finds bytes in a piece that holds only part of them.
+    #[test]
+    fn one_reading_reads_each_readers_bytes_at_the_pieces_edges() {
+        let mut writer = ChainWriter::new();
+        for part in [&b"ab"[..], b"cde", b"f"] {
+            writer
+                .append(&ByteBuf::copy_of(part).expect("room"))
+                .expect("room");
+        }
+        let chain = writer.finish();
+        assert_eq!(
+            (chain.piece(0), chain.piece(2), chain.piece(3)),
+            (Some(&b"ab"[..]), Some(&b"f"[..]), None)
+        );
+        let mut out = [0u8; 4];
+        // SAFETY: `out` has room for four bytes, apart from the chain's.
+        let copied = unsafe { chain.copy_to(2, out.as_mut_ptr(), 4) };
+        assert_eq!(
+            (copied, &out[..]),
+            (4, &b"cdef"[..]),
+            "a start at a piece's end"
+        );
+        // SAFETY: a copy of no byte writes none.
+        assert_eq!(unsafe { chain.copy_to(0, core::ptr::null_mut(), 0) }, 0);
+        match chain.joined(2, 3).expect("room") {
+            Joined::Lies(bytes) => assert_eq!(bytes, b"cde"),
+            Joined::Copied(_) => panic!("cde lies in one piece"),
+        }
+        match chain.joined(3, 3).expect("room") {
+            Joined::Copied(copy) => assert_eq!(copy.as_slice(), b"def"),
+            Joined::Lies(_) => panic!("def crosses two pieces"),
+        }
     }
 
     /// A copy out of a chain reads across its pieces from any offset, as many bytes as asked and
