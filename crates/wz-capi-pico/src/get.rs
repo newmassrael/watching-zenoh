@@ -375,17 +375,15 @@ impl ReplyMarshal {
         payload: &ByteBuf,
         shows_timestamp: bool,
     ) {
-        // SAFETY: the caller's.
+        // SAFETY: the caller's; each field is written once through a pointer to it, the cells by
+        // `Self::bind_cells`.
         unsafe {
-            at.write(Self {
-                sample: SampleMarshal::lent(sample, shows_timestamp),
-                sample_cell: UnsafeCell::new(SampleCell::empty()),
-                err_cell: UnsafeCell::new(crate::abi::Cell::lending(core::ptr::null::<Self>())),
-                is_ok: !matches!(view.kind, ReplyKind::Err),
-                #[cfg(feature = "unstable-api")]
-                replier: replier_of(view.responder),
-                holders: Holders::of(0),
-            });
+            core::ptr::addr_of_mut!((*at).sample)
+                .write(SampleMarshal::lent(sample, shows_timestamp));
+            core::ptr::addr_of_mut!((*at).is_ok).write(!matches!(view.kind, ReplyKind::Err));
+            #[cfg(feature = "unstable-api")]
+            core::ptr::addr_of_mut!((*at).replier).write(replier_of(view.responder));
+            core::ptr::addr_of_mut!((*at).holders).write(Holders::of(0));
             let lends = payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del);
             Self::bind_cells(at, lends.then_some(payload));
         }
@@ -395,10 +393,16 @@ impl ReplyMarshal {
     /// sample's, over `payload` or the sample's own payload, and its error's, each naming its part
     /// of the marshal, which a reply's owners hold with it.
     ///
+    /// Out of line: the lent marshal of every get's callback and every kept reply write their
+    /// cells through this one body.
+    ///
     /// # Safety
-    /// `at` holds a marshal that stays where it is while it is read, and `payload` outlives it.
+    /// `at` holds a marshal, its cells not yet written, that stays where it is while it is read,
+    /// and `payload` outlives it.
+    #[inline(never)]
     unsafe fn bind_cells(at: *mut Self, payload: Option<&ByteBuf>) {
-        // SAFETY: the caller's; each field is written through a pointer to it.
+        // SAFETY: the caller's; the sample is written, and each cell is written through a pointer to
+        // it, as nothing was there to read.
         unsafe {
             (*at).sample.held = crate::pubsub::Held::OfReply;
             let sample = &(*at).sample;
@@ -406,10 +410,8 @@ impl ReplyMarshal {
                 Some(payload) => sample.cell_over(payload),
                 None => sample.cell(),
             };
-            (*at).sample_cell.get().write(cell);
-            (*at)
-                .err_cell
-                .get()
+            UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell)).write(cell);
+            UnsafeCell::raw_get(core::ptr::addr_of!((*at).err_cell))
                 .write(crate::abi::Cell::lending(at.cast_const()));
         }
     }
@@ -450,18 +452,13 @@ impl KeptReply {
         // as zenoh-pico's copy of a reply copies what the reply holds.
         unsafe {
             SampleMarshal::write_over(core::ptr::addr_of_mut!((*marshal).sample), &mut *parts);
-            core::ptr::addr_of_mut!((*marshal).sample_cell)
-                .write(UnsafeCell::new(SampleCell::empty()));
-            core::ptr::addr_of_mut!((*marshal).err_cell).write(UnsafeCell::new(
-                crate::abi::Cell::lending(core::ptr::null::<ReplyMarshal>()),
-            ));
             core::ptr::addr_of_mut!((*marshal).is_ok).write(src.is_ok);
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*marshal).replier).write(src.replier);
             core::ptr::addr_of_mut!((*marshal).holders).write(Holders::of(1));
             ReplyMarshal::bind_cells(marshal, None);
             if (*src.sample_cell.get()).handle.is_null() {
-                (*marshal).sample_cell.get().write(SampleCell::empty());
+                SampleCell::write_empty((*marshal).sample_cell.get());
             }
             if (*src.err_cell.get()).handle.is_null() {
                 (*(*marshal).err_cell.get()).handle = core::ptr::null_mut();

@@ -300,6 +300,18 @@ impl SampleCell {
         self.as_loaned()
     }
 
+    /// Write an empty cell at `dst`, out of line and cold: a copy meets one only where a take
+    /// emptied the part it copies.
+    ///
+    /// # Safety
+    /// `dst` is valid for writes of a cell.
+    #[cfg(feature = "query")]
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn write_empty(dst: *mut Self) {
+        dst.write(Self::empty());
+    }
+
     /// An empty cell: no handle and an empty payload, what a take leaves.
     #[cfg(feature = "query")]
     pub(crate) fn empty() -> Self {
@@ -456,8 +468,11 @@ impl SampleMarshal {
     /// chain of the pieces it lies in ([`crate::get`]), which a kept copy lays whole
     /// ([`SampleParts::write_kept`]), or the sample's own slice ([`Self::cell`]).
     ///
+    /// Out of line, as every delivery, keep and reply writes a cell through it.
+    ///
     /// # Safety
     /// `payload` and what it lends outlive the cell, which the marshal outlives.
+    #[inline(never)]
     pub(crate) unsafe fn cell_over(&self, payload: &ByteBuf) -> SampleCell {
         SampleCell {
             handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
@@ -466,7 +481,9 @@ impl SampleMarshal {
     }
 
     /// The cell naming this marshal with the sample's own payload, where it lies: a callback's, and
-    /// a kept sample's, whose parts hold their payload in one slice.
+    /// a kept sample's, whose parts hold their payload in one slice. Out of line, as
+    /// [`Self::cell_over`] is.
+    #[inline(never)]
     pub(crate) fn cell(&self) -> SampleCell {
         let parts = self.parts();
         // SAFETY: the sample outlives the marshal, and the cell the marshal (`Self::viewing`).
