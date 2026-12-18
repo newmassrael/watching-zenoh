@@ -3,23 +3,34 @@
 
 //! What the gates of the single-source census share: the item a kind finds (one fact stated in
 //! more than one place), the committed census `deploy/ssot_census.toml` they are held to, and the
-//! four ways each is run.
+//! five ways each is run.
 //!
 //! - `--check` prints every item of the kind, one line each with its places, the place the
 //!   kind's rule names as the one source and the size-step register rows that name it, and exits
-//!   1 while any item is left: an item is red until one place states its fact.
+//!   1 while any item no row allows is left: an item is red until one place states its fact.
 //! - `--no-new` holds the computed items to the kind's section of the census, both ways: an
 //!   item the census does not list, a row no item matches, and an item stated in more places
 //!   than its row counts each fail. An item stated in fewer places passes, so a step that removes
-//!   one copy lands without touching the census; the step that removes the last copy removes the
-//!   row with it. Lines, the named source and the register are for the reader and not held: an
-//!   edit elsewhere in a file moves them.
+//!   one copy lands without touching its row; the step that removes the last copy removes the
+//!   row with it. The red items and the bytes of their copies are held to `[totals.<section>]`
+//!   exactly: a total that rose fails, and one that fell fails until the same commit lowers it.
+//!   Lines, the named source and the register are for the reader and not held: an edit
+//!   elsewhere in a file moves them.
+//! - `--fold <entity>` exits 1 while an item a row names as removed by that entity's fold is
+//!   left: the fold is done when none is.
 //! - `--table` prints the kind's section of the census as the tree computes it, to replace the
 //!   one committed.
 //! - `--selftest` drives the kind's rule over fixtures in both directions.
 //!
 //! Every kind reads the crates of the workspace outside a test build (the module tree
-//! [`wz_corpus::type_graph`] reads), so a fact a test restates, as an oracle must, is no item.
+//! [`wz_corpus::type_graph`] reads) and outside the test layer of `deploy/crate_layers.toml`, so a
+//! fact a test or a test's support restates, as an oracle must, is no item.
+//!
+//! A row of the census may carry `allow`, why its places are two facts and not one copy, read
+//! from them: the item is no longer red and leaves the totals; an `allow` with no reason is
+//! refused. `linked`, `images` and `folds` are readings carried by key from the committed row:
+//! the function bytes of the places in each shipped image, the images that link a file of them,
+//! and the entities whose fold removes the item (`--fold <entity>` is red while one is left).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,10 +93,39 @@ impl Item {
 }
 
 /// A row of a kind's section of the census.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     pub key: String,
     pub count: usize,
+    /// Why the places are two facts and not one copy, read from them: the item is not red.
+    pub allow: Option<String>,
+    /// The function bytes the item's places hold in each shipped image the census header
+    /// names, as a reading carried from the committed row.
+    pub linked: Vec<(String, i64)>,
+    /// The shipped images whose sources include a file of the item's places.
+    pub images: Vec<String>,
+    /// The entities whose fold removes the item: `--fold <entity>` is red while it remains.
+    pub folds: Vec<String>,
+}
+
+/// A kind's section of the census: its rows and the totals its red items are held to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Census {
+    pub rows: BTreeMap<String, Row>,
+    /// `[totals.<section>]`: how many items are red and the bytes of their copies.
+    pub totals: Option<(usize, usize)>,
+}
+
+impl Census {
+    fn allowed(&self, key: &str) -> bool {
+        self.rows.get(key).is_some_and(|row| row.allow.is_some())
+    }
+
+    /// The red items of `items`, those no row allows, and the bytes of their copies.
+    fn red_totals(&self, items: &[Item]) -> (usize, usize) {
+        let red: Vec<&Item> = items.iter().filter(|i| !self.allowed(&i.key)).collect();
+        (red.len(), red.iter().map(|i| i.bytes).sum())
+    }
 }
 
 /// One kind of the census.
@@ -109,6 +149,7 @@ pub const CLI: Cli = Cli {
         Arg::flag(&["--check"], "check"),
         Arg::flag(&["--no-new"], "no_new"),
         Arg::flag(&["--table"], "table"),
+        Arg::value(&["--fold"], "fold").metavar("ENTITY"),
         Arg::flag(&["--selftest"], "selftest"),
     ],
     groups: &[],
@@ -117,8 +158,8 @@ pub const CLI: Cli = Cli {
     raw_description: false,
 };
 
-/// The `main` of a kind's gate: `--selftest`, `--table`, `--no-new` or `--check`, the first
-/// of them given, and the usage error when none is.
+/// The `main` of a kind's gate: `--selftest`, `--table`, `--no-new`, `--fold` or `--check`,
+/// the first of them given, and the usage error when none is.
 pub fn main<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind, cx: &Context, argv: &[String]) -> Report {
     let prog = prog(gate);
     let args = match CLI.parse(prog, argv) {
@@ -132,11 +173,16 @@ pub fn main<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind, cx: &Context, argv: &[S
         Mode::Table
     } else if args.flag("no_new") {
         Mode::NoNew
+    } else if let Some(entity) = args.value("fold") {
+        Mode::Fold(entity.to_string())
     } else if args.flag("check") {
         Mode::Check
     } else {
         return CLI
-            .error(prog, "state --check, --no-new, --table or --selftest")
+            .error(
+                prog,
+                "state --check, --no-new, --fold, --table or --selftest",
+            )
             .into();
     };
     let corpus = match cx.corpus() {
@@ -152,17 +198,22 @@ pub fn main<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind, cx: &Context, argv: &[S
         Ok(items) => items,
         Err(e) => return Report::refused(format!("{}: FAIL -- cannot grade: {e}", kind.label())),
     };
-    match mode {
-        Mode::Check => check(kind.label(), &items, &register_rows(corpus)),
-        Mode::NoNew => match rows(corpus, kind.section()) {
-            Ok(rows) => no_new(kind.label(), &items, &rows),
-            Err(e) => Report::refused(format!("{}: FAIL -- {e}", kind.label())),
-        },
-        Mode::Table => {
+    let census = census(corpus, kind.section());
+    match (mode, census) {
+        (Mode::Table, census) => {
             let mut report = Report::default();
-            report.stdout = table(kind.section(), &items, &register_rows(corpus));
+            report.stdout = table(
+                kind.section(),
+                &items,
+                &register_rows(corpus),
+                &census.unwrap_or_default(),
+            );
             report
         }
+        (_, Err(e)) => Report::refused(format!("{}: FAIL -- {e}", kind.label())),
+        (Mode::Check, Ok(census)) => check(kind.label(), &items, &register_rows(corpus), &census),
+        (Mode::NoNew, Ok(census)) => no_new(kind.label(), kind.section(), &items, &census),
+        (Mode::Fold(entity), Ok(census)) => fold(kind.label(), &entity, &items, &census),
     }
 }
 
@@ -170,6 +221,7 @@ enum Mode {
     Check,
     NoNew,
     Table,
+    Fold(String),
 }
 
 fn selftest(kind: &dyn Kind) -> Report {
@@ -191,22 +243,36 @@ fn selftest(kind: &dyn Kind) -> Report {
     report
 }
 
-/// Every item, one line each; exit 1 while any is left.
-pub fn check(label: &str, items: &[Item], register: &BTreeMap<String, String>) -> Report {
+/// Every item, one line each; exit 1 while any no row allows is left.
+pub fn check(
+    label: &str,
+    items: &[Item],
+    register: &BTreeMap<String, String>,
+    census: &Census,
+) -> Report {
     let mut report = Report::default();
-    if items.is_empty() {
+    let (red, bytes) = census.red_totals(items);
+    if red == 0 {
         report.out(format!(
-            "{label}: OK -- no fact of this kind is stated in more than one place"
+            "{label}: OK -- no fact of this kind is stated in more than one place but the {} the \
+             census allows",
+            items.len()
         ));
-        return report;
+    } else {
+        report.code = 1;
+        report.out(format!(
+            "{label}: FAIL -- {red} fact(s) stated in more than one place, {bytes} byte(s) of copies"
+        ));
     }
-    report.code = 1;
-    report.out(format!(
-        "{label}: FAIL -- {} fact(s) stated in more than one place, {} byte(s) of copies",
-        items.len(),
-        items.iter().map(|item| item.bytes).sum::<usize>()
-    ));
     for item in items {
+        if let Some(why) = census
+            .rows
+            .get(&item.key)
+            .and_then(|row| row.allow.as_deref())
+        {
+            report.out(format!("  ALLOW {}: {why}", item.key));
+            continue;
+        }
         let places: Vec<String> = item.places.iter().map(Place::at).collect();
         let rows = named_rows(item, register);
         report.out(format!(
@@ -227,8 +293,11 @@ pub fn check(label: &str, items: &[Item], register: &BTreeMap<String, String>) -
     report
 }
 
-/// The items held to the census rows, both ways; exit 1 on any difference.
-pub fn no_new(label: &str, items: &[Item], rows: &BTreeMap<String, Row>) -> Report {
+/// The items held to the census rows, both ways, and the red items to the section's totals:
+/// exit 1 on any difference, a total that fell included, so the commit that removes a copy
+/// lowers the number with it.
+pub fn no_new(label: &str, section: &str, items: &[Item], census: &Census) -> Report {
+    let rows = &census.rows;
     let mut findings = Vec::new();
     let computed: BTreeMap<&str, &Item> =
         items.iter().map(|item| (item.key.as_str(), item)).collect();
@@ -257,6 +326,29 @@ pub fn no_new(label: &str, items: &[Item], rows: &BTreeMap<String, Row>) -> Repo
             ));
         }
     }
+    let (red, bytes) = census.red_totals(items);
+    match census.totals {
+        None => findings.push(format!(
+            "[totals.{section}] is missing: {red} red item(s), {bytes} byte(s) of copies"
+        )),
+        Some((at_items, at_bytes)) => {
+            for (what, now, held) in [
+                ("red items", red, at_items),
+                ("bytes of copies", bytes, at_bytes),
+            ] {
+                if now > held {
+                    findings.push(format!(
+                        "{what} rose to {now} from the {held} [totals.{section}] holds"
+                    ));
+                } else if now < held {
+                    findings.push(format!(
+                        "{what} fell to {now} from {held}: lower [totals.{section}] to {now} in \
+                         this commit"
+                    ));
+                }
+            }
+        }
+    }
     let mut report = Report::default();
     if findings.is_empty() {
         let fewer = items
@@ -267,8 +359,8 @@ pub fn no_new(label: &str, items: &[Item], rows: &BTreeMap<String, Row>) -> Repo
             })
             .count();
         report.out(format!(
-            "{label}: OK -- the {} item(s) of the tree are the rows of {TABLE}; {fewer} in fewer \
-             places than counted",
+            "{label}: OK -- the {} item(s) of the tree are the rows of {TABLE}, {red} red with \
+             {bytes} byte(s) of copies; {fewer} in fewer places than counted",
             items.len()
         ));
         return report;
@@ -281,54 +373,179 @@ pub fn no_new(label: &str, items: &[Item], rows: &BTreeMap<String, Row>) -> Repo
     report
 }
 
-/// The rows of `section` in the census.
-pub fn rows(corpus: &Corpus, section: &str) -> Result<BTreeMap<String, Row>, String> {
+/// The items the fold of `entity` removes that the tree still states: exit 1 while any is.
+pub fn fold(label: &str, entity: &str, items: &[Item], census: &Census) -> Report {
+    let named: BTreeSet<&str> = census
+        .rows
+        .values()
+        .filter(|row| row.folds.iter().any(|f| f == entity))
+        .map(|row| row.key.as_str())
+        .collect();
+    let left: Vec<&Item> = items
+        .iter()
+        .filter(|item| named.contains(item.key.as_str()))
+        .collect();
+    let mut report = Report::default();
+    if left.is_empty() {
+        report.out(format!(
+            "{label}: OK -- no item the fold of {entity} removes is left ({} row(s) name it)",
+            named.len()
+        ));
+        return report;
+    }
+    report.code = 1;
+    report.out(format!(
+        "{label}: FAIL -- {} item(s) the fold of {entity} removes are left",
+        left.len()
+    ));
+    for item in left {
+        let places: Vec<String> = item.places.iter().map(Place::at).collect();
+        report.out(format!("  LEFT {}: {}", item.key, places.join(", ")));
+    }
+    report
+}
+
+/// The kind's section of the census.
+pub fn census(corpus: &Corpus, section: &str) -> Result<Census, String> {
     let table = corpus
         .toml(TABLE)
         .map_err(|e| format!("{TABLE}: {e}"))?
         .ok_or_else(|| format!("{TABLE} is missing"))?;
-    rows_of(table, section)
+    census_of(table, section)
 }
 
-/// The rows of `section` of a read census.
-pub fn rows_of(table: &toml::Table, section: &str) -> Result<BTreeMap<String, Row>, String> {
+fn strings(row: &toml::Value, field: &str, at: &str) -> Result<Vec<String>, String> {
+    match row.get(field) {
+        None => Ok(Vec::new()),
+        Some(value) => value
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| format!("{TABLE}: {at}: `{field}` is no list of strings")),
+    }
+}
+
+/// The section `section` of a read census.
+pub fn census_of(table: &toml::Table, section: &str) -> Result<Census, String> {
+    let mut census = Census::default();
+    if let Some(totals) = table.get("totals").and_then(|t| t.get(section)) {
+        let read = |field: &str| {
+            totals
+                .get(field)
+                .and_then(toml::Value::as_integer)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| format!("{TABLE}: [totals.{section}] has no `{field}` count"))
+        };
+        census.totals = Some((read("items")?, read("bytes")?));
+    }
     let Some(value) = table.get(section) else {
-        return Ok(BTreeMap::new());
+        return Ok(census);
     };
     let rows = value
         .as_array()
         .ok_or_else(|| format!("{TABLE}: `{section}` is no array of tables"))?;
-    let mut out = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let key = row
             .get("key")
             .and_then(toml::Value::as_str)
             .ok_or_else(|| format!("{TABLE}: {section}[{index}] has no string `key`"))?;
+        let at = format!("{section} `{key}`");
         let count = row
             .get("count")
             .and_then(toml::Value::as_integer)
             .and_then(|n| usize::try_from(n).ok())
             .filter(|n| *n >= 2)
-            .ok_or_else(|| format!("{TABLE}: {section} `{key}` has no `count` of 2 or more"))?;
+            .ok_or_else(|| format!("{TABLE}: {at} has no `count` of 2 or more"))?;
+        let allow = match row.get("allow") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|why| !why.is_empty())
+                    .ok_or_else(|| {
+                        format!("{TABLE}: {at}: an `allow` states why, in words, or is absent")
+                    })?
+                    .to_string(),
+            ),
+        };
+        let linked = match row.get("linked") {
+            None => Vec::new(),
+            Some(value) => value
+                .as_table()
+                .and_then(|cells| {
+                    cells
+                        .iter()
+                        .map(|(image, n)| n.as_integer().map(|n| (image.clone(), n)))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| format!("{TABLE}: {at}: `linked` is no table of byte counts"))?,
+        };
         let row = Row {
             key: key.to_string(),
             count,
+            allow,
+            linked,
+            images: strings(row, "images", &at)?,
+            folds: strings(row, "folds", &at)?,
         };
-        if out.insert(key.to_string(), row).is_some() {
+        if census.rows.insert(key.to_string(), row).is_some() {
             return Err(format!("{TABLE}: {section} lists `{key}` twice"));
         }
     }
-    Ok(out)
+    Ok(census)
 }
 
-/// The kind's section of the census as the tree computes it.
-pub fn table(section: &str, items: &[Item], register: &BTreeMap<String, String>) -> String {
-    let mut out = String::new();
-    for item in items {
+fn quoted_list(list: &[String]) -> String {
+    list.iter()
+        .map(|s| quoted(s))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The kind's section of the census as the tree computes it: its totals, then its rows, the
+/// most linked bytes first, each carrying from its committed row what that read of the shipped
+/// images, the folds that remove it and its `allow`.
+pub fn table(
+    section: &str,
+    items: &[Item],
+    register: &BTreeMap<String, String>,
+    census: &Census,
+) -> String {
+    let (red, bytes) = census.red_totals(items);
+    let mut out = format!("\n[totals.{section}]\nitems = {red}\nbytes = {bytes}\n");
+    let linked = |item: &Item| -> i64 {
+        census
+            .rows
+            .get(&item.key)
+            .map_or(0, |row| row.linked.iter().map(|(_, n)| *n).sum())
+    };
+    let mut ordered: Vec<&Item> = items.iter().collect();
+    ordered.sort_by(|a, b| linked(b).cmp(&linked(a)).then_with(|| a.key.cmp(&b.key)));
+    for item in ordered {
+        let row = census.rows.get(&item.key).cloned().unwrap_or_default();
         out.push_str(&format!("\n[[{section}]]\n"));
         out.push_str(&format!("key = {}\n", quoted(&item.key)));
         out.push_str(&format!("count = {}\n", item.places.len()));
         out.push_str(&format!("bytes = {}\n", item.bytes));
+        if !row.linked.is_empty() {
+            let cells: Vec<String> = row
+                .linked
+                .iter()
+                .map(|(image, n)| format!("{image} = {n}"))
+                .collect();
+            out.push_str(&format!("linked = {{ {} }}\n", cells.join(", ")));
+            out.push_str(&format!("images = [{}]\n", quoted_list(&row.images)));
+        }
+        if !row.folds.is_empty() {
+            out.push_str(&format!("folds = [{}]\n", quoted_list(&row.folds)));
+        }
+        if let Some(why) = &row.allow {
+            out.push_str(&format!("allow = {}\n", quoted(why)));
+        }
         out.push_str("sites = [\n");
         for place in &item.places {
             out.push_str(&format!("  {},\n", quoted(&place.at())));
@@ -339,13 +556,7 @@ pub fn table(section: &str, items: &[Item], register: &BTreeMap<String, String>)
             quoted(item.source.as_deref().unwrap_or(""))
         ));
         let rows = named_rows(item, register);
-        out.push_str(&format!(
-            "register = [{}]\n",
-            rows.iter()
-                .map(|r| quoted(r))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        out.push_str(&format!("register = [{}]\n", quoted_list(&rows)));
         out.push_str(&format!("why = {}\n", quoted(&item.why)));
     }
     out
@@ -481,8 +692,36 @@ fn crate_layers(corpus: &Corpus) -> BTreeMap<String, usize> {
     out
 }
 
-/// The crates of the workspace as every kind reads them: the type graph of all of them, and each
-/// file their module trees reach outside a test build with what it holds.
+/// The layer of `deploy/crate_layers.toml` whose crates are tests and their support: what they
+/// state again is an oracle's restatement, as a test's is, and no item.
+const TEST_LAYER: &str = "test";
+
+/// The members of the layer `name` of `deploy/crate_layers.toml`.
+fn layer_members(corpus: &Corpus, name: &str) -> BTreeSet<String> {
+    let Ok(Some(table)) = corpus.toml("deploy/crate_layers.toml") else {
+        return BTreeSet::new();
+    };
+    table
+        .get("layer")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|layer| layer.get("name").and_then(toml::Value::as_str) == Some(name))
+        .flat_map(|layer| {
+            layer
+                .get("members")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// The crates of the workspace as every kind reads them, but those of the test layer: the type
+/// graph of all of them, and each file their module trees reach outside a test build with what
+/// it holds.
 pub struct Crates<'c> {
     pub graph: TypeGraph,
     pub files: Vec<FileRead<'c>>,
@@ -511,10 +750,12 @@ impl<'c> Crates<'c> {
     /// Every crate under `crates/` with a manifest, read.
     /// `outputs` reads the generator's outputs no module tree reaches too (`out/`).
     pub fn read(corpus: &'c Corpus, outputs: bool) -> Result<Crates<'c>, String> {
+        let tests = layer_members(corpus, TEST_LAYER);
         let dirs: BTreeSet<String> = corpus
             .glob("crates/*/Cargo.toml")?
             .iter()
             .filter_map(|path| path.split('/').nth(1).map(str::to_string))
+            .filter(|dir| !tests.contains(dir))
             .collect();
         let graph = TypeGraph::read(corpus, &dirs)?;
         let mut files = Vec::new();
@@ -631,6 +872,15 @@ pub fn render(shape: &Shape) -> String {
     }
 }
 
+/// The census a table of `item` carrying `census`'s row reads back as.
+fn table_text_census(item: &Item, census: &Census) -> Census {
+    let text = table("k", std::slice::from_ref(item), &BTreeMap::new(), census);
+    match text.parse::<toml::Table>() {
+        Ok(table) => census_of(&table, "k").unwrap_or_default(),
+        Err(_) => Census::default(),
+    }
+}
+
 /// The census of `kind` over this repository, printed: its `--check` with the exit code, then
 /// its section of the table. What an ignored test of each kind runs to write the census.
 #[cfg(test)]
@@ -648,10 +898,11 @@ pub fn print_census<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind) {
     );
 }
 
-const SHARED_CASES: usize = 5;
+const SHARED_CASES: usize = 11;
 
 /// The shared machinery over fixtures: the census held both ways, a count that rises, a row
-/// left over, and the words of a name.
+/// left over, the totals held both ways, an allow, a fold, a table read back, and the words of
+/// a name.
 fn shared_selftest_failures() -> Vec<String> {
     let mut failures = Vec::new();
     let place = |path: &str| Place {
@@ -659,33 +910,74 @@ fn shared_selftest_failures() -> Vec<String> {
         line: 1,
         name: "FaceUp".to_string(),
     };
-    let item = Item::new(
+    let mut item = Item::new(
         "FaceUp".to_string(),
         vec![place("crates/a/src/x.rs"), place("crates/b/src/y.rs")],
         "same name".to_string(),
     );
-    let table: toml::Table = "[[k]]\nkey = \"FaceUp\"\ncount = 2\n"
-        .parse()
-        .expect("a TOML fixture");
-    let rows = rows_of(&table, "k").unwrap_or_default();
-    if no_new("t", std::slice::from_ref(&item), &rows).code != 0 {
+    item.bytes = 7;
+    let read = |text: &str| -> Census {
+        let table: toml::Table = text.parse().expect("a TOML fixture");
+        census_of(&table, "k").unwrap_or_default()
+    };
+    let held = read("[totals.k]\nitems = 1\nbytes = 7\n[[k]]\nkey = \"FaceUp\"\ncount = 2\n");
+    if no_new("t", "k", std::slice::from_ref(&item), &held).code != 0 {
         failures.push("an item its row counts fails --no-new".to_string());
     }
     let mut three = item.clone();
     three.places.push(place("crates/c/src/z.rs"));
-    if no_new("t", &[three], &rows).code == 0 {
+    if no_new("t", "k", &[three], &held).code == 0 {
         failures.push("an item in more places than its row counts passes --no-new".to_string());
     }
-    if no_new("t", &[], &rows).code == 0 {
+    if no_new("t", "k", &[], &held).code == 0 {
         failures.push("a row no item matches passes --no-new".to_string());
     }
-    if no_new("t", std::slice::from_ref(&item), &BTreeMap::new()).code == 0 {
+    if no_new("t", "k", std::slice::from_ref(&item), &Census::default()).code == 0 {
         failures.push("an item the census does not list passes --no-new".to_string());
     }
-    if check("t", std::slice::from_ref(&item), &BTreeMap::new()).code != 1
-        || check("t", &[], &BTreeMap::new()).code != 0
+    let mut smaller = item.clone();
+    smaller.bytes = 5;
+    if no_new("t", "k", &[smaller], &held).code == 0 {
+        failures.push("bytes that fell pass --no-new with the totals left high".to_string());
+    }
+    let mut larger = item.clone();
+    larger.bytes = 9;
+    if no_new("t", "k", &[larger], &held).code == 0 {
+        failures.push("bytes that rose pass --no-new".to_string());
+    }
+    if check("t", std::slice::from_ref(&item), &BTreeMap::new(), &held).code != 1
+        || check("t", &[], &BTreeMap::new(), &held).code != 0
     {
         failures.push("--check is not red exactly while an item is left".to_string());
+    }
+    let allowed = read(
+        "[totals.k]\nitems = 0\nbytes = 0\n[[k]]\nkey = \"FaceUp\"\ncount = 2\n\
+         allow = \"two concepts\"\nfolds = [\"decl\"]\nlinked = { api = 3, client = 0 }\n\
+         images = [\"api\"]\n",
+    );
+    if check("t", std::slice::from_ref(&item), &BTreeMap::new(), &allowed).code != 0
+        || no_new("t", "k", std::slice::from_ref(&item), &allowed).code != 0
+    {
+        failures.push("an allowed item is still red, or still in the totals".to_string());
+    }
+    let table: toml::Table = "[[k]]\nkey = \"FaceUp\"\ncount = 2\nallow = \" \"\n"
+        .parse()
+        .expect("a TOML fixture");
+    if census_of(&table, "k").is_ok() {
+        failures.push("an allow that states no reason is read".to_string());
+    }
+    if fold("t", "decl", std::slice::from_ref(&item), &allowed).code != 1
+        || fold("t", "decl", &[], &allowed).code != 0
+        || fold("t", "query", std::slice::from_ref(&item), &allowed).code != 0
+    {
+        failures
+            .push("--fold is not red exactly while an item its fold removes is left".to_string());
+    }
+    let written = table_text_census(&item, &allowed);
+    if written != allowed {
+        failures.push(format!(
+            "a table read back is not the census it came from: {written:?}"
+        ));
     }
     for (name, want) in [
         ("FaceUp", vec!["FACE", "UP"]),

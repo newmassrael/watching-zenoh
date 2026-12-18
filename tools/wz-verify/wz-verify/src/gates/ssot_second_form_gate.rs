@@ -14,8 +14,10 @@
 //! struct when its return type names it, or a struct expression of its body does (`B { .. }`,
 //! `Self { .. }` in B's `impl`). Each name is resolved in the function's module as rustc resolves
 //! a path ([`TypeGraph::resolve_at`]). Two structs A and B are an item when some function reads
-//! A and builds B, and B has three fields or more of A's names, at least half of its own fields:
-//! B is A's value again, in another form, and the function is the copy. Two names in common
+//! A and builds B, and B has three fields or more of A's names, at least half of its own fields,
+//! fewer than half of them borrowed (a reference in the field's type) where A owns them: B is A's
+//! value again, in another form, and the function is the copy. A B that borrows what it shares
+//! is a view of A (`PeerTablesMut`, `McastFaceParts<'a>`) and states nothing twice. Two names in common
 //! (`key` and `len`, a cursor's `buf` and `pos`) are what a view, an iterator or a builder of
 //! A holds to walk it, not a copy of its value.
 //!
@@ -70,13 +72,26 @@ pub const GATE: &dyn Gate = &SecondFormGate;
 
 struct SecondForm;
 
-/// A struct the rule weighs: its place, its fields' names, its size in the text.
+/// A struct the rule weighs: its place, its fields' names, those of them that borrow (a
+/// reference anywhere in the field's type), its size in the text.
 #[derive(Clone)]
 struct Record {
     place: Place,
     key: String,
     fields: BTreeSet<String>,
+    borrowed: BTreeSet<String>,
     bytes: usize,
+}
+
+/// Whether `shape` holds a reference anywhere in it.
+fn borrows(shape: &Shape) -> bool {
+    match shape {
+        Shape::Ref { .. } => true,
+        Shape::Path(segments) => segments.iter().any(|s| s.args.iter().any(borrows)),
+        Shape::Array(elem) | Shape::Slice(elem) | Shape::Ptr(elem) => borrows(elem),
+        Shape::Tuple(elems) => elems.iter().any(borrows),
+        Shape::FnPtr | Shape::Opaque => false,
+    }
 }
 
 /// A translation: what a function reads and builds, by record index, and its name.
@@ -86,10 +101,18 @@ struct Translation {
     name: String,
 }
 
-/// Whether B (`b`) carries A's (`a`) fields: three or more of A's names, half of B's own at least.
+/// Whether B (`b`) carries A's (`a`) fields: three or more of A's names, half of B's own at least,
+/// and fewer than half of them borrowed where A owns them.
 fn carries(a: &Record, b: &Record) -> usize {
     let shared = a.fields.intersection(&b.fields).count();
-    if shared >= 3 && shared * 2 >= b.fields.len() {
+    // A struct that borrows most of what it shares with A is a view of A, its fields pointing at
+    // A's: the value is still stated once.
+    let lent = a
+        .fields
+        .intersection(&b.borrowed)
+        .filter(|name| !a.borrowed.contains(*name))
+        .count();
+    if shared >= 3 && shared * 2 >= b.fields.len() && lent * 2 < shared {
         shared
     } else {
         0
@@ -221,6 +244,12 @@ impl Kind for SecondForm {
                 },
                 key: def.key(),
                 fields: def.fields.iter().map(|f| f.name.clone()).collect(),
+                borrowed: def
+                    .fields
+                    .iter()
+                    .filter(|f| borrows(&f.shape))
+                    .map(|f| f.name.clone())
+                    .collect(),
                 bytes: read.bytes_of(def),
             });
         }
@@ -303,6 +332,7 @@ impl Kind for SecondForm {
             },
             key: format!("a::{name}"),
             fields: fields.iter().map(|f| f.to_string()).collect(),
+            borrowed: BTreeSet::new(),
             bytes: 7,
         };
         let records = vec![
@@ -314,6 +344,13 @@ impl Kind for SecondForm {
                 &["key", "payload", "encoding", "a", "b", "c", "d"],
             ),
             record("Cursor", &["key", "payload"]),
+            Record {
+                borrowed: ["key", "payload", "encoding"]
+                    .iter()
+                    .map(|f| f.to_string())
+                    .collect(),
+                ..record("SampleView", &["key", "payload", "encoding"])
+            },
         ];
         let translate = |reads: &[usize], builds: &[usize]| Translation {
             reads: reads.iter().copied().collect(),
@@ -339,6 +376,11 @@ impl Kind for SecondForm {
             (
                 "fewer than half of B's fields from A is none",
                 vec![translate(&[0], &[3])],
+                vec![],
+            ),
+            (
+                "a struct that borrows the fields it shares is a view, not a copy",
+                vec![translate(&[0], &[5])],
                 vec![],
             ),
             (
@@ -368,7 +410,7 @@ impl Kind for SecondForm {
     }
 
     fn selftest_cases(&self) -> usize {
-        7
+        8
     }
 }
 
