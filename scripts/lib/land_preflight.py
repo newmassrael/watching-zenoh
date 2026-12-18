@@ -74,6 +74,11 @@ before submission: nothing of them has to wait for the integrator.
      item's inputs, on this machine or at the fleet's site (`kept_result`), or the generated files
      in the item itself, none of them stale (`out_source_hash_gate.py`). With neither the item is
      refused, with the one command that gives the first. A lookup that cannot be made refuses nothing.
+  8. what the size register's check finds of the last merge of 1 and 2 that it does not find of the
+     tip that merge is made onto (`size_register_gate.py --check-at`, `size_at`). A row of the register
+     and the change it names can land in two items, so neither item's range (gate `size`) holds both
+     and only the merge does; an item ahead that changes the register is merged for it whatever paths
+     it changes. A check not made in `GATE_SECS` is said and refuses nothing.
 
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
 are ended `GATE_SECS` after they started, gate 0m, which makes the item's merges again,
@@ -136,6 +141,7 @@ from git_tree import (  # noqa: E402
     GitError,
     clean_env,
     git,
+    repo_env,
     scratch_objects,
 )
 from derived_merge import bx_section, landing_actions, landing_writes  # noqa: E402
@@ -190,6 +196,11 @@ NOTHING_KEPT = 10
 #: says the one it binds a call to that names none.
 TOOLCHAIN_VAR = "BX_TOOLCHAIN"
 CHOSEN = re.compile(r"^chosen (?:.* )?fingerprint=([0-9a-f]{16})(?: |$)", re.MULTILINE)
+#: What judges the size register at the merge the queue would make, and the paths of the register: an
+#: item ahead that changes one of them is merged into that tree whatever paths it changes, since a row
+#: of the register judges commits another item carries.
+SIZE_CHECK = "scripts/lib/size_register_gate.py"
+SIZE_PATHS = ("deploy/size_register.toml", "deploy/size-steps/", "docs/size/")
 #: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
 ROUNDS_PENDING = "docs/rounds/pending/"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
@@ -402,6 +413,11 @@ class Report:
     #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
     #: not hold (_rows_made): a conflict git's merge cannot show
     rows: dict[str, list[str]] = field(default_factory=dict)
+    #: the tip the item is merged onto last (main's, or the queue's), and the tree of that merge
+    onto: str = ""
+    candidate: str = ""
+    #: what the size register's check finds of that merge and not of the tip (`size_at`)
+    sized: list[str] = field(default_factory=list)
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
@@ -409,7 +425,7 @@ class Report:
 
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
-                    or self.unread or self.ungenerated)
+                    or self.unread or self.ungenerated or self.sized)
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -480,6 +496,12 @@ class Report:
                        "result kept on this machine or at the fleet's site says the generator takes it")
             out.append(f"  to land it: bx --action {REGEN}, once; where it passes, git restore -- out (the "
                        "integrator writes it) or commit it, and land again")
+        for finding in self.sized:
+            out.append(f"  SIZE REGISTER at the merge onto {self.onto[:12]}: {finding}")
+        if self.sized:
+            out.append("  to land it: the register and the change it names land in two items, and only their "
+                       "merge holds both: file what it names in a commit of this item (deploy/size-steps/"
+                       "pending, size_register_gate.py \"Landing\"), or land after the item that holds the row")
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing and not self.unmerged:
             out.append(f"  ok: merges onto {self.name} without conflict; {len(self.stacked)} item(s) ahead in the "
@@ -546,12 +568,13 @@ def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
 def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
               land: LandMerges | None = None, new_round: bool = False,
               ledger_only: bool = False, stages: Stages | None = None,
-              within: float = MERGE_SECS) -> Report:
+              within: float = MERGE_SECS, sized: SizeJudge | None = None) -> Report:
     """What the integrator's merge will say of `head` landed onto `base` after the open items
     `queue` (in the queue's order; None where the queue was not read), with the merge drivers
     `land` (the checkout's bx.toml's where it is None), and what of it is the item's own, a round to
-    be written on it (`new_round`) or the ledger alone landed (`ledger_only`). The merges are given
-    `within` seconds in all; what they did not reach is said. GitError where git fails."""
+    be written on it (`new_round`) or the ledger alone landed (`ledger_only`), and what `sized`
+    (`size_at` where None) says of the size register at the last merge it makes. The merges are
+    given `within` seconds in all; what they did not reach is said. GitError where git fails."""
     stages = Stages(still) if stages is None else stages
     asked = base
     base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
@@ -578,37 +601,87 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
         return tree, {p for p in conflicted | set(rows) if not landing_writes(derives, p)}
 
     with scratch_objects(root):
-        try:
-            with stages.of("merge"):
-                merged, conflicted = merge(base, head)
-        except TookTooLong:
-            report.unmerged = True
-            report.notes.append(f"its merge onto {asked} was not made in {within:.0f} s, so a conflict was not "
-                                "looked for: the integrator makes it")
-            return report
-        report.main = [Conflict(p, None, _commits_on(root, p, base, head)) for p in sorted(conflicted)]
-        if report.main:
-            report.notes.append("the queue was not read: the item conflicts with main first")
-            return report
-        left = _changed(root, base, merged)
-        report.in_base = not left
-        if BX_TOML in left and _text(root, "ls-tree", "--name-only", merged, "--", BX_TOML).strip():
-            report.declares = _text(root, "cat-file", "blob", f"{merged}:{BX_TOML}")
-        if ledger_only:
-            report.beside = left
-        else:
-            report.left = left
-        if queue is None:
-            report.notes.append("the queue was not read; only main was")
-            return report
-        report.carriers = [i for i in queue if _has_commit(root, i.commit) and _is_ancestor(root, head, i.commit)]
-        try:
-            with stages.of("queue's merges"):
-                _stack(root, report, queue, left, ledger_only, merge)
-        except TookTooLong:
-            report.notes.append(f"not every item ahead was merged in {within:.0f} s, so a conflict with one was not "
-                                "looked for: the integrator merges them")
+        _preflight_merges(root, report, asked, queue, ledger_only, stages, within, merge)
+        if report.candidate and not (ledger_only or report.refused()):
+            with stages.of("size register"):
+                _judge_size(root, report, sized or size_at)
     return report
+
+
+def _preflight_merges(root: Path, report: Report, asked: str, queue: list[Queued] | None, ledger_only: bool,
+                      stages: Stages, within: float, merge: Callable[[str, str], tuple[str, set[str]]]) -> None:
+    """The merges of `preflight` onto the report's base, in a scope of scratch objects: main's, then
+    the queue's; the last of them is the report's `onto` and `candidate`."""
+    base, head = report.base, report.head
+    try:
+        with stages.of("merge"):
+            merged, conflicted = merge(base, head)
+    except TookTooLong:
+        report.unmerged = True
+        report.notes.append(f"its merge onto {asked} was not made in {within:.0f} s, so a conflict was not "
+                            "looked for: the integrator makes it")
+        return
+    report.main = [Conflict(p, None, _commits_on(root, p, base, head)) for p in sorted(conflicted)]
+    if report.main:
+        report.notes.append("the queue was not read: the item conflicts with main first")
+        return
+    report.onto, report.candidate = base, merged
+    left = _changed(root, base, merged)
+    report.in_base = not left
+    if BX_TOML in left and _text(root, "ls-tree", "--name-only", merged, "--", BX_TOML).strip():
+        report.declares = _text(root, "cat-file", "blob", f"{merged}:{BX_TOML}")
+    if ledger_only:
+        report.beside = left
+    else:
+        report.left = left
+    if queue is None:
+        report.notes.append("the queue was not read; only main was")
+        return
+    report.carriers = [i for i in queue if _has_commit(root, i.commit) and _is_ancestor(root, head, i.commit)]
+    try:
+        with stages.of("queue's merges"):
+            _stack(root, report, queue, left, ledger_only, merge)
+    except TookTooLong:
+        report.notes.append(f"not every item ahead was merged in {within:.0f} s, so a conflict with one was not "
+                            "looked for: the integrator merges them")
+
+
+#: What judges the size register at a merge: (the clone, the merge's commit, the tip it is made
+#: onto) to the findings the merge adds and a note where it did not judge.
+SizeJudge = Callable[[Path, str, str], tuple[list[str], str]]
+
+
+def _judge_size(root: Path, report: Report, judge: SizeJudge) -> None:
+    """The report's last merge made a commit, with the tip it was made onto and the item as its
+    parents as the integrator's merge has, and judged by `judge`: a row of the size register and the
+    change it names can each land in another item, and only their merge holds both."""
+    commit = git(root, "commit-tree", report.candidate, "-p", report.onto, "-p", report.head, "-m", "candidate",
+                 env=TRIAL_COMMIT_ENV).decode("ascii").strip()
+    report.sized, note = judge(root, commit, report.onto)
+    if note:
+        report.notes.append(note)
+
+
+def size_at(root: Path, commit: str, onto: str, within: float = GATE_SECS) -> tuple[list[str], str]:
+    """What `size_register_gate.py --check-at` of the checkout finds of `commit` and not of `onto`,
+    read off the scratch objects the merge was written to; a note where it did not judge, which
+    refuses nothing: the lanes judge main after the landing."""
+    script = root / SIZE_CHECK
+    unjudged = "the size register was not judged at the merge: "
+    if not script.is_file():
+        return [], unjudged + f"no {SIZE_CHECK} in the checkout"
+    try:
+        done = run_within([sys.executable, "-I", "-B", str(script), "--check-at", commit, "--against", onto],
+                          within, str(root), repo_env(root))
+    except (TookTooLong, OSError) as err:
+        return [], unjudged + str(err)
+    said = [line.strip() for line in done.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+    if done.returncode == 0:
+        return [], ""
+    if done.returncode == 1:
+        found = [line.partition("FAIL: ")[2] for line in said if "FAIL: " in line]
+        return found or said[-1:] or ["size_register_gate.py --check-at refused it and said nothing"], ""
+    return [], unjudged + (said[-1] if said else f"it ended {done.returncode}")
 
 
 def _derives(root: Path, base: str) -> list[tuple[list[str], list[str]]]:
@@ -624,10 +697,11 @@ def _derives(root: Path, base: str) -> list[tuple[list[str], list[str]]]:
 
 def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], ledger_only: bool,
            merge: Callable[[str, str], tuple[str, set[str]]]) -> None:
-    """The items of `queue` that change a path the report's item changes, merged by `merge` in order
-    onto its base, and the item onto the tip they make: its conflicts there, each named with the
-    first item ahead whose tip it is on, and what of it is left its own (`left`, what is on the
-    base). An item that changes none of those paths moves nothing this asks of the tip."""
+    """The items of `queue` that change a path the report's item changes, or the size register,
+    merged by `merge` in order onto its base, and the item onto the tip they make: its conflicts
+    there, each named with the first item ahead whose tip it is on, and what of it is left its own
+    (`left`, what is on the base). An item that changes none of those paths moves nothing this asks
+    of the tip; one that changes the register moves what the register judges of the item."""
     base, head = report.base, report.head
     mine = _touched(root, base, head)
     tips: list[tuple[Queued, str]] = []
@@ -639,7 +713,8 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
             continue
         if _is_ancestor(root, item.commit, tip):
             continue
-        if not mine & _touched(root, base, item.commit):
+        theirs = _touched(root, base, item.commit)
+        if not mine & theirs and not any(p.startswith(SIZE_PATHS) for p in theirs):
             report.apart.append(item)
             continue
         tree, theirs = merge(tip, item.commit)
@@ -654,6 +729,8 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
     if not tips:
         return
     merged, conflicted = merge(tip, head)
+    if not conflicted:
+        report.onto, report.candidate = tip, merged
     if not ledger_only:
         report.left = _changed(root, tip, merged)
     if not conflicted and not report.bare():
@@ -1348,6 +1425,43 @@ def selftest() -> int:
         r = preflight(root, main, start, queue, {})
         expect("a commit main already holds is nothing to land",
                not r.refused() and r.nothing and not any("ok:" in ln for ln in r.lines()), r.lines())
+
+        # The size register at the merge the queue would make: a row and the change it names can land
+        # in two items, and only their merge holds both. Red when that merge is not what is judged,
+        # when an item ahead that changes the register alone is left apart, or when a judgment that
+        # was not made refuses the item.
+        asked: list[tuple[list[str], list[str]]] = []
+
+        def judged(said: list[str], note: str = "") -> SizeJudge:
+            def judge(_root: Path, commit: str, onto: str) -> tuple[list[str], str]:
+                asked.append((_text(root, "rev-list", "--parents", "-n", "1", commit).split()[1:],
+                              _text(root, "rev-list", "--parents", "-n", "1", onto).split()[1:]))
+                return said, note
+            return judge
+
+        at(main)
+        code = fx.commit({"b.txt": edit(body, 7, "code")})
+        unfiled_step = 'step `S1`: its change is in commit abc of this history and nothing files the step'
+        r = preflight(root, main, code, [], {}, sized=judged([unfiled_step]))
+        expect("the merge onto main is judged, with main and the item its parents, and what it finds refuses",
+               r.refused() and asked[-1][0] == [main, code]
+               and f"  SIZE REGISTER at the merge onto {main[:12]}: {unfiled_step}" in r.lines()
+               and any("file what it names" in ln for ln in r.lines()), (asked, r.lines()))
+        r = preflight(root, main, code, [], {}, sized=judged([]))
+        expect("CONTROL: a merge the register finds nothing new of passes", not r.refused(), r.lines())
+        unjudged = "the size register was not judged at the merge: it took too long"
+        r = preflight(root, main, code, [], {}, sized=judged([], unjudged))
+        expect("a judgment not made refuses nothing, and is said", not r.refused() and unjudged in r.notes, r.lines())
+        at(main)
+        row = fx.commit({"deploy/size-steps/register/S1.toml": 'change = "I0"\n'})
+        before = len(asked)
+        r = preflight(root, main, code, [item(30, row)], {}, sized=judged([]))
+        expect("an item ahead that changes the size register alone is merged before the item is judged",
+               [i.seq for i in r.stacked] == [30] and len(asked) == before + 1
+               and asked[-1][0][1] == code and asked[-1][1] == [main, row], (r.stacked, asked[before:]))
+        r = preflight(root, main, clash, [], {}, sized=judged([unfiled_step]))
+        expect("an item that conflicts with main is not judged at a merge git did not make",
+               len(asked) == before + 1 and not r.sized, (asked[before:], r.sized))
 
         # Rows of a census slice (doc_rows.py) two items name alike at two places of the file: git
         # merges them cleanly, and only the merged tree carries the name twice. Red when the second

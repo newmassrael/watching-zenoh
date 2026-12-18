@@ -2160,7 +2160,9 @@ impl PlainWay {
     /// The way a write of an entity on `key` is sent the plain way from `params`, named by the
     /// declaration `named`: the one making of a way, whether the entity's declaration keeps it as
     /// its row is put ([`SessionTables::declare`]) or its entity states it again
-    /// ([`SessionTables::keep_write_filter_plain`]).
+    /// ([`SessionTables::keep_write_filter_plain`]). Out of line: the declaration's one body
+    /// would otherwise make the way inline, beside every other kind it declares.
+    #[inline(never)]
     fn of(params: crate::publish_options::PlainPutParams, named: KeyexprRef, key: &str) -> Self {
         // A key named by no declaration is named by its id in the build's key table on a link
         // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
@@ -4311,8 +4313,9 @@ fn includes(superset: &str, subset: &str) -> bool {
 /// A key a table refused to keep, as the declaration's refusal.
 /// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
 /// on, whether the session's own entities and the peers' count, the schema of its entity's
-/// encoding, and what its row keeps of the entity from its put: its id (`0` for none) and the
-/// way a write of it that brings nothing of its own is sent plain (`None` for the general way).
+/// encoding, and what its row keeps of the entity from its put: its id (`0` for none) and how a
+/// write of it that brings nothing of its own is sent plain, with the declaration that names its
+/// key (`None` for the general way), the way made as the row is written ([`PlainWay::of`]).
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
@@ -4321,7 +4324,7 @@ struct FilterAsk<'a> {
     schema: Option<&'a [u8]>,
     entity: EntityId,
     #[cfg(feature = "alloc")]
-    plain: Option<PlainWay>,
+    plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
 }
 
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
@@ -6547,6 +6550,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: spends.then_some(&mut self.next_entity),
         }
         .admit(filters, filters_lend, key, form)?;
+        #[cfg(feature = "alloc")]
+        let plain = plain.map(|(params, named)| PlainWay::of(params, named, key));
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
             named: match name {

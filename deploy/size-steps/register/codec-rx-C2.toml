@@ -1,0 +1,12 @@
+title = "one chain walker generic over nothing: the rules a static table, the hook one object"
+design = "docs/size/steps/codec-rx.md"
+section = "3"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "codec-rx-sr31"
+estimate = [1200, 3600]
+deletes = ["chain::walk_chain_with (its second instance)", "chain::read_body (its second instance)", "the by-value argument tuple at each walk_chain site"]
+# A request to SCE's runtime, carried with SR31; wz takes it by moving vendor/sce. The one-generic
+# gate's excess it answers: walk_chain_with api 1,002, client 945, peer 1,002 (two instances);
+# read_body api 228, client 152, peer 152.

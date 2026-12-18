@@ -7,8 +7,9 @@
 //!
 //! The walk is the one body of a face's read step whatever drives the read: the run of units the
 //! link already took from its stack, with the session's bookkeeping after its first unit where the
-//! face's time came, so the lease is judged after what the peer sent last, and the bookkeeping
-//! where the run took none, which tells the session of a link that is gone. The receive itself
+//! face's time came, so the lease is judged after what the peer sent last, or where that unit
+//! completed the link's handshake, and the bookkeeping where the run took none, which tells the
+//! session of a link that is gone. The receive itself
 //! ([`FaceRx`]) is the face's: the walk names none of its types, so the hand is the only way the
 //! read reaches the session.
 
@@ -426,11 +427,17 @@ fn run_rx<R: FaceRx, H: EventSink>(
     //
     // The first unit is taken ahead of the run, so the run asks nothing of a first turn: a flag
     // the first unit raised would have the compiler copy the whole run for it.
+    //
+    // A unit that completed the link's handshake moved its deadlines to the establishment, where
+    // the opening keep-alive tick ends: it is served after that unit, as a turn of the transport
+    // serves its timers after every datagram, and not left to the face's wait, which would find
+    // them reached and end at once only to have the next pass serve them.
     let took = rx.take_held(now_ms, hand);
     if took {
         *taken = taken.wrapping_add(1);
     }
-    if (due || !took) && rx.serve(now_ms, hand) {
+    let opened = took && !settled && rx.established();
+    if (due || !took || opened) && rx.serve(now_ms, hand) {
         return Walked::Ended;
     }
     while took && settled && rx.holds_whole_unit() && hand.reads_on() {
@@ -501,10 +508,12 @@ mod tests {
     use crate::driver_loop::{InPlaceRecord, IterationEvent};
 
     /// A face's receive that hands one event a unit: `held` units in its link, a session that
-    /// ends at a serve where `ends`, established or not.
+    /// ends at a serve where `ends`, established or not, and established by its next unit where
+    /// `opens`.
     struct Rx {
         held: usize,
         established: bool,
+        opens: bool,
         ends: bool,
         served: usize,
         batches: usize,
@@ -517,6 +526,7 @@ mod tests {
             Self {
                 held,
                 established,
+                opens: false,
                 ends: false,
                 served: 0,
                 batches: 0,
@@ -531,6 +541,7 @@ mod tests {
                 return false;
             }
             self.held -= 1;
+            self.established |= self.opens;
             sink.event(IterationEvent::AppWake);
             true
         }
@@ -614,6 +625,46 @@ mod tests {
         assert_eq!(
             rx.held, 2,
             "what follows the handshake waits for the life's look"
+        );
+    }
+
+    /// A unit that completes its link's handshake has the session served after it, in its walk:
+    /// the establishment moved the link's deadlines to itself, and a walk that left them would
+    /// have the face's wait find them reached and end at once. Served once, whether or not the
+    /// face's time came, and what follows the handshake still waits for the life's look.
+    /// CONTROL: a unit of a handshake that goes on serves nothing. Turned red by a walk that
+    /// serves only where the face's time came or it took nothing, or that serves such a unit twice.
+    #[test]
+    fn a_unit_that_establishes_its_link_has_the_session_served_in_its_walk() {
+        for input in [ReadInput::Resume, ReadInput::Due] {
+            let mut rx = Rx::holding(3, false);
+            rx.opens = true;
+            let mut hand = Hand::default();
+            let mut read = FaceRead::over(&mut rx);
+            assert_eq!(read.walk(input, 0, &mut hand), Walked::Done);
+            assert_eq!(
+                read.taken(),
+                1,
+                "the handshake's unit is the last of its walk"
+            );
+            assert_eq!((rx.held, rx.served), (2, 1), "served once after it");
+            rx.ends = true;
+            rx.established = false;
+            assert_eq!(
+                FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut hand),
+                Walked::Ended,
+                "a serve that ended the session ends the walk"
+            );
+        }
+        let mut rx = Rx::holding(3, false);
+        let mut hand = Hand::default();
+        assert_eq!(
+            FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut hand),
+            Walked::Done
+        );
+        assert_eq!(
+            rx.served, 0,
+            "CONTROL: a handshake that goes on is not served"
         );
     }
 

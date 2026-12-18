@@ -260,15 +260,30 @@ mod tests {
             engine_text("tcp/127.0.0.1:7447#so_rcvbuf=65536"),
             "tcp/127.0.0.1:7447#so_rcvbuf=65536"
         );
+        // A build that carries a link's times hands an IP link its retry waits, each link reading
+        // its own; one that does not leaves them to the open's phases.
+        let retry = |handed: &'static str, cut: &'static str| {
+            if cfg!(feature = "link-times") {
+                handed
+            } else {
+                cut
+            }
+        };
         assert_eq!(
             engine_text(
                 "tls/127.0.0.1:7447?prio=1#retry_period_init_ms=250;so_sndbuf=4096;so_rcvbuf"
             ),
-            "tls/127.0.0.1:7447?prio=1#retry_period_init_ms=250;so_sndbuf=4096;so_rcvbuf"
+            retry(
+                "tls/127.0.0.1:7447?prio=1#retry_period_init_ms=250;so_sndbuf=4096;so_rcvbuf",
+                "tls/127.0.0.1:7447?prio=1#so_sndbuf=4096;so_rcvbuf"
+            )
         );
         assert_eq!(
             engine_text("tcp/127.0.0.1:7447#retry_period_init_ms=250;exit_on_failure=true"),
-            "tcp/127.0.0.1:7447#retry_period_init_ms=250"
+            retry(
+                "tcp/127.0.0.1:7447#retry_period_init_ms=250",
+                "tcp/127.0.0.1:7447"
+            )
         );
         assert_eq!(
             engine_text("udp/127.0.0.1:7447#so_rcvbuf=65536"),
@@ -276,7 +291,10 @@ mod tests {
         );
         assert_eq!(
             engine_text("udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo"),
-            "udp/127.0.0.1:7447#iface=lo"
+            retry(
+                "udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo",
+                "udp/127.0.0.1:7447#iface=lo"
+            )
         );
         assert_eq!(
             engine_text("tcp/127.0.0.1:7447#iface=lo"),

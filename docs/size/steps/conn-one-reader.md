@@ -149,6 +149,42 @@ What is left reads apart: the group member's row read off its group's peer table
 (`link_of_row` 1,170 B and the 43 doors against zenoh-pico's `_z_info_link_*` and its doors).
 Neither is registered by this lane. The history's hold per row is a time residue, not a size step.
 
+### 6.1 OL-8f, and the listener's let-go one body (RXD-C2)
+
+OL-8f (CONN to its bound, `sessions-one-layer.md` section 4) is this lane's since 2026-12-18, by the
+coordinating session's decision: its lane has no branch and no worktree. Its budget, 577 to 772 B,
+was read off the sessions area alone (wz 5,535 against zenoh-pico 848), the reading section 2
+replaces. By whole bodies the bound of the job at 1.13 times zenoh-pico's is 14,215 B (12,580 x
+1.13), and wz after RXD-C1 is about 14,234 (14,522 less its measured 288): the budget is met to
+within about 20 B, an estimate until the next reading. What CONN keeps over zenoh-pico past it is
+the group member's row (WW-ROW's) and the doors' shapes (section 6).
+
+One cause of this lane's kind is left in the listeners' rows: the let-go of a listener is written
+twice, in `ListenerGate::tell` (a listener undeclared from inside its own call) and in
+`ListenerGate::retire` (an undeclaration), each with the take of the listener out of its row, the
+release of the gate and the listener's end inlined
+(`crates/wz-session-core/src/face_listener_rows.rs` @ `fn tell(` and `fn retire(`; by line, api of
+section 2: the take 85 and 67 B, the end 92 and 95, the closure's release 20 and 23). zenoh-pico's
+same job is one body a listener kind, the drop of a listener
+(`vendor/zenoh-pico/src/api/connectivity.c` @ `_z_link_events_listener_drop`, 101 B, and
+`_z_transport_events_listener_drop`, 101), which both its undeclaration and its session's end call.
+
+| | zenoh-pico | wz now | wz after RXD-C2 |
+|---|---:|---:|---:|
+| a listener's let-go | 202 (two kinds, one body each) | about 382, in two bodies | about 200, one body (`ListenerGate::free`) |
+
+RXD-C2: one body `ListenerGate::free`, out of line, takes the gate's guard, frees the row, takes the
+listener out, lets the gate go and ends the listener past it; `tell` and `retire` call it.
+Estimate api -100 to -200 B, client and peer 0 (they build no listener of the faces). Experiment
+`e1a2812b2d` on `rx-conn2-1218`, not measured by this lane. Checked: the five tests of
+`face_listener_rows` (`--features face-listener-rows`), among them the new
+`a_listener_ends_past_its_rows_gate`, passed; clippy `-D warnings` of `wz-session-core` with that
+feature passed.
+
+| step | what | kind | estimate |
+|---|---|---|---|
+| RXD-C2 | a listener's let-go one body | diet | api -100 to -200, client and peer 0 |
+
 The other two jobs of this lane, REMOTE and DELIVER, have notes of their own, each before its first
 step, in that order. `OL-2b` (one dispatcher and one hand-out of what a peer declared) and
 `OL-2d` (the engine's row view out) name no body and are this lane's from today: each is replaced

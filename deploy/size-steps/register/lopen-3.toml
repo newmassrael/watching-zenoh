@@ -1,0 +1,8 @@
+title = "a datagram socket opened by one body, its interface walked there"
+design = "docs/size/steps/links-open.md"
+section = "5"
+status = "withdrawn"
+families = ["links"]
+cases = ["*"]
+owner = "driver-links"
+reason = "closed by reading before a spike: bind_on_interface's own work (the interface found, its address and zone, the multicast egress) is about the bytes zenoh-pico's open spends on its getifaddrs walk, and open's extra is the port read back, which a link's locator needs; one body saves a call's frame, tens of bytes"

@@ -75,27 +75,7 @@ use wz_codecs::wire_const;
 use crate::declare_ext_qos::{QOS_DECLARE, QOS_EXT_HEADER};
 use crate::interest_build::{interest_body_header, interest_header, InterestKinds};
 
-use crate::lent_layout::Layout;
-#[cfg(all(
-    feature = "codec-declare",
-    any(
-        all(feature = "session-multicast", feature = "alloc"),
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "liveliness-token",
-        feature = "declare-relay"
-    )
-))]
-use crate::lent_layout::{chained, len_of};
-
-/// What the `Z` bit of a message header says about its chain: set when the
-/// message carries one. The same rule as
-/// [`crate::ext_nodeid::sync_header_z`], over a header that starts clear.
-pub(crate) const fn with_z(header: u8) -> u8 {
-    header | crate::ext_nodeid::MESSAGE_FLAG_Z
-}
+use crate::lent_layout::{chained, len_of, Layout};
 
 // ── Declare ──────────────────────────────────────────────────────────────────
 
@@ -649,11 +629,7 @@ struct InterestAsk<'a> {
 impl LentInterest<'_> {
     /// The header the Interest is written with, its `Z` bit set where the declare QoS rides.
     pub fn header(&self) -> u8 {
-        if self.propagated {
-            with_z(self.header)
-        } else {
-            self.header
-        }
+        chained(self.header, usize::from(self.propagated))
     }
 
     /// The Interest written into `w`.
@@ -665,7 +641,7 @@ impl LentInterest<'_> {
             if let Some((mapping_id, suffix)) = ask.key {
                 w.write_vle_u64(u64::from(mapping_id))?;
                 if let Some(text) = suffix {
-                    w.write_vle_u64(text.len() as u64)?;
+                    w.write_vle_u64(len_of(text.len()))?;
                     w.write_bytes(text.as_bytes())?;
                 }
             }
@@ -879,11 +855,7 @@ impl ResponseFinalOf {
     /// reason [`LentInterest`] is.
     pub fn encode<K: sce_forge_runtime::codec::SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         let stated = self.qos != crate::sample::QosLevel::DEFAULT;
-        w.write_u8(if stated {
-            with_z(RESPONSE_FINAL_HEADER)
-        } else {
-            RESPONSE_FINAL_HEADER
-        })?;
+        w.write_u8(chained(RESPONSE_FINAL_HEADER, usize::from(stated)))?;
         w.write_vle_u64(u64::from(self.request_id))?;
         if stated {
             w.write_u8(QOS_EXT_HEADER)?;
