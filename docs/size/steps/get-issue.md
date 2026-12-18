@@ -237,8 +237,8 @@ against it (section 6.2).
 ### 6.1 What completion deletes
 
 Of `get_on`'s 7,983 on api, by the steps of section 6.2 as section 5.1 leaves them: the callback's
-second door (`unbegun` and `cancel_get_in`, about 300), `planned` in the send-lock form (about
-100), and the one group's rounds, its issue's own leg and its `unsent_leg` (about 400): about 800,
+second door (`unbegun` and `cancel_get_in`, about 300) and the one group's rounds, its issue's own
+leg and its `unsent_leg` (about 400): about 700,
 with `QP-1`'s doors the cell reaches about 7,600 to 8,200. The rest to section 5's target is the
 open gap section 5 names, designed from `GI-4`'s line table as `GI-5`.
 
@@ -252,6 +252,6 @@ cell at or under section 5's target, no old body beside its new one, RAM not gro
 | step | structure | deletes | estimate, api | held by |
 |---|---|---|---:|---|
 | GI-1 | the callback's one door out: a get begun under a token already cancelling is ended after the hold by the one retirement its token's cancel uses (`Session::cancel_get`), not taken back into the issue. The row is already reserved and then written once where it lies (`reserve_get`, `GetSlot::fill`), the callback and token held by the issue's `GetBy` until then (the lesson of `GQ-1`: no record of the row moved through a result) | `unbegun`, `cancel_get_in` | 300 to 500 | `tests/get.rs`, the cancellation tests, a test of each refusal dropping the callback once |
-| GI-2 | the issue's planned legs read off the faces the take owes the request to: in the send-lock form every face of the after-take set is planned, so the column of what no link took is that set less `took` (section 5.1 keeps `took` and the take-back hold) | `planned` in the send-lock form | 50 to 200 | `get_completion.rs`, the after-take tests of `tests/get.rs` |
+| GI-2 | withdrawn: the after-take set (`FaceSlots`) is a word of another width than the leg column, so reading `planned` off it costs the per-face write it saves, and nothing else of the second column goes (section 5.1) | | | |
 | GI-3 | withdrawn: the walk writes under the session's lock, which the send-lock form does not hold over a link's wait for room, and `RequestNow` is the one-lock form's alone (section 5.1) | | | |
 | GI-4 | the group of a session whose one transport is its group (`multicast-beside-unicast` off, the measured image's form) asked in the hold that decides the get: its row's place taken in the place's turn before the session's lock, its members counted and the query written under both, its leg owed once written; such a session has no link, so no link's answer comes before the group is owed and a get addressed to one node always falls back. The form with groups beside links keeps its rounds | in that form: `ask_legs`'s groups' rounds and their walk of the rows, the issue's own leg (`ISSUE_PLACE`) for the group, the group's `unsent_leg`, the re-read of the get's standing | 300 to 500 | the group tests of `get-one-life.md` 9, `app_transport_doors::a_two_member_group_carries_a_put_and_a_get`, a test of a group's get cancelled by its token in the hold's wait |

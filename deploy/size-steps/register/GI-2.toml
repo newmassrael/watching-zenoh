@@ -1,10 +1,11 @@
 title = "the issue's planned legs read off the faces the take owes the request to"
 design = "docs/size/steps/get-issue.md"
 section = "6.2"
-status = "not-started"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "door-query"
 estimate = [50, 200]
 deletes = ["planned in the send-lock form"]
 after = ["GI-1"]
+reason = "the after-take set is a face-set word of another width than the leg column, so reading planned off it costs the per-face write it saves; nothing else of the second column goes"

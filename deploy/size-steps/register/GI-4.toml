@@ -7,4 +7,4 @@ cases = ["pico-api-coop-nostd"]
 owner = "door-query"
 estimate = [300, 500]
 deletes = ["ask_legs's groups' rounds in the one-group form", "ISSUE_PLACE for the group", "the group's unsent_leg"]
-after = ["GI-2"]
+after = ["GI-1"]
