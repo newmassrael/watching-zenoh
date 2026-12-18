@@ -16,15 +16,9 @@ use sce_forge_runtime::codec::{CodecError, SceSink};
 
 use crate::tx_buf::{TxBuf, TxSink};
 
-#[cfg(any(
-    feature = "codec-response",
-    all(feature = "codec-push", feature = "alloc")
-))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-#[cfg(any(
-    feature = "codec-response",
-    all(feature = "codec-push", feature = "alloc")
-))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 use wz_codecs::ext_zint::ExtZintParts;
 
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
@@ -144,6 +138,21 @@ impl<'w> Layout<'w> {
         self.bytes(out.get(..len).unwrap_or(&out));
     }
 
+    /// `bytes` as their length and the bytes: a ZBuf body, a key's suffix, a schema.
+    #[cfg(any(feature = "codec-response", feature = "request-query"))]
+    pub(crate) fn zbuf(&mut self, bytes: &[u8]) {
+        self.vle(len_of(bytes.len()));
+        self.bytes(bytes);
+    }
+
+    /// `run` as its length and its slices, wherever they lie: a payload, an attachment, a
+    /// schema of a reply, which a cache may keep across chunks.
+    #[cfg(feature = "codec-response")]
+    pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
+        self.vle(len_of(run.len()));
+        run.each(&mut |slice| self.bytes(slice));
+    }
+
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
     /// counted.
     #[cold]
@@ -166,6 +175,28 @@ impl<'w> Layout<'w> {
             self.refused = sink.put(value).err();
         }
     }
+}
+
+/// A message's or an extension's header, marked as followed by an extension where `more` of them
+/// are left: the `Z` bit a writer sets from the count of the extensions it has still to write, as
+/// zenoh-pico sets it from the extensions left of its list.
+#[cfg(any(feature = "codec-response", feature = "request-query"))]
+pub(crate) const fn chained(header: u8, more: usize) -> u8 {
+    if more == 0 {
+        header
+    } else {
+        header | EXT_FLAG_Z
+    }
+}
+
+/// The `Z` bit of a header: an extension follows.
+#[cfg(any(feature = "codec-response", feature = "request-query"))]
+const EXT_FLAG_Z: u8 = 0x80;
+
+/// A length as the VLE that writes it.
+#[cfg(any(feature = "codec-response", feature = "request-query"))]
+pub(crate) fn len_of(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 /// What a layout in turn writes each store past its window to: the store's bytes, after the ones
@@ -234,10 +265,7 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError>>(
 }
 
 /// An entry no extension fills: a slot of a chain of parts that is never written.
-#[cfg(any(
-    feature = "codec-response",
-    all(feature = "codec-push", feature = "alloc")
-))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
     header: 0,
     body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value: 0 }),
@@ -251,10 +279,7 @@ pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 /// the number of its presentations and no entry finds the array full. Stored in place, an entry
 /// is moved once; no array of the absent ones is made and walked, and no slot is a copy of
 /// another entry.
-#[cfg(any(
-    feature = "codec-response",
-    all(feature = "codec-push", feature = "alloc")
-))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 pub(crate) struct EntrySlots<T, const N: usize> {
     /// The entries stored, then slots no entry was stored in, which hold what [`Self::new`] was
     /// given and are never read.
@@ -263,10 +288,7 @@ pub(crate) struct EntrySlots<T, const N: usize> {
     len: usize,
 }
 
-#[cfg(any(
-    feature = "codec-response",
-    all(feature = "codec-push", feature = "alloc")
-))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl<T, const N: usize> EntrySlots<T, N> {
     /// No entry yet, over `unused`: a value for each slot, which no list reads.
     pub(crate) fn new(unused: [T; N]) -> Self {
@@ -798,10 +820,7 @@ mod tests {
     /// its slice is the entries stored and none of the slots no entry was stored in. Turned red by a
     /// push that stores an absent entry or one past the last slot, stores out of order, or a slice
     /// that reaches past the entries stored.
-    #[cfg(any(
-        feature = "codec-response",
-        all(feature = "codec-push", feature = "alloc")
-    ))]
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
     #[test]
     fn a_chain_holds_the_entries_presented_in_order() {
         let mut chain = EntrySlots::new([0u8; 3]);
@@ -831,6 +850,32 @@ mod tests {
         assert!(chain.is_empty(), "an absent entry stores nothing");
         chain.push(Some(1));
         assert!(!chain.is_empty());
+    }
+
+    /// An extension's header carries the `Z` bit exactly while another is left, and keeps its own
+    /// bits. Turned red by a `chained` that marks the last extension or drops a bit of the header.
+    #[cfg(any(feature = "codec-response", feature = "request-query"))]
+    #[test]
+    fn an_extension_is_chained_while_another_is_left() {
+        assert_eq!(chained(0x51, 0), 0x51);
+        assert_eq!(chained(0x51, 1), 0xd1);
+        assert_eq!(chained(0x51, 2), 0xd1);
+        assert_eq!(chained(0xd1, 0), 0xd1, "a bit the header holds is its own");
+    }
+
+    /// A ZBuf is its length and its bytes, counted as it is written. Turned red by a length that is
+    /// not the bytes', or bytes left out.
+    #[cfg(any(feature = "codec-response", feature = "request-query"))]
+    #[test]
+    fn a_zbuf_is_its_length_then_its_bytes() {
+        let mut room = [0u8; 8];
+        let mut out = Layout::window(&mut room);
+        out.zbuf(b"abc");
+        assert_eq!(out.left(), Some(4));
+        assert_eq!(room[..4], [3, b'a', b'b', b'c']);
+        let mut count = Layout::count();
+        count.zbuf(&[0u8; 200]);
+        assert_eq!(count.counted(), 202, "a length past 127 takes two bytes");
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.

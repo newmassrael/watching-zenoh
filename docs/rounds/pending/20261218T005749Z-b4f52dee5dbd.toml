@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step codec-tx S3: a reply is written from its fields in zenoh-pico's order, as the request now is.
+'''
+changes = '''
+- ResponseWriter::write_layout writes the response envelope, Reply and Err from the description.
+- Deleted with_envelope and the Response and Reply envelope and printed writers; the parts path is test-only.
+'''
+verification = '''
+- clippy --all-targets rc0 in five session-core forms; lent_ 126 passed; api image check rc0; static gates rc0.
+- Kind: structural replacement step (codec-tx S3); api -1112, nostd 0, RAM 0.
+'''
+carry = '''
+- S4 push and S5 declare; SR30 replaces the hand writers.
+'''
