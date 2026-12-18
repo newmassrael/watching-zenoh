@@ -19659,16 +19659,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: &WireKey,
         links: EntityLinks,
     ) -> DeclareOrder<'k> {
-        DeclareOrder {
+        DeclareOrder::new(
             key,
             stated,
-            longest: self.longest_key,
-            given: wire.declared(),
-            given_own: wire.own_declared(),
-            given_hands: wire.hands_own(),
-            links: RowLinks::ANY,
-            restricted: links.is_restricted(),
-        }
+            self.longest_key,
+            wire.declared(),
+            wire.own_declared(),
+            wire.hands_own(),
+            links.is_restricted(),
+        )
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire and in
@@ -19842,7 +19841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|(plane, name)| group::FilterAsk {
                         id: u64::from(declared.id),
                         plane,
-                        keyexpr: ask.key,
+                        keyexpr: ask.key(),
                         names: (
                             name.mapping_id,
                             name.suffix.map(wz_session_core::wire_key::KeyText::as_str),
@@ -19953,7 +19952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some((origin, kind)), false) = (stepped.listener.and_then(hosted_as), untold_holder)
         {
             let (row, id) = made;
-            self.host_in_router(row, id, ask.key, origin, kind);
+            self.host_in_router(row, id, ask.key(), origin, kind);
         }
         #[cfg(feature = "router")]
         if let Some(filter) = made.0.handle() {
@@ -19975,7 +19974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(token_id) = own_token {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Put,
-                keyexpr: ask.key,
+                keyexpr: ask.key(),
                 token_id,
             });
         }
