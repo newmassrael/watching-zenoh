@@ -7,6 +7,8 @@ change = "I950e8f600182fdc8c8394cda444f7713d86c9a93"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "reds-1215"
+# Read at b22db43694 against codec-tx-S5's tip: api -1,008, pdef -1,008, nostd -432, RAM 0
+# (with S4 and S5: api -7,664, pdef -7,584, nostd -6,480).
 estimate = [300, 900]
 deletes = ["InterestWire::write_printed", "InterestBodyWire::write_printed_in", "WireexprWire::write_printed", "WireexprLocalWire::write_printed", "ResponseFinalWire::write_printed", "lent_control::local_parts", "lent_control::local_wireexpr", "lent_control::qos_entry_parts", "lent_control::DECLARE_QOS_CHAIN"]
 after = ["codec-tx-S5"]
