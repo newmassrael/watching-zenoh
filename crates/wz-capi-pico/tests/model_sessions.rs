@@ -60,7 +60,9 @@ mod models {
         zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
         zext_time_base_t,
     };
-    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+    use wz_capi_pico::zid::{
+        z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_info_routers_zid,
+    };
     use wz_capi_pico::{
         z_bytes_clone, z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_close, z_closure_query,
         z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
@@ -1725,25 +1727,28 @@ mod models {
         unsafe { (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst) };
     }
 
-    /// How many peers `session` lists.
+    /// How many nodes `session` is linked to: the peers and the routers it lists, a client's
+    /// links being its routers.
     ///
     /// # Safety
     /// `session` is an open session of the test's.
     unsafe fn peers(session: &z_owned_session_t) -> usize {
         let peers = AtomicUsize::new(0);
-        // SAFETY: the caller's; the counter outlives the call that lends it.
+        // SAFETY: the caller's; the counter outlives the calls that lend it.
         unsafe {
-            let mut closure = std::mem::zeroed();
-            assert_eq!(
-                z_closure_zid(
-                    &mut closure,
-                    Some(count_peer),
-                    None,
-                    core::ptr::from_ref(&peers).cast_mut().cast(),
-                ),
-                Z_OK
-            );
-            let _ = z_info_peers_zid(z_session_loan(session), z_closure_zid_move(&mut closure));
+            for list in [z_info_peers_zid, z_info_routers_zid] {
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_zid(
+                        &mut closure,
+                        Some(count_peer),
+                        None,
+                        core::ptr::from_ref(&peers).cast_mut().cast(),
+                    ),
+                    Z_OK
+                );
+                let _ = list(z_session_loan(session), z_closure_zid_move(&mut closure));
+            }
         }
         peers.load(Ordering::SeqCst)
     }

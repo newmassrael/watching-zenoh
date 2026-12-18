@@ -54,13 +54,16 @@ static void on_peer(const z_id_t *id, void *arg) {
     peers->last = *id;
 }
 
-/* The peers `session` lists now; z_info_peers_zid calls back before it returns. */
+/* The nodes `session` lists now, its peers and its routers (a client's links are its routers);
+ * z_info_peers_zid and z_info_routers_zid call back before they return. */
 static peers_t peers_of(const z_loaned_session_t *session) {
     peers_t peers;
     memset(&peers, 0, sizeof peers);
     z_owned_closure_zid_t closure;
     z_closure_zid(&closure, on_peer, NULL, &peers);
     z_info_peers_zid(session, z_closure_zid_move(&closure));
+    z_closure_zid(&closure, on_peer, NULL, &peers);
+    z_info_routers_zid(session, z_closure_zid_move(&closure));
     return peers;
 }
 

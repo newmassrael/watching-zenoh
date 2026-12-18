@@ -429,10 +429,10 @@ impl ImageTail {
 
 /// An engine of no children, which its last holder retires nothing of: what a test of the image
 /// alone, or of an arena after it, places in the engine's place.
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", not(wz_on_use))))]
 pub(crate) struct NoChildren;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", not(wz_on_use))))]
 impl RetiresFirst for NoChildren {
     fn retire_children(&self) {}
 }

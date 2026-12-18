@@ -31,24 +31,83 @@
 //! not read.
 //!
 //! A holder is a field or static whose own type names rows. A field whose type keeps rows in a
-//! field of its own (an engine state of session core tables) is not followed: the gate's second
-//! stage reads the type graph and holds such a field, through every type it reaches, to the same
-//! register, so a crate above L3 that keeps another layer's tables through a type of that layer
-//! is seen as well.
+//! field of its own (an engine state of session core tables) is not followed by this stage, nor is
+//! one record kept by value: the entity stage below follows both.
+//!
+//! ## Entities
+//!
+//! - `entities`: each entity of the session (a link, a declaration, a payload, ...): its `kind`
+//!   (`record` or `value`), the record zenoh-pico keeps it in (`pico`, `` `<path>` @ `<its
+//!   definition>` ``, an anchor the upstream citation gate resolves in the submodule), its
+//!   `owner` (the types of the one row of one table that is to keep it, or of the one form a
+//!   value is to have) and its `placement` (the one field that holds the owner, `<type>.<field>`;
+//!   none for a value), the ONE- row of the size register that moves it there and that row's
+//!   lane, its `seeds` (the types that are its state, or the forms a value has now) and where they
+//!   were read (`seeds_from`, a lane or its table), its `identity` (the ids that name one of it,
+//!   each `Copy`) and its `holders` (of a value: its forms).
+//! - `duplicates`: the groups of types that keep one state twice, one of them a holder of an
+//!   entity, found with no seed of the others.
+//!
+//! The holders are read from the type graph of every crate in an image (the layers of
+//! `deploy/crate_layers.toml` but `test` and `tool`), each path resolved as rustc resolves it
+//! ([`wz_corpus::type_graph`]). To hold is to own: a RECORD is a seed, or a type a field of which
+//! holds a record by value: through `Option`, `Box`, a cell, and a generic type of the workspace
+//! as its own fields use its parameter (`RowRoom<RowSession>` keeps a session), and through an
+//! associated type of a parameter as the impl for its argument gives it
+//! (`SessionTables<CoopRows>` keeps what `<CoopRows as RowCallbacks>::Subscriber` is, and
+//! `<P as Storage>::VecColumn<Row, N>` keeps rows as the policy's column does). A TABLE is a type a
+//! field of which holds a record, a table or an owner's type in an array, a slice or a collection.
+//! An id, alone or in a collection, is a handle; a borrow (`&`, `&mut`), a raw pointer, `Rc`,
+//! `Arc`, `Weak` and `NonNull` are views of what another keeps, so a type of borrows alone keeps
+//! nothing; a type that holds a table by value only keeps that table (a session keeps its tables)
+//! and is neither. The owner's types hold the state and spread it to none: the field that holds
+//! the owner's outermost type (one no type of the owner holds and none keeps in a collection) by
+//! value PLACES it, and that type and the types around it are holders only by a record of their
+//! own; a `#[repr(transparent)]` type is the owner under another name and places nothing. The
+//! owner's other types are its rows, records: one held by value outside the owner is kept twice. A
+//! second placement is the state kept twice. A VALUE is carried,
+//! not kept: its forms are its seeds and owner's types and each type of one field that holds a form
+//! by value (the value again under another name); a type of more fields that holds one contains
+//! it, as a sample contains its payload. A name list or a list of field names sees only what its
+//! author named, and a ratchet of rows sees no record at all: that is how one link came to be kept
+//! by thirteen types in four crates beside this gate. Reading what every field holds through the
+//! types of the workspace finds each type that keeps a record, in any layer.
+//!
+//! Every whole grade (`--check`) holds the register's holders and placements to the computed ones
+//! both ways: a type that comes to keep an entity's state, or a field that comes to place its
+//! owner, is a finding until it is listed or the state moves to the owner, and one listed that
+//! keeps or places none now is a finding until it leaves the list; the same of `duplicates`.
+//! `--entities` is the verdict: an entity is GREEN when its holders (its forms) are its owner's
+//! types and no others and its owner is placed once at most, and the run exits 1 while one is RED
+//! or `duplicates` lists a group. A duplicate is a group of types of one name in two crates or
+//! more, or a pair of types of two crates whose fields hold at least two of the same types of the
+//! workspace, half or more of all either holds (a type more than fifty types hold is the
+//! workspace's vocabulary, not counted), of which one holds an entity's state: a name or a set of
+//! fields two crates share is evidence of a state kept twice only beside a type known to keep one.
+//! `--list entities` prints what the stage finds, a line for each holder, form, placement and
+//! group.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value;
-use wz_corpus::shapes::{Shape, SiteKind};
+use wz_corpus::shapes::{DefKind, Shape, SiteKind};
+use wz_corpus::type_graph::{DefId, TypeGraph};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
+use crate::gate::{
+    prog, standard_main, Arg, Cli, Context, Found, Gate, Moved, Origin, Reads, Report,
+};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates", "deploy/fact_owners.json", "docs"],
+    paths: &[
+        "crates",
+        "deploy/crate_layers.toml",
+        "deploy/fact_owners.json",
+        "docs",
+    ],
     env: &[],
     outside: &[],
 };
@@ -183,6 +242,8 @@ struct Register {
     facts: Vec<Fact>,
     repay: Vec<Repay>,
     paid: Vec<String>,
+    entities: Vec<Entity>,
+    duplicates: Vec<Duplicate>,
 }
 
 /// A holder: a field or a static of a crate above L3 that keeps rows.
@@ -518,6 +579,79 @@ fn read_register(
             .as_str()
             .ok_or_else(|| format!("{REGISTER}: \"paid\" holds a value that is no text"))?;
         register.paid.push(key.to_string());
+    }
+    let mut ids = BTreeSet::new();
+    for entry in list_of(root, "entities")? {
+        let id = text_of(entry, "id", "an entity")?.to_string();
+        let at = format!("entity {id}");
+        text_of(entry, "what", &at)?;
+        let pico = text_of(entry, "pico", &at)?.to_string();
+        let lane = text_of(entry, "lane", &at)?.to_string();
+        let lane_owner = text_of(entry, "lane_owner", &at)?.to_string();
+        let seeds = texts_of(entry, "seeds", &at)?;
+        let kind = match text_of(entry, "kind", &at)? {
+            "record" => EntityKind::Record,
+            "value" => EntityKind::Value,
+            other => {
+                findings.push(format!(
+                    "entities: {id}: kind {other:?} is neither \"record\" nor \"value\""
+                ));
+                EntityKind::Record
+            }
+        };
+        if text_of(entry, "seeds_from", &at)?.trim().is_empty() {
+            findings.push(format!(
+                "entities: {id}: seeds_from names no lane or table its seeds were read from"
+            ));
+        }
+        let placement = texts_of(entry, "placement", &at)?;
+        if kind == EntityKind::Value && !placement.is_empty() {
+            findings.push(format!(
+                "entities: {id}: a value is carried in its form, placed nowhere: its placement is \
+                 empty"
+            ));
+        }
+        if !ids.insert(id.clone()) {
+            findings.push(format!("entities: {id} is listed twice"));
+        }
+        if !names_a_pico_record(&pico) {
+            findings.push(format!(
+                "entities: {id}: pico {pico:?} names no record of zenoh-pico as \
+                 `` `<path>` @ `<its definition>` ``"
+            ));
+        }
+        if !lane.starts_with("ONE-") {
+            findings.push(format!(
+                "entities: {id}: lane {lane:?} is no ONE- row of the size register"
+            ));
+        }
+        if seeds.is_empty() {
+            findings.push(format!(
+                "entities: {id} names no seed, so nothing is its state"
+            ));
+        }
+        register.entities.push(Entity {
+            kind,
+            placement,
+            owner: texts_of(entry, "owner", &at)?,
+            identity: texts_of(entry, "identity", &at)?,
+            holders: texts_of(entry, "holders", &at)?,
+            id,
+            pico,
+            lane,
+            lane_owner,
+            seeds,
+        });
+    }
+    for entry in list_of(root, "duplicates")? {
+        let kind = text_of(entry, "kind", "a duplicate")?.to_string();
+        let types = texts_of(entry, "types", &kind)?;
+        if kind != "name" && kind != "fields" {
+            findings.push(format!(
+                "duplicates: kind {kind:?} is neither \"name\" nor \"fields\""
+            ));
+        }
+        register.duplicates.push(Duplicate { kind, types });
     }
     Ok(register)
 }
@@ -925,6 +1059,11 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
              {waiting} in this commit"
         ));
     }
+    // The entity stage reads every crate of an image, so a screen of moved files or crates
+    // leaves it to the whole grade.
+    if matches!(scope, Scope::Whole) {
+        findings.extend(grade_entities(corpus, &register)?.findings);
+    }
     Ok(Graded {
         findings,
         owned,
@@ -932,6 +1071,462 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
         crates: register.layers.len(),
         holders,
     })
+}
+
+/// The layers of the workspace's crates, relative to the root: what an entity's holders are read in.
+pub const LAYERS: &str = "deploy/crate_layers.toml";
+
+/// The layers of [`LAYERS`] whose crates are in no image, so they keep no entity's state.
+const NO_IMAGE_LAYERS: &[&str] = &["test", "tool"];
+
+/// Two types of two crates keep one state twice when their fields hold at least this many types
+/// of the workspace in common, and at least half of all either holds.
+const SHARED_LEAST: usize = 2;
+
+/// A type more than this many types hold is the vocabulary of the workspace (an id, a time), no
+/// evidence that two types keep one state: it is not counted in [`SHARED_LEAST`].
+const VOCABULARY: usize = 50;
+
+/// One entity of `entities`.
+#[derive(Debug)]
+struct Entity {
+    id: String,
+    kind: EntityKind,
+    pico: String,
+    owner: Vec<String>,
+    placement: Vec<String>,
+    lane: String,
+    lane_owner: String,
+    seeds: Vec<String>,
+    identity: Vec<String>,
+    holders: Vec<String>,
+}
+
+/// What an entity is: a record of the session, kept in one row, or a value, carried in one form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityKind {
+    Record,
+    Value,
+}
+
+impl EntityKind {
+    /// What the types it lists are called: the places it is kept, or the forms it is carried in.
+    fn listed(self) -> &'static str {
+        match self {
+            EntityKind::Record => "holder",
+            EntityKind::Value => "form",
+        }
+    }
+}
+
+/// One group of `duplicates`: its kind (`name` or `fields`) and its types.
+#[derive(Debug)]
+struct Duplicate {
+    kind: String,
+    types: Vec<String>,
+}
+
+/// Whether `pico` names a record of zenoh-pico as `` `<path>` @ `<its definition>` ``: an
+/// anchor, which a line number is not, that the upstream citation gate finds in the submodule.
+fn names_a_pico_record(pico: &str) -> bool {
+    let quoted = |s: &str| {
+        s.strip_prefix('`')
+            .and_then(|s| s.strip_suffix('`'))
+            .filter(|s| !s.trim().is_empty() && !s.contains('`'))
+            .map(str::to_string)
+    };
+    let Some((path, needle)) = pico.split_once(" @ ") else {
+        return false;
+    };
+    quoted(path).is_some_and(|path| path.starts_with("vendor/zenoh-pico/"))
+        && quoted(needle).is_some()
+}
+
+/// The entity stage's verdict of one entity.
+#[derive(Debug)]
+pub struct EntityVerdict {
+    pub id: String,
+    pub kind: EntityKind,
+    pub pico: String,
+    pub lane: String,
+    pub lane_owner: String,
+    /// The owner's types, each with whether the tree defines it yet.
+    pub owner: Vec<(String, bool)>,
+    /// Each holder (of a value: each form) by its key: why it holds, and where it is.
+    pub holders: BTreeMap<String, (String, String)>,
+    /// Each field that places the owner, `<type>.<field>`.
+    pub placements: Vec<String>,
+}
+
+impl EntityVerdict {
+    /// The entity's state is kept in one place, its owner's, placed once at most.
+    pub fn green(&self) -> bool {
+        let owner: BTreeSet<&String> = self.owner.iter().map(|(key, _)| key).collect();
+        self.holders.keys().collect::<BTreeSet<_>>() == owner && self.placements.len() <= 1
+    }
+}
+
+/// What the entity stage found.
+#[derive(Debug, Default)]
+pub struct Entities {
+    pub verdicts: Vec<EntityVerdict>,
+    /// Each group of types that keep one state twice, by its kind and its keys.
+    pub duplicates: Vec<(String, Vec<String>)>,
+    /// Where the tree and the register's `entities` and `duplicates` differ.
+    pub findings: Vec<String>,
+}
+
+/// The crates in an image, by their packages: every member of a layer of [`LAYERS`] but
+/// [`NO_IMAGE_LAYERS`].
+fn image_crates(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
+    let layers = corpus
+        .toml(LAYERS)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no layers at {LAYERS}"))?;
+    let mut out = BTreeSet::new();
+    for layer in layers
+        .get("layer")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| format!("{LAYERS}: no [[layer]]"))?
+    {
+        let name = layer
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("");
+        if NO_IMAGE_LAYERS.contains(&name) {
+            continue;
+        }
+        let members = layer.get("members").and_then(toml::Value::as_array);
+        out.extend(
+            members
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_string),
+        );
+    }
+    Ok(out)
+}
+
+/// The types `keys` names, each a finding where the tree defines none.
+fn types_named(
+    graph: &TypeGraph,
+    keys: &[String],
+    what: &str,
+    findings: &mut Vec<String>,
+) -> BTreeSet<DefId> {
+    let mut out = BTreeSet::new();
+    for key in keys {
+        let found = graph.find(key);
+        if found.is_empty() {
+            findings.push(format!("{what} {key} names no type of the crates read"));
+        }
+        out.extend(found);
+    }
+    out
+}
+
+/// The entity stage: each entity's holders and the types kept twice, read from the type graph of
+/// the crates in an image, and held to the register's `entities` and `duplicates` both ways.
+fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, String> {
+    let image = image_crates(corpus)?;
+    let graph = TypeGraph::read(corpus, &image)?;
+    let in_image: BTreeSet<String> = graph
+        .crates()
+        .iter()
+        .filter(|dir| {
+            image.contains(*dir) || graph.package_of(dir).is_some_and(|p| image.contains(p))
+        })
+        .cloned()
+        .collect();
+    // A row store of the register keeps what its user keeps, as rows_in reads it.
+    let stores: BTreeSet<DefId> = (0..graph.defs.len())
+        .filter(|&id| {
+            let def = &graph.defs[id];
+            register.primitives.get(&def.name) == Some(&def.file)
+        })
+        .collect();
+    let holdings = graph.holdings(&stores);
+    let mut out = Entities::default();
+    let mut holding: BTreeSet<DefId> = BTreeSet::new();
+    for entity in &register.entities {
+        let at = format!("entity {}:", entity.id);
+        let seeds = types_named(
+            &graph,
+            &entity.seeds,
+            &format!("{at} seed"),
+            &mut out.findings,
+        );
+        let identity = types_named(
+            &graph,
+            &entity.identity,
+            &format!("{at} identity"),
+            &mut out.findings,
+        );
+        for &id in &identity {
+            // An alias stands for a type this check does not read (`type FaceId = u64`).
+            if !graph.defs[id].copy && graph.defs[id].kind != DefKind::Alias {
+                out.findings.push(format!(
+                    "{at} identity {} is not Copy: an id that names one of it is a value, held \
+                     by whoever names it",
+                    graph.defs[id].key()
+                ));
+            }
+        }
+        for id in seeds.intersection(&identity) {
+            out.findings.push(format!(
+                "{at} {} is both a seed and an identity: an id names the state and is none of it",
+                graph.defs[*id].key()
+            ));
+        }
+        // An owner not written yet is no finding: the verdict names it so.
+        let owner: BTreeSet<DefId> = entity
+            .owner
+            .iter()
+            .flat_map(|key| graph.find(key))
+            .collect();
+        let found: BTreeMap<DefId, String> = match entity.kind {
+            EntityKind::Record => graph.holders(&holdings, &seeds, &owner),
+            EntityKind::Value => graph.forms(&holdings, &seeds, &owner),
+        }
+        .into_iter()
+        .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
+        .collect();
+        let placements: Vec<String> = match entity.kind {
+            EntityKind::Record => graph
+                .placements(&holdings, &owner)
+                .into_iter()
+                .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
+                .map(|(id, field)| {
+                    let def = &graph.defs[id];
+                    format!("{}.{}", def.key(), def.fields[field].name)
+                })
+                .collect(),
+            EntityKind::Value => Vec::new(),
+        };
+        let placed: BTreeSet<&str> = entity.placement.iter().map(String::as_str).collect();
+        for place in &placements {
+            if !placed.contains(place.as_str()) {
+                out.findings.push(format!(
+                    "{at} {place} places its owner and is not its placement: place the owner \
+                     once, or list it"
+                ));
+            }
+        }
+        for place in placed {
+            if !placements.iter().any(|p| p == place) {
+                out.findings.push(format!(
+                    "{at} {place} is listed as its placement and places it no more: take it off \
+                     the list"
+                ));
+            }
+        }
+        holding.extend(found.keys());
+        let holders: BTreeMap<String, (String, String)> = found
+            .into_iter()
+            .map(|(id, why)| {
+                let def = &graph.defs[id];
+                (def.key(), (why, format!("{}:{}", def.file, def.line)))
+            })
+            .collect();
+        let listed: BTreeSet<&str> = entity.holders.iter().map(String::as_str).collect();
+        for (key, (why, place)) in &holders {
+            if !listed.contains(key.as_str()) {
+                out.findings.push(match entity.kind {
+                    EntityKind::Record => format!(
+                        "{place}: {at} {key} keeps its state and is not among its holders \
+                         ({why}): keep the state in its owner and name it here by its id, or list \
+                         it"
+                    ),
+                    EntityKind::Value => format!(
+                        "{place}: {at} {key} is a form of it and is not among its forms ({why}): \
+                         carry the value in its owner's form, or list it"
+                    ),
+                });
+            }
+        }
+        for key in listed {
+            if !holders.contains_key(key) {
+                out.findings.push(format!(
+                    "{at} {key} is listed among its {}s and is none now: take it off the list",
+                    entity.kind.listed()
+                ));
+            }
+        }
+        out.verdicts.push(EntityVerdict {
+            id: entity.id.clone(),
+            kind: entity.kind,
+            placements,
+            pico: entity.pico.clone(),
+            lane: entity.lane.clone(),
+            lane_owner: entity.lane_owner.clone(),
+            owner: entity
+                .owner
+                .iter()
+                .map(|key| (key.clone(), !graph.find(key).is_empty()))
+                .collect(),
+            holders,
+        });
+    }
+    let mut computed: BTreeSet<(String, Vec<String>)> = BTreeSet::new();
+    for group in graph.same_names(&in_image) {
+        if !group.iter().any(|id| holding.contains(id)) {
+            continue;
+        }
+        let keys: BTreeSet<String> = group.iter().map(|&id| graph.defs[id].key()).collect();
+        computed.insert(("name".to_string(), keys.into_iter().collect()));
+    }
+    for (a, b, _) in graph.shared_holdings(&holdings, &in_image, SHARED_LEAST, VOCABULARY) {
+        if !holding.contains(&a) && !holding.contains(&b) {
+            continue;
+        }
+        computed.insert((
+            "fields".to_string(),
+            vec![graph.defs[a].key(), graph.defs[b].key()],
+        ));
+    }
+    let listed: BTreeSet<(String, Vec<String>)> = register
+        .duplicates
+        .iter()
+        .map(|d| {
+            let types: BTreeSet<String> = d.types.iter().cloned().collect();
+            (d.kind.clone(), types.into_iter().collect())
+        })
+        .collect();
+    for (kind, types) in computed.difference(&listed) {
+        out.findings.push(format!(
+            "duplicates: {kind} {} keep one state twice and are not listed: give it one holder, or \
+             list it",
+            types.join(", ")
+        ));
+    }
+    for (kind, types) in listed.difference(&computed) {
+        out.findings.push(format!(
+            "duplicates: {kind} {} is listed and is found no more: take it off the list",
+            types.join(", ")
+        ));
+    }
+    out.duplicates = computed.into_iter().collect();
+    Ok(out)
+}
+
+/// The entity stage's census, a line for each holder and for each group of types kept twice.
+fn entity_list(corpus: &Corpus) -> Report {
+    let mut ignored = Vec::new();
+    let graded = read_register(corpus, Scope::Whole, &mut ignored)
+        .and_then(|register| grade_entities(corpus, &register));
+    let graded = match graded {
+        Ok(graded) => graded,
+        Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot list: {e}")),
+    };
+    let mut report = Report::default();
+    for verdict in &graded.verdicts {
+        for (key, (why, place)) in &verdict.holders {
+            report.out(format!(
+                "{}\t{}\t{key}\t{place}\t{why}",
+                verdict.kind.listed(),
+                verdict.id
+            ));
+        }
+        for place in &verdict.placements {
+            report.out(format!("placed\t{}\t{place}", verdict.id));
+        }
+    }
+    for (kind, types) in &graded.duplicates {
+        report.out(format!("twice\t{kind}\t{}", types.join(",")));
+    }
+    for finding in &graded.findings {
+        report.out(format!("finding\t{finding}"));
+    }
+    report
+}
+
+/// The command line: the standard one and `--entities`.
+const CLI: Cli = Cli {
+    description: None,
+    args: &[
+        Arg::flag(&["--check"], "check"),
+        Arg::flag(&["--selftest"], "selftest"),
+        Arg::optional(&["--list"], "list", Some("")).metavar("LIMIT"),
+        Arg::flag(&["--entities"], "entities"),
+    ],
+    groups: &[],
+    epilog: None,
+    add_help: true,
+    raw_description: false,
+};
+
+/// The verdict of every entity and of every state kept twice, exit 1 while one is red.
+fn entity_report(corpus: &Corpus) -> Report {
+    let mut ignored = Vec::new();
+    let graded = read_register(corpus, Scope::Whole, &mut ignored)
+        .and_then(|register| grade_entities(corpus, &register));
+    let graded = match graded {
+        Ok(graded) => graded,
+        Err(e) => {
+            return Report::refused(format!("fact-owner entities: FAIL -- cannot grade: {e}"))
+        }
+    };
+    let red = graded.verdicts.iter().filter(|v| !v.green()).count();
+    let mut report = Report::default();
+    report.out(format!(
+        "fact-owner entities: {} -- {} of {} entities kept in one place, their owner's; {} \
+         group(s) of types that keep one state twice",
+        if red + graded.duplicates.len() == 0 {
+            "GREEN"
+        } else {
+            "RED"
+        },
+        graded.verdicts.len() - red,
+        graded.verdicts.len(),
+        graded.duplicates.len()
+    ));
+    for verdict in &graded.verdicts {
+        let owner: Vec<String> = verdict
+            .owner
+            .iter()
+            .map(|(key, written)| {
+                if *written {
+                    key.clone()
+                } else {
+                    format!("{key} (not written yet)")
+                }
+            })
+            .collect();
+        report.out(format!(
+            "  {}: {} -- {} {}(s); {}; owner {}; lane {} ({}); pico {}",
+            verdict.id,
+            if verdict.green() { "GREEN" } else { "RED" },
+            verdict.holders.len(),
+            verdict.kind.listed(),
+            match (verdict.kind, verdict.placements.as_slice()) {
+                (EntityKind::Value, _) => "a value".to_string(),
+                (EntityKind::Record, []) => "placed nowhere".to_string(),
+                (EntityKind::Record, places) => format!("placed at {}", places.join(", ")),
+            },
+            if owner.is_empty() {
+                "none named".to_string()
+            } else {
+                owner.join(", ")
+            },
+            verdict.lane,
+            verdict.lane_owner,
+            verdict.pico
+        ));
+        for (key, (why, place)) in &verdict.holders {
+            report.out(format!("    {key}  {place}  ({why})"));
+        }
+    }
+    for (kind, types) in &graded.duplicates {
+        report.out(format!("  twice by {kind}: {}", types.join(", ")));
+    }
+    for finding in &graded.findings {
+        report.out(format!("  register: {finding}"));
+    }
+    if red + graded.duplicates.len() > 0 {
+        report.code = 1;
+    }
+    report
 }
 
 /// The gate, as the registry finds it.
@@ -1059,6 +1654,25 @@ impl Gate for FactOwnerGate {
         Some(SELFTEST_READS)
     }
 
+    fn cli(&self) -> Cli {
+        CLI
+    }
+
+    /// `--entities` prints every entity's verdict (exit 1 while one is red); the rest is the
+    /// standard command line.
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
+        if !argv.iter().any(|arg| arg == "--entities") {
+            return standard_main(self, cx, argv);
+        }
+        if let Err(stop) = CLI.parse(prog(self), argv) {
+            return stop.into();
+        }
+        match cx.corpus() {
+            Ok(corpus) => entity_report(corpus),
+            Err(e) => Report::refused(format!("fact-owner entities: FAIL -- cannot grade: {e}")),
+        }
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
@@ -1124,12 +1738,17 @@ impl Gate for FactOwnerGate {
     }
 
     /// Every holder, of the crate `which` names or of all: its key, what keeps its rows, where it
-    /// stands and where it is.
+    /// stands and where it is. `entities` lists what the entity stage finds instead, a line for
+    /// each holder of each entity and for each group of types kept twice, as the register lists
+    /// them.
     fn list(&self, cx: &Context, which: &str) -> Report {
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot list: {e}")),
         };
+        if which == "entities" {
+            return entity_list(corpus);
+        }
         let graded = match grade(corpus, REPAY_CEILING) {
             Ok(graded) => graded,
             Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot list: {e}")),
@@ -1167,7 +1786,20 @@ fn fixture() -> BTreeMap<&'static str, String> {
     files.insert("crates/wz-core-demo/Cargo.toml", "[package]\n".to_string());
     files.insert(
         "crates/wz-core-demo/src/lib.rs",
-        "pub mod rows;\n".to_string(),
+        "pub mod rows;\npub mod link;\npub mod key;\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-core-demo/src/link.rs",
+        "#[derive(Clone, Copy)]\npub struct FaceId(pub u16);\npub struct Flow {\n    sn: u32,\n}\n\
+         pub struct Peer {\n    flow: Flow,\n    face: FaceId,\n}\n\
+         pub struct Peers {\n    rows: crate::rows::SlotMap<Peer, 8>,\n}\n"
+            .to_string(),
+    );
+    files.insert(
+        "crates/wz-core-demo/src/key.rs",
+        "pub struct Key {\n    text: [u8; 32],\n}\npub struct Keys {\n    rows: [Key; 4],\n}\n\
+         pub struct Bytes {\n    b: Vec<u8>,\n}\n"
+            .to_string(),
     );
     files.insert(
         "crates/wz-core-demo/src/rows.rs",
@@ -1175,10 +1807,18 @@ fn fixture() -> BTreeMap<&'static str, String> {
          pub struct Subscribers {\n    rows: SlotMap<Sub, 8>,\n}\n"
             .to_string(),
     );
-    files.insert("crates/wz-capi-demo/Cargo.toml", "[package]\n".to_string());
+    files.insert(
+        "crates/wz-capi-demo/Cargo.toml",
+        "[package]\nname = \"wz-capi-demo\"\n[dependencies]\nwz-core-demo = { path = \"../wz-core-demo\" }\n"
+            .to_string(),
+    );
     files.insert(
         "crates/wz-capi-demo/src/lib.rs",
-        "mod places;\nmod engine;\n#[cfg(test)]\nmod tests;\n".to_string(),
+        "mod places;\nmod engine;\nmod link;\n#[cfg(test)]\nmod tests;\n".to_string(),
+    );
+    files.insert(
+        CAPI_LINK,
+        "pub struct Face {\n    flow: wz_core_demo::link::Flow,\n}\n".to_string(),
     );
     files.insert(
         "crates/wz-capi-demo/src/places.rs",
@@ -1211,6 +1851,14 @@ fn fixture() -> BTreeMap<&'static str, String> {
         "crates/wz-runtime-host/Cargo.toml",
         "[package]\n".to_string(),
     );
+    files.insert(
+        LAYERS,
+        "[[layer]]\nname = \"core\"\nmembers = [\"wz-core-demo\"]\n\
+         [[layer]]\nname = \"runtime\"\nmembers = [\"wz-runtime-demo\"]\n\
+         [[layer]]\nname = \"abi\"\nmembers = [\"wz-capi-demo\"]\n\
+         [[layer]]\nname = \"tool\"\nmembers = [\"wz-runtime-host\"]\n"
+            .to_string(),
+    );
     files.insert(REGISTER, FIXTURE_REGISTER.to_string());
     files
 }
@@ -1238,7 +1886,31 @@ const FIXTURE_REGISTER: &str = r#"{
     {"module": "wz-capi-demo::engine", "fact": "subscribers", "to": "docs/design.md the session",
      "sites": ["Engine.subscribers"]}
   ],
-  "paid": ["wz-capi-demo::engine::Engine.gone"]
+  "paid": ["wz-capi-demo::engine::Engine.gone"],
+  "entities": [
+    {"id": "link", "kind": "record", "what": "a link to a peer",
+     "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_unicast_t;`",
+     "owner": ["wz-core-demo::link::Flow", "wz-core-demo::link::Peer", "wz-core-demo::link::Peers"],
+     "placement": [],
+     "lane": "ONE-link", "lane_owner": "one-owner-demo",
+     "seeds": ["wz-core-demo::link::Flow"], "seeds_from": "the link lane's table",
+     "identity": ["wz-core-demo::link::FaceId"],
+     "holders": ["wz-capi-demo::link::Face", "wz-core-demo::link::Flow", "wz-core-demo::link::Peer",
+                 "wz-core-demo::link::Peers"]},
+    {"id": "key", "kind": "record", "what": "a key expression",
+     "pico": "`vendor/zenoh-pico/include/zenoh-pico/session/keyexpr.h` @ `} _z_declared_keyexpr_t;`",
+     "owner": ["wz-core-demo::key::Key", "wz-core-demo::key::Keys"], "placement": [],
+     "lane": "ONE-decl", "lane_owner": "one-owner-demo",
+     "seeds": ["wz-core-demo::key::Key"], "seeds_from": "the decl lane's table", "identity": [],
+     "holders": ["wz-core-demo::key::Key", "wz-core-demo::key::Keys"]},
+    {"id": "value", "kind": "value", "what": "a payload",
+     "pico": "`vendor/zenoh-pico/include/zenoh-pico/collections/bytes.h` @ `} _z_bytes_t;`",
+     "owner": ["wz-core-demo::key::Bytes"], "placement": [],
+     "lane": "ONE-value", "lane_owner": "one-owner-demo",
+     "seeds": ["wz-core-demo::key::Bytes"], "seeds_from": "the value lane's table", "identity": [],
+     "holders": ["wz-core-demo::key::Bytes"]}
+  ],
+  "duplicates": []
 }
 "#;
 
@@ -1255,6 +1927,9 @@ fn append(files: &mut BTreeMap<&'static str, String>, path: &'static str, more: 
 }
 
 const ENGINE: &str = "crates/wz-capi-demo/src/engine.rs";
+
+/// The fixture's one holder of the link outside its owner.
+const CAPI_LINK: &str = "crates/wz-capi-demo/src/link.rs";
 
 /// One case: its name, the change, the ceiling, and words a finding must hold (none: no
 /// finding at all).
@@ -1395,6 +2070,171 @@ fn cases() -> Vec<Case> {
             1,
             Some("names a document and no section of it"),
         ),
+        case(
+            "an entity's record kept by value in another crate, not listed",
+            |f| append(f, ENGINE, "pub struct Twin {\n    flow: wz_core_demo::link::Flow,\n}\n"),
+            1,
+            Some("entity link: wz-capi-demo::engine::Twin keeps its state and is not among its holders"),
+        ),
+        case(
+            "one id of an entity by value is a handle, no holder",
+            |f| append(f, ENGINE, "pub struct Handle {\n    face: wz_core_demo::link::FaceId,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "ids of an entity in a collection are handles, no table of it",
+            |f| append(f, "crates/wz-core-demo/src/link.rs", "pub struct Told {\n    faces: Vec<FaceId>,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a listed holder that keeps none of the state now",
+            |f| edit(f, CAPI_LINK, "flow: wz_core_demo::link::Flow", "flow: u32"),
+            1,
+            Some("entity link: wz-capi-demo::link::Face is listed among its holders and is none now"),
+        ),
+        case(
+            "a shared pointer to an entity's record is a view, no holder",
+            |f| append(f, ENGINE, "pub struct Shared {\n    peer: std::sync::Arc<wz_core_demo::link::Peer>,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a generic type of the crate passes the record it is given on",
+            |f| {
+                append(
+                    f,
+                    ENGINE,
+                    "pub struct Room<V>(core::cell::UnsafeCell<V>);\n\
+                     pub struct Kept {\n    room: Room<wz_core_demo::link::Flow>,\n}\n",
+                );
+            },
+            1,
+            Some("entity link: wz-capi-demo::engine::Kept keeps its state"),
+        ),
+        case(
+            "a record named through a glob of the dependency",
+            |f| append(f, ENGINE, "use wz_core_demo::link::*;\npub struct Glob {\n    peer: Peer,\n}\n"),
+            1,
+            Some("entity link: wz-capi-demo::engine::Glob keeps its state"),
+        ),
+        case(
+            "a type of a test build keeps no entity's state",
+            |f| append(f, "crates/wz-capi-demo/src/tests.rs", "struct Probe {\n    flow: wz_core_demo::link::Flow,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a seed that names no type",
+            |f| edit(f, REGISTER, "\"seeds\": [\"wz-core-demo::link::Flow\"]", "\"seeds\": [\"wz-core-demo::link::Flows\"]"),
+            1,
+            Some("entity link: seed wz-core-demo::link::Flows names no type"),
+        ),
+        case(
+            "an id that is not Copy",
+            |f| edit(f, "crates/wz-core-demo/src/link.rs", "#[derive(Clone, Copy)]\n", ""),
+            1,
+            Some("identity wz-core-demo::link::FaceId is not Copy"),
+        ),
+        case(
+            "an entity whose pico record is not placed",
+            |f| edit(f, REGISTER, "transport.h` @ `} _z_transport", "transport.h:117 } _z_transport"),
+            1,
+            Some("entities: link: pico"),
+        ),
+        case(
+            "two crates that each define a type of one name, not listed",
+            |f| append(f, ENGINE, "pub struct Peer {\n    n: u8,\n}\n"),
+            1,
+            Some("duplicates: name wz-capi-demo::engine::Peer, wz-core-demo::link::Peer keep one state twice"),
+        ),
+        case(
+            "two types of two crates that hold the same types, not listed",
+            |f| {
+                append(
+                    f,
+                    ENGINE,
+                    "pub struct Mirror {\n    flow: wz_core_demo::link::Flow,\n    face: wz_core_demo::link::FaceId,\n}\n",
+                );
+                edit(f, REGISTER, "\"wz-capi-demo::link::Face\",", "\"wz-capi-demo::link::Face\", \"wz-capi-demo::engine::Mirror\",");
+            },
+            1,
+            Some("duplicates: fields wz-capi-demo::engine::Mirror, wz-core-demo::link::Peer keep one state twice"),
+        ),
+        case(
+            "a listed duplicate found no more",
+            |f| {
+                edit(
+                    f,
+                    REGISTER,
+                    "\"duplicates\": []",
+                    "\"duplicates\": [{\"kind\": \"name\", \"types\": [\"wz-capi-demo::engine::Gone\", \"wz-core-demo::link::Gone\"]}]",
+                );
+            },
+            1,
+            Some("duplicates: name wz-capi-demo::engine::Gone, wz-core-demo::link::Gone is listed and is found no more"),
+        ),
+        case(
+            "a type of borrows of an entity's records views them, no holder",
+            |f| append(f, ENGINE, "pub struct Lend<'a> {\n    flow: &'a mut wz_core_demo::link::Flow,\n    peer: &'a wz_core_demo::link::Peer,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a column a storage policy names keeps the records in a collection",
+            |f| {
+                append(
+                    f,
+                    ENGINE,
+                    "pub trait Storage {\n    type Column<T, const N: usize>;\n}\npub struct Heap;\n\
+                     impl Storage for Heap {\n    type Column<T, const N: usize> = Vec<T>;\n}\n\
+                     pub struct Flows<P: Storage = Heap> {\n    rows: <P as Storage>::Column<wz_core_demo::link::Flow, 4>,\n}\n\
+                     pub struct Around {\n    flows: Flows,\n}\n",
+                );
+            },
+            1,
+            Some("entity link: wz-capi-demo::engine::Flows keeps its state and is not among its holders (Flows holds wz-core-demo::link::Flow in a collection"),
+        ),
+        case(
+            "the owner placed where the register does not place it",
+            |f| append(f, ENGINE, "pub struct Home {\n    peers: wz_core_demo::link::Peers,\n}\n"),
+            1,
+            Some("entity link: wz-capi-demo::engine::Home.peers places its owner and is not its placement"),
+        ),
+        case(
+            "a listed placement that places the owner no more",
+            |f| edit(f, REGISTER, "\"placement\": [],\n     \"lane\": \"ONE-link\"", "\"placement\": [\"wz-capi-demo::engine::Gone.peers\"],\n     \"lane\": \"ONE-link\""),
+            1,
+            Some("entity link: wz-capi-demo::engine::Gone.peers is listed as its placement and places it no more"),
+        ),
+        case(
+            "a value carried again under another name",
+            |f| append(f, ENGINE, "pub struct Buf(wz_core_demo::key::Bytes);\n"),
+            1,
+            Some("entity value: wz-capi-demo::engine::Buf is a form of it and is not among its forms"),
+        ),
+        case(
+            "a value contained in a type of more fields is no form of it",
+            |f| append(f, ENGINE, "pub struct Sample {\n    payload: wz_core_demo::key::Bytes,\n    n: u8,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a part the owner's row shares with another type holds neither's state",
+            |f| {
+                edit(f, "crates/wz-core-demo/src/link.rs", "pub struct Peer {\n", "pub struct Common {\n    n: u8,\n}\npub struct Peer {\n    common: Common,\n");
+                append(f, ENGINE, "pub struct Member {\n    common: wz_core_demo::link::Common,\n    n: u8,\n}\n");
+            },
+            1,
+            None,
+        ),
+        case(
+            "a value given a placement",
+            |f| edit(f, REGISTER, "\"owner\": [\"wz-core-demo::key::Bytes\"], \"placement\": []", "\"owner\": [\"wz-core-demo::key::Bytes\"], \"placement\": [\"x.y\"]"),
+            1,
+            Some("entities: value: a value is carried in its form, placed nowhere"),
+        ),
     ]
 }
 
@@ -1434,6 +2274,16 @@ fn selftest_failures() -> Vec<String> {
     files.remove(REGISTER);
     if grade(&Corpus::in_memory(files), 1).is_ok() {
         failures.push("a tree without its register is graded".to_string());
+    }
+    let verdict = entity_report(&Corpus::in_memory(fixture()));
+    if verdict.code != 1
+        || !verdict.stdout.contains("  link: RED -- 4 holder(s)")
+        || !verdict.stdout.contains("  key: GREEN -- 2 holder(s)")
+    {
+        failures.push(format!(
+            "the fixture's link is not red with four holders and its key green with two: {}",
+            verdict.stdout
+        ));
     }
     failures
 }
@@ -1483,7 +2333,7 @@ mod tests {
         for (name, change, ceiling, want) in cases() {
             assert_eq!(case_failure(name, change, ceiling, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 20);
+        assert_eq!(cases().len(), 42);
     }
 
     #[test]
@@ -1558,6 +2408,158 @@ mod tests {
             }
             Err(e) => println!("CANNOT GRADE {e}"),
         }
+    }
+
+    #[test]
+    fn fact_owner_gate_gives_each_entity_its_holders_and_its_verdict() {
+        let corpus = Corpus::in_memory(fixture());
+        let mut ignored = Vec::new();
+        let register =
+            read_register(&corpus, Scope::Whole, &mut ignored).expect("the register reads");
+        let graded = grade_entities(&corpus, &register).expect("the fixture grades");
+        assert_eq!(graded.findings, Vec::<String>::new());
+        let verdicts: Vec<(&str, bool, Vec<&str>)> = graded
+            .verdicts
+            .iter()
+            .map(|v| {
+                (
+                    v.id.as_str(),
+                    v.green(),
+                    v.holders.keys().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                (
+                    "link",
+                    false,
+                    vec![
+                        "wz-capi-demo::link::Face",
+                        "wz-core-demo::link::Flow",
+                        "wz-core-demo::link::Peer",
+                        "wz-core-demo::link::Peers",
+                    ]
+                ),
+                (
+                    "key",
+                    true,
+                    vec!["wz-core-demo::key::Key", "wz-core-demo::key::Keys"]
+                ),
+                ("value", true, vec!["wz-core-demo::key::Bytes"]),
+            ]
+        );
+        assert!(graded.duplicates.is_empty());
+        let report = entity_report(&corpus);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        assert!(
+            report.stdout.contains("  link: RED -- 4 holder(s)"),
+            "{}",
+            report.stdout
+        );
+        assert!(
+            report
+                .stdout
+                .contains("  key: GREEN -- 2 holder(s); placed nowhere;"),
+            "{}",
+            report.stdout
+        );
+        assert!(
+            report
+                .stdout
+                .contains("  value: GREEN -- 1 form(s); a value;"),
+            "{}",
+            report.stdout
+        );
+
+        let mut files = fixture();
+        edit(
+            &mut files,
+            CAPI_LINK,
+            "flow: wz_core_demo::link::Flow",
+            "flow: u32",
+        );
+        edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
+        let corpus = Corpus::in_memory(files);
+        let report = entity_report(&corpus);
+        assert_eq!(report.code, 0, "{}", report.stdout);
+        assert!(
+            report
+                .stdout
+                .starts_with("fact-owner entities: GREEN -- 3 of 3"),
+            "{}",
+            report.stdout
+        );
+        let listed = entity_list(&corpus).stdout;
+        assert!(
+            listed.contains(
+                "holder\tlink\twz-core-demo::link::Peer\tcrates/wz-core-demo/src/link.rs:6\t"
+            ),
+            "{listed}"
+        );
+    }
+
+    #[test]
+    fn fact_owner_gate_holds_an_owner_placed_twice_red() {
+        let mut files = fixture();
+        edit(
+            &mut files,
+            CAPI_LINK,
+            "flow: wz_core_demo::link::Flow",
+            "flow: u32",
+        );
+        edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
+        append(
+            &mut files,
+            ENGINE,
+            "pub struct Home {\n    peers: wz_core_demo::link::Peers,\n}\n\
+             pub struct Spare {\n    peers: wz_core_demo::link::Peers,\n}\n",
+        );
+        edit(
+            &mut files,
+            REGISTER,
+            "\"placement\": [],\n     \"lane\": \"ONE-link\"",
+            "\"placement\": [\"wz-capi-demo::engine::Home.peers\", \
+             \"wz-capi-demo::engine::Spare.peers\"],\n     \"lane\": \"ONE-link\"",
+        );
+        let corpus = Corpus::in_memory(files);
+        let mut ignored = Vec::new();
+        let register =
+            read_register(&corpus, Scope::Whole, &mut ignored).expect("the register reads");
+        let graded = grade_entities(&corpus, &register).expect("the fixture grades");
+        assert_eq!(graded.findings, Vec::<String>::new());
+        let link = &graded.verdicts[0];
+        assert_eq!(
+            link.placements,
+            [
+                "wz-capi-demo::engine::Home.peers",
+                "wz-capi-demo::engine::Spare.peers"
+            ]
+        );
+        assert!(!link.green());
+        let report = entity_report(&corpus);
+        assert!(
+            report.stdout.contains(
+                "  link: RED -- 3 holder(s); placed at wz-capi-demo::engine::Home.peers, \
+                 wz-capi-demo::engine::Spare.peers;"
+            ),
+            "{}",
+            report.stdout
+        );
+    }
+
+    /// What the entity stage finds in this repository, as `--list entities` and `--entities` print
+    /// it, for a run that cannot start the binary: the census the register's entities and
+    /// duplicates are written from.
+    #[test]
+    #[ignore = "reads this repository and prints every entity's holders: run it by name"]
+    fn fact_owner_gate_lists_the_entities_of_this_repository() {
+        let cx = Context::new(crate::gate::this_repository());
+        let corpus = cx.corpus().expect("the repository reads");
+        println!("{}", entity_list(corpus).stdout);
+        let report = entity_report(corpus);
+        println!("{}{}", report.stdout, report.stderr);
     }
 
     #[test]
