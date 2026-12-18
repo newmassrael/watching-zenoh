@@ -769,6 +769,9 @@ pub(super) struct RowCells {
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
     /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
     owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
+    /// Whether the frame the group's read reads put off an answer its end writes
+    /// (`GroupNotes::put_off_member`).
+    put_off: Cell<super::replay::PutOff>,
     /// How many times an operation's send reached the group's send part through its row's send
     /// place (`GroupTx::count_told`), which the tests count across the row's joins.
     #[cfg(all(test, feature = "app-transport", feature = "threads"))]
@@ -793,6 +796,7 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             governed: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
+            put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             told: core::sync::atomic::AtomicUsize::new(0),
         }
@@ -3767,6 +3771,74 @@ impl<
             return;
         }
         let _ = self.answer_owed(tx, tables);
+    }
+
+    /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end
+    /// of the frame it came in, as a session that answers an id once while its answer is owed
+    /// answers it (`repeated-current-interest`): owed whole in the row's cells (`RowCells::owed`)
+    /// for that end to write (`Self::answer_owed`). One that asks what the answer owed to that
+    /// member's Interest of its id asks, under its key, leaves that answer standing, and one that
+    /// asks otherwise takes its place. An answer owed to another Interest is gone on with first,
+    /// as [`Self::answer_member`] goes on with it, and one it leaves owed has this one answered
+    /// with nothing and counted as a dropped reply.
+    pub(super) fn put_off_member(
+        &self,
+        tx: &GroupTx<K, C, G>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+        member: u64,
+    ) {
+        // SAFETY: as `Self::owed`'s; this reach ends with the statement.
+        let same = unsafe { self.owed() }
+            .as_ref()
+            .filter(|kept| kept.answers_member(member, ask.id))
+            .map(|kept| kept.asks_as_member(ask));
+        match same {
+            Some(true) => return,
+            Some(false) => {}
+            None => {
+                if !self.answer_owed(tx, tables) {
+                    tx.count_reply_drop();
+                    return;
+                }
+            }
+        }
+        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended.
+        let owed = unsafe { self.owed() };
+        if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
+            tx.count_reply_drop();
+            return;
+        }
+        if let Some(kept) = owed.as_mut() {
+            kept.asked_by(member);
+        }
+        let cells = self.cells();
+        let mut put_off = cells.put_off.get();
+        put_off.put_off();
+        cells.put_off.set(put_off);
+    }
+
+    /// Let go of the answer owed to the Interest `id` of `member`, whose place an Interest of that
+    /// member's id that asks no CURRENT half takes where the session answers an id once while its
+    /// answer is owed.
+    pub(super) fn let_go_member_ask(&self, member: u64, id: u64) {
+        // SAFETY: as `Self::owed`'s.
+        let owed = unsafe { self.owed() };
+        if owed
+            .as_ref()
+            .is_some_and(|kept| kept.answers_member(member, id))
+        {
+            *owed = None;
+        }
+    }
+
+    /// Whether the frame the group's read read put off an answer (`Self::put_off_member`), the
+    /// note let go of.
+    pub(super) fn take_put_off(&self) -> bool {
+        self.cells()
+            .put_off
+            .replace(super::replay::PutOff::default())
+            .any()
     }
 
     /// Whether the group owes a member the rest of an answer (`RowCells::owed`), which makes the
