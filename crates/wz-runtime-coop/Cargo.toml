@@ -391,7 +391,14 @@ stream-socket-buffers = ["session-unicast", "wz-session-core/stream-socket-buffe
 # frame a record holds. None of it touches a heap, so a socket of either profile can seal its
 # datagrams; the links whose sessions a host opens and listens with are the heap's, with
 # `udp-listen` beside this. Without it a `dtls/` endpoint is a scheme the build does not carry.
-dtls = ["session-unicast", "wz-session-core/link-dtls"]
+# A DTLS link is made of the pre-shared key its endpoint states, so the build reads that key's
+# words (`carries-tls-psk-at-link`): a `tls/` endpoint of the `dtls` transport names its link past
+# them (`locator_text::dtls_address_of_tls`).
+dtls = [
+    "session-unicast",
+    "wz-session-core/link-dtls",
+    "wz-session-core/carries-tls-psk-at-link",
+]
 
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
