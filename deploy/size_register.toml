@@ -431,6 +431,10 @@ path = "docs/size/steps/lease-two-tasks.md"
 about = "lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each"
 
 [[document]]
+path = "docs/size/steps/link-set-life.md"
+about = "the transport area by owner, and the life of the link set read for a structural cell"
+
+[[document]]
 path = "docs/size/steps/link-slots-area.md"
 about = "the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy"
 

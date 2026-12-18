@@ -750,6 +750,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/key-hold-one-life.md](steps/key-hold-one-life.md) | A declared key's life: one count, taken and given back at its row | - |
 | [steps/keyexpr-one-pass.md](steps/keyexpr-one-pass.md) | Key expressions: the canonical form in one pass, the three relations over one programme | - |
 | [steps/lease-two-tasks.md](steps/lease-two-tasks.md) | lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each | - |
+| [steps/link-set-life.md](steps/link-set-life.md) | the transport area by owner, and the life of the link set read for a structural cell | - |
 | [steps/link-slots-area.md](steps/link-slots-area.md) | the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy | - |
 | [steps/mcu-heap-over-pico.md](steps/mcu-heap-over-pico.md) | MCU heap over zenoh-pico: what each arm holds, and the structure for each term | - |
 | [steps/one-declaration-table.md](steps/one-declaration-table.md) | One declaration table: a declaration made once, in the tables, on one row (replacement DT) | - |
