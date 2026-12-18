@@ -535,9 +535,18 @@ impl PublisherState {
 
     /// Whether the publisher's filter's row keeps a plain way, which a put that brings nothing of
     /// its own goes where it is plain on its session: what its declaration decided.
+    /// Read off the options every write of it starts from, as its row's facts keep them, which
+    /// are the declaration's.
     #[cfg(test)]
     pub(crate) fn keeps_plain(&self) -> bool {
-        self.engine.write_filter_plain(self.filter).is_some()
+        self.row().is_some_and(|(_, facts)| {
+            plain_levels(
+                &self.options(facts, SampleKind::Put),
+                facts.levels(),
+                &self.engine,
+            )
+            .is_some()
+        })
     }
 
     /// Put `payload` with nothing of its own as the publisher's filter's row keeps it, `facts`
@@ -831,6 +840,24 @@ pub unsafe extern "C" fn z_declare_publisher(
     }
 }
 
+/// The levels a publisher's row keeps its plain way by, whose writes start from `base` and ride
+/// with `levels` on `engine`'s session: `None` where none of its puts is plain. A put that brings
+/// nothing of its own goes the plain way where the options are plain, as no put of upstream's
+/// publisher is held back (`zenoh/src/api/builders/publisher.rs` @
+/// `self.publisher.session.resolve_put(`): never one of a publisher to its own session alone, as
+/// the plain way writes to the faces, nor one of a session whose clock stamps each of its
+/// publications, which no plain put is.
+fn plain_levels(
+    base: &PublishOptions<'_>,
+    levels: QosLevels,
+    engine: &crate::session::EngineHold,
+) -> Option<QosLevels> {
+    (base.plain_put_params().is_some()
+        && levels.destination.allows_remote()
+        && !crate::session::stamps_publications(engine))
+    .then_some(levels)
+}
+
 /// The body of [`z_declare_publisher`], for a publisher that may state more than the options do.
 /// `statement` is what the declaration stated or the code its refusal answers; a refused
 /// declaration leaves the publisher in its gravestone state and declares nothing. Every put and
@@ -899,15 +926,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         let Some(links) = EntityLinks::stated(statement.links) else {
             return Z_EGENERIC;
         };
-        // A put that brings nothing of its own goes the plain way the row keeps where the options
-        // are plain, as no put of upstream's publisher is held back
-        // (`zenoh/src/api/builders/publisher.rs` @ `self.publisher.session.resolve_put(`): never
-        // one of a publisher to its own session alone, as the plain way writes to the faces, nor
-        // one of a session whose clock stamps each of its publications, which no plain put is.
-        let plain = (base.plain_put_params().is_some()
-            && levels.destination.allows_remote()
-            && !crate::session::stamps_publications(&engine))
-        .then_some(levels);
+        let plain = plain_levels(&base, levels, &engine);
         // A publisher declared over a key the caller declared on this session names it by that
         // declaration, of which its row takes a hold. One declared over any other key declares
         // the key itself, as zenoh-pico does for every publisher: the peer then reads each put as
