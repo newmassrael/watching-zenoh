@@ -1,11 +1,12 @@
 title = "a new face told by the one writer of what a face is owed"
 design = "docs/size/win-design/win-peer.md"
 section = "5.5"
-status = "not-started"
+status = "withdrawn"
 families = ["declare", "interest-replay"]
 cases = ["pico-peer-coop"]
 owner = "rx-deliver-1218"
 estimate = [400, 900]
 deletes = ["at_once::tell_rows"]
-# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision: its lane had no
-# live branch (docs/size/steps/sessions-map.md section 6).
+reason = "read by job it has no bytes: the images tell at once, where at_once::tell_rows already tells a new face and a change by one walk, and the owed writer it would move to is built in none of them (docs/size/steps/replay-one-walk.md section 4)"
+# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
+# live branch, and withdrawn by this lane's reading.

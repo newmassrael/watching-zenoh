@@ -387,6 +387,10 @@ path = "docs/size/steps/deliver-one-hand-out.md"
 about = "Lane RXD, its DELIVER part: a received sample handed to the subscribers, against zenoh-pico's one trigger of its subscriptions"
 
 [[document]]
+path = "docs/size/steps/replay-one-walk.md"
+about = "Lane RXD, its REPLAY part: the rows a peer is told, against zenoh-pico's push to a new peer and its answer to an Interest"
+
+[[document]]
 path = "docs/size/steps/row-view-by-job.md"
 about = "Lane RXD, its CONN part: the engine's row view of OL-2d read by the job of each body, against zenoh-pico's peers, filters and session holders"
 
