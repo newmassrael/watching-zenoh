@@ -59,19 +59,22 @@ change that let it in, and what the recipe does now:
 | the triplet | `config.guess` on the machine | `--build` and `--host` `x86_64-pc-linux-gnu` |
 | the build directory in the libtool files of binutils' libraries (`libbfd.la` lists `-L<work>/build-binutils/zlib`), which no compiler flag reaches | binutils installs libbfd, libopcodes, libctf and libsframe on a native build | `--disable-install-libbfd`: those libraries and their headers, for programs that link binutils, are not installed; the tools link them statically |
 | the manuals: GCC regenerates its man pages with the machine's perl (Pod::Man 5.01 on one workstation, against the release's 4.14 pages), its info pages with the machine's `makeinfo` where there is one, and `install-info` writes the info directory | GCC's documentation rules | no manual is installed (`share/man`, `share/info`); `MAKEINFO=true` for every configure |
+| the headers of `/usr/include` that `fixincludes` finds to fix, which are the machine's packages: one machine's `include-fixed` held `X11/Xw32defs.h`, `boost/predef/os/unix.h`, `nodejs/deps/uv` and `nss/secport.h`, another's neither, and both a fixed `pthread.h` and clang's headers | `fixincludes`, which GCC's build runs over the native system header directory | `--disable-fixincludes`: `include-fixed` holds GCC's own `limits.h` and `syslimits.h` alone, as a distribution's GCC ships it |
+| `ar` and `ranlib` linked the machine's `libfl` where flex is installed | binutils' configure finds flex and links its library (`LEXLIB`) into `ar` and `ranlib`, though the release ships its scanners generated | both binutils are configured `LEX=:`, as on a machine without flex |
+| the checksum `cc1` and `cc1plus` hold of their objects and of the line that links them (a precompiled header is accepted by the compiler of the same checksum): that line names the previous stage's driver and its `-B` and `-L` under the work directory | GCC's `checksum-options` rule (`gcc/Makefile.in`) | the unpacked `Makefile.in` writes that line with the work directory mapped to `/nonexistent/wz-cc/build`, as the compilations map it |
 | what the run carries: the umask, the locale, the time zone, the time, and `CC`, `CFLAGS`, `MAKEFLAGS` and the other variables that reach a compilation or a make | inherited | `umask 022`, `LC_ALL=C`, `TZ=UTC`, `SOURCE_DATE_EPOCH` (GCC 13.3.0's release date), and those variables unset |
 
 What stays the machine's: the C library and the kernel headers. glibc's start files are linked into
-every program, `fixincludes` copies from `/usr/include`, and libstdc++ and libsanitizer are
-configured against both. Two machines of one distribution release and update level hold the same
+every program, and libstdc++ and libsanitizer are configured against both. Two machines of one distribution release and update level hold the same
 ones; a size receipt names the C library's version (`FP glibc`) beside the digests.
 
 **Held on every install.** Before it copies anything to the prefix, `install.sh` refuses an install
 in which any file names the work directory, the prefix or the home (in its bytes, or in its debug
 strings, which the assembler compresses and `readelf -z` reads), any archive member or index has an
-owner, a mode or a date, any link names an absolute path, or any `.comment` line is not the one this
-GCC writes or one of the C library's start files (a distribution's compiler writes its own). It names
-every finding at once. These find a source of difference on one machine; whether two machines agree
+owner, a mode or a date, any link names an absolute path, any `.comment` line is not the one this
+GCC writes or one of the C library's start files (a distribution's compiler writes its own), or any
+program or library needs a shared library that is neither the C library's nor one the install holds.
+It names every finding at once. These find a source of difference on one machine; whether two machines agree
 is the manifest's to say.
 
 **Comparing two installs.** `scripts/lib/cc_manifest.py` writes one line a path of an install, the

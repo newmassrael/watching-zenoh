@@ -21,17 +21,19 @@
 # the machine's libraries (multiarch, the machine's layout), the languages (C, C++), the triplet (no guess from the
 # machine), and what it does not build or read: bootstrap is built, multilib, NLS, gdb, gold and gprofng are not, nor
 # libcc1 (gdb's compile plugin) and c++tools (the C++ module mapper server), the two parts of GCC a bootstrap still
-# builds with the machine's compiler; zstd, debuginfod and msgpack, optional libraries a machine may or may not hold,
-# are not linked. Neither are installed: the manuals (GCC regenerates its man pages with the machine's perl, and the
-# info directory is written by the machine's install-info), nor libbfd, libopcodes, libctf and libsframe with their
-# headers, binutils' libraries for programs that link it, whose libtool files name the build directory.
+# builds with the machine's compiler, nor fixincludes, which copies headers of the machine's packages; zstd,
+# debuginfod and msgpack, optional libraries a machine may or may not hold, are not linked, nor the machine's libfl
+# (binutils' scanners are the release's). Neither are installed: the manuals (GCC regenerates its man pages with the
+# machine's perl, and the info directory is written by the machine's install-info), nor libbfd, libopcodes, libctf
+# and libsframe with their headers, binutils' libraries for programs that link it, whose libtool files name the build
+# directory.
 #
 # Nothing fetched is used before its sha256 is the one pin.json names. The result is asked its version (held to
 # "says"), made to compile, link and run a C and a C++ program, made to say that its as and ld are its own, and held
-# to name no path of this build or this account, to hold no archive member or index with an owner or a date, and to
-# hold no code another compiler built; only then is it copied to PREFIX, so PREFIX holds a whole compiler or nothing
-# new. PREFIX/bin holds cc (a link to gcc) and c++ (GCC's own), which a run puts first on PATH. Two installs are
-# compared by scripts/lib/cc_manifest.py.
+# to name no path of this build or this account, to hold no archive member or index with an owner or a date, to
+# hold no code another compiler built, and to need no shared library of the machine's but the C library; only then is
+# it copied to PREFIX, so PREFIX holds a whole compiler or nothing new. PREFIX/bin holds cc (a link to gcc) and c++
+# (GCC's own), which a run puts first on PATH. Two installs are compared by scripts/lib/cc_manifest.py.
 #
 # Each repository that pins the compiler runs it as its bx declaration's [tools.cc]
 # (install = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}") with the same inputs, so bx's tool store
@@ -90,6 +92,27 @@ while IFS=$'\t' read -r url sha256 into; do
   tar xf "$archive" -C "$work/$into" --strip-components=1 || refuse "cannot unpack $archive"
 done < "$work/sources.tsv"
 
+# GCC's cc1 and cc1plus hold a checksum (with which they accept a precompiled header) of their objects and of the line
+# that links them, and that line names the build directory (the previous stage's driver, its -B and -L): the line is
+# checksummed with the work directory mapped as the compilations map it. The edit is of the copy unpacked here.
+case "$work" in
+  *[!A-Za-z0-9/._-]*) refuse "the work directory '$work' holds a character a make function or a flag cannot carry" ;;
+esac
+python3 -I - "$work/gcc/gcc/Makefile.in" "$work" <<'EOF' ||
+import sys
+path, work = sys.argv[1], sys.argv[2]
+words = "$(LINKER) $(ALL_LINKERFLAGS) $(LDFLAGS)"
+line = '\techo "%s" > checksum-options.tmp \\\n'
+mapped = "$(subst %s,/nonexistent/wz-cc/build,%s)" % (work, words)
+with open(path) as f:
+    text = f.read()
+if text.count(line % words) != 1:
+    sys.exit(1)
+with open(path, "w") as f:
+    f.write(text.replace(line % words, line % mapped))
+EOF
+  refuse "GCC's Makefile.in has no line that writes checksum-options"
+
 # One compiler for every two GiB of what this build may use, at most one a CPU. What it may use is the least of the
 # machine's free memory, each limit of the control groups it runs in, and what bx granted the run (BX_GRANT_MEM_MB,
 # docs/rfc/0021 of bx, 4.1, which the run's own group need not show): a build bx starts has a ceiling of its own,
@@ -119,10 +142,12 @@ dest="$work/dest"
 tree="$dest$configured"
 tools="$work/tools"
 # What both binutils builds are configured with; the first adds only that its archives are deterministic, so GCC's
-# configure finds in it the assembler and linker features the installed one has.
+# configure finds in it the assembler and linker features the installed one has. LEX=: as on a machine without flex:
+# the release ships its scanners generated, and where configure finds flex it links ar and ranlib with the machine's
+# libfl (LEXLIB).
 binutils_options=(--build="$triplet" --host="$triplet" --disable-nls --disable-werror --disable-gdb --disable-gdbserver
   --disable-sim --disable-gprofng --disable-gold --disable-install-libbfd --without-zstd --without-debuginfod
-  --without-msgpack MAKEINFO=true)
+  --without-msgpack MAKEINFO=true LEX=:)
 # The m4, assembler, linker and archiver the build runs are the first binutils and the m4 built here.
 export PATH="$tools/bin:$PATH"
 # Its output goes on as it builds (a run that says nothing for long is ended as idle), and to build.log. The steps
@@ -146,13 +171,15 @@ set -o pipefail
     done &&
     # The flags reach every installed compilation through the environment, not configure's arguments, which `gcc -v`
     # prints: CFLAGS and CXXFLAGS for what is built after the bootstrap, *_FOR_TARGET for the target libraries,
-    # BOOT_CFLAGS for stages 2 and 3 (C and C++ alike, as GCC bootstraps libstdc++).
+    # BOOT_CFLAGS for stages 2 and 3 (C and C++ alike, as GCC bootstraps libstdc++). fixincludes would copy into
+    # include-fixed whatever headers of /usr/include it finds to fix, which are the machine's packages (X11, boost,
+    # nss, clang's): GCC installs its own limits.h and syslimits.h there alone.
     mkdir -p "$work/build-gcc" &&
     cd "$work/build-gcc" &&
     CFLAGS="$flags" CXXFLAGS="$flags" CFLAGS_FOR_TARGET="$flags" CXXFLAGS_FOR_TARGET="$flags" \
       ../gcc/configure --prefix="$configured" --build="$triplet" --host="$triplet" --enable-languages=c,c++ \
       --enable-bootstrap --disable-multilib --enable-multiarch --disable-nls --disable-werror --disable-libcc1 \
-      --disable-c++tools --without-zstd &&
+      --disable-c++tools --disable-fixincludes --without-zstd &&
     make -j "$jobs" BOOT_CFLAGS="$flags" &&
     make install DESTDIR="$dest" BOOT_CFLAGS="$flags" &&
     mkdir -p "$work/build-binutils" &&
@@ -187,10 +214,12 @@ printf '#include <iostream>\nint main() { std::cout << "c++" << std::endl; retur
 
 # What would make another machine's install differ, looked for in every file: a path of this build or this account
 # (in the bytes, and in the debug strings, which the assembler compresses), an archive member or index with an owner,
-# a mode or a date, a link that names an absolute path, and code another compiler built (a .comment line other than
-# the one this GCC writes and those of the C library's start files, which are linked into every program). All are
-# named at once.
+# a mode or a date, a link that names an absolute path, code another compiler built (a .comment line other than
+# the one this GCC writes and those of the C library's start files, which are linked into every program), and a
+# program or library that needs a shared library neither the C library nor this install holds. All are named at once.
 marks=(-e "$work" -e "$prefix")
+c_library=" libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libutil.so.1 ld-linux-x86-64.so.2 "
+held=" $(find "$tree" \( -type f -o -type l \) -name '*.so*' -printf '%f ') "
 case "${HOME:-/}" in
   /) ;;
   *) marks+=(-e "$HOME/") ;;
@@ -230,6 +259,14 @@ while IFS= read -r -d '' f; do
     echo "its debug information names a path of this build: $at" >> "$work/differs"
   comments "$f" | grep -vxF -f "$work/compilers" | sed "s|^|built by another compiler ($at): |" \
     >> "$work/differs" || true
+  if [ "$magic" != '!<arch>\n' ]; then
+    readelf -d -- "$f" 2> /dev/null | sed -n 's/^.*(NEEDED).*\[\(.*\)\]$/\1/p' | while IFS= read -r lib; do
+      case "$c_library$held" in
+        *" $lib "*) ;;
+        *) echo "it needs a library of this machine ($at): $lib" ;;
+      esac
+    done >> "$work/differs" || true
+  fi
   [ "$magic" = '!<arch>\n' ] || continue
   index=$(head -c 68 -- "$f" | tail -c 60)
   case "${index:0:16}" in
