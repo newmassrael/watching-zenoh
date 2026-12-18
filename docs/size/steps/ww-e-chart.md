@@ -173,7 +173,154 @@ The peers family is WW-R1's and the read-turn lane's (`Session::place_link_sessi
    message a side (`send_init_syn`, `send_init_ack_with_cookie`, `send_open_syn`, `send_open_ack`).
    Its bytes are read on E2's image; it is not in the estimate.
 
-E2 waits on SCE: ADR 0168 stage 2 is not accepted, and it must compile a delayed send whose delay is
-computed from host-written words, with the due seam of 6.8 question 3. An image of today links no
-delayed-send scheduler of SCE; if stage 2 brings one rather than the seam, its bytes are counted
-against section 4's last item and the target is read again before E2 is built.
+E2 no longer waits on SCE for the timers. ADR 0168's amendment of 2026-12-17 ("The delayed sends
+of a compiled machine as slots, and `In()`") is built at SCE `7fcbb85c251`, and wz's pin on main
+(`49224fe337e`) is past it: a `<send delayexpr>` over inputs the host writes is of the compiled
+class where its delay is the saturating time left of a ranged input, the sends of a document none of
+whose timers is armed while it waits are kept in slots the generator allocates (`DueSlots<N>`, no
+scheduler linked), and the host reads the earliest armed slot (`next_ready_at`) and fires what has
+passed (`tick`), which is the due seam of 6.8 question 3. The chart as written today is not of
+that class; section 7.4 lists what its rewrite changes, and section 7 reads the step by bytes.
+
+
+## 7. Completion proof
+
+Read 2026-12-18 from the size ledger's explain reports of pico-api-coop-nostd and
+pico-client-coop-nostd, wz at `45543c07c9`, zenoh-pico at `6a881c21dad1`. A body's bytes are its
+symbol's, summed over the areas the report reads it in, its inlined callees with it; a body with no
+symbol of its own (inlined into another) is named with its host and read by its lines, **M** where
+no report gives them. Numbers are api / client. pico-client-coop-nostd-on-use links the client's
+lease and link bodies byte for byte (its reading of 2026-12-15) and is read as client here; pdef and
+ship have no explain path and are **M**. No figure of this section is a size-verdict's: each
+image's verdict is read once the steps are built.
+
+### 7.1 zenoh-pico's job, by function and line
+
+| function | source lines | B | what its lines do |
+|---|---|---:|---|
+| `_z_unicast_handshake_open` | `unicast/transport.c` 95-200 | 850 / 850 | one deadline for the whole open; InitSyn, InitAck, OpenSyn, OpenAck in code order, each receive failing at the deadline |
+| `_z_unicast_handshake_listen` | `transport.c` 202-288 | 610 / 610 | the same for the accept, under `Z_TRANSPORT_ACCEPT_TIMEOUT` |
+| `_z_new_transport` | `transport/manager.c` | 845 / 618 | the link opened, the handshake run, the transport made |
+| `_z_unicast_transport_create` | `transport.c` 32-93 | 571 / 424 | buffers and locks, cleared on a failure |
+| `_z_unicast_open_peer`, `_open_client` | `transport.c` 290-312 | 169 / 169 | the initial sn and the side |
+| `_z_unicast_send_close`, `_transport_close`, `_z_transport_close` | `transport.c` 314-325 | 87 / 87 | a Close made and sent |
+| `_z_transport_open_error_is_retryable` | `manager.c` | 24 / 24 | which open failure is retried |
+| `_zp_unicast_lease_task_fn` | `unicast/lease.c` 128-170 | 673 / 237 | 130-134 the transport's state; 138-150 a client: the `_received` flag cleared and the task woken one lease later, or the transport failed; 152-167 a peer: the expired peers taken out of the list |
+| `_zp_unicast_failed_result` | `lease.c` 75-126 | 469 / 220 | the Close with EXPIRED, the transport cleared, the reopen task spawned |
+| `_zp_unicast_keep_alive_task_fn` | `lease.c` 172-214 | 464 / 253 | 181-191 a client: a KeepAlive where nothing was sent, `_transmitted` cleared, woken a lease over the factor later; 194-211 a peer, the same to every peer |
+| `_zp_unicast_send_keep_alive`, `_z_send_keep_alive`, `_zp_send_keep_alive` | `lease.c` 66-73 | 92 / 77 | a KeepAlive made and sent |
+| `_z_client_reopen_task_fn`, `_drop` | `net/session.c` 554-618 | 977 / 961 | 565-583 the open run again, a retryable failure woken 1 s later; 586-603 the declarations sent again; 607-609 the sibling tasks resumed |
+| `_z_open_connect_locator` | `net/session.c` 189-266 | 1,385 / 1,353 | the dial of one locator with its retries and sleeps |
+| `_zp_add_peers_task_fn` | `net/session.c` | 453 / 0 | a peer's dial of its other endpoints |
+| `_zp_start_transport_tasks` | | 394 / 182 | the read, lease and keep-alive tasks spawned |
+| `_zp_multicast_lease_task_fn`, `_keep_alive_task_fn`, `_send_keep_alive` | `multicast/lease.c` | 1,005 / 0 | a group's member expiry and its JOIN beacon |
+| sum | | 9,068 / 6,065 | |
+
+The split of a function's bytes over its line spans is **M** (a frames report of the pico image
+gives it). The deadlines are lines of these bodies, not bodies: one clock value a side in the
+handshake, one wake-after per task, a flag the lease reads a lease later (so a client is lost
+between one and two leases after it was last heard).
+
+### 7.2 What the finished replacement deletes, by body
+
+| body | B | goes |
+|---|---:|---|
+| `SessionFsmUnicastCompiled::process_event` and its `sce_effect_*`, `SessionFsmUnicastPolicy::sce_enter_*` (with the lease monitor's and the keep-alive worker's start and stop, inlined) | 987 / 720 | whole |
+| `UnicastLinkCompiled::process_event` | 469 / 422 | whole |
+| `SessionFsmMulticastCompiled::process_event` | 135 / 0 | whole |
+| `MulticastPeerCompiled::process_event` | 130 / 0 | whole |
+| `TransportTimers::read_due` (with `check_link_deadlines`, `HandshakeDeadlineTracker::poll_link` and `drive::judge_lease`, `judge_keepalive` inlined; the lines of `session_timeouts` in it are 203 / 166) | 1,139 / 1,031 | whole, less the due seam of 7.3 |
+| `drive::lease_deadlines` | 166 / 166 | whole |
+| `drive::keepalive_deadlines` | 198 / 177 | whole |
+| `SessionFsmUnicastActions::set_close_reason_generic`, `_invalid`, `_expired` | 27 / 17 | whole: the chart assigns the reason |
+| `LinkSupervisor::end_dial` | 274 / 53 | whole |
+| `LinkSupervisor::answer_dial`, `put_dial` | no symbol: inlined into `ask_dial`, `hold_dialled` (157 / 110), `put_link` (78 / 61) | **M**, by line |
+| `LinkState::end_keepalive_tick`, `LinkStamps::keepalive_tick_at`, `set_keepalive_armed`, the due's `rearm` on arming and lowering a duty | no symbol: inlined into the bodies above and the stamps' doors | **M**, by line |
+| `MulticastDispatcher::sweep_with` | no symbol in either image | 0 |
+| `UnicastLink::input` (1,643 / 1,299), `UnicastLink::walk_on` (277 / 262), `FaceLife::input` (81 / 0) | 2,001 / 1,561 | in part: the match on the phase and the deadline compares go into the chart's transitions and guards; the writes to `LinkData` (the round, the pace, the rests, the departures) stay as the chart's actions: 800 to 1,400 / 600 to 1,100 |
+| `UnicastLink::init_in` | 307 / 291 | in part: `LinkTimes` and `TimesUs` lose the deadlines the chart keeps: 0 to 100 / 0 to 100 |
+| the four documents `unicast_link.scxml`, `session_fsm_unicast.scxml`, `session_fsm_multicast.scxml`, `multicast_peer.scxml` and their generated forms under `out/wz-session-core/` | the machines' rows above | whole |
+
+Sum of what goes: 4,325 to 5,025 / 3,186 to 3,786. The whole bodies alone are 3,525 / 2,586.
+
+### 7.3 What stays and is not counted as deleted
+
+The handshake's sends and the actions the chart calls under their names (`send_init_syn` 107 / 121,
+`send_init_ack_with_cookie` 435 / 0, `send_open_syn` 223 / 46, `send_open_ack` 223 / 0,
+`send_close_frame_with_reason` 117 / 113, `record_established_at` 783 / 730, `release_link` and
+`link_driver_open` 40 / 29): E3's. The shell of every compiled machine (`sce_rust_runtime::compiled`,
+650 / 249), which the scouting machine and the chart keep. The due word (`due_word`, 996 / 504):
+the host stores the chart's earliest armed slot in it, and the loop's one wait reads it as today.
+`LinkData`'s classification (the next endpoint, the round's wait, the rests) and its writes.
+
+### 7.4 The new path, by part, and the spike that measures it
+
+The chart as today's document writes it is outside the compiled class at four places (ADR 0168,
+the amendment of 2026-12-17, its table), and its rewrite is the first part of E1:
+
+- the host's words `heard_ms` and `sent_ms` are inputs (`sce:direction="in"`), the lease and the
+  keep-alive's interval ranged inputs, and every other bound a `uint32` input: a `uint64` variable
+  is refused as a delay, and the bounds are the host's;
+- the lease and the keep-alive are armed for the time left, `saturatingSub(lease_ms,
+  saturatingSub(_x.now_ms, heard_ms))`, and re-armed by the same expression; `armed_heard_ms`,
+  `armed_sent_ms` and the differences of two words (`heard_ms - armed_heard_ms`), refused, go;
+- every re-arm on a timer's own event cancels the timer first (the lease, the keep-alive, the JOIN
+  beacon), or the machine keeps the runtime's scheduler;
+- `send_close_frame_with_reason` hands no argument: the host reads the published `close_reason`.
+
+With 6.10 item 3 written as SCE named it (section 6, step 1): the lease armed on the entry of one
+superstate of `Established` and `MemberActive`, cancelled on its exit and re-armed there while the
+peer is heard, each child expiring under the opposite guard, and a `member.rejoined` that re-arms
+for the lease the JOIN restated.
+
+| part | B, estimated |
+|---|---:|
+| the chart's compiled step: one `process_event` with `In()` folded, the content functions, the slots' stores (from the two machines it replaces, 1,456 / 1,142, with the merge's transitions and the timers' arms and cancels) | 1,500 to 2,100 / 1,100 to 1,600 |
+| `DueSlots<2>`: `next_ready_at` and `tick` | 150 to 300 / 150 to 300 |
+| the host's seam: the inputs read from the link's stamps as a turn opens, the earliest slot stored in the due word | 100 to 250 / 100 to 250 |
+| sum | 1,750 to 2,650 / 1,350 to 2,150 |
+
+The spike that fixes this row before any code step: the rewritten chart generated by the pinned
+`sce-codegen` (`generate -l rust --no-std`) and built for the MCU target with an empty policy, its
+`process_event`, content functions and slot bodies read by symbol. It is asked of the coordinator
+with the design.
+
+RAM, a row: the slots hold two instants, their armed bits and ranks; the life's `deadline_us` and
+`until_us`, the handshake tracker's armed deadline, `keepalive_tick_at` and the two machines' state
+words go: **M**, judged `<= 0`.
+
+### 7.5 Targets of the finished replacement
+
+| | api | client | client on use | nostd | pdef | ship |
+|---|---:|---:|---:|---:|---:|---:|
+| deleted (7.2) | 4,325 to 5,025 | 3,186 to 3,786 | as client | as client | **M** | **M** |
+| new (7.4) | 1,750 to 2,650 | 1,350 to 2,150 | as client | as client | **M** | **M** |
+| change | -1,675 to -3,275 | -1,036 to -2,436 | as client | as client | **M**, judged `<= 0` | **M**, judged `<= 0` |
+
+Each new-minus-deleted is `<= 0` at both ends of its range. The register's first estimate
+(-2,570 to -4,680 api) counted all of `UnicastLink::input` and `walk_on` and the whole of
+`LinkSupervisor`'s dial bodies; it is replaced by this one.
+
+### 7.6 The steps, read against the pin
+
+1. **E1**, the chart: its rewrite into the compiled class (7.4), the explorations naming the
+   inputs' and the instant's values (`<sce:sampled>`), and the properties restated with the two
+   alterations of section 6. One question stays with SCE: whether a property's step condition may
+   read an input and `_x.now_ms` of the turn it observes, which the restated
+   `TR-ESTABLISHED-EXIT` needs to say the row leaves on `lease.check` exactly when the lease ran
+   out. Images: 0 (the document is under `proposed/`).
+2. **E2a**, the chart generated: moved up beside the four documents, generated, and its binding
+   over `SessionLinkActions` written with unit tests that drive it; no host runs it yet, so no image
+   links it: 0.
+3. **E2b**, a unicast row on the chart: the link's life and its session one instance; deletes
+   `unicast_link.scxml`, `session_fsm_unicast.scxml`, their generated forms, `TransportTimers`,
+   the lease's and the keep-alive's deadlines and judges, `HandshakeDeadlineTracker`, the session's
+   timer actions, `end_dial` and the state match of `UnicastLink`: the bulk of 7.2.
+4. **E2c**, a group and its members on the chart: deletes `session_fsm_multicast.scxml`,
+   `multicast_peer.scxml`, their generated forms and `sweep_with`.
+5. **E3**, the handshake's sends written once (section 6, step 3).
+
+E2b and E2c are two steps where 6.10 item 5 asked for one commit: between them an api image runs a
+group's row on its old machines beside the chart. The owner's ruling of 2026-12-17 lands a
+replacement's steps as they are ready and judges it finished; whether that ruling or 6.10's
+"no image carries both" governs this split is the coordinator's to say.
