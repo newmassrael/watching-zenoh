@@ -102,12 +102,6 @@ use alloc::vec::Vec;
 use sce_forge_runtime::codec::CodecError;
 #[cfg(feature = "alloc")]
 use sce_forge_runtime::codec::VecSink;
-// The chain of a Frame header with its QoS extension, and of a Fragment header.
-#[cfg(any(
-    feature = "transport-qos",
-    all(feature = "codec-fragment", feature = "reassembly")
-))]
-use sce_forge_runtime::codec::Bounded;
 // The two imports below serve the frame writers, which a build has when it has a heap or a link
 // kind to send over for a message kind (the gate of [`frame_flags`]), and the fragment writers,
 // which a build has when it can reassemble fragments (the gate of [`write_fragment_head`]).
@@ -224,26 +218,26 @@ const QOS_EXT_HEADER: u8 = 0x31;
 #[cfg(all(feature = "codec-fragment", feature = "reassembly"))]
 const QOS_EXT_WIRE_BYTES: usize = 2;
 
-/// R311y215 — the z64 body of one `ext_qos` extension: the priority as its
-/// value. The entry is `qos_entry`; the header's document writes it, with
-/// the chain-continuation `Z` bit set while another extension follows (zenoh
-/// writes the exts in id-ascending order, `0x1` QoS, then `0x2` First,
-/// `zenoh-codec/src/transport/fragment.rs` `write`).
+/// R311y215 — the `ext_qos` entry of a Frame's or a Fragment's chain: its header, with the
+/// chain-continuation `Z` bit set where `more` says another extension follows (zenoh writes the
+/// exts in id-ascending order, `0x1` QoS, then `0x2` First,
+/// `zenoh-codec/src/transport/fragment.rs` `write`), then the priority as its one-byte VLE
+/// (`0..=7`, under `0x80`).
 #[cfg(feature = "transport-qos")]
-fn qos_value(priority: Priority) -> wz_codecs::ext_zint::ExtZintParts {
-    wz_codecs::ext_zint::ExtZintParts {
-        value: u64::from(priority.wire_byte()),
-    }
+fn qos_entry(priority: Priority, more: bool) -> [u8; 2] {
+    [chained(QOS_EXT_HEADER, more), priority.wire_byte()]
 }
 
-/// The `ext_qos` entry of a Frame's or a Fragment's chain, over its body.
-#[cfg(feature = "transport-qos")]
-fn qos_entry(
-    value: wz_codecs::ext_zint::ExtZintParts,
-) -> wz_codecs::ext_entry::ExtEntryParts<'static> {
-    wz_codecs::ext_entry::ExtEntryParts {
-        header: QOS_EXT_HEADER,
-        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(value),
+/// An extension header with its chain-continuation `Z` bit stated by `more`.
+#[cfg(any(
+    feature = "transport-qos",
+    all(feature = "codec-fragment", feature = "reassembly")
+))]
+const fn chained(header: u8, more: bool) -> u8 {
+    if more {
+        header | crate::ext_header::EXT_FLAG_Z
+    } else {
+        header & !crate::ext_header::EXT_FLAG_Z
     }
 }
 
@@ -445,23 +439,26 @@ pub(crate) fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
     parent_flags: u8,
     ext_qos: Option<Priority>,
 ) -> Result<(), K::Error> {
-    // The QoS ext, when present, is the chain's one entry; the document sets
-    // the header's Z flag from the chain and clears the entry's own.
-    #[cfg(feature = "transport-qos")]
-    let chain = ext_qos.map(|priority| [qos_entry(qos_value(priority))]);
-    #[cfg(feature = "transport-qos")]
-    let extensions = chain.as_ref().map(Bounded::from).into();
+    // Written by hand, as zenoh-pico's `_z_frame_encode` writes it from its fields: the header,
+    // with `Z` where the QoS entry follows, the SN, then the QoS entry as the chain's one entry.
+    // The tests hold it to the bytes the header's document writes.
     #[cfg(not(feature = "transport-qos"))]
-    let extensions = {
+    let ext_qos: Option<core::convert::Infallible> = {
         let _ = ext_qos;
-        sce_forge_runtime::codec::Maybe::none()
+        None
     };
-    let head = wz_codecs::transport_frame_header::TransportFrameHeaderParts {
-        header: parent_flags | wire_const::T_MID_FRAME,
-        sn,
-        extensions,
-    };
-    wz_codecs::transport_frame_header::TransportFrameHeaderWire::encode_form(&head, w)
+    let header = parent_flags | wire_const::T_MID_FRAME;
+    w.write_u8(if ext_qos.is_some() {
+        header | wire_const::FLAG_T_Z
+    } else {
+        header & !wire_const::FLAG_T_Z
+    })?;
+    w.write_vle_u64(sn)?;
+    #[cfg(feature = "transport-qos")]
+    if let Some(priority) = ext_qos {
+        w.write_bytes(&qos_entry(priority, false))?;
+    }
+    Ok(())
 }
 
 /// R121h-perf-bump-3 — single-allocation transport-envelope encode.
@@ -1667,8 +1664,14 @@ fn write_fragment_head_to<K: sce_forge_runtime::codec::SceSink>(
     drop_marker: bool,
     ext_qos: Option<Priority>,
 ) -> Result<(), K::Error> {
-    use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-
+    // Written by hand, as zenoh-pico's `_z_fragment_encode` writes it from its fields: the chain in
+    // id order, QoS, First, Drop, each entry's `Z` set while another follows and the header's
+    // while any does. The tests hold it to the bytes the header's document writes.
+    #[cfg(not(feature = "transport-qos"))]
+    let ext_qos: Option<core::convert::Infallible> = {
+        let _ = ext_qos;
+        None
+    };
     let mut header = wire_const::T_MID_FRAGMENT;
     if reliable {
         header |= wire_const::FLAG_T_FRAGMENT_R;
@@ -1676,47 +1679,22 @@ fn write_fragment_head_to<K: sce_forge_runtime::codec::SceSink>(
     if more {
         header |= wire_const::FLAG_T_FRAGMENT_M;
     }
-    // The chain in id order; the document sets each entry's continuation bit
-    // and the header's Z flag from it.
-    let unit_entry = |entry_header: u8| ExtEntryParts {
-        header: entry_header,
-        body: ExtEntryPartsBody::CodecZenohExtUnit(wz_codecs::ext_unit::ExtUnitParts {}),
-    };
-    let mut chain = [
-        unit_entry(FRAGMENT_FIRST_EXT_HEADER),
-        unit_entry(FRAGMENT_FIRST_EXT_HEADER),
-        unit_entry(FRAGMENT_FIRST_EXT_HEADER),
-    ];
-    // At most the three entries the chain has room for, so every one finds its slot and the
-    // count stays below the array's length.
-    let mut len = 0usize;
-    let mut push = |entry| {
-        if let Some(slot) = chain.get_mut(len) {
-            *slot = entry;
-            len = len.wrapping_add(1);
-        }
-    };
+    if ext_qos.is_some() || first || drop_marker {
+        header |= wire_const::FLAG_T_Z;
+    }
+    w.write_u8(header)?;
+    w.write_vle_u64(sn)?;
     #[cfg(feature = "transport-qos")]
     if let Some(priority) = ext_qos {
-        push(qos_entry(qos_value(priority)));
+        w.write_bytes(&qos_entry(priority, first || drop_marker))?;
     }
-    #[cfg(not(feature = "transport-qos"))]
-    let _ = ext_qos;
     if first {
-        push(unit_entry(FRAGMENT_FIRST_EXT_HEADER));
+        w.write_u8(chained(FRAGMENT_FIRST_EXT_HEADER, drop_marker))?;
     }
     if drop_marker {
-        push(unit_entry(FRAGMENT_DROP_EXT_HEADER));
+        w.write_u8(chained(FRAGMENT_DROP_EXT_HEADER, false))?;
     }
-    let head = wz_codecs::transport_fragment_header::TransportFragmentHeaderParts {
-        header,
-        sn,
-        extensions: Bounded::new(sce_forge_runtime::codec::FrameSlice::new(
-            chain.get(..len).unwrap_or_default(),
-        ))
-        .into(),
-    };
-    wz_codecs::transport_fragment_header::TransportFragmentHeaderWire::encode_form(&head, w)
+    Ok(())
 }
 
 /// Encode one `T_MID_FRAME` wire frame from its explicit fields: the Frame
@@ -3574,5 +3552,129 @@ mod qos_wire_tests {
             reassembled, batch,
             "reassembled payloads are the batch ALONE, not [0x31,priority]+batch"
         );
+    }
+}
+
+/// The heads written here by hand are the bytes the headers' documents
+/// (`sources/codecs/transport_frame_header.scxml`, `transport_fragment_header.scxml`) write for
+/// the same fields, across every flag, an SN of each VLE width and every priority or none.
+#[cfg(all(test, feature = "alloc", feature = "transport-qos"))]
+mod codec_oracle {
+    use super::*;
+    use sce_forge_runtime::codec::{Bounded, FrameSlice, VecSink};
+    use std::vec::Vec;
+    use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
+
+    /// An SN of each width its VLE is written in, from one byte to the widest a wire SN takes.
+    const SNS: [u64; 6] = [0, 1, 0x7f, 0x80, 0x0fff_ffff, u64::MAX >> 1];
+
+    /// No QoS, then each of the eight priorities.
+    fn priorities() -> impl Iterator<Item = Option<Priority>> {
+        core::iter::once(None).chain((0..8u8).map(|b| Some(Priority::from_wire(b))))
+    }
+
+    /// The QoS entry as the codec's parts.
+    fn qos_part(priority: Priority) -> ExtEntryParts<'static> {
+        ExtEntryParts {
+            header: QOS_EXT_HEADER,
+            body: ExtEntryPartsBody::CodecZenohExtZint(wz_codecs::ext_zint::ExtZintParts {
+                value: u64::from(priority.wire_byte()),
+            }),
+        }
+    }
+
+    /// Turned red by a header whose `Z` or `R` differs from the document's, an SN written at
+    /// another width, or a QoS entry whose header or value does.
+    #[test]
+    fn a_frame_head_is_the_codecs_bytes_for_its_fields() {
+        let mut compared = 0usize;
+        for sn in SNS {
+            for flags in [0, wire_const::FLAG_T_FRAME_R] {
+                for qos in priorities() {
+                    let mut ours = Vec::new();
+                    let Ok(()) = write_frame_head(&mut VecSink::new(&mut ours), sn, flags, qos);
+                    let chain: Vec<ExtEntryParts<'_>> = qos.into_iter().map(qos_part).collect();
+                    let head = wz_codecs::transport_frame_header::TransportFrameHeaderParts {
+                        header: flags | wire_const::T_MID_FRAME,
+                        sn,
+                        extensions: Bounded::new(FrameSlice::new(&chain[..])).into(),
+                    };
+                    let mut theirs = Vec::new();
+                    let Ok(()) =
+                        wz_codecs::transport_frame_header::TransportFrameHeaderWire::encode_form(
+                            &head,
+                            &mut VecSink::new(&mut theirs),
+                        );
+                    assert_eq!(ours, theirs, "sn {sn}, flags {flags:#x}, qos {qos:?}");
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, 6 * 2 * 9);
+    }
+
+    /// Turned red by a header whose `R`, `M` or `Z` differs from the document's, or a chain
+    /// whose order, entry headers or `Z` bits do: QoS, First and Drop in each combination.
+    #[cfg(all(feature = "codec-fragment", feature = "reassembly"))]
+    #[test]
+    fn a_fragment_head_is_the_codecs_bytes_for_its_fields() {
+        let unit = |header: u8| ExtEntryParts {
+            header,
+            body: ExtEntryPartsBody::CodecZenohExtUnit(wz_codecs::ext_unit::ExtUnitParts {}),
+        };
+        let mut compared = 0usize;
+        for sn in SNS {
+            for reliable in [false, true] {
+                for more in [false, true] {
+                    for first in [false, true] {
+                        for drop_marker in [false, true] {
+                            for qos in priorities() {
+                                let mut ours = Vec::new();
+                                let Ok(()) = write_fragment_head_to(
+                                    &mut VecSink::new(&mut ours),
+                                    sn,
+                                    reliable,
+                                    more,
+                                    first,
+                                    drop_marker,
+                                    qos,
+                                );
+                                let mut chain: Vec<ExtEntryParts<'_>> =
+                                    qos.into_iter().map(qos_part).collect();
+                                if first {
+                                    chain.push(unit(FRAGMENT_FIRST_EXT_HEADER));
+                                }
+                                if drop_marker {
+                                    chain.push(unit(FRAGMENT_DROP_EXT_HEADER));
+                                }
+                                let mut header = wire_const::T_MID_FRAGMENT;
+                                if reliable {
+                                    header |= wire_const::FLAG_T_FRAGMENT_R;
+                                }
+                                if more {
+                                    header |= wire_const::FLAG_T_FRAGMENT_M;
+                                }
+                                let head = wz_codecs::transport_fragment_header::TransportFragmentHeaderParts {
+                                    header,
+                                    sn,
+                                    extensions: Bounded::new(FrameSlice::new(&chain[..])).into(),
+                                };
+                                let mut theirs = Vec::new();
+                                let Ok(()) = wz_codecs::transport_fragment_header::TransportFragmentHeaderWire::encode_form(
+                                    &head,
+                                    &mut VecSink::new(&mut theirs),
+                                );
+                                assert_eq!(
+                                    ours, theirs,
+                                    "sn {sn}, r {reliable}, m {more}, first {first}, drop {drop_marker}, qos {qos:?}"
+                                );
+                                compared += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 6 * 2 * 2 * 2 * 2 * 9);
     }
 }
