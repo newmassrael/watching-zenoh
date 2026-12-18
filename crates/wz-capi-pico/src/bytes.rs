@@ -753,7 +753,7 @@ fn block_start(block: &Block) -> NonNull<u8> {
 
 impl ByteBuf {
     /// An empty payload, of no piece, which holds no block.
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             start: NonNull::dangling(),
             extent: 0,
@@ -2268,6 +2268,20 @@ pub(crate) unsafe fn bytes_ref<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a B
     Some(&*ptr.cast::<ByteBuf>())
 }
 
+/// The payload a null bytes value reads as.
+static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
+
+/// Read the payload a loaned bytes value holds for a door that only reads it: a null value reads
+/// as the empty payload, as zenoh-pico's null payload is one of no slice
+/// (`vendor/zenoh-pico/src/collections/bytes.c` @ `_z_bytes_t _z_bytes_null(void) {`), and only a
+/// null pointer is refused, which zenoh-pico reads unchecked.
+unsafe fn bytes_read<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a ByteBuf> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(bytes_ref(ptr).unwrap_or(&NULL_PAYLOAD))
+}
+
 // --- bytes constructors ---------------------------------------------------
 
 /// Copy a buffer into an owned payload (pico `z_bytes_copy_from_buf`).
@@ -2384,7 +2398,7 @@ pub unsafe extern "C" fn z_bytes_to_slice(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        match bytes_ref(bytes) {
+        match bytes_read(bytes) {
             // A COPY, as pico's is: the slice this hands back owns storage
             // of its own and outlives the payload it was read from.
             Some(buf) => store_slice(dst, buf.copied()),
@@ -2403,7 +2417,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        match bytes_ref(bytes) {
+        match bytes_read(bytes) {
             Some(buf) => match buf.joined(0, buf.len()) {
                 Ok(bytes) => store_string(dst, ByteBuf::text_of(&[&bytes])),
                 Err(no_room) => store_string(dst, Err(no_room)),
@@ -2539,7 +2553,7 @@ pub unsafe extern "C" fn z_bytes_clone(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        match bytes_ref(src) {
+        match bytes_read(src) {
             Some(buf) => store_bytes(dst, buf.try_clone()),
             None => Z_ERR_NULL,
         }
@@ -2884,7 +2898,7 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
             return Z_ERR_NULL;
         }
         z_view_slice_empty(view);
-        let Some(buf) = bytes_ref(bytes) else {
+        let Some(buf) = bytes_read(bytes) else {
             return Z_ERR_NULL;
         };
         let Some(bytes) = buf.flat() else {
@@ -4225,6 +4239,68 @@ mod block_tests {
                 assert_eq!((rc, view._len), (answer, len));
                 z_bytes_drop(z_bytes_move(&mut owned));
             }
+        }
+    }
+
+    /// A null payload, one never made or moved from, reads as an empty one to every door that only
+    /// reads it, as zenoh-pico's null payload is one of no slice: its view is empty, and its slice,
+    /// string and clone are made empty. A null pointer is refused by each, which zenoh-pico reads
+    /// unchecked. The CONTROL is a payload of one piece, read where it lies. Turned red by a door
+    /// that refuses a null value with `Z_ERR_NULL` (`bytes_read` reading it as `bytes_ref` does).
+    #[test]
+    fn a_null_payload_reads_as_an_empty_one() {
+        // SAFETY: values this test owns, each dropped once; nothing outlives its payload.
+        unsafe {
+            let mut one = z_owned_bytes_t::null_value();
+            assert_eq!(z_bytes_copy_from_buf(&mut one, b"one".as_ptr(), 3), Z_OK);
+            let null = z_owned_bytes_t::null_value();
+            for (owned, len) in [(&one, 3), (&null, 0)] {
+                let loaned = z_bytes_loan(owned);
+                #[cfg(feature = "unstable-api")]
+                {
+                    let mut view = z_view_slice_t {
+                        _start: core::ptr::null(),
+                        _len: 7,
+                        _pad: [0; 2],
+                    };
+                    assert_eq!(z_bytes_get_contiguous_view(loaned, &mut view), Z_OK);
+                    assert_eq!(view._len, len, "the view");
+                }
+                let mut slice = z_owned_slice_t::null_value();
+                assert_eq!(z_bytes_to_slice(loaned, &mut slice), Z_OK);
+                assert_eq!(z_slice_len(z_slice_loan(&slice)), len, "the slice");
+                z_slice_drop(z_slice_move(&mut slice));
+                let mut string = z_owned_string_t::null_value();
+                assert_eq!(z_bytes_to_string(loaned, &mut string), Z_OK);
+                assert_eq!(z_string_len(z_string_loan(&string)), len, "the string");
+                z_string_drop(z_string_move(&mut string));
+                let mut clone = z_owned_bytes_t::null_value();
+                assert_eq!(z_bytes_clone(&mut clone, loaned), Z_OK);
+                assert_eq!(z_bytes_len(z_bytes_loan(&clone)), len, "the clone");
+                z_bytes_drop(z_bytes_move(&mut clone));
+            }
+            #[cfg(feature = "unstable-api")]
+            {
+                let mut view = z_view_slice_t {
+                    _start: core::ptr::null(),
+                    _len: 7,
+                    _pad: [0; 2],
+                };
+                assert_eq!(
+                    z_bytes_get_contiguous_view(core::ptr::null(), &mut view),
+                    Z_ERR_NULL
+                );
+            }
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(z_bytes_to_slice(core::ptr::null(), &mut slice), Z_ERR_NULL);
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_bytes_to_string(core::ptr::null(), &mut string),
+                Z_ERR_NULL
+            );
+            let mut clone = z_owned_bytes_t::null_value();
+            assert_eq!(z_bytes_clone(&mut clone, core::ptr::null()), Z_ERR_NULL);
+            z_bytes_drop(z_bytes_move(&mut one));
         }
     }
 
