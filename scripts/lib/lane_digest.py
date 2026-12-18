@@ -11993,6 +11993,15 @@ def selftest() -> int:
     expect("a program's reads of the environment its key does not hold are said",
            got_env == ["reads CC of the environment", "reads HOME of the environment",
                        "reads QNX_TARGET of the environment", "reads the whole environment"], got_env)
+    # Red if jobs.py, which every pool's count runs through, reads a variable by a name no constant
+    # gives: a module that reaches a name by computing it (`sys.modules`) keeps no constants
+    # (`_module_constants`), so its reads of WZ_JOBS and the grants read as unnamed and no program
+    # that imports it has a key.
+    jobs_text = (Path(__file__).resolve().parent / "jobs.py").read_text(encoding="utf-8")
+    jobs_env = [(python_refs(text) or PyRefs([], [], [], False, {})).environ
+                for text in (jobs_text, jobs_text + '\n_ANY = sys.modules.get("tool_memory")\n')]
+    expect("jobs.py reads each variable of the environment by a constant's name, and a computed name unnames them",
+           jobs_env[0] == () and any("a variable no constant names" in read for read in jobs_env[1]), jobs_env)
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)

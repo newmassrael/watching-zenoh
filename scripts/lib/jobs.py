@@ -173,12 +173,12 @@ def own_mb() -> int:
 
 
 def held_room() -> int | None:
-    """What a held tool may still take (`tool_memory.room_mb`: its budget, or its share of a smaller
-    grant, less what it and everything it runs hold now); None where this process is not held."""
-    held = sys.modules.get("tool_memory")
-    if held is None or not isinstance(getattr(held, "_HELD", {}).get("limit_mb"), int):
-        return None
-    return held.room_mb()
+    """What a held tool may still take (`tool_memory.held_room_mb`: its budget, or its share of a
+    smaller grant, less what it and everything it runs hold now); None where this process is not
+    held. Read through the module this one imports, never by a computed name: a module that reaches
+    one (`sys.modules`) has no constants a reader of its environment reads can name, so its reads
+    of JOBS_ENV and the grants would key no program that runs it (lane_digest `_module_constants`)."""
+    return tool_memory.held_room_mb()
 
 
 def limits(env: Mapping[str, str] | None = None, proc_cgroup: Path = PROC_CGROUP, cgroup_root: Path = CGROUP_ROOT,

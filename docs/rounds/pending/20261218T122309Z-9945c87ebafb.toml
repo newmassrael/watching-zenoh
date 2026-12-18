@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: lanes_gate and lane_digest red on main. Three opcount lanes named their package in the old workspace form; jobs.py read tool_memory through sys.modules, which hid its constants from lane_digest.
+'''
+changes = '''
+lanes.toml Irg, Irs, Ird packages .:wz-capi-pico-lib; tool_memory.held_room_mb and jobs.held_room calls it; old sys.modules body deleted.
+'''
+verification = '''
+lane_digest selftest 520 with a new case red on the old jobs.py; tool_memory_gate, jobs, tool_memory selftests; 15 static gates; coordinator lanes_gate --check rc 0.
+'''
+carry = '''
+lane_digest --check on main after landing.
+'''
