@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Test: each side sends one KeepAlive as its link comes up, before the declaration replay frame (pico order); red under a revert of 7608ff6d3d.
+'''
+changes = '''
+listen.rs test each_side_sends_one_keep_alive_as_its_link_comes_up.
+'''
+verification = '''
+Lane: c1 and c3 ran 1 ok; clippy c1, c3 rc 0; reverted fix gives [1, 2, 5].
+'''
+carry = '''
+none
+'''
