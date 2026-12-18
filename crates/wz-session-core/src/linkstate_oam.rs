@@ -18,8 +18,8 @@
 //!   outcome (not-mine / decoded / malformed).
 //! * [`read_linkstate_oam`] and [`LinkstateOamOf`] — the same two directions
 //!   with nothing owned between: an OAM read where its frame lies answers a
-//!   view of its list, and a list's bytes are written as their OAM from the
-//!   codec's parts. Neither takes memory of the heap, which is what a session
+//!   view of its list, and a list's bytes are written as their OAM by hand
+//!   from its fields. Neither takes memory of the heap, which is what a session
 //!   that allocates nothing once it is open reads and sends its lists by.
 //!
 //! The carrier is built but NOT yet attached to the RX/TX path: the
@@ -38,12 +38,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::transport_profile::owned::{LinkstateListOwned, OamOwned, OamOwnedVariant};
-use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, SceCursor, SceSink};
-use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant, ExtEntryParts, ExtEntryPartsBody};
-use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufParts};
-use wz_codecs::ext_zint::{ExtZint, ExtZintParts};
+use sce_forge_runtime::codec::{vle_len_u64, CodecError, SceCursor, SceSink};
+use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
+use wz_codecs::ext_zbuf::ExtZbufOwned;
+use wz_codecs::ext_zint::ExtZint;
 use wz_codecs::linkstate_list::LinkstateListView;
-use wz_codecs::oam::{OamParts, OamPartsBody, OamView, OamViewVariant, OamWire};
+use wz_codecs::oam::{OamView, OamViewVariant};
 use wz_codecs::wire_const;
 
 /// Raw 2-bit body-encoding selectors (the value before it is shifted into
@@ -237,41 +237,31 @@ pub fn read_linkstate_oam<'f>(oam: &OamView<'f>) -> LinkstateOamIn<'f> {
     }
 }
 
+/// The header [`LinkstateOamOf`] writes: an OAM whose body is a ZBuf and whose chain follows.
+const LENT_HEAD: u8 = wire_const::N_MID_OAM | (ENC_ZBUF << 5) | wire_const::FLAG_N_Z;
+
+/// The one extension [`LinkstateOamOf`] writes, the QoS as a zint and the last of its chain:
+/// its header and the value, which is under 128 and so one VLE byte.
+const LENT_HEAD_EXT: [u8; 2] = {
+    assert!(OAM_QOS_EXT_VALUE < 0x80);
+    [OAM_QOS_EXT_ID | (ENC_ZINT << 5), OAM_QOS_EXT_VALUE as u8]
+};
+
 /// The link-state OAM of a list, written from the list's encoded bytes where they lie: the
-/// message [`build_linkstate_oam_owned`] builds of the list those bytes are, laid out as the
-/// codec's parts over the borrowed bytes, so no list is decoded, no message is owned and the
-/// bytes are copied once, into the sink.
+/// message [`build_linkstate_oam_owned`] builds of the list those bytes are, written over the
+/// borrowed bytes, so no list is decoded, no message is owned and the bytes are copied once,
+/// into the sink.
 #[derive(Debug, Clone, Copy)]
 pub struct LinkstateOamOf<'a> {
-    list: Bytes<'a, 4294967295>,
+    list: &'a [u8],
 }
 
 impl<'a> LinkstateOamOf<'a> {
     /// The OAM that carries `list`, the bytes a `LinkStateList`'s encode wrote.
     /// `LengthOutOfRange` for bytes past what a ZBuf's length states.
     pub fn new(list: &'a [u8]) -> Result<Self, CodecError> {
-        Ok(Self {
-            list: Bytes::try_from(list)?,
-        })
-    }
-
-    /// `f` handed the message as the codec's parts: the header, id, QoS extension and ZBuf
-    /// encoding [`build_linkstate_oam_owned`] states, and the list's bytes lent as the body.
-    fn with_parts<R>(&self, f: impl FnOnce(&OamParts<'_>) -> R) -> R {
-        let extensions = [ExtEntryParts {
-            header: OAM_QOS_EXT_ID | (ENC_ZINT << 5),
-            body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts {
-                value: OAM_QOS_EXT_VALUE,
-            }),
-        }];
-        f(&OamParts {
-            header: wire_const::N_MID_OAM | (ENC_ZBUF << 5) | wire_const::FLAG_N_Z,
-            id: u64::from(wire_const::OAM_LINKSTATE_ID),
-            extensions: Some(Bounded::from(&extensions)).into(),
-            body: OamPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-                value: Bounded::lent(&self.list),
-            }),
-        })
+        u32::try_from(list.len()).map_err(|_| CodecError::LengthOutOfRange)?;
+        Ok(Self { list })
     }
 
     /// The QoS the message carries (`QoSType::OAM`), as a reader of its extension reads it: the
@@ -282,12 +272,23 @@ impl<'a> LinkstateOamOf<'a> {
 
     /// How many bytes [`Self::encode`] writes.
     pub fn encoded_len(&self) -> usize {
-        self.with_parts(|oam| OamWire::measure(oam).len())
+        let len = self.list.len();
+        1 + vle_len_u64(u64::from(wire_const::OAM_LINKSTATE_ID))
+            + LENT_HEAD_EXT.len()
+            + vle_len_u64(len as u64)
+            + len
     }
 
-    /// Write the message into `w`: the bytes [`build_linkstate_oam`] answers for the list.
+    /// Write the message into `w`: the bytes [`build_linkstate_oam`] answers for the list,
+    /// written by hand as zenoh-pico writes a network message from its fields; the tests hold
+    /// it to the bytes the owned builder's codec writes.
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        self.with_parts(|oam| oam.encode(w))
+        let list = self.list;
+        w.write_u8(LENT_HEAD)?;
+        w.write_vle_u64(u64::from(wire_const::OAM_LINKSTATE_ID))?;
+        w.write_bytes(&LENT_HEAD_EXT)?;
+        w.write_vle_u64(list.len() as u64)?;
+        w.write_bytes(list)
     }
 }
 

@@ -157,27 +157,11 @@ impl<'w> Layout<'w> {
         run.each(&mut |slice| self.bytes(slice));
     }
 
-    /// One extension entry: its header, with the encoding its body is written in and the `Z` bit
-    /// set where `more` says another entry follows, then the body. A transport message's chain is
-    /// written entry by entry from where its entries are held, as zenoh-pico writes each from its
-    /// field (`_z_msg_ext_encode`), and no list of the codec's entries is made to be walked.
+    /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     #[inline(never)]
     pub(crate) fn entry(&mut self, entry: Entry<'_>, more: bool) {
-        use crate::ext_header::{EXT_ENC_MASK, EXT_FLAG_Z};
-        let (encoding, body) = match entry.body {
-            EntryBody::Unit => (0, None),
-            EntryBody::Zint(value) => (1, Some(Ok(value))),
-            EntryBody::Zbuf(bytes) => (2, Some(Err(bytes))),
-            EntryBody::Unknown(tag) => (tag, None),
-        };
-        let flags = (encoding << 5) & EXT_ENC_MASK | if more { EXT_FLAG_Z } else { 0 };
-        self.byte(entry.header & !(EXT_ENC_MASK | EXT_FLAG_Z) | flags);
-        match body {
-            Some(Ok(value)) => self.vle(value),
-            Some(Err(bytes)) => self.zbuf(bytes),
-            None => {}
-        }
+        let Ok(()) = entry.put(self, more);
     }
 
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
@@ -232,7 +216,11 @@ const EXT_FLAG_Z: u8 = 0x80;
 
 /// One extension entry as [`Layout::entry`] writes it: the header the entry is held with, whose
 /// encoding bits and `Z` bit the write states again, and the body.
-#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Entry<'e> {
     /// The id, the mandatory bit and whatever encoding and `Z` bits the entry was held with.
@@ -241,36 +229,69 @@ pub(crate) struct Entry<'e> {
     pub(crate) body: EntryBody<'e>,
 }
 
-/// The body of an extension entry, borrowed where it is held: none, a VLE, or a ZBuf's bytes. An
-/// entry of an encoding the protocol names no body for carries its encoding's two bits and no
-/// body, as the codec writes it.
-#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+/// The body of an extension entry, borrowed where it is held: a VLE, a ZBuf's bytes, or none.
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryBody<'e> {
-    /// No body.
-    Unit,
     /// A VLE.
     Zint(u64),
     /// The bytes, after their length.
     Zbuf(&'e [u8]),
-    /// An encoding no body is named for: its bits.
-    Unknown(u8),
+    /// No body, with the encoding bits the entry states: 0 for a unit, or an encoding the
+    /// protocol names no body for, written as the codec writes it. Only a held chain carries one.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    Bare(u8),
 }
 
-#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
 impl<'e> Entry<'e> {
+    /// The entry written into `w`: its header, with the encoding its body is written in and the
+    /// `Z` bit set where `more` says another entry follows, then the body. A transport message's
+    /// chain is written entry by entry from where its entries are held, as zenoh-pico writes each
+    /// from its field (`_z_msg_ext_encode`), and no list of the codec's entries is made to be
+    /// walked.
+    pub(crate) fn put<K: SceSink>(self, w: &mut K, more: bool) -> Result<(), K::Error> {
+        use crate::ext_header::{EXT_ENC_MASK, EXT_FLAG_Z};
+        let encoding = match self.body {
+            EntryBody::Zint(_) => 1,
+            EntryBody::Zbuf(_) => 2,
+            #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+            EntryBody::Bare(tag) => tag,
+        };
+        let flags = (encoding << 5) & EXT_ENC_MASK | if more { EXT_FLAG_Z } else { 0 };
+        w.write_u8(self.header & !(EXT_ENC_MASK | EXT_FLAG_Z) | flags)?;
+        match self.body {
+            EntryBody::Zint(value) => w.write_vle_u64(value),
+            EntryBody::Zbuf(bytes) => {
+                w.write_vle_u64(len_of(bytes.len()))?;
+                w.write_bytes(bytes)
+            }
+            #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+            EntryBody::Bare(_) => Ok(()),
+        }
+    }
+
     /// `entry`, a held chain's, with its body borrowed from it.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     pub(crate) fn of(entry: &'e crate::transport_profile::ExtEntryOwned) -> Self {
         use crate::transport_profile::ExtEntryOwnedVariant as Body;
         Self {
             header: entry.header,
             body: match &entry.body {
-                Body::CodecZenohExtUnit(_) => EntryBody::Unit,
+                Body::CodecZenohExtUnit(_) => EntryBody::Bare(0),
                 Body::CodecZenohExtZint(z) => EntryBody::Zint(z.value),
                 Body::CodecZenohExtZbuf(z) => {
                     EntryBody::Zbuf(z.value.as_bytes().into_inner().as_slice())
                 }
-                Body::Default { tag, .. } => EntryBody::Unknown(tag.get()),
+                Body::Default { tag, .. } => EntryBody::Bare(tag.get()),
             },
         }
     }
@@ -283,7 +304,8 @@ impl<'e> Entry<'e> {
     feature = "codec-declare",
     all(feature = "codec-push", feature = "alloc"),
     feature = "codec-init-body",
-    feature = "codec-open-body"
+    feature = "codec-open-body",
+    feature = "codec-join"
 ))]
 pub(crate) fn len_of(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
