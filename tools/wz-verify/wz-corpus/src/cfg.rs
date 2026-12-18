@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The attributes the readers act on: `cfg` predicates that hold only in a test build, a
-//! derived `Default`, a module's `path`.
+//! derived trait (`Default`, `Copy`), a module's `path`.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{Attribute, Expr, ExprLit, Lit, Meta};
@@ -51,12 +51,18 @@ pub(crate) fn predicate_requires_test(predicate: &[TokenTree]) -> bool {
 /// `#[derive(.., Default, ..)]`, or a `#[cfg_attr(P, .., derive(.., Default, ..))]` whose
 /// predicate does not require a test build.
 pub(crate) fn derives_default(attrs: &[Attribute]) -> bool {
+    derives(attrs, "Default")
+}
+
+/// Whether `attrs` derive the trait `name` in some build that is not a test build, read as
+/// [`derives_default`] reads `Default`.
+pub(crate) fn derives(attrs: &[Attribute], name: &str) -> bool {
     attrs.iter().any(|attr| {
         let Meta::List(list) = &attr.meta else {
             return false;
         };
         if attr.path().is_ident("derive") {
-            return names_default(list.tokens.clone());
+            return names_trait(list.tokens.clone(), name);
         }
         if !attr.path().is_ident("cfg_attr") {
             return false;
@@ -68,7 +74,7 @@ pub(crate) fn derives_default(attrs: &[Attribute]) -> bool {
         !predicate_requires_test(predicate)
             && applied.iter().any(|part| match part.as_slice() {
                 [TokenTree::Ident(ident), TokenTree::Group(group)] => {
-                    ident == "derive" && names_default(group.stream())
+                    ident == "derive" && names_trait(group.stream(), name)
                 }
                 _ => false,
             })
@@ -88,11 +94,11 @@ pub(crate) fn path_attr(attrs: &[Attribute]) -> Option<String> {
     })
 }
 
-/// Whether a derive list names `Default` (bare or as a path's last segment).
-fn names_default(tokens: TokenStream) -> bool {
+/// Whether a derive list names the trait `name` (bare or as a path's last segment).
+fn names_trait(tokens: TokenStream, name: &str) -> bool {
     tokens
         .into_iter()
-        .any(|tt| matches!(&tt, TokenTree::Ident(ident) if ident == "Default"))
+        .any(|tt| matches!(&tt, TokenTree::Ident(ident) if ident == name))
 }
 
 /// `tokens` split at their top-level commas, empty parts left out.

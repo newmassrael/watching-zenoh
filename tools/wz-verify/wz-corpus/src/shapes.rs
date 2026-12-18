@@ -3,7 +3,9 @@
 
 //! What each type and static of a file holds, read by the grammar (`syn`): every field of a
 //! struct, of an enum's variant and of a union, every `static`, and every `type` alias, each
-//! with the shape of the type it names.
+//! with the shape of the type it names; and what a reader of names needs of the file besides
+//! ([`crate::type_graph`]): each type it defines with its generic parameters, each name its `use`
+//! and `extern crate` items bring in, each inline module, and each `impl Copy`.
 //!
 //! A gate that asks where a layer keeps rows of a table reads the shape, not the text: a field's
 //! type written over several lines, nested generics and a path through `core::` or `alloc::`
@@ -87,6 +89,8 @@ pub struct Site {
     pub kind: SiteKind,
     /// The inline modules it is inside, outermost first, by their names.
     pub inline: Vec<String>,
+    /// Whether it is inside the body of a function, where no path from its module names it.
+    pub in_fn: bool,
     /// The type the field belongs to (`Engine`, `Engine::Running` for a variant's field); the
     /// static's own name.
     pub item: String,
@@ -104,11 +108,119 @@ pub struct Alias {
     pub shape: Shape,
 }
 
+/// What kind of type a file defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefKind {
+    Struct,
+    Enum,
+    Union,
+    Trait,
+    /// A `type` alias outside an `impl` or a trait.
+    Alias,
+}
+
+/// Whether a generic parameter takes a type or a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamKind {
+    Type,
+    Const,
+}
+
+/// A generic parameter of a type, lifetimes left out: a written argument names no storage of
+/// a lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub kind: ParamKind,
+    /// The type it stands for where an argument leaves it out (`R = ()`).
+    pub default: Option<Shape>,
+}
+
+/// A type a file defines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeDef {
+    pub kind: DefKind,
+    pub name: String,
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    /// Whether it is defined inside the body of a function.
+    pub in_fn: bool,
+    pub params: Vec<Param>,
+    /// The offset of its name.
+    pub at: usize,
+    /// The offset of the item's first token, its outer attributes' and doc comments' included.
+    pub item_start: usize,
+    /// The offset just past the item's last token.
+    pub end: usize,
+    /// Whether some build that is not a test build derives `Copy` for it.
+    pub derives_copy: bool,
+    /// What an alias stands for.
+    pub alias: Option<Shape>,
+}
+
+/// A type an impl of a trait gives an associated type of the trait:
+/// `impl<..> Trait for Self { type Name<..> = shape; }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssocType {
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    /// Whether the impl is inside the body of a function.
+    pub in_fn: bool,
+    /// The trait, by the last segment of its path.
+    pub trait_name: String,
+    /// The type the impl is for.
+    pub self_shape: Shape,
+    /// The impl's own generic parameters.
+    pub impl_params: Vec<Param>,
+    pub name: String,
+    /// The associated type's own generic parameters.
+    pub params: Vec<Param>,
+    pub shape: Shape,
+    /// The offset of its name.
+    pub at: usize,
+}
+
+/// One name a `use` (or an `extern crate`) brings into its module, or one glob.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseDecl {
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    /// Whether it is inside the body of a function, whose scope alone it serves.
+    pub in_fn: bool,
+    /// The path as written, each segment unraw; `::` first for a path from the extern prelude
+    /// (`use ::x`, `extern crate x`).
+    pub path: Vec<String>,
+    /// The name it binds (the last segment, or its `as` name); None for a glob, whose path is
+    /// the module it opens.
+    pub bind: Option<String>,
+}
+
+/// An inline module, `mod name { .. }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineMod {
+    /// The inline modules it is inside, outermost first.
+    pub inline: Vec<String>,
+    pub name: String,
+}
+
+/// An `impl Copy for <Type>` of the file: the type's last segment, in the inline modules the
+/// `impl` is inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyImpl {
+    pub inline: Vec<String>,
+    pub name: String,
+}
+
 /// What the types and statics of a file hold. Nothing that exists only in a test build is in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shapes {
     pub sites: Vec<Site>,
     pub aliases: Vec<Alias>,
+    pub defs: Vec<TypeDef>,
+    pub uses: Vec<UseDecl>,
+    pub mods: Vec<InlineMod>,
+    pub copy_impls: Vec<CopyImpl>,
+    pub assoc_types: Vec<AssocType>,
 }
 
 impl Shapes {
@@ -205,13 +317,106 @@ struct Reader {
     shapes: Shapes,
     /// The inline modules the visit is inside.
     inline: Vec<String>,
+    /// How many function bodies the visit is inside.
+    in_fn: usize,
+}
+
+/// The generic parameters of `generics` that an argument names: its types and its values.
+fn params_of(generics: &syn::Generics) -> Vec<Param> {
+    generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            syn::GenericParam::Type(ty) => Some(Param {
+                name: ty.ident.unraw().to_string(),
+                kind: ParamKind::Type,
+                default: ty.default.as_ref().map(shape_of),
+            }),
+            syn::GenericParam::Const(value) => Some(Param {
+                name: value.ident.unraw().to_string(),
+                kind: ParamKind::Const,
+                default: None,
+            }),
+            syn::GenericParam::Lifetime(_) => None,
+        })
+        .collect()
+}
+
+/// Each name `tree` binds under `prefix`, as (path, bind); a glob's bind is None.
+fn use_paths(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, Option<String>)>,
+) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.unraw().to_string());
+            use_paths(&path.tree, prefix, out);
+            prefix.pop();
+        }
+        syn::UseTree::Name(name) => {
+            let name = name.ident.unraw().to_string();
+            if name == "self" {
+                if let Some(last) = prefix.last() {
+                    out.push((prefix.clone(), Some(last.clone())));
+                }
+            } else {
+                let mut path = prefix.clone();
+                path.push(name.clone());
+                out.push((path, Some(name)));
+            }
+        }
+        syn::UseTree::Rename(rename) => {
+            let bound = rename.rename.unraw().to_string();
+            // `use Trait as _` brings a trait's methods in and binds no name.
+            if bound == "_" {
+                return;
+            }
+            let name = rename.ident.unraw().to_string();
+            let mut path = prefix.clone();
+            if name != "self" {
+                path.push(name);
+            }
+            out.push((path, Some(bound)));
+        }
+        syn::UseTree::Glob(_) => out.push((prefix.clone(), None)),
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                use_paths(item, prefix, out);
+            }
+        }
+    }
 }
 
 impl Reader {
+    fn def(
+        &mut self,
+        kind: DefKind,
+        span: std::ops::Range<usize>,
+        ident: &syn::Ident,
+        generics: &syn::Generics,
+        attrs: &[Attribute],
+        alias: Option<Shape>,
+    ) {
+        self.shapes.defs.push(TypeDef {
+            kind,
+            name: ident.unraw().to_string(),
+            inline: self.inline.clone(),
+            in_fn: self.in_fn > 0,
+            params: params_of(generics),
+            at: ident.span().byte_range().start,
+            item_start: span.start,
+            end: span.end,
+            derives_copy: cfg::derives(attrs, "Copy"),
+            alias,
+        });
+    }
+
     fn site(&mut self, kind: SiteKind, item: String, field: String, at: usize, ty: &Type) {
         self.shapes.sites.push(Site {
             kind,
             inline: self.inline.clone(),
+            in_fn: self.in_fn > 0,
             item,
             field,
             at,
@@ -275,6 +480,8 @@ fn item_attrs(item: &syn::Item) -> &[Attribute] {
         syn::Item::Trait(i) => &i.attrs,
         syn::Item::Type(i) => &i.attrs,
         syn::Item::Union(i) => &i.attrs,
+        syn::Item::Use(i) => &i.attrs,
+        syn::Item::ExternCrate(i) => &i.attrs,
         _ => &[],
     }
 }
@@ -324,16 +531,136 @@ impl<'ast> Visit<'ast> for Reader {
         }
     }
 
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.in_fn += 1;
+        visit::visit_item_fn(self, item);
+        self.in_fn -= 1;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.in_fn += 1;
+        visit::visit_impl_item_fn(self, item);
+        self.in_fn -= 1;
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.in_fn += 1;
+        visit::visit_trait_item_fn(self, item);
+        self.in_fn -= 1;
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if let Some((_, path, _)) = &item.trait_ {
+            let trait_name = path
+                .segments
+                .last()
+                .map(|segment| segment.ident.unraw().to_string())
+                .unwrap_or_default();
+            for impl_item in &item.items {
+                let syn::ImplItem::Type(ty) = impl_item else {
+                    continue;
+                };
+                if cfg::requires_test(&ty.attrs) {
+                    continue;
+                }
+                self.shapes.assoc_types.push(AssocType {
+                    inline: self.inline.clone(),
+                    in_fn: self.in_fn > 0,
+                    trait_name: trait_name.clone(),
+                    self_shape: shape_of(&item.self_ty),
+                    impl_params: params_of(&item.generics),
+                    name: ty.ident.unraw().to_string(),
+                    params: params_of(&ty.generics),
+                    shape: shape_of(&ty.ty),
+                    at: ty.ident.span().byte_range().start,
+                });
+            }
+        }
+        let copy = item
+            .trait_
+            .as_ref()
+            .and_then(|(_, path, _)| path.segments.last())
+            .is_some_and(|segment| segment.ident == "Copy");
+        if copy {
+            if let Type::Path(ty) = &*item.self_ty {
+                if let Some(last) = ty.path.segments.last() {
+                    self.shapes.copy_impls.push(CopyImpl {
+                        inline: self.inline.clone(),
+                        name: last.ident.unraw().to_string(),
+                    });
+                }
+            }
+        }
+        visit::visit_item_impl(self, item);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let mut prefix = Vec::new();
+        if item.leading_colon.is_some() {
+            prefix.push("::".to_string());
+        }
+        let mut found = Vec::new();
+        use_paths(&item.tree, &mut prefix, &mut found);
+        for (path, bind) in found {
+            self.shapes.uses.push(UseDecl {
+                inline: self.inline.clone(),
+                in_fn: self.in_fn > 0,
+                path,
+                bind,
+            });
+        }
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        let name = item.ident.unraw().to_string();
+        let bind = item
+            .rename
+            .as_ref()
+            .map_or_else(|| name.clone(), |(_, rename)| rename.unraw().to_string());
+        if bind != "_" {
+            self.shapes.uses.push(UseDecl {
+                inline: self.inline.clone(),
+                in_fn: self.in_fn > 0,
+                path: vec!["::".to_string(), name],
+                bind: Some(bind),
+            });
+        }
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.def(
+            DefKind::Trait,
+            syn::spanned::Spanned::span(item).byte_range(),
+            &item.ident,
+            &item.generics,
+            &item.attrs,
+            None,
+        );
+        visit::visit_item_trait(self, item);
+    }
+
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if item.content.is_none() {
             return;
         }
+        self.shapes.mods.push(InlineMod {
+            inline: self.inline.clone(),
+            name: item.ident.unraw().to_string(),
+        });
         self.inline.push(item.ident.unraw().to_string());
         visit::visit_item_mod(self, item);
         self.inline.pop();
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.def(
+            DefKind::Struct,
+            syn::spanned::Spanned::span(item).byte_range(),
+            &item.ident,
+            &item.generics,
+            &item.attrs,
+            None,
+        );
         self.fields(
             SiteKind::Struct,
             &item.ident.unraw().to_string(),
@@ -343,12 +670,28 @@ impl<'ast> Visit<'ast> for Reader {
     }
 
     fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
+        self.def(
+            DefKind::Union,
+            syn::spanned::Spanned::span(item).byte_range(),
+            &item.ident,
+            &item.generics,
+            &item.attrs,
+            None,
+        );
         let fields = Fields::Named(item.fields.clone());
         self.fields(SiteKind::Union, &item.ident.unraw().to_string(), &fields);
         visit::visit_item_union(self, item);
     }
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        self.def(
+            DefKind::Enum,
+            syn::spanned::Spanned::span(item).byte_range(),
+            &item.ident,
+            &item.generics,
+            &item.attrs,
+            None,
+        );
         let name = item.ident.unraw().to_string();
         for variant in &item.variants {
             if cfg::requires_test(&variant.attrs) {
@@ -377,6 +720,14 @@ impl<'ast> Visit<'ast> for Reader {
             name: item.ident.unraw().to_string(),
             shape: shape_of(&item.ty),
         });
+        self.def(
+            DefKind::Alias,
+            syn::spanned::Spanned::span(item).byte_range(),
+            &item.ident,
+            &item.generics,
+            &item.attrs,
+            Some(shape_of(&item.ty)),
+        );
         visit::visit_item_type(self, item);
     }
 
@@ -391,7 +742,105 @@ impl<'ast> Visit<'ast> for Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shape, Shapes, SiteKind};
+    use super::{DefKind, ParamKind, Shape, Shapes, SiteKind};
+
+    #[test]
+    fn every_type_use_and_inline_module_is_read_with_where_it_is() {
+        let text = "use crate::a::{B, c::D as E, f::*};\nuse ::dep::Row;\nextern crate alloc as heap;\n\
+                    use self::g as _;\n\
+                    /// A slot.\n#[derive(Clone, Copy)]\npub struct Slot<T, const N: usize, R = u8>(T, R);\n\
+                    #[cfg_attr(test, derive(Copy))]\nenum Only { A }\n\
+                    pub type Alias = Slot<u8, 4>;\n\
+                    trait Tr {}\nunion U { a: u8 }\nimpl Copy for U {}\n\
+                    mod inner { struct Deep; }\n\
+                    fn body() { struct Local; use x::Y; }\n";
+        let shapes = parse(text);
+        let defs: Vec<(DefKind, String, bool, bool)> = shapes
+            .defs
+            .iter()
+            .map(|d| {
+                (
+                    d.kind,
+                    format!("{}{}", d.inline.join("::"), d.name),
+                    d.in_fn,
+                    d.derives_copy,
+                )
+            })
+            .collect();
+        assert_eq!(
+            defs,
+            [
+                (DefKind::Struct, "Slot".to_string(), false, true),
+                (DefKind::Enum, "Only".to_string(), false, false),
+                (DefKind::Alias, "Alias".to_string(), false, false),
+                (DefKind::Trait, "Tr".to_string(), false, false),
+                (DefKind::Union, "U".to_string(), false, false),
+                (DefKind::Struct, "innerDeep".to_string(), false, false),
+                (DefKind::Struct, "Local".to_string(), true, false),
+            ]
+        );
+        let slot = &shapes.defs[0];
+        let params: Vec<(&str, ParamKind, bool)> = slot
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.kind, p.default.is_some()))
+            .collect();
+        assert_eq!(
+            params,
+            [
+                ("T", ParamKind::Type, false),
+                ("N", ParamKind::Const, false),
+                ("R", ParamKind::Type, true)
+            ]
+        );
+        assert!(text[slot.item_start..].starts_with("/// A slot."));
+        assert!(text[..slot.end].ends_with("(T, R);"));
+        assert!(shapes.defs[2].alias.is_some());
+        let uses: Vec<(String, Option<&str>, bool)> = shapes
+            .uses
+            .iter()
+            .map(|u| (u.path.join("::"), u.bind.as_deref(), u.in_fn))
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                ("crate::a::B".to_string(), Some("B"), false),
+                ("crate::a::c::D".to_string(), Some("E"), false),
+                ("crate::a::f".to_string(), None, false),
+                ("::::dep::Row".to_string(), Some("Row"), false),
+                ("::::alloc".to_string(), Some("heap"), false),
+                ("x::Y".to_string(), Some("Y"), true),
+            ]
+        );
+        let copies: Vec<&str> = shapes.copy_impls.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(copies, ["U"]);
+        let mods: Vec<&str> = shapes.mods.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(mods, ["inner"]);
+        let assoc = parse(
+            "impl<A> Parts for Rows<A> {\n    type Row = Peer;\n    type Told<K> = Vec<K>;\n    \
+             #[cfg(test)]\n    type Probe = u8;\n    fn f() {}\n}\nimpl Rows<u8> {}\n",
+        )
+        .assoc_types;
+        let read: Vec<(&str, &str, usize, usize, String)> = assoc
+            .iter()
+            .map(|a| {
+                (
+                    a.trait_name.as_str(),
+                    a.name.as_str(),
+                    a.impl_params.len(),
+                    a.params.len(),
+                    format!("{:?}", a.self_shape.last().map(|s| s.ident.as_str())),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Parts", "Row", 1, 0, "Some(\"Rows\")".to_string()),
+                ("Parts", "Told", 1, 1, "Some(\"Rows\")".to_string()),
+            ]
+        );
+    }
 
     fn parse(text: &str) -> Shapes {
         Shapes::parse(text).expect("the fixture parses")

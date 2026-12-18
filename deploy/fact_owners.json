@@ -1151,4 +1151,190 @@
     "wz-runtime-coop::link_storage::LinkTables.rx",
     "wz-runtime-coop::link_storage::LinkTables.tx"
   ]
+,
+  "entities": [
+    {
+      "id": "link",
+      "what": "a link to a peer: its socket and flow, the remote id and kind, the rx sequence numbers, the lease, the defragmentation and the life",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/transport/transport.h:117 _z_transport_peer_unicast_t",
+      "owner": [
+        "wz-session-core::transport_table::Peer"
+      ],
+      "lane": "ONE-link",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::peer_rx::PeerRx",
+        "wz-session-core::link_life::UnicastLink",
+        "wz-session-core::face_rejoin::FaceRejoin",
+        "wz-runtime-coop::stream_link::StreamFlow"
+      ],
+      "identity": [
+        "wz-session-core::session_tables::FaceId",
+        "wz-runtime-coop::faces::FaceId",
+        "wz-router-core::face::FaceId"
+      ],
+      "holders": []
+    },
+    {
+      "id": "group",
+      "what": "a member of a multicast group: its receive row and its interceptors",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/transport/transport.h:91 _z_transport_peer_multicast_t",
+      "owner": [
+        "wz-session-core::transport_table::Peer"
+      ],
+      "lane": "ONE-group",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::multicast_dispatch::PeerSlot",
+        "wz-capi-coop::engine::ingress::GroupPeer"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "decl",
+      "what": "a declared entity and its key expression: kind, key, id, callback",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/session/session.h:84 _z_subscription_t",
+      "owner": [
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::DeclaredRow",
+        "wz-session-core::session_tables::KeyexprRow"
+      ],
+      "lane": "ONE-decl",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::session_tables::DeclaredRow",
+        "wz-session-core::session_tables::KeyexprRow",
+        "wz-capi-pico::keyexpr::DeclaredKeyexpr",
+        "wz-capi-c::keyexpr::DeclaredKeyexpr",
+        "wz-capi-coop::engine::RowRecord"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "sub",
+      "what": "a subscriber: its row and its callback",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/net/subscribe.h:30 _z_subscriber_t",
+      "owner": [
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::SubscriberRow"
+      ],
+      "lane": "ONE-sub",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::session_tables::SubscriberRow",
+        "wz-capi-c::sub::SubscriberHolder"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "publisher",
+      "what": "a publisher: its key, its QoS and its write filter",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/net/publish.h:30 _z_publisher_t",
+      "owner": [
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::WriteFilterRow"
+      ],
+      "lane": "ONE-put",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::session_tables::WriteFilterRow",
+        "wz-capi-pico::pubsub::PlainPublisher",
+        "wz-capi-pico::pubsub::PublisherQos",
+        "wz-capi-c::publisher::PublisherState"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "query",
+      "what": "a pending get: its legs and its held replies",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/session/session.h:187 _z_pending_query_t",
+      "owner": [
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::reply_hold::HeldReply",
+        "wz-session-core::get_legs::OwedLegs"
+      ],
+      "lane": "ONE-query",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::reply_hold::HeldReply",
+        "wz-session-core::get_legs::OwedLegs",
+        "wz-capi-pico::get::QueryStated",
+        "wz-capi-pico::get::KeptReply"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "session",
+      "what": "the session",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/net/session.h:121 _z_session_t",
+      "owner": [
+        "wz-session-core::session_state::SessionState"
+      ],
+      "lane": "ONE-session",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::session_state::SessionState"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "interest",
+      "what": "an interest: what it asks and what it was told",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/session/session.h:245 _z_session_interest_t",
+      "owner": [
+        "wz-session-core::session_tables::SessionTables",
+        "wz-session-core::session_tables::OpenedInterest"
+      ],
+      "lane": "ONE-interest",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-session-core::session_tables::OpenedInterest",
+        "wz-session-core::interest_build::InterestAsk",
+        "wz-session-core::app_link_table::LinkInterest",
+        "wz-capi-coop::engine::InterestTimeout"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "scout",
+      "what": "a scout and the hellos it hears",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/protocol/core.h:234 _z_hello_t",
+      "owner": [],
+      "lane": "ONE-scout",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-capi-coop::scout::scouted::Scouted",
+        "wz-capi-pico::scout::HelloState",
+        "wz-capi-pico::scout::KeptHello",
+        "wz-capi-pico::scout::OwnedHello",
+        "wz-capi-c::scout::HelloState"
+      ],
+      "identity": [],
+      "holders": []
+    },
+    {
+      "id": "value",
+      "what": "a value: its bytes and its encoding",
+      "pico": "vendor/zenoh-pico/include/zenoh-pico/collections/bytes.h:42 _z_bytes_t",
+      "owner": [],
+      "lane": "ONE-value",
+      "lane_owner": "one-owner-1218",
+      "seeds": [
+        "wz-capi-c::bytes::BytesState",
+        "wz-capi-c::encoding::EncodingState",
+        "wz-capi-pico::encoding::EncodingState",
+        "wz-capi-pico::encoding::HeldEncoding"
+      ],
+      "identity": [],
+      "holders": []
+    }
+  ],
+  "duplicates": []
 }
