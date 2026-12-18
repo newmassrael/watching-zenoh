@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Register codec-rx-C2: the codec's one chain walker as a step (walk_chain_with and read_body second instances, the by-value argument tuples).
+'''
+changes = '''
+deploy/size-steps/register/codec-rx-C2.toml; codec-rx.md section 3 line.
+'''
+verification = '''
+Docs and register only; size_register_gate --check rc 0 (lane).
+'''
+carry = '''
+SCE request with SR31.
+'''
