@@ -1156,12 +1156,12 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
         [
             ("link group receive record", 1, 32),
             ("link group receive buffers", 1, 2_048),
-            ("group rows", 1, 11_784),
+            ("group rows", 1, 11_008),
         ],
         "the rows that hold the group"
     );
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
-    assert_eq!(bytes, 13_864, "the bytes of the group's rows");
+    assert_eq!(bytes, 13_088, "the bytes of the group's rows");
 }
 
 /// The bytes each holder of a group's state takes over the simulated world's links, in the form of
@@ -1182,16 +1182,16 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         held,
         [
-            ("group row", 11_784),
+            ("group row", 11_008),
             ("read slot", 64),
             ("send part", 24),
             ("join", 8),
             ("session place", 144),
-            ("join row", 1_272),
+            ("join row", 1_280),
             ("transmit state", 1_120),
             ("link cell", 16),
             ("join facts", 64),
-            ("row cells", 72),
+            ("row cells", 80),
             ("member table", 9_088),
             ("member buffers", 88),
             ("plan", 352),
@@ -1199,7 +1199,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 11_872, "the three held apart");
+    assert_eq!(apart, 11_096, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
