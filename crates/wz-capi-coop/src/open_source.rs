@@ -219,6 +219,9 @@ fn write_text(
 }
 
 /// The text of an endpoint its row holds ([`row_text`]).
+// Held on the one frame that writes the row and dropped there, never in a collection: a boxed
+// variant would take the heap for what that frame holds anyway.
+#[allow(clippy::large_enum_variant)]
 enum RowText<'a> {
     /// The endpoint's text as far as its reading reads, or whole.
     Read(&'a str),
