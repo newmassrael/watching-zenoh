@@ -2,9 +2,12 @@ title = "the lease judged while the session's phase is established, with no flag
 design = "docs/size/steps/lease-two-tasks.md"
 section = "4.3"
 status = "not-started"
+change = "I668f703e56cc74196217c4efe318852af2be43ec"
 families = ["lease"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "lease-one"
 estimate = [40, 100]
 deletes = ["drive::lease_monitored", "LinkState::set_lease_armed", "LinkState::stamps_while"]
 after = ["LO-2"]
+# Read whole with LO-1, LO-2 and LO-4 (the landed rows' reason); its bytes with LO-2's are in
+# LO-2's note, the two readers that stay (+9 each) among them.

@@ -4,6 +4,6 @@ section = "2.2"
 status = "folded"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-group"
+owner = "group-one"
 estimate = [1700, 2300]
 into = ["G0-L"]

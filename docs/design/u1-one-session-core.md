@@ -1579,7 +1579,8 @@ same order.
    what the settle tells is an event and not a record. `GroupPump::leave` hands `Unread`, which
    walks nothing: a leave's step ends at `begin`. Since the group's turn became one body the walk
    and the waits between two of its reads are `StepReads::run`, which reads for a `RunReader`, and
-   a leave is `GroupStep::stop`, which begins no step.
+   a leave is a step whose stop is asked, which ends at its begin (`GroupStep::begin`), reading
+   nothing.
 
 **Acceptance.**
 

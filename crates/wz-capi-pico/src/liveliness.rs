@@ -844,12 +844,11 @@ mod tests {
         assert_eq!(TOKEN_FACTS.retraction.names_key(None), Some(true));
     }
 
-    /// A token's block holds its handle: the session's engine, one count of it, and the token's
-    /// row, with no place of the session's taken for it; its undeclaration retracts the row once,
-    /// gives the count back and leaves the block null, and the drop of the null block after it
-    /// does nothing. The CONTROL is the session's count of its engine before the declaration.
-    /// Turned red by a release that leaves the row standing, one that keeps the count, or a block
-    /// that holds anything but the handle.
+    /// A token's block holds its handle: the session's engine, held weakly, and the token's row,
+    /// with no place of the session's taken for it; its undeclaration retracts the row once and
+    /// leaves the block null, and the drop of the null block after it does nothing. The count of
+    /// the engine is the session's alone throughout. Turned red by a release that leaves the row
+    /// standing, a block that counts the engine, or a block that holds anything but the handle.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -884,8 +883,8 @@ mod tests {
         );
         assert_eq!(
             EngineHold::holders(&engine),
-            before + 1,
-            "the block holds one count of the engine"
+            before,
+            "the block holds no count of the engine"
         );
         // SAFETY: the token declared above, let go of once here, then its null block again.
         unsafe {
@@ -897,11 +896,7 @@ mod tests {
                 wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
                 "its undeclaration retracted it"
             );
-            assert_eq!(
-                EngineHold::holders(&engine),
-                before,
-                "and gave its count back"
-            );
+            assert_eq!(EngineHold::holders(&engine), before, "and keeps none after");
             assert!(
                 !z_internal_liveliness_token_check(&token),
                 "the block is null"

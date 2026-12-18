@@ -123,17 +123,19 @@ unsafe fn token_state(
     let Some(token) = token else {
         return Z_ERR_NULL;
     };
-    let engine = EngineHold::as_ref(token.engine());
-    let state = if wz_capi_port::SessionApi::is_closed(engine) {
-        zext_liveliness_token_state_t {
+    let engine = token.engine();
+    let state = match engine.as_ref().map(EngineHold::as_ref) {
+        Some(engine) if !wz_capi_port::SessionApi::is_closed(engine) => {
+            match wz_capi_port::SessionApi::token_state(engine, token.row()) {
+                Some(state) => token_state_of(state),
+                None => return ZEXT_ERR_UNSUPPORTED,
+            }
+        }
+        // A session gone is one closed before it.
+        _ => zext_liveliness_token_state_t {
             phase: ZEXT_TOKEN_CLOSED,
             ..UNTOLD
-        }
-    } else {
-        match wz_capi_port::SessionApi::token_state(engine, token.row()) {
-            Some(state) => token_state_of(state),
-            None => return ZEXT_ERR_UNSUPPORTED,
-        }
+        },
     };
     out.put(&state);
     Z_OK

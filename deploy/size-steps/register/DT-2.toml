@@ -1,0 +1,10 @@
+title = "every kind declared through the sink, a refused tell undeclaring the row in the tables"
+design = "docs/size/steps/one-declaration-table.md"
+section = "6"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [1500, 3000]
+deletes = ["SessionTables::name_key", "Declarations::tell_keys", "SessionTables::tell_keyexpr", "SessionTables::untell", "SessionTables::untell_keyexpr", "KeyTold", "NotDeclared"]
+after = ["DT-1"]

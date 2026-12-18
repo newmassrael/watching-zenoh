@@ -4,7 +4,7 @@ section = "2.4"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-group"
+owner = "group-one"
 # The open's bodies of the cell, 12,582 B, to 5,630 or less against zenoh-pico's 4,510 (section
 # 2.4, body by body); the low end leaves the three switched bodies of section 5 where they are.
 estimate = [5200, 6950]

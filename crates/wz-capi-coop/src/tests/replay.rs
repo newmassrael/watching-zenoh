@@ -587,7 +587,7 @@ fn a_put_by_each_way_of_its_own_names_its_key_whole_on_a_new_link_not_told_it() 
     let set = {
         let mut id = [0_u8; wz_session_core::peer_target::MAX_PEER_ID_BYTES];
         let zid = super::config_zid(super::ROUTER_ZID).expect("the router's id");
-        id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+        id[..zid.len()].copy_from_slice(&zid);
         [id]
     };
     let blocking = || PublishOptions::put().with_congestion_control(CongestionControl::Block);

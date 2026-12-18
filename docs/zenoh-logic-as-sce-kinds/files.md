@@ -875,6 +875,14 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/usrpwd_file.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config.rs` | S5 | |
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
+| `crates/wz-own/src/claim.rs` | S9 | |
+| `crates/wz-own/src/count.rs` | S9 | |
+| `crates/wz-own/src/interleavings.rs` | excluded: test | loom's scenarios of the kernel's counts and claims, compiled only in a test build with `--cfg loom`. |
+| `crates/wz-own/src/lib.rs` | S9 | |
+| `crates/wz-own/src/owed.rs` | S9 | |
+| `crates/wz-own/src/sequences.rs` | excluded: test | Every short sequence of the kernel's operations run against a model of its holders, compiled only in a test build. |
+| `crates/wz-own/src/sync.rs` | S9 | |
+| `crates/wz-own/src/under.rs` | S9 | |
 | `crates/wz-package-face/src/lib.rs` | S10 | |
 | `crates/wz-package-slot/src/lib.rs` | S10 | |
 | `crates/wz-packet-socket/src/lib.rs` | S9 | |

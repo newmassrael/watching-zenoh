@@ -57,7 +57,8 @@ const _: () = assert!(
 /// delivered to members of that group on the same host. `os-default` leaves the operating
 /// system's setting alone. `on` and `off` set it on every multicast socket the node opens:
 /// `on` is for nodes that share a host and must hear one another, `off` for a node that
-/// must not hear its own host's traffic.
+/// must not hear its own host's traffic. A build without the multicast-loopback capability
+/// has only os-default.
 /// Upstream: Never sets IP_MULTICAST_LOOP on a multicast socket, so each sending socket
 /// keeps the operating system's setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5976,7 +5977,7 @@ impl PolicyValue for MulticastLoopback {
     const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];
     const IDS: &'static [&'static str] = &["os-default", "on", "off"];
     const NAMES: &'static str = "multicast-loopback\0os-default\0on\0off";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OS_DEFAULT"),
             option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_ON"),
@@ -5984,6 +5985,7 @@ impl PolicyValue for MulticastLoopback {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-multicast-loopback"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6000,6 +6002,21 @@ impl PolicyValue for MulticastLoopback {
     }
 }
 
+impl MulticastLoopback {
+    /// The domain the build states of `multicast-loopback`, read as though it carried
+    /// `carries-multicast-loopback`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OS_DEFAULT"),
+            option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_ON"),
+            option_env!("WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OFF"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     MulticastLoopback::stated().is_some(),
     "a WZ_POLICY_* value is not one of its policy's choices"
@@ -6010,6 +6027,7 @@ const _: () = assert!(
     "the default of multicast-loopback is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-multicast-loopback")]
 impl PolicyField for MulticastLoopback {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::MulticastLoopback);
 
@@ -18744,7 +18762,8 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 54] = [
+const CARRIED: [bool; 55] = [
+    cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -18819,6 +18838,7 @@ const fn count_set(flags: &[bool]) -> usize {
 /// [`POLICIES`]: what a row of the table reaches the field and the policy's names through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotField {
+    #[cfg(feature = "carries-multicast-loopback")]
     MulticastLoopback,
     TcpKeepalive,
     UdpInterfaceBind,
@@ -18997,6 +19017,7 @@ impl SnapshotField {
     /// The policy's id, then each value's after a NUL.
     pub(crate) const fn names(self) -> &'static str {
         match self {
+            #[cfg(feature = "carries-multicast-loopback")]
             Self::MulticastLoopback => MulticastLoopback::NAMES,
             Self::TcpKeepalive => TcpKeepalive::NAMES,
             Self::UdpInterfaceBind => UdpInterfaceBind::NAMES,
@@ -19183,6 +19204,7 @@ impl SnapshotField {
 /// field reads. A table, not a match over the fields: the arms of a match are constants the
 /// compiler specializes that reader and writer into, a body of code for each policy.
 static HELD_AT: [HeldAt; POLICY_COUNT] = [
+    #[cfg(feature = "carries-multicast-loopback")]
     field_held!(MulticastLoopback, multicast_loopback),
     field_held!(TcpKeepalive, tcp_keepalive),
     field_held!(UdpInterfaceBind, udp_interface_bind),
@@ -19359,11 +19381,12 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 64 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 63 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
 pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
+    #[cfg(feature = "carries-multicast-loopback")]
     PolicyEntry::of::<MulticastLoopback>(),
     PolicyEntry::of::<TcpKeepalive>(),
     PolicyEntry::of::<UdpInterfaceBind>(),
@@ -19664,6 +19687,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 112] = [
 const PROFILE_STANDARD: Profile = Profile {
     id: "standard",
     statements: PolicySet::declared(&[
+        #[cfg(feature = "carries-multicast-loopback")]
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
         Statement::new("udp-interface-bind", "address"),
@@ -19834,7 +19858,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 58 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 57 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -19842,6 +19866,7 @@ const _: () = assert!(PROFILE_STANDARD.statements.len() == 58 + count_set(&CARRI
 const PROFILE_EXTENDED: Profile = Profile {
     id: "extended",
     statements: PolicySet::declared(&[
+        #[cfg(feature = "carries-multicast-loopback")]
         Statement::new("multicast-loopback", "os-default"),
         Statement::new("tcp-keepalive", "on"),
         Statement::new("udp-interface-bind", "address"),
@@ -20012,7 +20037,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 57 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];

@@ -1726,6 +1726,50 @@ fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
     });
 }
 
+/// A matching listener's row on a filter is named by its word as an entity's, its whole
+/// generation in it: the word under a listener's tag with another generation above the 16 bits a
+/// handle names is answered unknown and lets the listener be, and its own word retracts it (the
+/// CONTROL). Turned red by a listener named by its handle's 32 bits (`Handle::to_word`), or an
+/// undeclaration of a listener's row that reads its word's low half alone.
+#[test]
+fn a_filters_listener_is_named_by_its_whole_generation() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let on = filter(&engine, FilterPlane::Subscribers, "demo/gen/1").expect("a row is free");
+        let token = Arc::new(());
+        let alive = Arc::downgrade(&token);
+        let listener = engine
+            .declare_filter_matching_listener(
+                on,
+                MatchingSink::shared(move |_matching: bool| {
+                    let _ = &token;
+                }),
+            )
+            .expect("a row is free");
+        let word = listener.as_matching().expect("a listener's tag");
+        assert_eq!(
+            word >> wz_session_core::session_tables::ENTITY_WORD_TABLE_SHIFT,
+            u64::from(wz_session_core::session_tables::DeclaredTable::MatchingListeners as u8),
+            "its word names its table as an entity's"
+        );
+        let other = wz_capi_port::EntityRow::of_matching(word + (1 << 32));
+        assert_eq!(
+            engine.undeclare_entity(other),
+            wz_capi_port::Retraction::Unknown
+        );
+        assert!(alive.upgrade().is_some(), "the listener stands");
+        assert_eq!(
+            engine.undeclare_entity(listener),
+            wz_capi_port::Retraction::Retracted,
+            "CONTROL"
+        );
+        assert!(alive.upgrade().is_none(), "its own word took it");
+        engine.undeclare_write_filter(on);
+    });
+}
+
 /// A write filter's undeclaration retires the matching listeners declared on it, their callbacks let
 /// go of by the time it returns, as zenoh-pico's filter takes its callbacks with it, and a
 /// listener's own undeclaration after that lets go of nothing more. A listener is undeclared by

@@ -1,0 +1,10 @@
+title = "a declared key held once by its row, the row numbered once"
+design = "docs/size/steps/one-declaration-table.md"
+section = "6"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [1200, 2200]
+deletes = ["number_and_hold", "take_holds", "KeyForm::handed", "SessionTables::declare_own"]
+after = ["DT-3"]

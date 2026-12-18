@@ -122,7 +122,7 @@ fn a_put_to_a_set_of_nodes_takes_nothing_of_the_heap() {
     let set = NODES.map(|byte| {
         let mut id = [0u8; MAX_PEER_ID_BYTES];
         let zid = config_zid(byte).expect("the config's id");
-        id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+        id[..zid.len()].copy_from_slice(&zid);
         id
     });
     let stated =

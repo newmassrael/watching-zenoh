@@ -22,6 +22,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::{commit_span, LateBlock, LateRef};
+use wz_own::RetiresFirst;
 use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::Arena;
@@ -159,7 +160,7 @@ type TakenWithArena<S, E> = (Taken<S, E>, NonNull<u8>, ImageTail);
 /// tables take their memory on use. Refused, having taken nothing, when the memory has no room for
 /// it.
 #[cfg(any(wz_on_use, test))]
-pub(crate) fn take<S: ZeroEmpty, E>(
+pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
     memory: &'static dyn ArenaMemory,
 ) -> Result<Taken<S, E>, ArenaRefused> {
     let (base, _) = take_block(
@@ -187,7 +188,7 @@ pub(crate) fn take<S: ZeroEmpty, E>(
 /// them before it writes one (`ImageState::late`).
 #[cfg(not(wz_on_use))]
 #[inline(always)]
-pub(crate) fn take_with_arena<S: ZeroEmpty, E>(
+pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
     rows: usize,
     bytes: usize,
     #[cfg(wz_rows_late)] late: bool,
@@ -277,10 +278,7 @@ fn take_tail(
     // SAFETY: the count is live (the head's, held until the state's owner lets go), so this one is
     // taken for the arena; its last holder gives the block back to a memory that is `Sync`
     // (`ArenaMemory`), which any thread may.
-    let hold = unsafe {
-        base.cast::<Kept>().as_ref().retain();
-        KeptHold::of(base.cast())
-    };
+    let hold = unsafe { KeptHold::another_of(base.cast()) };
     // SAFETY: the arena starts `at` bytes into the block, inside it (`Layout::extend`).
     let at = unsafe { NonNull::new_unchecked(base.as_ptr().add(at)) };
     Ok((
@@ -299,17 +297,18 @@ fn take_tail(
 /// # Safety
 /// `head` is the head of a block [`take_block`] reserved for it, its count of one holder this
 /// call's to hand on, its state zero and its engine's place free, and nothing else reaches the two.
-unsafe fn taken<S: ZeroEmpty, E>(head: NonNull<ImageHead<S, E>>) -> Taken<S, E> {
+unsafe fn taken<S: ZeroEmpty, E: RetiresFirst>(head: NonNull<ImageHead<S, E>>) -> Taken<S, E> {
     // SAFETY: the caller's: the count of one holder is this call's to hand on, and its last holder
     // gives the block back to a memory that is `Sync` (`ArenaMemory`).
     let hold = unsafe { KeptHold::of(head.cast()) };
     // SAFETY: the caller's: both places lie inside the head, so neither is null; the engine's is
-    // claimed once, here, and takes a count of its own (`SharedClaim::in_place`).
+    // claimed once, here, and takes a count of its own; its last holder retires the engine's
+    // children before the engine goes (`SharedClaim::in_place_retiring_first`).
     unsafe {
         let at = head.as_ptr();
-        let engine = SharedClaim::in_place(
+        let engine = SharedClaim::in_place_retiring_first(
             NonNull::new_unchecked(addr_of_mut!((*at).engine)),
-            hold.kept(),
+            &hold,
         );
         Taken {
             state: ImageState {
@@ -427,6 +426,16 @@ impl ImageTail {
     }
 }
 
+/// An engine of no children, which its last holder retires nothing of: what a test of the image
+/// alone, or of an arena after it, places in the engine's place.
+#[cfg(test)]
+pub(crate) struct NoChildren;
+
+#[cfg(test)]
+impl RetiresFirst for NoChildren {
+    fn retire_children(&self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,7 +446,7 @@ mod tests {
 
     /// The image and the arena of [`take_with_arena`], every page the memory's to commit.
     #[cfg(not(wz_on_use))]
-    fn rowed<S: ZeroEmpty, E>(
+    fn rowed<S: ZeroEmpty, E: RetiresFirst>(
         rows: usize,
         bytes: usize,
         memory: &'static dyn ArenaMemory,
@@ -523,8 +532,15 @@ mod tests {
 
     /// A state of an odd length, so what follows it starts past a pad.
     type State = [u8; 41];
-    /// An engine as wide as a word.
-    type Engine = u64;
+    /// An engine as wide as a word, of no children.
+    type Engine = Word;
+
+    /// A word.
+    struct Word(u64);
+
+    impl RetiresFirst for Word {
+        fn retire_children(&self) {}
+    }
 
     /// The bytes of the state `state` owns, read while it stands.
     fn state_bytes(state: &ImageState<State>) -> State {
@@ -582,18 +598,28 @@ mod tests {
     fn an_images_engine_value_is_zero_where_its_claim_lies() {
         static PLAIN: Marking = Marking::new(false);
         let Taken { state, engine } = take::<State, Engine>(&PLAIN).expect("the memory answers");
-        // SAFETY: the engine's place is a `u64`, any bytes of which are one, inside the block the
+        // SAFETY: the engine's place is a `Word`, any bytes of which are one, inside the block the
         // claim holds.
-        let value = unsafe { engine.value().as_ptr().read() };
+        let value = unsafe { engine.value().as_ptr().read() }.0;
         assert_eq!(value, 0, "the engine's value is zero");
         drop((state, engine));
         assert_eq!(PLAIN.counts(), (1, 1));
     }
 
-    /// Counts its drops; of some bytes, so it lies inside its place and not at its end.
-    struct Noted(#[allow(dead_code)] u64);
+    /// Counts its drops, and notes at its retirement its value and how many drops there were;
+    /// of some bytes, so it lies inside its place and not at its end.
+    struct Noted(u64);
 
     static NOTED: AtomicUsize = AtomicUsize::new(0);
+    /// The value a retirement read, and the drops counted then, one past each.
+    static RETIRED: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+    impl RetiresFirst for Noted {
+        fn retire_children(&self) {
+            RETIRED[0].store(self.0 as usize + 1, Ordering::SeqCst);
+            RETIRED[1].store(NOTED.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+        }
+    }
 
     impl Drop for Noted {
         fn drop(&mut self) {
@@ -601,10 +627,12 @@ mod tests {
         }
     }
 
-    /// An engine written where its image claimed its place lies there, and its last holder drops
-    /// it there and then gives the block back, after the state's owner, which let go first. Turned
-    /// red by an engine's place outside the block, or by an engine whose last holder gives the
-    /// block back before it drops the engine (the drop count would be read after the release).
+    /// An engine written where its image claimed its place lies there, and its last holder
+    /// retires its children with the engine whole, then drops it there and then gives the block
+    /// back, after the state's owner, which let go first. Turned red by an engine's place outside
+    /// the block, by an engine whose last holder gives the block back before it drops the engine
+    /// (the drop count would be read after the release), and by a claim taken with
+    /// `SharedClaim::in_place` in `taken`, which retires nothing.
     #[test]
     fn an_engine_written_in_its_image_keeps_the_block_until_its_last_holder() {
         static PLAIN: Marking = Marking::new(false);
@@ -626,6 +654,11 @@ mod tests {
         assert_eq!(PLAIN.counts(), (1, 0), "the engine keeps the block");
         let before = NOTED.load(Ordering::SeqCst);
         drop(shared);
+        assert_eq!(
+            RETIRED.each_ref().map(|at| at.load(Ordering::SeqCst)),
+            [8, before + 1],
+            "retired whole, before its drop"
+        );
         assert_eq!(
             NOTED.load(Ordering::SeqCst),
             before + 1,

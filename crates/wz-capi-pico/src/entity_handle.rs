@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The C handle of an entity the session keeps a row of: the entity's owned block holds a count of
-//! its session's engine and the row, and nothing else. What the entity is (its key, its id, its
+//! The C handle of an entity the session keeps a row of: the entity's owned block holds its
+//! session's engine weakly and the row, and nothing else. The block keeps the engine standing no
+//! longer than the session's own holders do: an entity kept past its session's last holder reaches
+//! no engine, and its doors answer a session closed, as zenoh-pico's entity holds its session
+//! (`vendor/zenoh-pico/include/zenoh-pico/net/subscribe.h` @ `_z_session_weak_t _zn;`). What the entity is (its key, its id, its
 //! callback) lies in the session's row and is read there; the key a door lends lies in the row's
 //! own words ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), written once as the entity
 //! is declared. No place of the session's arena is taken for the entity beside its row, and one
@@ -11,14 +14,14 @@
 use wz_capi_port::{EntityRow, KeyView};
 
 use crate::abi::z_loaned_keyexpr_t;
-use crate::session::EngineHold;
+use crate::session::{EngineHold, EngineWeak};
 
-/// What an entity's owned C block holds: a count of its session's engine, first, so the block's
-/// first word is never null while the entity stands and a block of zero bits is null, and the row
-/// of the session's tables the entity is.
+/// What an entity's owned C block holds: a weak hold of its session's engine, first, so the
+/// block's first word is never null while the entity stands and a block of zero bits is null, and
+/// the row of the session's tables the entity is.
 #[repr(C)]
 pub(crate) struct EntityHandle {
-    engine: EngineHold,
+    engine: EngineWeak,
     row: BlockWord,
 }
 
@@ -45,15 +48,16 @@ impl BlockWord {
 
 impl EntityHandle {
     /// The handle of the entity `row` of `engine`'s session, the key its declaration lent
-    /// (`key`) written as the loan in the row's own words: one more count of the engine, for the
+    /// (`key`) written as the loan in the row's own words: a weak hold of the engine, for the
     /// block. A key the declaration lent none of (an entity gone before its declaration returned)
     /// leaves the loan's words zero, which read as an empty key.
     pub(crate) fn declared(engine: &EngineHold, row: EntityRow, key: KeyView) -> Self {
         if !key.is_absent() {
             if let Some(words) = engine.entity_key_loan(row) {
-                // SAFETY: the words lie in the row, which stands while the entity does, and no one
-                // reads them before the handle is handed out; the count this handle takes keeps
-                // the engine the loan names standing while the loan is lent.
+                // SAFETY: the words lie in the row, which stands while the entity and its session
+                // do, and no one reads them before the handle is handed out; the loan is lent no
+                // longer than the row stands, as zenoh-pico lends an entity's key from its
+                // session's record (`vendor/zenoh-pico/src/api/api.c` @ `Retrieve keyexpr from session`).
                 unsafe { crate::keyexpr::write_row_loan(words, key, engine) };
             }
         }
@@ -61,23 +65,19 @@ impl EntityHandle {
     }
 
     /// The handle of the entity `row` of `engine`'s session, of a kind that lends no key (a
-    /// token, whose key no door asks for): one more count of the engine, for the block.
+    /// token, whose key no door asks for): a weak hold of the engine, for the block.
     pub(crate) fn keyless(engine: &EngineHold, row: EntityRow) -> Self {
         Self {
-            engine: EngineHold::clone(engine),
+            engine: EngineHold::weak(engine),
             row: BlockWord::new(row.bits()),
         }
     }
 
-    /// The session's engine: read by the entity id door (`unstable-api`), the set read back
-    /// (`link-set-reads`) and the tests.
-    #[cfg(any(
-        feature = "unstable-api",
-        feature = "link-set-reads",
-        all(test, feature = "peer", feature = "link-tcp")
-    ))]
-    pub(crate) fn engine(&self) -> &EngineHold {
-        &self.engine
+    /// A holder of the session's engine for the length of a door's call, while one of the
+    /// session's holders is left: `None` once the last let go. Every door of an entity reaches its
+    /// session through it.
+    pub(crate) fn engine(&self) -> Option<EngineHold> {
+        self.engine.hold()
     }
 
     /// The entity's row: read by the entity id door (`unstable-api`), the set read back
@@ -92,10 +92,10 @@ impl EntityHandle {
     }
 
     /// The loan of the entity's key, where the row keeps it: null once the entity is retracted or
-    /// its session closed, as a closed session keeps no row.
+    /// its session closed, as a closed session keeps no row, and once its session is gone.
     pub(crate) fn key_loan(&self) -> *const z_loaned_keyexpr_t {
-        self.engine
-            .entity_key_loan(EntityRow::from_bits(self.row.get()))
+        self.engine()
+            .and_then(|engine| engine.entity_key_loan(EntityRow::from_bits(self.row.get())))
             .map_or(core::ptr::null(), |words| {
                 words.as_ptr().cast_const().cast()
             })
@@ -117,8 +117,9 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 }
 
 /// The one release of every entity kind's block: the entity undeclared, which returns once its
-/// callback has been let go of as the engine's undeclaration does, and the block's count of the
-/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers as
+/// callback has been let go of as the engine's undeclaration does, and the block's weak hold of
+/// the engine given back. An entity whose session is gone was let go of with it, and is answered
+/// as one a close ended. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers as
 /// the kind's undeclaration door does in zenoh-pico, which the row's word tells
 /// ([`undeclare_code`]).
 ///
@@ -131,7 +132,12 @@ pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZRe
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
     let row = EntityRow::from_bits(handle.row.get());
-    undeclare_code(row, handle.engine.undeclare_entity(row))
+    let found = handle
+        .engine()
+        .map_or(wz_capi_port::Retraction::Closed, |engine| {
+            engine.undeclare_entity(row)
+        });
+    undeclare_code(row, found)
 }
 
 /// The code the undeclaration of the entity `row` names answers for what it found: `Z_OK`
@@ -278,12 +284,12 @@ mod tests {
         }
     }
 
-    /// A subscriber's block holds its handle: the session's engine, one count of it, and the row
-    /// the session keeps of the subscription; letting the block go undeclares the row once, gives
-    /// the count back and leaves the block null, and a second drop of the null block does nothing.
-    /// The CONTROL is the session's count of its engine before the declaration. Turned red by a
-    /// release that does not undeclare (the row stands), one that keeps the count, or one that
-    /// reaches the engine again for a null block.
+    /// A subscriber's block holds its handle: the session's engine, held weakly, and the row the
+    /// session keeps of the subscription; letting the block go undeclares the row once and leaves
+    /// the block null, and a second drop of the null block does nothing. The count of the engine is
+    /// the session's alone throughout. Turned red by a release that does not undeclare (the row
+    /// stands), a block that keeps a count of the engine, or a release that reaches the engine
+    /// again for a null block.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -313,14 +319,14 @@ mod tests {
         let handle = unsafe { entity_of(z_subscriber_loan(&owned).cast()) }.expect("declared");
         let row = handle.row();
         assert!(
-            EngineHold::ptr_eq(handle.engine(), &engine),
+            EngineHold::ptr_eq(&handle.engine().expect("its session stands"), &engine),
             "the session's engine"
         );
         assert!(engine.entity_id_of(row).is_some(), "the row stands");
         assert_eq!(
             EngineHold::holders(&engine),
-            before + 1,
-            "the block holds one count of the engine"
+            before,
+            "the block holds no count of the engine"
         );
         // SAFETY: the subscriber declared above, let go of once here, then its null block again.
         unsafe {
@@ -329,11 +335,7 @@ mod tests {
                 engine.entity_id_of(row).is_none(),
                 "its release undeclared it"
             );
-            assert_eq!(
-                EngineHold::holders(&engine),
-                before,
-                "and gave its count back"
-            );
+            assert_eq!(EngineHold::holders(&engine), before, "and keeps none after");
             assert!(
                 entity_of(z_subscriber_loan(&owned).cast()).is_none(),
                 "the block is null"
@@ -348,6 +350,70 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// An entity kept past its session's last holder keeps none of the engine standing: the
+    /// session's drop drops the engine, the block still holds its handle, which reaches no engine,
+    /// lends no key, and its undeclaration answers the session closed, as zenoh-pico's answers an
+    /// entity whose session is gone (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `return _Z_ERR_SESSION_CLOSED;`), and leaves the block null. The CONTROL is the key the
+    /// subscriber lends while its session stands. Turned red by a block that holds a count of the
+    /// engine (the engine outlives the session's drop), or a release that reaches a gone engine.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_entity_kept_past_its_session_keeps_none_of_its_engine() {
+        use crate::pubsub::{
+            z_owned_subscriber_t, z_subscriber_loan, z_subscriber_move, z_undeclare_subscriber,
+        };
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, z_subscriber_keyexpr,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let engine = EngineHold::weak(engine_held(
+            unsafe { session_handle(z_session_loan(&session)) }.expect("an open session"),
+        ));
+        // SAFETY: an owned subscriber of zero bits is null.
+        let mut owned: z_owned_subscriber_t = unsafe { core::mem::zeroed() };
+        assert_eq!(
+            declare_subscriber(&session, &mut owned, "demo/handle/past"),
+            crate::result::Z_OK
+        );
+        // SAFETY: the block is this frame's, and holds the handle until it is let go of below.
+        unsafe {
+            assert!(
+                !z_subscriber_keyexpr(z_subscriber_loan(&owned)).is_null(),
+                "CONTROL: the subscriber lends its key while its session stands"
+            );
+            let declared = entity_of(z_subscriber_loan(&owned).cast()).expect("declared");
+            assert_eq!(
+                EngineWeak::as_ptr(&declared.engine),
+                EngineWeak::as_ptr(&engine),
+                "CONTROL: the block names the session's engine"
+            );
+            z_session_drop(z_session_move(&mut session));
+            assert!(
+                engine.hold().is_none(),
+                "the session's drop dropped its engine"
+            );
+            let handle = entity_of(z_subscriber_loan(&owned).cast()).expect("the block holds it");
+            assert!(handle.engine().is_none(), "the handle reaches no engine");
+            assert!(
+                z_subscriber_keyexpr(z_subscriber_loan(&owned)).is_null(),
+                "and lends no key"
+            );
+            assert_eq!(
+                z_undeclare_subscriber(z_subscriber_move(&mut owned)),
+                crate::result::Z_ERR_SESSION_CLOSED
+            );
+            assert!(
+                entity_of(z_subscriber_loan(&owned).cast()).is_none(),
+                "the block is null"
+            );
+        }
     }
 
     /// A declaration its door refuses leaves the caller's block null, whatever it held: the door

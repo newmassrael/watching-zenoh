@@ -6,7 +6,7 @@ branch = "group-g0d-open-1217"
 change = "I7242144cca0db38cf87a9d3ab03e99bc49ebaeb4"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-group"
+owner = "group-one"
 estimate = [0, 800]
 measured = ["pico-api-coop-nostd=-128"]
 deletes = ["Groups::make_group_face"]
