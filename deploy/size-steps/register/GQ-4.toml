@@ -7,4 +7,3 @@ cases = ["pico-api-coop-nostd"]
 owner = "perf-tx"
 estimate = [800, 1500]
 deletes = ["SessionTables::retire_marked", "Session::get_call_ended"]
-after = ["GQ-1"]

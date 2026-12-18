@@ -9988,9 +9988,9 @@ fn leg_deadline_us(now_us: u64, timeout_ms: u32) -> u64 {
     now_us.saturating_add(u64::from(timeout_ms) * 1000)
 }
 
-/// What a get is asked by, beside what it asks (`GetAsked`): what its row takes as it is begun
-/// (`Session::begin_issue`), kept by the issue until then, so a get refused before drops it with no
-/// lock held.
+/// What a get is asked by, beside what it asks (`GetAsked`): what its row takes as it is filled
+/// (`SessionTables::reserve_get`), kept by the issue until then, so a get refused before drops it
+/// with no lock held.
 #[cfg(feature = "query")]
 struct GetBy<Abi: EngineCallbacks> {
     /// The get's one callback, which the caller handed the engine and every leg hands its replies
@@ -20591,8 +20591,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`ReplyKeyDialect::snapshot_accepts`).
         let request = asked_for.query.map(|query| query.parts);
         // The get's one callback, its token and what completes a reply, until the first hold
-        // begins its row with them: dropped with no lock held where that hold begins none.
-        let mut by = Some(GetBy {
+        // fills its reserved row with them: dropped with no lock held where that hold fills none.
+        let mut by: Option<GetBy<Abi>> = Some(GetBy {
             callback,
             token,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -20600,7 +20600,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .query
                 .and_then(|query| query.reply_arrival.cloned()),
         });
-        // A get the tables refused to begin, its callback with it, dropped once no lock is held.
+        // A get begun and cancelled in its first hold, its token already cancelling: its row,
+        // the callback in it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow<Abi>> = None;
         let remote = match asked_for.query {
             Some(query) => query.allowed_destination.allows_remote(),
@@ -20750,12 +20751,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     deadline: deadline_us.unwrap_or(u64::MAX),
                     told,
                 };
-                let begun =
-                    self.begin_issue(Dispatch::over(core), ask, expose, &mut by, &mut unbegun)?;
+                // A get a subscriber's column owns holds the column's place in its row while it
+                // stands, the hold let go of after its callback, whose drop is the get's end: read
+                // before the reservation borrows the tables.
+                #[cfg(feature = "advanced")]
+                let hold = by
+                    .as_ref()
+                    .and_then(|by| by.callback.owned_context())
+                    .and_then(|at| column_hold_of(&core.app, at));
+                let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
+                // The row reserved and judged before the callback is handed: a refused get's
+                // callback stays where the issue holds it (`by`), dropped there with no lock held.
+                let slot = match tables_mut(&mut core.app).reserve_get(ask) {
+                    Ok(slot) => slot,
+                    Err(why) => {
+                        return Err(match why {
+                            RegisterError::TableFull => Err(Declined::TableFull),
+                            _ => Ok(0),
+                        });
+                    }
+                };
+                let begun = slot.begun();
                 let get = begun.handle;
                 // The one id every leg's request carries, which its peers' answers name.
                 let rid = begun.asked;
-                send.rid.set(rid);
                 // Every leg is owed in this hold, in one write once the faces it asks are known
                 // (`SessionTables::owe_legs`), so no answer comes before its bit, and on a row this
                 // hold began, so none is refused.
@@ -20763,30 +20782,72 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mut owing = registry::LinkLegs::NONE;
                 // The session's own queryables are asked under the get's own request id,
                 // answered under the local generation (`query::LOCAL_QUERY`), so the get's
-                // row is read off a reply's id as a peer's: the leg is owed on the begun row,
-                // which names the id, then the plane's row of its Final is taken
-                // under that id. A session with no such row free cancels the row it began: the get is
-                // refused whole, as zenoh-pico refuses a get its own queryables could not be handed, told
-                // so, not cancelled.
-                // The session's own queryables are not the node a query is addressed to, and are
-                // asked only while its `local-queryable` policy is on, which upstream leaves off.
+                // row is read off a reply's id as a peer's: the plane's row of its Final is taken
+                // under the id of the reserved row, before the callback is handed, and the leg owed
+                // once the row is begun. A session with no such row free refuses the get whole,
+                // nothing kept of it, as zenoh-pico refuses a get its own queryables could not be
+                // handed. The session's own queryables are not the node a query is addressed to, and
+                // are asked only while its `local-queryable` policy is on, which upstream leaves off.
                 #[cfg(feature = "local-queryable")]
-                if self.local_queryables
+                let asks_own = self.local_queryables
                     && !reach.addresses_a_node()
                     && asked_for
                         .query
-                        .is_some_and(|query| query.allowed_destination.allows_local())
-                {
+                        .is_some_and(|query| query.allowed_destination.allows_local());
+                #[cfg(feature = "local-queryable")]
+                if asks_own {
                     own = query::OwnFinalHold::take(&self.plane, rid);
                     if own.is_none() {
+                        return Err(Err(Declined::TableFull));
+                    }
+                }
+                let Some(by) = by.take() else {
+                    return Err(Err(Declined::Closed));
+                };
+                #[cfg(feature = "advanced")]
+                let shown = GetShown::new(expose).holding(hold);
+                #[cfg(not(feature = "advanced"))]
+                let shown = GetShown::new(expose);
+                #[cfg(feature = "pubsub-ts-stack")]
+                let shown = shown.arriving(by.arrival);
+                // The callback written once, into the row where it stays.
+                let (_, kept) = slot.fill(ReplyRow::<Abi>::for_get(
+                    by.callback,
+                    shown.linked(by.token.is_some()),
+                ));
+                core.engine.ledger.owe_leg_due(due);
+                // The engine took the get: its callback, let go of with no end noted from here, is
+                // told closed.
+                kept.callback().sink.accept();
+                if let Some(token) = by.token {
+                    // Registered where the row lies, before any leg is asked, as zenoh-pico
+                    // registers a query's cancellation on its pending query before it sends the
+                    // query (`vendor/zenoh-pico/src/net/primitives.c` @
+                    // `ret = _z_pending_query_register_cancellation(pq, opt_cancellation_token, session);`),
+                    // naming this engine and the row: from here the token's cancel ends the get,
+                    // whenever it comes (`Self::cancel_get`).
+                    let link = kept.callback().shown.link();
+                    let key = FanKey::of_row(get.to_word());
+                    // SAFETY: the link lies in the row in the session's arena, which never moves a
+                    // standing row, and stays there until the row is retired, which takes it off
+                    // its token first; it is registered once, here, before anything else reads it.
+                    let registered = link.is_some_and(|link| unsafe {
+                        link.register(token, self.reach.canceller(), key)
+                    });
+                    if !registered {
+                        // A token already cancelling: the get is cancelled in this hold, its
+                        // callback told so, and nothing is asked.
                         if let Some((Removal::Taken(row), _)) =
                             cancel_get_in(Dispatch::over(core), get, false)
                         {
-                            row.refuse();
                             unbegun = Some(row);
                         }
-                        return Err(Err(Declined::TableFull));
+                        return Err(Err(Declined::Cancelled));
                     }
+                }
+                send.rid.set(rid);
+                #[cfg(feature = "local-queryable")]
+                if asks_own {
                     let _ = owing.owe(registry::LOCAL_PLACE, leg);
                 }
                 // A snapshot of a session that answers itself owes its leg on the session's own tokens, as
@@ -21184,83 +21245,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         drop(unbegun);
         get_outcome(issued, unsent)
-    }
-
-    /// Begin the row of the get `ask` names in the first hold of its issue, `by` what it is asked
-    /// with, its callback showing the replies' timestamps where `expose` says so: the row holds the
-    /// callback, the session's bookkeeping is due at its deadline, and its token's cancel ends it from
-    /// here; what was begun, the id its legs carry with it. Refused, the answer of the call, and the
-    /// row, its callback in it, left in `unbegun` to drop with no lock held.
-    #[cfg(feature = "query")]
-    fn begin_issue(
-        &self,
-        hand: StateDispatch<'_, L, C, Abi>,
-        ask: PendingGetAsk<'_>,
-        expose: bool,
-        by: &mut Option<GetBy<Abi>>,
-        unbegun: &mut Option<ReplyRow<Abi>>,
-    ) -> Result<wz_session_core::session_tables::GetBegun, Result<usize, Declined>> {
-        let Some(by) = by.take() else {
-            return Err(Err(Declined::Closed));
-        };
-        // A get a subscriber's column owns holds the column's place in its row while it
-        // stands, the hold let go of after its callback, whose drop is the get's end.
-        #[cfg(feature = "advanced")]
-        let shown = GetShown::new(expose).holding(
-            by.callback
-                .owned_context()
-                .and_then(|at| column_hold_of(&hand.state.app, at)),
-        );
-        #[cfg(not(feature = "advanced"))]
-        let shown = GetShown::new(expose);
-        #[cfg(feature = "pubsub-ts-stack")]
-        let shown = shown.arriving(by.arrival);
-        let row = ReplyRow::<Abi>::for_get(by.callback, shown.linked(by.token.is_some()));
-        let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
-        let begun = match tables_mut(&mut hand.state.app).begin_get(ask, row) {
-            Ok(begun) => begun,
-            Err(refused) => {
-                *unbegun = Some(refused.callback);
-                return Err(match refused.why {
-                    RegisterError::TableFull => Err(Declined::TableFull),
-                    _ => Ok(0),
-                });
-            }
-        };
-        hand.state.engine.ledger.owe_leg_due(due);
-        let row = tables(&hand.state.app).pending_get(begun.request());
-        // The engine took the get: its callback, let go of with no end noted
-        // from here, is told closed.
-        if let Some((_, row)) = row {
-            row.callback().sink.accept();
-        }
-        if let Some(token) = by.token {
-            // Registered where the row lies, before any leg is asked, as zenoh-pico
-            // registers a query's cancellation on its pending query before it
-            // sends the query (`vendor/zenoh-pico/src/net/primitives.c` @
-            // `ret = _z_pending_query_register_cancellation(pq, opt_cancellation_token, session);`),
-            // naming this engine and the row: from here the token's cancel ends
-            // the get, whenever it comes (`Self::cancel_get`).
-            let link = row.and_then(|(_, row)| row.callback().shown.link());
-            let key = FanKey::of_row(begun.handle.to_word());
-            // SAFETY: the link lies in the row in the session's arena, which never
-            // moves a standing row, and stays there until the row is retired,
-            // which takes it off its token first; it is registered once, here,
-            // before anything else reads it.
-            let registered = link
-                .is_some_and(|link| unsafe { link.register(token, self.reach.canceller(), key) });
-            if !registered {
-                // A token already cancelling: the get is cancelled in this hold,
-                // its callback told so, and nothing is asked.
-                let row = match cancel_get_in(hand, begun.handle, false) {
-                    Some((Removal::Taken(row), _)) => Some(row),
-                    _ => None,
-                };
-                *unbegun = row;
-                return Err(Err(Declined::Cancelled));
-            }
-        }
-        Ok(begun)
     }
 
     /// The end of the get `get` names, read under the hold `core` is once the hold asked what it
@@ -26582,7 +26566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// A cancelled token's link names the one get it was registered for by its row
-/// (`Session::begin_issue`), which is ended whenever the cancel comes (`Session::cancel_get`),
+/// (`Session::ask_legs`), which is ended whenever the cancel comes (`Session::cancel_get`),
 /// nothing for a get its row's generation no longer names: no walk of the gets.
 #[cfg(feature = "query")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> FanCanceller

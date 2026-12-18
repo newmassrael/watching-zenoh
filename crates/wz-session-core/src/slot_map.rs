@@ -3332,6 +3332,11 @@ pub struct Vacant<'a, K, T> {
 }
 
 impl<'a, K, T> Vacant<'a, K, T> {
+    /// The handle the row will have once written, read before it is.
+    pub fn handle(&self) -> Handle<K> {
+        self.raw.handle.tag()
+    }
+
     /// Write `row` in the slot: its handle, and the row as it was kept.
     pub fn insert(self, row: T) -> (Handle<K>, &'a T) {
         // Written, the slot is the row's: it is not freed as an unwritten one is.
