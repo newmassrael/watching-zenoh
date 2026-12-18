@@ -141,6 +141,65 @@ anew for each call of it (`GroupPump::reads` with the calls `Begin`, `TakeHeld`,
 (`GroupPump::lent`); the hold is a value of the step's walk (`RowSends`, on the stack) and the
 seat is unchanged. The probe passed: G0-f6 is the step (section 2.6), and G0-g and G0-L follow.
 
+### 0.6 OL-6c, the group's session counted in the transport: the proof
+
+OL-6c (`docs/size/win-design/sessions-one-layer.md` section 4, S4) is a place: it moves the
+group's session out of the `sessions` area into `transport`, where zenoh-pico counts its
+multicast transport (`src/transport`), and changes no image. Read on the size ledger's
+`--explain` of `pico-api-coop-nostd` at `7fa31a59d7` (2026-12-18, zenoh-pico `6a881c21dad1`),
+each byte by its source owner, what of the group is still in `sessions`:
+
+| part | wz owners | B in `sessions` | moved by |
+|---|---|---:|---|
+| the member table and its rows, the group's and each member's machine, the step, each member's declarations | `multicast_dispatch`, `multicast_peer_rows`, `group_step`, `multicast_peer`, `session_fsm_multicast`, `member_row`, `multicast_member_scope` | 0 (5,255 at `a73668e755`) | the ledger's rules, `a73668e755` |
+| the engine's group | `wz_capi_coop::engine::group`, `engine::direct` | 0 | the ledger's rules (both `transport`) |
+| a member's departure, the JOIN's parameters, the hold of the member table's lock | `multicast_peer_lost` 533, `multicast_params` 199, `group_hold` 55 | 787 | OL-6c's one step: three owner rules of `deploy/size_ledger.json` |
+| the group's endpoint text | `group_locator` | 1,412 | not OL-6c: zenoh-pico reads it in `src/link` (`driver`); it is WS-2a's one locator reader and G0-o's `parse_group_locator` |
+| a group's replies | `multicast_reply_sink` | 544 | not OL-6c: zenoh-pico builds a reply in `src/net` (`sessions`); a second writer, G0-L's |
+| the engine's group lookups and tells | `next_group_member`, `group_at_mut`, `replay::tell_groups_declared`, `filter_scope::group` | 41 | not OL-6c: session work, G0-L's |
+| the scout's group address | `scouting_host::parse_multicast_locator` | 66 | WS-3 |
+| | | 2,850 | |
+
+The three that move are transport work in zenoh-pico: a member's departure is the lease task's
+(`src/transport/multicast/lease.c` @ `_z_transport_peer_multicast_slist_extract_all_filter`), the
+JOIN's parameters the transport's
+(`include/zenoh-pico/transport/transport.h` @ `} _z_transport_multicast_establish_param_t;`),
+and the member table's lock the transport's (`src/transport/multicast/rx.c` @
+`_z_transport_peer_mutex_lock(&ztm->_common);`).
+
+| OL-6c | `api` `sessions` | `api` `transport` | every image |
+|---|---:|---:|---:|
+| done (`a73668e755`) | -5,255 | +5,255 | 0 |
+| the step (three rules) | -787 | +787 | 0 |
+| the replacement complete | -6,042 | +6,042 | 0 |
+
+It is inside the register's 6,000 to 7,600. `pico-peer-coop` places no byte of the three owners at
+the same commit, and `pico-client-coop-nostd` holds no group (section 0): 0 in both. The step's
+rules move a case's readings between two areas, so they are filed with the ledger's rebased
+rows of the four cases, read by one build on both boundaries (the ledger's `transition`).
+
+**What OL-6c cannot move.** By symbol, the bodies named for the group hold 9,931 B of `sessions`
+at the same reading; about 7,100 of it are lines of the session's shared modules inlined into
+them: `StepReads::take` 1,131 (`unit_walk`, `face_rejoin`, `lease`, `peer_rx`),
+`tell_groups_declared` 1,110 (the told sets), `settle_groups` 1,095 (`face_read`,
+`runtime_cell`), `group_life` 682 and `step_group` 443 (`send_place`, `due_word`,
+`face_plane`). A rule by owner cannot move them, and neither can a crate move of the group's
+modules: the lines are the shared modules'. They leave the area only when G0's steps delete the
+bodies that inline them.
+
+**What the move is accepted by.** Section 6 of the one-layer design accepts a move only where the
+moved code stays at or under zenoh-pico's same job. The job `multicast` counts by owner name in
+whichever area, so OL-6c changes it by 0: 29,505 B against zenoh-pico's 9,470 at this reading.
+The move is accepted when the job reaches its bound, which is OL-8c.
+
+**OL-8c on the job.** OL-8c's budget (9,779 to 9,798) is the `sessions` area's GROUP (15,873 at
+the 2026-12-15 pin) less its bound. Once OL-6c is done the area holds no group module, and that
+measure reads only the shared lines above. The job reads the group whole, so OL-8c is the job
+`multicast` to 1.13 times zenoh-pico's, 10,701 B (the ledger's target 10,626), from 29,505:
+18,804 B owed. G0's rows are its steps (section 0.4's target, 10,900). Its table is the next
+read of this note: each G0 row's cover by body against zenoh-pico's body, and what is left past
+them.
+
 ## 1. The cell this replacement is judged by
 
 The cell is the register's: case `pico-api-coop-nostd`, family `multicast`
