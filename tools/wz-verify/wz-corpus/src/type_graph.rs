@@ -1444,6 +1444,44 @@ impl TypeGraph {
     /// (`E::Config`). A borrow, a pointer, a function pointer and a `PhantomData` carry none,
     /// and an alias is read where it is named.
     pub fn carriers(&self, value: &BTreeSet<DefId>) -> BTreeMap<DefId, String> {
+        // What each associated type an impl gives carries as itself, to a fixpoint over a work
+        // list: one that projects another carries what that one does, and one that projects
+        // itself, alone or through others, carries nothing by that.
+        let assocs: Vec<(DefId, &Shape)> = self
+            .defs
+            .iter()
+            .enumerate()
+            .filter(|(_, def)| def.of_impl)
+            .filter_map(|(id, def)| def.alias.as_ref().map(|alias| (id, alias)))
+            .collect();
+        let mut carrying: BTreeSet<DefId> = BTreeSet::new();
+        let mut askers: BTreeMap<DefId, Vec<DefId>> = BTreeMap::new();
+        for &(assoc, alias) in &assocs {
+            let mut out = BTreeMap::new();
+            let mut projected = Vec::new();
+            self.carried_in(assoc, alias, value, "", &mut out, &mut projected);
+            if out.contains_key(&assoc) {
+                carrying.insert(assoc);
+            }
+            for (holder, suffix, _) in projected {
+                if holder != assoc {
+                    continue;
+                }
+                for &(given, _) in &assocs {
+                    if self.defs[given].name.ends_with(&suffix) {
+                        askers.entry(given).or_default().push(assoc);
+                    }
+                }
+            }
+        }
+        let mut work: Vec<DefId> = carrying.iter().copied().collect();
+        while let Some(given) = work.pop() {
+            for &asker in askers.get(&given).into_iter().flatten() {
+                if carrying.insert(asker) {
+                    work.push(asker);
+                }
+            }
+        }
         let mut out = BTreeMap::new();
         for (id, def) in self.defs.iter().enumerate() {
             if def.kind == DefKind::Alias {
@@ -1451,105 +1489,105 @@ impl TypeGraph {
             }
             for field in &def.fields {
                 let named = format!("{}.{}", def.name, field.name);
-                self.carried_in(
-                    id,
-                    id,
-                    &field.shape,
-                    value,
-                    &named,
-                    &mut BTreeSet::new(),
-                    &mut out,
-                );
+                let mut projected = Vec::new();
+                self.carried_in(id, &field.shape, value, &named, &mut out, &mut projected);
+                for (holder, suffix, field) in projected {
+                    if let Some(&given) = carrying
+                        .iter()
+                        .find(|&&given| self.defs[given].name.ends_with(&suffix))
+                    {
+                        out.entry(holder).or_insert_with(|| {
+                            format!(
+                                "{field} projects {}, which carries it",
+                                self.defs[given].key()
+                            )
+                        });
+                    }
+                }
             }
         }
         out
     }
 
-    /// What `shape`, written in `at`, carries of `value` into `holder` (`carriers`); `field`
-    /// says where it was written, `aliases` the aliases read through on the way.
-    #[allow(clippy::too_many_arguments)]
+    /// What `shape`, written in `at`, carries of `value` into `at` or the generic types it gives
+    /// it to (`carriers`); `field` says where it was written. A projection (`E::Config`) is not
+    /// followed here: it goes to `projected` as its holder, the name an impl's associated type
+    /// ends in, and `field`, for `carriers` to answer from what the impls' associated types carry.
+    /// The walk reads each alias once, from a list of its own rather than the stack, in the order
+    /// the shape is written.
     fn carried_in(
         &self,
         at: DefId,
-        holder: DefId,
         shape: &Shape,
         value: &BTreeSet<DefId>,
         field: &str,
-        aliases: &mut BTreeSet<DefId>,
         out: &mut BTreeMap<DefId, String>,
+        projected: &mut Vec<(DefId, String, String)>,
     ) {
-        match shape {
-            Shape::Path(segments) => {
-                let def = &self.defs[at];
-                let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
-                    return;
-                };
-                if last.ident == "PhantomData" {
-                    return;
-                }
-                let param = def.params.iter().any(|p| p.name == first.ident);
-                if (param && segments.len() > 1) || first.ident == QUALIFIED {
-                    let suffix = format!(">::{}", last.ident);
-                    for (assoc, given) in self.defs.iter().enumerate() {
-                        let Some(alias) = given.alias.as_ref().filter(|_| given.of_impl) else {
-                            continue;
-                        };
-                        if !given.name.ends_with(&suffix) {
-                            continue;
-                        }
-                        let mut found = BTreeMap::new();
-                        self.carried_in(assoc, assoc, alias, value, field, aliases, &mut found);
-                        if found.contains_key(&assoc) {
-                            out.entry(holder).or_insert_with(|| {
-                                format!("{field} projects {}, which carries it", given.key())
-                            });
+        let mut aliases: BTreeSet<DefId> = BTreeSet::new();
+        let mut work: Vec<(DefId, DefId, &Shape, String)> =
+            vec![(at, at, shape, field.to_string())];
+        while let Some((at, holder, shape, field)) = work.pop() {
+            match shape {
+                Shape::Path(segments) => {
+                    let def = &self.defs[at];
+                    let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+                        continue;
+                    };
+                    if last.ident == "PhantomData" {
+                        continue;
+                    }
+                    let param = def.params.iter().any(|p| p.name == first.ident);
+                    if (param && segments.len() > 1) || first.ident == QUALIFIED {
+                        projected.push((holder, format!(">::{}", last.ident), field));
+                        continue;
+                    }
+                    if param {
+                        continue;
+                    }
+                    let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
+                    let found = self.resolve_at(&def.krate, &def.module, &idents);
+                    if let Some(&hit) = found.iter().find(|id| value.contains(id)) {
+                        out.entry(holder)
+                            .or_insert_with(|| format!("{field} names {}", self.defs[hit].key()));
+                        continue;
+                    }
+                    let args = || segments.iter().flat_map(|s| &s.args);
+                    // What this step names next, in the order it is written, taken from the list
+                    // in that order.
+                    let mut next: Vec<(DefId, DefId, &Shape, String)> = Vec::new();
+                    if found.is_empty() {
+                        next.extend(args().map(|arg| (at, holder, arg, field.clone())));
+                    }
+                    for &given in &found {
+                        let named = &self.defs[given];
+                        if named.kind == DefKind::Alias {
+                            if let Some(alias) =
+                                named.alias.as_ref().filter(|_| aliases.insert(given))
+                            {
+                                next.push((given, holder, alias, field.clone()));
+                            }
+                            next.extend(args().map(|arg| (at, holder, arg, field.clone())));
+                        } else {
+                            let through = format!("a parameter of {} given by {field}", named.name);
+                            next.extend(args().map(|arg| (at, given, arg, through.clone())));
                         }
                     }
-                    return;
+                    work.extend(next.into_iter().rev());
                 }
-                if param {
-                    return;
+                Shape::Array(elem) | Shape::Slice(elem) => {
+                    work.push((at, holder, elem.as_ref(), field));
                 }
-                let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
-                let found = self.resolve_at(&def.krate, &def.module, &idents);
-                if let Some(&hit) = found.iter().find(|id| value.contains(id)) {
-                    out.entry(holder)
-                        .or_insert_with(|| format!("{field} names {}", self.defs[hit].key()));
-                    return;
+                Shape::Tuple(elems) => {
+                    work.extend(
+                        elems
+                            .iter()
+                            .rev()
+                            .map(|elem| (at, holder, elem, field.clone())),
+                    );
                 }
-                let args = || segments.iter().flat_map(|s| &s.args);
-                if found.is_empty() {
-                    for arg in args() {
-                        self.carried_in(at, holder, arg, value, field, aliases, out);
-                    }
-                }
-                for &given in &found {
-                    let named = &self.defs[given];
-                    if named.kind == DefKind::Alias {
-                        if let Some(alias) = named.alias.as_ref().filter(|_| aliases.insert(given))
-                        {
-                            self.carried_in(given, holder, alias, value, field, aliases, out);
-                        }
-                        for arg in args() {
-                            self.carried_in(at, holder, arg, value, field, aliases, out);
-                        }
-                    } else {
-                        let through = format!("a parameter of {} given by {field}", named.name);
-                        for arg in args() {
-                            self.carried_in(at, given, arg, value, &through, aliases, out);
-                        }
-                    }
-                }
+                Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
             }
-            Shape::Array(elem) | Shape::Slice(elem) => {
-                self.carried_in(at, holder, elem, value, field, aliases, out)
-            }
-            Shape::Tuple(elems) => {
-                for elem in elems {
-                    self.carried_in(at, holder, elem, value, field, aliases, out);
-                }
-            }
-            Shape::Ref { .. } | Shape::Ptr(_) | Shape::FnPtr | Shape::Opaque => {}
         }
     }
 
@@ -2793,6 +2831,43 @@ mod tests {
                     "Planned.all names a::Config".to_string()
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_projection_that_comes_back_to_itself_ends_and_carries_nothing() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Config { port: u16 }\n\
+             pub trait Engine { type Next; }\n\
+             pub struct Loop;\n\
+             pub struct Ping;\n\
+             pub struct Pong;\n\
+             impl Engine for Loop { type Next = <Loop as Engine>::Next; }\n\
+             impl Engine for Ping { type Next = <Pong as Engine>::Next; }\n\
+             impl Engine for Pong { type Next = Option<<Ping as Engine>::Next>; }\n\
+             pub struct Half<E: Engine> { next: E::Next }\n\
+             pub trait Chain { type Link; type Hop; }\n\
+             pub struct A;\n\
+             pub struct B;\n\
+             impl Chain for A { type Link = <B as Chain>::Hop; type Hop = u8; }\n\
+             impl Chain for B { type Link = u8; type Hop = [Config; 2]; }\n\
+             pub struct Tail<C: Chain> { link: C::Link }\n",
+        )]);
+        let value: BTreeSet<usize> = [id(&g, "a::Config")].into_iter().collect();
+        let found: Vec<(String, String)> = g
+            .carriers(&value)
+            .into_iter()
+            .map(|(d, why)| (g.defs[d].key(), why))
+            .collect();
+        // The associated types that project one another, or themselves, end in none that names
+        // the value; one that projects another that names it carries it, whatever the order.
+        assert_eq!(
+            found,
+            [(
+                "a::Tail".to_string(),
+                "Tail.link projects a::<A as Chain>::Link, which carries it".to_string()
+            )]
         );
     }
 
