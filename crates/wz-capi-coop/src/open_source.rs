@@ -224,9 +224,10 @@ fn write_text(
 /// endpoint of the `dtls` transport is kept as, which is no slice of the endpoint's text.
 #[cfg(feature = "link-dtls")]
 type RowText = wz_session_core::locator_directory::LocatorText;
-/// See the `link-dtls` form: a build without that link makes no text.
+/// See the `link-dtls` form: a build without that link makes no text, and holds no room for one.
 #[cfg(not(feature = "link-dtls"))]
-type RowText = ();
+#[derive(Default)]
+struct RowText;
 
 /// The text of `endpoint` its row holds: as far as the driver's one reading of it reads
 /// (`wz_runtime_coop::locator_text::endpoint_extent`), whole where that reading refuses it, and
@@ -242,7 +243,7 @@ fn row_text<'a>(endpoint: &'a str, kept: &'a mut RowText) -> Option<&'a str> {
         return Some(kept.as_str());
     }
     #[cfg(not(feature = "link-dtls"))]
-    let () = *kept;
+    let RowText = *kept;
     Some(wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint))
 }
 
