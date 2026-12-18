@@ -327,10 +327,9 @@ the rest as api's.
 | change | -1,212 to -2,712 | `<= 0` at both ends |
 
 The lease row. The reading of 2026-12-15 holds the peer's lease cells at sessions 1,079 against
-zenoh-pico's 57 and transport 1,244 against 948. Today's explain moves `read_due`,
-`lease_deadlines` and `keepalive_deadlines` into `links`: the family table searches the whole
-symbol name, and these bodies' type arguments now name `link_body::LinkBody` and `ip_stack`,
-which are `links` patterns. Read by each body's own path, its type arguments left out, the row is:
+zenoh-pico's 57 and transport 1,244 against 948. The register gate's own cells on today's explain
+(`size_register_gate.rows_of`, each body's type arguments left out) are sessions 918 against 57,
+transport 1,668 against 813 and driver 166 against 344, by body:
 
 | body | sessions | transport | driver | under WW-E |
 |---|---:|---:|---:|---|
@@ -351,8 +350,8 @@ Targets of the row once WW-E is finished: sessions 918 to 472 to 586, against ze
 transport 1,668 to 523 to 597, and with the chart's `DueSlots` where the table reads it in this
 area (its name finds `due`, 150 to 300) 673 to 897, against 813; driver 166 to 116 to 157. What
 stays over zenoh-pico in sessions is not a body WW-E deletes: the engine's walk of the due words,
-the door and the due word's write, each another step's. The row's cell numbers are the gate's
-once the table reads these bodies by their own path, which is the coordinator's to rule.
+the door and the due word's write, each another step's. The pattern `lease` also finds `release`,
+so the row counts `release_link` and two handle releases (55 B) that are no lease's.
 
 ### 7.7 The steps, read against the pin
 
