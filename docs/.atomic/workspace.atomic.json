@@ -9008,6 +9008,22 @@
       "carry_forward_bullets": [
         "DT-5: Made written in the caller's slot."
       ]
+    },
+    "Round 6263": {
+      "decision_summary": "Defect fix: a test constant read by unbound tests is defined in every feature form, so the session core's tests build without alloc.",
+      "changes_bullets": [
+        "ASKED_AT loses its storage-profile cfg; tests added on 12-17 read it unbound."
+      ],
+      "verification_bullets": [
+        "The named test passes with --no-default-features and by default; clippy rc0 in both forms.",
+        "Kind: defect fix, tests only, image bytes 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
