@@ -233,10 +233,6 @@
       "at": "crates/wz-capi-port/src/lodge.rs"
     },
     {
-      "name": "GroupTable",
-      "at": "crates/wz-capi-coop/src/engine/group.rs"
-    },
-    {
       "name": "LentSet",
       "at": "crates/wz-capi-coop/src/engine/leader_seat.rs"
     }
@@ -1231,8 +1227,8 @@
         "wz-session-core::multicast_dispatch::PeerSlot"
       ],
       "owner_why": "GroupRow is the half of the group's row that names no Abi (GroupTx and the face table's row name it), RowCells the cells each join writes again; GroupSlot alone holds them by value",
+      "placement_why": "the member table lies in GroupSlot.members, the group part of the group's row of the face table's groups' range (PeerRow<GroupRec>); the rows have one owner, EngineHalf.groups (GroupRows), dropped before the transport so each join lets its driver go while its cells stand (crates/wz-capi-coop/src/engine.rs:8223), and the range is a view over them",
       "placement": [
-        "wz-capi-coop::engine::group::GroupSlot.members",
         "wz-session-core::multicast_peer_rows::PeerRows",
         "wz-session-core::table_growth::InlineRows"
       ],
