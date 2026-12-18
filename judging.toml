@@ -1,0 +1,7 @@
+value = "cc769bff7eee87b7f8260015930a4a0fb57a606c"
+at = 1797600842
+
+[[prefixes]]
+items = [2931, 2932, 2933, 2934, 2935, 2936, 2937, 2938]
+verdict = "derive-failed"
+said = "the actions wz-config-write abi-file file-round size-file size-view regen-codegen: the judge ended with status 2"
