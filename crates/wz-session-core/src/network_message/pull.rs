@@ -182,10 +182,7 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     V::lend(rules, cursor, |view| {
         // The session's namespace strips the record's key in place or drops it, before it is lent.
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if !each.admit(|ingress| view.admit(ingress)) {
-            each.refuse_record(view.walked());
-            return Ok(());
-        }
+        let kept = each.admit(|ingress| view.admit(ingress));
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-multicast",
@@ -198,12 +195,37 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
         if let Some(sender) = each.sender() {
             view.scope(sender);
         }
-        if V::HANDED_IN_PLACE {
-            each.take_record(view.walked())
-        } else {
-            each.take_record_apart(view.walked())
-        }
+        hand_over(
+            each,
+            view.walked(),
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            kept,
+        )
     })
+}
+
+/// `one`, a record of any kind just read, handed to `each`, or to no reader where the namespace
+/// dropped it (`kept` false). One body for every kind: what a consumer does of a record is larger
+/// than the read of one, and the kind is `one`'s to name, so no kind's read holds a copy of it.
+#[cfg(any(
+    all(feature = "codec-push", feature = "rx-push"),
+    all(feature = "codec-request", feature = "rx-request"),
+    all(feature = "codec-response", feature = "rx-response"),
+    all(feature = "codec-response-final", feature = "rx-response"),
+    feature = "rx-control"
+))]
+#[inline(never)]
+fn hand_over<'f, E: EachRecord<'f>>(
+    each: &mut E,
+    one: WalkedRecord<'_, 'f>,
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] kept: bool,
+) -> Result<(), crate::parse_error::InboundParseError> {
+    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+    if !kept {
+        each.refuse_record(one);
+        return Ok(());
+    }
+    each.take_record(one)
 }
 
 /// One kind of record, read at a cursor and handed on as its view.
@@ -215,10 +237,6 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
     feature = "rx-control"
 ))]
 trait LentView<'f>: Sized {
-    /// Whether the body that reads one holds what the consumer does of it, rather than call the
-    /// one body every kind is handed through ([`EachRecord::take_record_apart`]).
-    const HANDED_IN_PLACE: bool = false;
-
     /// Read one at `cursor`, judge it by the owned rule, `rules` being the link's, and answer what
     /// `hand` does of it, which is not called of a record that does not decode or is refused.
     fn lend(
@@ -371,10 +389,6 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
 
 #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
 impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
-    // A peer's declarations come in runs of small records, each of which the hand-over would cost a
-    // call and a second look at its kind.
-    const HANDED_IN_PLACE: bool = true;
-
     fn lend(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'f>,

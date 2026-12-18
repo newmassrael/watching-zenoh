@@ -2420,24 +2420,6 @@ pub(crate) trait EachRecord<'f> {
         one: WalkedRecord<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
 
-    /// [`Self::take_record`] in a body of its own, the one every kind of record whose read does not
-    /// hold it is handed through (`pull::LentView::HANDED_IN_PLACE`): what a consumer does of a
-    /// record is larger than the read of one, so a read that holds it is a copy of it.
-    #[cfg(any(
-        all(feature = "codec-push", feature = "rx-push"),
-        feature = "codec-request",
-        all(feature = "codec-response", feature = "rx-response"),
-        all(feature = "codec-response-final", feature = "rx-response"),
-        feature = "rx-control"
-    ))]
-    #[inline(never)]
-    fn take_record_apart(
-        &mut self,
-        one: WalkedRecord<'_, 'f>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        self.take_record(one)
-    }
-
     /// The tag of the member of a group that sent the records, which a Declare's id is read under
     /// (`multicast_member_scope::scope`); `None` for a link's.
     #[cfg(all(
