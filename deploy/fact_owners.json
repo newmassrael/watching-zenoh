@@ -1642,5 +1642,8 @@
     {"kind": "name", "types": ["wz-runtime-coop::sync::FacePlace", "wz-session-core::face_table::FacePlace"]},
     {"kind": "name", "types": ["wz-runtime-tokio::session::subscriber::SubscriberRow", "wz-session-core::session_tables::SubscriberRow"]}
   ],
-  "carried": []
+  "carried": [
+    {"value": "wz-capi-coop::engine::group::RowCells", "within": ["wz-capi-coop::engine::group::GroupRow"], "why": "the cells each join writes again; GroupRow.cells alone holds them by value"},
+    {"value": "wz-capi-coop::engine::group::GroupRow", "within": ["wz-capi-coop::engine::group::GroupSlot"], "why": "the half of the group's row that names no Abi (GroupTx and the face table's row name it); GroupSlot.row alone holds it by value"}
+  ]
 }
