@@ -366,11 +366,11 @@ The rules read names, so a body can sit one axis off; the sums are the reports' 
 
 | axis (wz / zenoh-pico / over) | api | client | peer |
 |---|---|---|---|
-| 1. one owner of each entity's state | 196,166 / 86,749 / +109,417 | 57,667 / 32,892 / +24,775 | 79,129 / 36,470 / +42,659 |
+| 1. one owner of each entity's state | 196,437 / 86,749 / +109,688 | 57,702 / 32,892 / +24,810 | 79,273 / 36,470 / +42,803 |
 | 2. one drive: a read loop per transport | 43,705 / 13,917 / +29,788 | 17,652 / 5,987 / +11,665 | 26,483 / 8,475 / +18,008 |
 | 3. the door a type mapping | 83,295 / 45,226 / +38,069 | 28,167 / 11,976 / +16,191 | 30,717 / 12,496 / +18,221 |
 | 4. the wire in place, one dispatch | 90,330 / 41,410 / +48,920 | 52,072 / 39,718 / +12,354 | 56,124 / 39,828 / +16,296 |
-| 5. one judgment, then an infallible record | 6,788 / 0 / +6,788 | 2,563 / 0 / +2,563 | 3,441 / 0 / +3,441 |
+| 5. one judgment, then an infallible record | 6,517 / 0 / +6,517 | 2,528 / 0 / +2,528 | 3,297 / 0 / +3,297 |
 | not assigned: heap | 6,594 / 1,521 / +5,073 | 3,098 / 1,521 / +1,577 | 3,259 / 1,521 / +1,738 |
 | not assigned: rest | 4,411 / 0 / +4,411 | 819 / 0 / +819 | 2,974 / 0 / +2,974 |
 | not assigned: text | 6,828 / 3,245 / +3,583 | 3,201 / 3,245 / -44 | 4,444 / 3,245 / +1,199 |
@@ -398,31 +398,31 @@ The largest bodies of each axis (api, B; a body's rows in other areas or axes ar
 - axis 5, wz: `admit_to` 2,295, `SessionTables::admit_listener` 964, `<SessionState as LinkPlan>::port_refused` 763, `admit_key` 604, `<SessionState as Declarations>::undo` 421, `SessionTables::give_back` 288; zenoh-pico: none of its own.
 
 The declaration is assigned by line, not by body. The coordinating session's line run of the
-fifteen declaration bodies (client and api, `--lines`), sorted by the lane `decl-ult-1218` into
-what each line does, gives for the seven bodies it sorted (`declare_row`, `undeclare`,
-`admit_listener`, `order_of`, `declare_entity`, `give_back`, `number_and_hold`; client 8,116 B,
-api 10,891 B):
+fifteen declaration bodies (client and api, `--lines`; client 16,718 B, api 21,530 B, the same
+as the bodies' symbol bytes), sorted by the lane `decl-ult-1218` into what each line does:
 
 | what the lines do | client | api | axis |
 |---|---:|---:|---|
-| refuse: guards, `Err` arms, give-backs, the undo after a link refused | 906 | 1,340 | 5 |
-| admit: room, slot and quota checks of the row | 790 | 1,082 | 5 |
-| carry: `Made`, `Stepped`, `Declared`, `DeclareOrder` moved by value from layer to layer | 2,075 | 2,629 | 1 |
-| key: canonising, cutting and holding the key order | 1,415 | 1,554 | 1 |
-| commit: lookups, the row and its word written | 631 | 1,271 | 1 |
-| glue: the engine building the core's order | 317 | 357 | 1 |
-| tell, kind tails | 188 | 414 | 1 |
-| undecl: the whole undeclaration | 1,794 | 2,244 | 1 |
+| refuse: guards, `Err` arms, give-backs, the undo after a link refused | 1,671 | 2,055 | 5 |
+| admit: room, slot and quota checks of the row | 1,328 | 1,644 | 5 |
+| carry: `Made`, `Stepped`, `Declared`, `KeyAdmitted`, `DeclareOrder` moved by value from layer to layer | 3,945 | 4,732 | 1 |
+| key: canonising, cutting, numbering and holding the key | 3,901 | 4,211 | 1 |
+| commit: lookups, the row and its word written | 2,353 | 3,570 | 1 |
+| undecl and retract: three undeclaration bodies and the retraction facts made at the declaration | 3,015 | 4,547 | 1 |
+| glue, tell, kind tails | 505 | 771 | 1 |
 
-The table above takes these shares for those seven bodies in each report (the peer at the
-client's), which moves 1,170 / 758 / 755 B from axis 1 to axis 5 against a body rule. Carry is
-axis 1's: it is the price of three holders passing one declaration's state, and one owner
-deletes it (about 1,220 B of `declare_row`'s 3,492, client). The other eight bodies of the run
-(`SessionTables::declare` 4,831 / 5,584 the largest, `declare_keyexpr_on`, `declare_own`,
-`admit_key`, `undeclare_row_as`, `tell_gone`, `undo`, `name_key`: 8,602 / 10,639) keep the body
-rule (`admit_key` and `undo` axis 5, the rest axis 1) until their lines are sorted the same way.
-zenoh-pico's declaration judges nothing apart: `_z_register_subscription`
-(`src/session/subscription.c:164`) appends to its list.
+The table above takes each body's shares for its bytes in axes 1 and 5 (the bytes it has in the
+key expressions' or the language's area stay not assigned), the peer at the client's shares:
+1,018 / 583 of `declare_row` and 804 / 834 of `SessionTables::declare` go to axis 5, and
+`admit_key` and `undo`, which the body rule gave axis 5 whole, keep there only their refusal
+lines. Net, 899 / 723 / 611 B move from axis 1 to axis 5. Carry, the largest bucket, is axis 1's:
+it is the price of three holders passing one declaration's state, and one owner deletes it. What
+zenoh-pico spends on the same jobs, client: the key `_z_declare_resource`
+(`src/net/primitives.c:96`) and `_z_register_resource_inner` (`src/session/resource.c:130`),
+1,756 at most; the declaration and its row 2,170 at most, judging nothing apart
+(`_z_register_subscription`, `src/session/subscription.c:164`, appends to its list); the
+undeclaration `_z_undeclare_subscriber` (`src/net/primitives.c:265`) and
+`_z_unregister_subscription` (`src/session/subscription.c:310`), 1,064.
 
 ## 4. The structure: one owner of each entity
 
@@ -539,7 +539,7 @@ columns are the api image's over by axis (1 / 2 / 3 / 4 / 5).
 | order | entity | carried by | axes | api by axis | over api / client / peer | sum |
 |---:|---|---|---|---|---|---:|
 | 1 | link | `ONE-link` | 1 + 2 (+5): the peer one row read by one loop | 25,250 / 29,070 / -197 / -48 / 901 | 54,976 / 22,370 / 39,546 | 116,892 |
-| 2 | decl | `ONE-decl` | 1 + 5 + 4: the relation's row, one judgment, its declaration written in place | 21,128 / -592 / 2,893 / 5,531 / 5,742 | 34,702 / 22,893 / 23,114 | 80,709 |
+| 2 | decl | `ONE-decl` | 1 + 5 + 4: the relation's row, one judgment, its declaration written in place | 21,399 / -592 / 2,893 / 5,531 / 5,471 | 34,702 / 22,893 / 23,114 | 80,709 |
 | 3 | put | `ONE-put` | 4 (+3): the put written in place by one writer | 882 / 2,214 / 2,367 / 22,536 / 0 | 27,999 / 11,201 / 12,274 | 51,474 |
 | 4 | group | `ONE-group` | 1: a peer row of kind group; the scout its read | 25,356 / 329 / 1,832 / 819 / 0 | 28,336 / -398 / 5,063 | 33,001 |
 | 5 | session | `ONE-session` | 1: the core's state the one session | 14,269 / -2,665 / 1,947 / 1,849 / 0 | 15,400 / 5,614 / 8,215 | 29,229 |
