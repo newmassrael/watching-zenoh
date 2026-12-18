@@ -14,11 +14,11 @@
 //! is stated again:
 //!
 //! 1. by a `const` or `static` of the module trees [`TypeGraph`] reads, in a file written by
-//!    hand, whose value is that integer and whose name says the same thing: its words and those
-//!    of the inline module it is in (`connect::timeout`), those that qualify any limit left out
-//!    (`DEFAULT`, `MAX`, `MS`, `BYTES`, `PICO`, ... `QUALIFIERS`), are two of the row's id's
-//!    words or more, or all of them (`LEASE_MS` = 10000 restates `PICO_LEASE_MS`; `SLOTS` = 8
-//!    restates no `E2E_SENDER_SLOTS`, one word many limits share);
+//!    hand, whose value is that integer and whose name says the same thing: its words, or those
+//!    and the words of the inline module it is in (`connect::timeout`), those that qualify any
+//!    limit left out (`DEFAULT`, `MAX`, `MS`, `BYTES`, `PICO`, ... `QUALIFIERS`), are two of
+//!    the row's id's words or more, or all of them (`LEASE_MS` = 10000 restates
+//!    `PICO_LEASE_MS`; `SLOTS` = 8 restates no `E2E_SENDER_SLOTS`, one word many limits share);
 //! 2. by a Kconfig file under `deploy/` written by hand (no `GENERATED` header) whose `config`
 //!    of the row's symbol states a `default`.
 //!
@@ -107,13 +107,16 @@ fn naming(name: &str) -> BTreeSet<String> {
 /// what many limits share).
 fn restates(declared: &Declared, literal: &Literal) -> bool {
     let id = naming(&declared.id);
-    let mut name = naming(&literal.place.name);
-    if let Some(module) = &literal.module {
+    let says = |name: &BTreeSet<String>| {
+        name.is_subset(&id) && (name.len() >= 2 || (!name.is_empty() && *name == id))
+    };
+    let own = naming(&literal.place.name);
+    let qualified = literal.module.as_ref().map(|module| {
+        let mut name = own.clone();
         name.extend(naming(module));
-    }
-    literal.value == declared.value
-        && name.is_subset(&id)
-        && (name.len() >= 2 || (!name.is_empty() && name == id))
+        name
+    });
+    literal.value == declared.value && (says(&own) || qualified.as_ref().is_some_and(says))
 }
 
 /// The `config` symbols a hand-written Kconfig text gives a `default`, with the line of each.
