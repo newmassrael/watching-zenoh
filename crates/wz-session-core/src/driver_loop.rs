@@ -1770,17 +1770,16 @@ pub trait EventSink {
     /// link holds as well (`face_read::FaceRx::take_held`), the session's clock not read between: a
     /// sink that reads on ([`Self::reads_on`]) and that called nothing of the program with what it
     /// was handed since it was last asked, so no more time passed than the receive itself spent.
-    /// Asked once a unit. Defaults to `false`: each unit is then a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
-    }
+    /// Asked once a unit. No default: a sink around another passes the asking on, and one that
+    /// hands nothing on answers `false` itself, so each of its units is a take of its own.
+    fn runs_on(&mut self) -> bool;
 
     /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
     /// the link already holds, one unit after another while it runs on ([`Self::runs_on`]), and
     /// the link is neither read nor waited for. A host that keeps something from one unit to the
     /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
-    /// its host keeping nothing. Defaults to nothing.
-    fn takes_units(&mut self, _begun: bool) {}
+    /// its host keeping nothing. No default, for that reason: a sink around another passes it on.
+    fn takes_units(&mut self, begun: bool);
 
     /// The walk waits next in a receive no other holder of the session reaches (a group's,
     /// `group_step::StepReads`): what this sink holds that others wait for is let go of here, and
@@ -1832,6 +1831,13 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self(event)
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// The sink of a step that reads nothing, such as a stopped session's last step, which sends its
@@ -1868,6 +1874,13 @@ impl EventSink for Unread {
     ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
         Ok((walk.payload.len(), false))
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// The sink of one datagram's read, the one type every face's receive hands its walk: what is
@@ -1960,6 +1973,14 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         walk: LentWalk<'_>,
     ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
         self.sink.walk_lent(walk)
+    }
+
+    fn runs_on(&mut self) -> bool {
+        self.sink.runs_on()
+    }
+
+    fn takes_units(&mut self, begun: bool) {
+        self.sink.takes_units(begun);
     }
 }
 
@@ -3847,6 +3868,13 @@ mod repeats_tests {
         fn takes_another(&mut self) -> bool {
             self.handed + self.repeated < self.room
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     impl RepeatSink for Host {
@@ -4002,6 +4030,13 @@ mod repeats_tests {
             fn record(&mut self, _: InPlaceRecord<'_, '_>) {
                 self.0 += 1;
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
         let known = push("demo/known");
         for kind in [0x17, 0x18] {
@@ -4151,6 +4186,13 @@ mod admission_tests {
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             self.handed += 1;
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// A record the host admits is handed, and one it refuses is not. Red on a walk that hands a
@@ -4196,6 +4238,13 @@ mod admission_tests {
         fn record(&mut self, record: InPlaceRecord<'_, '_>) {
             self.handed = Some(record.effective_qos());
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// A record the host admits with a QoS is handed carrying it, which its dispatch delivers it
@@ -4398,6 +4447,13 @@ mod rejoined_frame_tests {
             fn record(&mut self, _record: super::InPlaceRecord<'_, '_>) {
                 (self.0, self.1) = (false, self.1 + 1);
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]

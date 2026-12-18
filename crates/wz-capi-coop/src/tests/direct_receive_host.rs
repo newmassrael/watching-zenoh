@@ -83,7 +83,9 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
             let putting: &super::sim::IpEngine = &engine;
             let by = std::thread::scope(|scope| {
                 let put = scope.spawn(move || {
-                    told.recv().expect("the run reached its eighth unit");
+                    // Bounded, so a run that never reaches the eighth unit fails the test.
+                    told.recv_timeout(Duration::from_secs(10))
+                        .expect("the run reached its eighth unit");
                     let opts = PublishOptions::put()
                         .with_locality(Locality::Remote)
                         .with_congestion_control(congestion);
