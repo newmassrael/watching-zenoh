@@ -943,8 +943,7 @@ pub(crate) fn retraction_names_key(mode: WhatAmI) -> bool {
     mode != WhatAmI::Client
 }
 
-/// What a door that makes a key of a caller's text, or judges or canonizes the text, does with
-/// it: the flags [`key_from`] reads, the whole difference between those doors.
+/// What a door that makes a key of a caller's text, or canonizes the text, does with it: the flags [`key_from`] reads, the whole difference between those doors.
 mod how {
     /// `out` is a view (`z_view_keyexpr_t`) of the text where it lies.
     pub(super) const VIEW: u8 = 1;
@@ -962,15 +961,14 @@ mod how {
 }
 
 /// The one body of every door that makes a key of a caller's text (the view and owned
-/// constructors, checked, unchecked and canonizing) or judges or canonizes the text where it lies,
+/// constructors, checked, unchecked and canonizing) or canonizes the text where it lies,
 /// as `flags` ([`how`]) says. Each such door is a call of it, so each step of the walk is reached
 /// from one place: the canon judgement ([`judge_canon`]), the in-place canonizer and the
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_EINVAL` for a text that is not UTF-8; [`not_canon_status`] for a text not
-/// in canon form where no object is made (`z_keyexpr_is_canon`); `Z_EINVAL` for an object of a
-/// text not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound ([`fits`]); the
+/// key cannot read; `Z_EINVAL` for a text that is not UTF-8; `Z_EINVAL` for an object of a text
+/// not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound ([`fits`]); the
 /// canonizer's status for a text no canonizing makes a key of. A key made checked or canonized
 /// carries in slot 2 of its loan what was proved of its text ([`proof_of_canon`]), one made
 /// unchecked nothing.
@@ -1061,17 +1059,15 @@ unsafe fn key_from(
             None => return Z_EINVAL,
         }
     };
-    // A view and a judgement alone are not held to the bound of a stored key. What the judgement
-    // admitted is the mark of the view made of the text, and a judgement alone makes no key to
-    // carry one, so it does not walk the pico-safe gate.
+    // A view is not held to the bound of a stored key. What the judgement admitted is the mark
+    // of the view made of the text. A door that checks here makes a view: an owned key returned
+    // above.
     let proof = if !has(how::CHECK) {
         0
     } else {
         match judge_canon(form, false) {
-            Ok(judged) if has(how::VIEW) => proof_of_canon(judged.as_str()),
-            Ok(_) => 0,
-            Err(code) if has(how::VIEW) => return code,
-            Err(_) => return not_canon_status(form),
+            Ok(judged) => proof_of_canon(judged.as_str()),
+            Err(code) => return code,
         }
     };
     if has(how::VIEW) {
@@ -1904,36 +1900,33 @@ pub unsafe extern "C" fn z_keyexpr_relation_to(
 
 /// Whether `start[..len]` is already canonical (pico `z_keyexpr_is_canon`).
 ///
-/// `Z_OK` for canon, zenoh-pico's canon status for a text the grammar refuses, `Z_EINVAL` for
-/// any other text not in canon form — pico returns a `z_result_t`
-/// rather than a bool here, and a caller writes `if (z_keyexpr_is_canon(s, n) == 0)`.
+/// `Z_OK` for canon, and otherwise the status zenoh-pico's canon walk stops at, a rewrite or a
+/// refusal, whichever comes first (`wz_session_core::keyexpr_canon::canon_status`), for bytes of
+/// any length, UTF-8 or not, as zenoh-pico judges them
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `z_result_t z_keyexpr_is_canon(const char *start, size_t len) { return _z_keyexpr_is_canon(start, len); }`).
+/// pico returns a `z_result_t` rather than a bool here, and a caller writes
+/// `if (z_keyexpr_is_canon(s, n) == 0)`. `Z_ERR_NULL` for no text.
 ///
 /// # Safety
 /// `start` must be null or point at `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) -> ZResult {
-    key_from(
-        core::ptr::null_mut(),
-        start.cast_mut(),
-        len,
-        core::ptr::null_mut(),
-        how::CHECK,
-    )
-}
-
-/// What `z_keyexpr_is_canon` answers for a text not in canon form: zenoh-pico's canon status for
-/// a text the grammar refuses, which its door returns as its walk gives it
-/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `zp_keyexpr_canon_status_t _z_keyexpr_is_canon(const char *start, size_t len) {`), and
-/// `Z_EINVAL` for a text the grammar admits whose form differs, or one past the bound. For the
-/// former zenoh-pico answers the rewrite its walk stops at, which this walk does not report.
-#[inline(never)]
-fn not_canon_status(text: &str) -> ZResult {
-    match wz_session_core::keyexpr_canon::canon_verdict(text, KeyexprDialect::Pico) {
-        Err(wz_session_core::keyexpr_canon::KeyexprCanonError::ExceedsCapacity) | Ok(()) => {
-            Z_EINVAL
-        }
-        Err(err) => pico_canon_status(&err),
+    use crate::result::{
+        Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR, Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
+        Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR,
+    };
+    use wz_session_core::keyexpr_canon::CanonStop;
+    if start.is_null() {
+        return Z_ERR_NULL;
+    }
+    let text = core::slice::from_raw_parts(start.cast::<u8>(), len);
+    match wz_session_core::keyexpr_canon::canon_status(text) {
+        Ok(()) => Z_OK,
+        Err(CanonStop::LoneDollarStar) => Z_KEYEXPR_CANON_LONE_DOLLAR_STAR,
+        Err(CanonStop::SingleStarAfterDoubleStar) => Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR,
+        Err(CanonStop::DoubleStarAfterDoubleStar) => Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR,
+        Err(CanonStop::Refused(err)) => pico_canon_status(&err),
     }
 }
 
@@ -2592,6 +2585,7 @@ mod key_from_tests {
         const EINVAL: Option<ZResult> = Some(Z_EINVAL);
         const NULL: Option<ZResult> = Some(Z_ERR_NULL);
         const EMPTY_CHUNK: Option<ZResult> = Some(-4);
+        const LONE_DOLLAR_STAR: Option<ZResult> = Some(-1);
         type Row = [(Option<ZResult>, Option<&'static str>, usize, usize); 5];
         let refused_view: Row = [
             (OK, Some("a/b"), 3, PROVEN),
@@ -2651,9 +2645,9 @@ mod key_from_tests {
                 Door::IsCanon,
                 [
                     (OK, None, 3, 0),
-                    (EINVAL, None, 9, 0),
+                    (LONE_DOLLAR_STAR, None, 9, 0),
                     (EMPTY_CHUNK, None, 10, 0),
-                    (EINVAL, None, 3, 0),
+                    (OK, None, 3, 0),
                     (NULL, None, 0, 0),
                 ],
             ),
@@ -2749,6 +2743,42 @@ mod key_from_tests {
             // SAFETY: the bytes of a literal, read where they lie.
             let got = unsafe { z_keyexpr_is_canon(text.as_ptr().cast(), text.len()) };
             assert_eq!(got, code, "{text}");
+        }
+    }
+
+    /// A text not in canon form is answered with the status zenoh-pico's walk stops at, read a
+    /// chunk at a time from the left (`vendor/zenoh-pico/src/session/keyexpr.c` @
+    /// `zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {`): the
+    /// rewrite its canonizer makes there or the refusal, whichever comes first; and its bytes are
+    /// judged as zenoh-pico judges bytes, UTF-8 or not. Turned red by a rewrite answered
+    /// `Z_EINVAL`, or by a refusal later in the text answered before a rewrite earlier in it.
+    #[test]
+    fn is_canon_answers_the_status_picos_walk_stops_at() {
+        // zenoh-pico's `zp_keyexpr_canon_status_t` (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h`
+        // @ `Z_KEYEXPR_CANON_LONE_DOLLAR_STAR = -1,`).
+        const LONE_DOLLAR_STAR: ZResult = -1;
+        const SINGLE_STAR_AFTER_DOUBLE_STAR: ZResult = -2;
+        const DOUBLE_STAR_AFTER_DOUBLE_STAR: ZResult = -3;
+        const EMPTY_CHUNK: ZResult = -4;
+        const DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
+        const SHARP_OR_QMARK: ZResult = -7;
+        for (text, code) in [
+            (b"a/$*".as_slice(), LONE_DOLLAR_STAR),
+            (b"**/$*", LONE_DOLLAR_STAR),
+            (b"a/**/*", SINGLE_STAR_AFTER_DOUBLE_STAR),
+            (b"a/**/**", DOUBLE_STAR_AFTER_DOUBLE_STAR),
+            (b"a/$*/b#", LONE_DOLLAR_STAR),
+            (b"a#/$*", SHARP_OR_QMARK),
+            (b"a//$*", EMPTY_CHUNK),
+            (b"a/$*/", LONE_DOLLAR_STAR),
+            (b"a$*$*", DOLLAR_AFTER_DOLLAR_OR_STAR),
+            (b"*/**", Z_OK),
+            (b"a/**/bc/*", Z_OK),
+            (b"a/\xff", Z_OK),
+        ] {
+            // SAFETY: the bytes of a literal, read where they lie.
+            let got = unsafe { z_keyexpr_is_canon(text.as_ptr().cast(), text.len()) };
+            assert_eq!(got, code, "{text:?}");
         }
     }
 
@@ -3100,8 +3130,8 @@ mod bound_tests {
     }
 
     /// The bound is the owned key's, not the view's: a key past it is out of memory for the
-    /// owned constructor, while a view of it and the judgement alone answer what the canon walk
-    /// answers of it on this profile; the view carries no mark, so a session's canon gate, in a
+    /// owned constructor, while a view of it answers what the canon walk answers of it on this
+    /// profile and `z_keyexpr_is_canon` what zenoh-pico's walk answers, which bounds nothing; the view carries no mark, so a session's canon gate, in a
     /// build that has it, still refuses it, and a session that holds its keys to none reads the
     /// key as the view holds it, as zenoh-pico sends a view's text. Turned red by the view or the
     /// judgement held to the bound of a stored key, which answers them out of memory, by a view
@@ -3143,7 +3173,8 @@ mod bound_tests {
             }
             assert_eq!(
                 z_keyexpr_is_canon(past.as_ptr().cast(), past.len()),
-                if walked { Z_OK } else { Z_EINVAL }
+                Z_OK,
+                "zenoh-pico's walk bounds nothing"
             );
             let (code, key) = owned(&past);
             assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);

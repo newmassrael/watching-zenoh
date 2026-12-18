@@ -177,7 +177,7 @@ enum Chunk {
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
 /// `for (char const *c = chunk_start; (c < chunk_end) && (ret == Z_KEYEXPR_CANON_SUCCESS);`): its
 /// `in_dollar` after `byte`, or the refusal `byte` earns there.
-fn judge(in_dollar: u8, byte: u8) -> Result<u8, KeyexprCanonError> {
+pub(super) fn judge(in_dollar: u8, byte: u8) -> Result<u8, KeyexprCanonError> {
     match byte {
         b'#' | b'?' => Err(KeyexprCanonError::ContainsSharpOrQmark),
         b'$' if in_dollar != 0 => Err(KeyexprCanonError::DollarAfterDollarOrStar),

@@ -232,6 +232,63 @@ pub fn is_canon(input: &str, dialect: KeyexprDialect) -> bool {
     is_plain_canon(input) || is_canon_walked(input, dialect)
 }
 
+/// Why zenoh-pico's canon walk stops on a text: a rewrite its canonizer makes there, or a refusal.
+/// Each is one of zenoh-pico's `zp_keyexpr_canon_status_t`
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+/// `Z_KEYEXPR_CANON_LONE_DOLLAR_STAR = -1,`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanonStop {
+    /// A chunk `$*`, which the canon form writes `*` (`Z_KEYEXPR_CANON_LONE_DOLLAR_STAR`).
+    LoneDollarStar,
+    /// A `*` chunk after a `**` one, which the canon form writes `*/**`
+    /// (`Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR`).
+    SingleStarAfterDoubleStar,
+    /// A `**` chunk after a `**` one, which the canon form writes `**`
+    /// (`Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR`).
+    DoubleStarAfterDoubleStar,
+    /// A text no rewrite makes a key of.
+    Refused(KeyexprCanonError),
+}
+
+/// The status zenoh-pico's canon walk answers of `text`: read a chunk at a time from the left and
+/// stopped at the first chunk that needs a rewrite or is refused, its shape judged before its
+/// bytes, as zenoh-pico's `_z_keyexpr_is_canon` answers it
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {`). Its bytes are
+/// any, as zenoh-pico reads them, each judged as the canon pass judges it; nothing is bounded or
+/// written. `Ok` exactly where [`is_canon`] holds in the pico dialect, for a text of any length.
+///
+/// Two steps of zenoh-pico's walk are not taken, as the canon pass takes neither: a chunk of one
+/// byte other than `*` is judged as any other chunk is, where zenoh-pico passes it unread
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `chunk_start = _z_cptr_char_offset(chunk_end, 1);`), so `a/#` is refused; and such a chunk
+/// ends a wild run as any literal chunk does, where zenoh-pico's walk keeps the run open across
+/// it, so `**/a/*` is in canon form.
+pub fn canon_status(text: &[u8]) -> Result<(), CanonStop> {
+    let mut after_double = false;
+    for chunk in text.split(|&byte| byte == b'/') {
+        match chunk {
+            [] => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
+            b"*" if after_double => return Err(CanonStop::SingleStarAfterDoubleStar),
+            b"**" if after_double => return Err(CanonStop::DoubleStarAfterDoubleStar),
+            b"**" => after_double = true,
+            b"*" => {}
+            b"$*" => return Err(CanonStop::LoneDollarStar),
+            _ => {
+                let mut in_dollar = 0;
+                for &byte in chunk {
+                    in_dollar = pass::judge(in_dollar, byte).map_err(CanonStop::Refused)?;
+                }
+                if in_dollar == 1 {
+                    return Err(CanonStop::Refused(KeyexprCanonError::ContainsUnboundDollar));
+                }
+                after_double = false;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A key text judged to be in canon form: made by [`CanonKey::judge`], which judges it, so a door
 /// handed one does not judge the text again. Where a holder keeps the text and its judgement apart
 /// (a query's key, judged the first time a reply names it), [`CanonKey::judged_before`] makes it
@@ -1305,6 +1362,56 @@ impl PicoAbortWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`canon_status`] stops where zenoh-pico's walk stops, at the first chunk that needs a
+    /// rewrite or is refused, so a refusal later in the text is not answered before a rewrite
+    /// earlier in it; it is `Ok` exactly where the pico dialect's [`is_canon`] holds; and of
+    /// zenoh-pico's walk it does not take the two steps the canon pass does not take, so a chunk
+    /// of one byte is judged and ends a wild run. Turned red by a rewrite answered as a refusal,
+    /// by the chunks read in another order, or by a status that disagrees with the canon pass.
+    #[test]
+    fn canon_status_stops_where_picos_walk_stops() {
+        use CanonStop::{
+            DoubleStarAfterDoubleStar, LoneDollarStar, Refused, SingleStarAfterDoubleStar,
+        };
+        use KeyexprCanonError as E;
+        let cases: [(&str, Result<(), CanonStop>); 21] = [
+            ("a/b", Ok(())),
+            ("*/**", Ok(())),
+            ("a/**/bc/*", Ok(())),
+            ("demo/$*x", Ok(())),
+            ("**/a/*", Ok(())),
+            ("a/$*", Err(LoneDollarStar)),
+            ("**/$*", Err(LoneDollarStar)),
+            ("a/**/*", Err(SingleStarAfterDoubleStar)),
+            ("a/**/**", Err(DoubleStarAfterDoubleStar)),
+            ("a/$*/b#", Err(LoneDollarStar)),
+            ("a/$*/", Err(LoneDollarStar)),
+            ("a#/$*", Err(Refused(E::ContainsSharpOrQmark))),
+            ("a//$*", Err(Refused(E::EmptyChunk))),
+            ("", Err(Refused(E::EmptyChunk))),
+            ("a/b/", Err(Refused(E::EmptyChunk))),
+            ("a*b", Err(Refused(E::StarsInChunk))),
+            ("a$*$*", Err(Refused(E::DollarAfterDollarOrStar))),
+            ("a$b", Err(Refused(E::ContainsUnboundDollar))),
+            ("a/$", Err(Refused(E::ContainsUnboundDollar))),
+            ("a/#", Err(Refused(E::ContainsSharpOrQmark))),
+            ("a/?/$*", Err(Refused(E::ContainsSharpOrQmark))),
+        ];
+        for (text, status) in cases {
+            assert_eq!(canon_status(text.as_bytes()), status, "{text}");
+            assert_eq!(
+                status.is_ok(),
+                is_canon(text, KeyexprDialect::Pico),
+                "{text}: the canon pass agrees"
+            );
+        }
+        assert_eq!(
+            canon_status(b"a/\xff"),
+            Ok(()),
+            "any bytes, as zenoh-pico reads them"
+        );
+    }
 
     /// The length of a form, written nowhere, is the length the canonizer writes, for texts it
     /// keeps, rewrites, shortens past the byte bound and refuses, in both dialects. Turned red by
