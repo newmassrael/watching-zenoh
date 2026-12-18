@@ -127,6 +127,10 @@ pub struct Def {
     /// Whether it is an associated type an impl of a trait gives, named
     /// `<Self as Trait>::Name`: an alias of its impl's type that no path names.
     pub of_impl: bool,
+    /// Of an impl's associated type: the impl's generic parameters and the type it is for, by
+    /// which a use binds them.
+    pub impl_params: Vec<Param>,
+    pub impl_self: Option<Shape>,
 }
 
 impl Def {
@@ -208,8 +212,6 @@ pub struct TypeGraph {
     /// The associated types the impls give each type, by the type and the associated type's
     /// name.
     assocs: HashMap<(DefId, String), Vec<DefId>>,
-    /// Each impl's associated type, with the type the impl is for, resolved once all is read.
-    impl_selves: Vec<(DefId, Shape)>,
 }
 
 fn table<'a>(value: Option<&'a toml::Value>) -> Option<&'a toml::Table> {
@@ -274,7 +276,6 @@ impl TypeGraph {
             read: BTreeSet::new(),
             files: BTreeMap::new(),
             assocs: HashMap::new(),
-            impl_selves: Vec::new(),
         };
         // Every file of the crates is parsed over the workers first; each is there when asked.
         let sources: Vec<_> = read
@@ -490,6 +491,8 @@ impl TypeGraph {
                         .cloned()
                         .unwrap_or_default(),
                     of_impl: false,
+                    impl_params: Vec::new(),
+                    impl_self: None,
                 });
                 self.module_mut(dir, at)
                     .defs
@@ -499,7 +502,6 @@ impl TypeGraph {
             }
             for assoc in shapes.assoc_types.iter().filter(|a| !a.in_fn) {
                 let self_name = assoc.self_shape.last().map_or("_", |s| s.ident.as_str());
-                let id = self.defs.len();
                 self.defs.push(Def {
                     krate: dir.to_string(),
                     module: joined(&module, &assoc.inline),
@@ -512,8 +514,9 @@ impl TypeGraph {
                     alias: Some(assoc.shape.clone()),
                     fields: Vec::new(),
                     of_impl: true,
+                    impl_params: assoc.impl_params.clone(),
+                    impl_self: Some(assoc.self_shape.clone()),
                 });
-                self.impl_selves.push((id, assoc.self_shape.clone()));
             }
             for decl in syntax.mod_decls() {
                 if decl.test_only {
@@ -536,11 +539,11 @@ impl TypeGraph {
     /// File each impl's associated type under the type the impl is for, through its aliases: an
     /// impl for a generic parameter (`impl<T> Trait for T`) is for no type a path names.
     fn place_assocs(&mut self) {
-        for (id, self_shape) in std::mem::take(&mut self.impl_selves) {
-            let Shape::Path(segments) = &self_shape else {
+        for id in 0..self.defs.len() {
+            let def = &self.defs[id];
+            let Some(Shape::Path(segments)) = &def.impl_self else {
                 continue;
             };
-            let def = &self.defs[id];
             let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
             let found = self.resolve_at(&def.krate, &def.module, &idents);
             let name = def.name.rsplit("::").next().unwrap_or_default().to_string();
@@ -759,6 +762,7 @@ impl TypeGraph {
             out: Walk::default(),
             depth: 0,
             expanding: Vec::new(),
+            bindings: Vec::new(),
         };
         loop {
             let mut changed = false;
@@ -992,13 +996,52 @@ impl TypeGraph {
     }
 }
 
-/// An associated type a parameter is used through (`P::Row`, `P::Told<K>`): its name and its own
-/// arguments, written in the type `at`.
+/// The associated types a parameter is used through (`P::Row`, `P::Told<K>`, `T::Links::Body`),
+/// each with its own arguments, written in the type `at`.
 #[derive(Clone, Debug, PartialEq)]
 struct Projection {
-    name: String,
-    args: Vec<Shape>,
+    names: Vec<(String, Vec<Shape>)>,
     at: DefId,
+}
+
+/// The associated types `segments` names after its first, ahead of `then`.
+fn chain(
+    segments: &[crate::shapes::Segment],
+    then: &[(String, Vec<Shape>)],
+) -> Vec<(String, Vec<Shape>)> {
+    segments
+        .iter()
+        .skip(1)
+        .map(|s| (s.ident.clone(), s.args.clone()))
+        .chain(then.iter().cloned())
+        .collect()
+}
+
+/// What an impl's generic parameters (and `Self`) stand for where its associated type is read
+/// for `arg` (written in `at`): each parameter that is an argument of the type the impl is for,
+/// bound to the argument in that place.
+fn bind(def: &Def, arg: &Shape, at: DefId) -> Vec<(String, Shape, DefId)> {
+    let mut out = vec![("Self".to_string(), arg.clone(), at)];
+    let (Some(Shape::Path(own)), Some(given)) = (&def.impl_self, arg.last()) else {
+        return out;
+    };
+    let Some(own) = own.last() else {
+        return out;
+    };
+    for (written, passed) in own.args.iter().zip(&given.args) {
+        if let Shape::Path(segments) = written {
+            if let [one] = segments.as_slice() {
+                let is_param = def
+                    .impl_params
+                    .iter()
+                    .any(|p| p.name == one.ident && p.kind == ParamKind::Type);
+                if is_param {
+                    out.push((one.ident.clone(), passed.clone(), at));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One use of a parameter by a type's fields: as itself or through an associated type of it, how
@@ -1037,9 +1080,23 @@ struct Walker<'g> {
     depth: usize,
     /// The associated types being read through, so one that names itself ends.
     expanding: Vec<DefId>,
+    /// What the generic parameters of each impl whose associated type is being read stand for.
+    bindings: Vec<(DefId, Vec<(String, Shape, DefId)>)>,
 }
 
 impl Walker<'_> {
+    /// What `name` stands for in the associated type `at` being read: the shape and where it
+    /// is written.
+    fn bound(&self, at: DefId, name: &str) -> Option<(Shape, DefId)> {
+        self.bindings
+            .iter()
+            .rev()
+            .filter(|(assoc, _)| *assoc == at)
+            .flat_map(|(_, bound)| bound.iter())
+            .find(|(param, _, _)| param == name)
+            .map(|(_, shape, written)| (shape.clone(), *written))
+    }
+
     /// The types `idents` names, written in the type `at`.
     fn resolve(&mut self, at: DefId, idents: Vec<String>) -> Vec<DefId> {
         let graph = self.graph;
@@ -1107,14 +1164,28 @@ impl Walker<'_> {
                 let Some(last) = segments.last() else {
                     return;
                 };
+                if let Some((shape, written)) = self.bound(at, &segments[0].ident) {
+                    // A parameter of an impl whose associated type is read stands for what the
+                    // type the impl is for was given there.
+                    match segments.len() {
+                        1 => self.walk(written, &shape, mode, to),
+                        _ => {
+                            let projection = Projection {
+                                names: chain(segments, &[]),
+                                at,
+                            };
+                            self.project(written, &shape, &projection, mode, to);
+                        }
+                    }
+                    return;
+                }
                 if let Some(index) = self.own_param(at, segments) {
                     // A parameter of the walked type is what its user passes, and so is the
                     // type an associated type of it (`P::Row`) is there; of a type whose
                     // default or associated type is read, it is chosen by no one here.
                     if self.owner == at {
-                        let projection = segments.get(1).map(|assoc| Projection {
-                            name: assoc.ident.clone(),
-                            args: assoc.args.clone(),
+                        let projection = (segments.len() > 1).then(|| Projection {
+                            names: chain(segments, &[]),
                             at,
                         });
                         let holder = to.or_else(|| self.collects(at, mode));
@@ -1195,8 +1266,9 @@ impl Walker<'_> {
     }
 
     /// Read `projection` of the argument `arg` (written in `at`): the type each impl for the
-    /// argument gives the associated type, held as `mode` by `to` (or the walked field); or,
-    /// where the argument is a parameter of the walked type, a use of that.
+    /// argument gives the associated type (and the next of a chain, of that), held as `mode` by
+    /// `to` (or the walked field); or, where the argument is a parameter of the walked type, a
+    /// use of that.
     fn project(
         &mut self,
         at: DefId,
@@ -1208,13 +1280,33 @@ impl Walker<'_> {
         let Shape::Path(segments) = arg else {
             return;
         };
+        let Some(((name, args), rest)) = projection.names.split_first() else {
+            return;
+        };
+        if self.depth >= WALK_DEPTH {
+            return;
+        }
+        if let Some((shape, written)) = self.bound(at, &segments[0].ident) {
+            let through = Projection {
+                names: chain(segments, &projection.names),
+                at: projection.at,
+            };
+            self.depth += 1;
+            self.project(written, &shape, &through, mode, to);
+            self.depth -= 1;
+            return;
+        }
         if let Some(index) = self.own_param(at, segments) {
-            if segments.len() == 1 && self.owner == at {
+            if self.owner == at {
                 let holder = to.or_else(|| self.collects(at, mode));
+                let projection = Projection {
+                    names: chain(segments, &projection.names),
+                    at: projection.at,
+                };
                 self.out.uses.push((
                     index,
                     Use {
-                        projection: Some(projection.clone()),
+                        projection: Some(projection),
                         mode,
                         holder,
                     },
@@ -1222,32 +1314,71 @@ impl Walker<'_> {
             }
             return;
         }
+        if segments[0].ident == "Self" {
+            return;
+        }
         let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
         let found = self.resolve(at, idents);
         let graph = self.graph;
-        for target in graph.concrete(found, 0) {
-            for &assoc in graph.assoc_of(target, &projection.name) {
-                if self.expanding.contains(&assoc) || self.depth >= WALK_DEPTH {
+        for id in found {
+            let def = &graph.defs[id];
+            if def.kind == DefKind::Alias && !def.of_impl {
+                // An alias is read as the type it stands for, its parameters what it was given.
+                let Some(shape) = &def.alias else {
+                    continue;
+                };
+                let given = segments.last().map_or(&[][..], |s| s.args.as_slice());
+                let bound: Vec<(String, Shape, DefId)> = def
+                    .params
+                    .iter()
+                    .filter(|p| p.kind == ParamKind::Type)
+                    .zip(given)
+                    .map(|(p, a)| (p.name.clone(), a.clone(), at))
+                    .collect();
+                self.bindings.push((id, bound));
+                self.depth += 1;
+                self.project(id, shape, projection, mode, to);
+                self.depth -= 1;
+                self.bindings.pop();
+                continue;
+            }
+            for &assoc in graph.assoc_of(id, name) {
+                if self.expanding.contains(&assoc) {
                     continue;
                 }
                 self.expanding.push(assoc);
                 self.depth += 1;
+                self.bindings
+                    .push((assoc, bind(&graph.defs[assoc], arg, at)));
                 if let Some(shape) = &graph.defs[assoc].alias {
-                    self.walk(assoc, shape, mode, to);
-                }
-                for (place, arg) in projection.args.iter().enumerate() {
-                    let uses = self.uses[assoc].get(place).cloned().unwrap_or_default();
-                    for used in uses {
-                        let (next_mode, next_to) = match used.holder {
-                            Some(holder) => (used.mode, Some(holder)),
-                            None => (mode.and(used.mode), to),
+                    if rest.is_empty() {
+                        self.walk(assoc, shape, mode, to);
+                    } else {
+                        let next = Projection {
+                            names: rest.to_vec(),
+                            at: projection.at,
                         };
-                        // The argument is written in the type that names the associated type,
-                        // which holds it where the associated type keeps it in a collection.
-                        let next_to = next_to.or_else(|| self.collects(projection.at, next_mode));
-                        self.walk(projection.at, arg, next_mode, next_to);
+                        self.project(assoc, shape, &next, mode, to);
                     }
                 }
+                if rest.is_empty() {
+                    for (place, given) in args.iter().enumerate() {
+                        let uses = self.uses[assoc].get(place).cloned().unwrap_or_default();
+                        for used in uses {
+                            let (next_mode, next_to) = match used.holder {
+                                Some(holder) => (used.mode, Some(holder)),
+                                None => (mode.and(used.mode), to),
+                            };
+                            // The argument is written in the type that names the associated
+                            // type, which holds it where the associated type keeps it in a
+                            // collection.
+                            let next_to =
+                                next_to.or_else(|| self.collects(projection.at, next_mode));
+                            self.walk(projection.at, given, next_mode, next_to);
+                        }
+                    }
+                }
+                self.bindings.pop();
                 self.depth -= 1;
                 self.expanding.pop();
             }
@@ -1451,6 +1582,34 @@ mod tests {
             found,
             ["a::Peer", "a::Tables", "a::Session", "a::Other", "a::Top"]
         );
+    }
+
+    #[test]
+    fn an_impl_parameter_stands_for_what_its_type_was_given_through_a_chain() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub trait Links { type Body; }\n\
+             pub trait Faces { type Links: Links; type Face; }\n\
+             pub struct Flow { sn: u32 }\n\
+             pub struct Ip;\n\
+             impl Links for Ip { type Body = Flow; }\n\
+             pub struct Face<L>(L);\n\
+             impl<L: Links> Faces for Face<L> { type Links = L; type Face = Self; }\n\
+             pub struct Supervisor<L: Links> { bodies: Vec<L::Body> }\n\
+             pub struct State<T: Faces> { links: Supervisor<T::Links> }\n\
+             pub type Wired<L> = State<Face<L>>;\n\
+             pub struct Engine<L: Links> { state: Wired<L> }\n\
+             pub type Pico = Engine<Ip>;\n",
+        )]);
+        assert_eq!(held(&g, "a::Supervisor"), ["* a::Flow Collection"]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let seeds: BTreeSet<usize> = [id(&g, "a::Flow")].into_iter().collect();
+        let found: Vec<String> = g
+            .holders(&holdings, &seeds)
+            .keys()
+            .map(|&h| g.defs[h].key())
+            .collect();
+        assert_eq!(found, ["a::Flow", "a::Supervisor"]);
     }
 
     #[test]
