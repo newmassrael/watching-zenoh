@@ -28,20 +28,12 @@
     "crates/wz-session-core/src/shared_key_ids.rs::form_in_domain::KeyWireForm": "the domain check itself: what a form stated for one link is held to before any link takes it"
   },
   "sites": {
-    "crates/wz-capi-c/src/offload.rs::overload_value::SubscriberOverload": 1,
-    "crates/wz-capi-c/src/offload.rs::spawn::SubscriberOverload": 1,
     "crates/wz-capi-core/src/drive/router_node.rs::open_router_blocking::RoutingFaceDrive": 1,
     "crates/wz-capi-core/src/faces.rs::put_filtered_plain::WriteFilterScope": 2,
-    "crates/wz-node-time/src/event_log.rs::full_policy::EventRingFull": 1,
-    "crates/wz-node-time/src/node_clock.rs::over_source_bounded::ClockQualityStamping": 1,
-    "crates/wz-router-core/src/router_forward.rs::held_declared_key::RouterDeclaredKey": 1,
-    "crates/wz-router-core/src/router_forward/tables_cell.rs::new::RoutingTableSharing": 1,
     "crates/wz-runtime-tokio-test-support/src/sessions.rs::close_the_peer_reads::EstablishmentFailure": 1,
     "crates/wz-runtime-tokio/src/accept_loop.rs::peer_loop_shared::RoutingFaceDrive": 1,
     "crates/wz-runtime-tokio/src/lib.rs::neutral::MulticastLoopback": 1,
     "crates/wz-runtime-tokio/src/link_socket.rs::configure_stream::TcpKeepalive": 1,
-    "crates/wz-runtime-tokio/src/session/offload.rs::spawn::SubscriberOverload": 1,
-    "crates/wz-runtime-zephyr/src/stream.rs::keep_alive::TcpKeepalive": 1,
-    "crates/wz-session-lwip/src/stream.rs::keeps_alive::TcpKeepalive": 1
+    "crates/wz-runtime-tokio/src/session/offload.rs::spawn::SubscriberOverload": 1
   }
 }
