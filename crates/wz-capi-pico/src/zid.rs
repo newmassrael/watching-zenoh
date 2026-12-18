@@ -221,23 +221,40 @@ enum Listed {
     Peers,
 }
 
-/// The zid `node` is listed under in `list` by a session whose own role is `mode`, or `None`
-/// when that list does not name it. The session's own role decides, not the role the node
-/// announced: a client's links are its routers and a peer's links and group members its peers,
-/// and a session lists nothing in the other list. A client lists no group member, as a zenoh-pico
-/// client lists only a unicast transport. An engine that joins no group has no member.
-fn listed_zid(
-    mode: wz_session_core::WhatAmI,
-    list: Listed,
-    node: &wz_capi_port::KnownNode,
-) -> Option<&wz_session_core::session_zid::SessionZid> {
-    use wz_capi_port::KnownNode;
+/// What a session whose own role is `mode` names in `list`. The session's own role decides, not
+/// the role a node announced: a client's links are its routers and a peer's links and group
+/// members its peers, and a session names nothing in the other list. A client names no group
+/// member, as a zenoh-pico client lists only a unicast transport.
+fn names(mode: wz_session_core::WhatAmI, list: Listed) -> Names {
     use wz_session_core::WhatAmI;
-    match (mode, list, node) {
-        (WhatAmI::Client, Listed::Routers, KnownNode::Peer(peer))
-        | (WhatAmI::Peer, Listed::Peers, KnownNode::Peer(peer)) => Some(&peer.zid),
-        (WhatAmI::Peer, Listed::Peers, KnownNode::GroupMember(zid)) => Some(zid),
-        _ => None,
+    match (mode, list) {
+        (WhatAmI::Client, Listed::Routers) => Names::Links,
+        (WhatAmI::Peer, Listed::Peers) => Names::LinksAndMembers,
+        _ => Names::Nothing,
+    }
+}
+
+/// The nodes one of a session's two lists names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Names {
+    /// None: the list is another role's.
+    Nothing,
+    /// The established links.
+    Links,
+    /// The established links, then the members of the groups the session joined.
+    LinksAndMembers,
+}
+
+/// The zid `node` is named under when a list names `names`, or `None` when it is not.
+fn named_zid(
+    names: Names,
+    node: wz_capi_port::KnownNode,
+) -> Option<wz_session_core::session_zid::SessionZid> {
+    use wz_capi_port::KnownNode;
+    match (names, node) {
+        (Names::Nothing, _) | (Names::Links, KnownNode::GroupMember(_)) => None,
+        (_, KnownNode::Peer(peer)) => Some(peer.zid),
+        (Names::LinksAndMembers, KnownNode::GroupMember(zid)) => Some(zid),
     }
 }
 
@@ -272,14 +289,17 @@ unsafe fn enumerate_peers(
                 // simply nothing to invoke.
                 None => return Z_OK,
             };
-            let mode = state.ext.mode;
+            let names = names(state.ext.mode, list);
+            if names == Names::Nothing {
+                return Z_OK;
+            }
             let engine = crate::session::engine_ref(state);
             // Each identity is copied out of the session before the callback runs, so no C
             // callback runs under the session's lock and the list is never held whole. The
             // established peers come first, then the members of the groups the session joined.
             wz_capi_port::each_known_node(engine, |node| {
-                if let Some(zid) = listed_zid(mode, list, &node) {
-                    let id = z_id_t::from_wire(zid);
+                if let Some(zid) = named_zid(names, node) {
+                    let id = z_id_t::from_wire(&zid);
                     call(&id, taken.context);
                 }
             });
@@ -494,7 +514,8 @@ mod tests {
     /// and it lists no peer and no group member; a peer's links and group members are its peers,
     /// a router among them, and it lists no router. The CONTROL is a client's link to a router,
     /// which both rules list as a router. Turned red by a split read off the role a node announced
-    /// (`listed_zid` testing the peer's whatami), which lists a client's link to a peer as a peer.
+    /// (`named_zid` testing the peer's whatami), which lists a client's link to a peer as a peer,
+    /// or by `names` mapping a client's routers list to nothing.
     #[test]
     fn a_session_lists_its_nodes_by_its_own_role() {
         use wz_capi_port::{KnownNode, PeerIdentity};
@@ -505,7 +526,7 @@ mod tests {
         let linked = |whatami| KnownNode::Peer(PeerIdentity { zid, whatami });
         let (router, peer, client) = (linked(0), linked(1), linked(2));
         let group = KnownNode::GroupMember(member);
-        let listed = |mode, list, node: &KnownNode| listed_zid(mode, list, node).copied();
+        let listed = |mode, list, node: &KnownNode| named_zid(names(mode, list), *node);
         assert_eq!(
             listed(WhatAmI::Client, Listed::Routers, &router),
             Some(zid),
