@@ -15,7 +15,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 125,454 to 210,248 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 116,584 to 200,128 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -616,8 +616,8 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | irb-R2: a refusal crosses a layer as the code the door answers | not-started | open-close, declare, residue, payload, admin | * | 0 to 3,815 | - | - | - | - | - | [readings/inlined-runtime-bytes.md 6](readings/inlined-runtime-bytes.md) | sz-dleft-1210 |
 | kx-M2: one linear matcher without a chunk bound in place of the walk and the programme | not-started | keyexpr | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | - | - | - | - | - | - | [steps/keyexpr-one-pass.md 4.6](steps/keyexpr-one-pass.md) | kxsize |
 | l3-K1: the read's wait names its rows: no set of owned faces beside it | not-started | read-turn | pico-api-coop-nostd | 600 to 1,100 | - | - | - | - | - | [docs/design/read-wait-names-rows.md 3](../design/read-wait-names-rows.md) | l3-readturn |
-| l3-W1: a link's life told where its events happen: the read looks at no life | not-started | read-turn | pico-api-coop-nostd | 9,000 to 11,000 | - | - | - | - | - | [docs/design/read-life-by-events.md 4](../design/read-life-by-events.md) | l3-readturn |
-| l3-W1-L4: L4: the session's own work read off its waits' rows | not-started | read-turn | pico-api-coop-nostd, pico-client-coop-nostd | - | - | - | - | - | - | [docs/design/read-life-by-events.md 4](../design/read-life-by-events.md) | l3-readturn |
+| l3-W1: a link's life told where its events happen: the read looks at no life | not-started | read-turn | pico-api-coop-nostd | 130 to 880 | - | - | - | - | - | [docs/design/read-life-by-events.md 4](../design/read-life-by-events.md) | unit-receive |
+| l3-W1-L4: L4: the session's own work read off its waits' rows | not-started | read-turn | pico-api-coop-nostd, pico-client-coop-nostd | - | - | - | - | - | - | [docs/design/read-life-by-events.md 4](../design/read-life-by-events.md) | unit-receive |
 | l3-W1-L5: L5: the read waits for no send, the placing left to its place | not-started | read-turn | pico-api-coop-nostd, pico-client-coop-nostd | 60 to 200 | - | - | - | - | - | [docs/design/read-life-by-events.md 4.1](../design/read-life-by-events.md) | l3-readturn |
 | l3-W1-L6: L6: a taken link's placing left to its place, the take waits for no send | not-started | read-turn | pico-api-coop-nostd, pico-client-coop-nostd | 0 to 120 | - | - | - | - | - | [docs/design/read-life-by-events.md 4.1](../design/read-life-by-events.md) | l3-readturn |
 | l3-W1-L7a: L7a: a lost joined link's parts paid by a try of its face's place | not-started | read-turn | pico-api-coop-nostd, pico-client-coop-nostd | 0 to 160 | - | - | - | - | - | [docs/design/read-life-by-events.md 4.2](../design/read-life-by-events.md) | l3-readturn |
