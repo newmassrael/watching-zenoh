@@ -1499,14 +1499,13 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         let Some(row) = self.rows.subscriber else {
             return "";
         };
-        let key = self.engine().entity_key(row);
-        if key.is_absent() {
+        let Some(loan) = self.engine().entity_key_loan(row) else {
             return "";
-        }
-        // SAFETY: the engine's record of the row keeps the text at one address while the row
-        // stands (`KeyView`), which it does while this handle does, unless its session closes; and
-        // the declaration lent it from the key expression it was handed, which is text.
-        unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len)) }
+        };
+        // SAFETY: the engine lent the key in the record's words as it made the record, which
+        // keeps the text at one address while the row stands, as it does while this handle does,
+        // unless its session closes, when no words are answered.
+        unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) }
     }
 
     /// Whether the heartbeat channel is actually live: a request that the derived key made

@@ -2044,88 +2044,6 @@ impl KeyHold {
     }
 }
 
-/// An entity's key as its engine keeps it, as its declaration answers it ([`Declared::key`]): the text, where
-/// the engine's record of the entity holds it, and the declaration the record holds that the key
-/// begins with ([`OwnKey`]), `None` when it holds none. What an ABI lends a program asking for the
-/// entity's key, so the key it reads and the declaration it names are the session's, not a copy.
-///
-/// The text is named by its start and length because it is lent past the engine's lock: the
-/// record keeps it at one address until the entity is retracted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyView {
-    /// The first byte of the key's text.
-    pub start: *const u8,
-    /// The length of the key's text, in bytes.
-    pub len: usize,
-    /// The declaration the record holds that the key begins with.
-    pub own: Option<OwnKey>,
-}
-
-// SAFETY: the text a view names is read only, through shared borrows, and lies in the engine's
-// record of the entity, which is `Send + Sync` and keeps it at one address while the entity
-// stands; the declaration is named by its row and the address of its count, which is atomic.
-unsafe impl Send for KeyView {}
-// SAFETY: as `Send`.
-unsafe impl Sync for KeyView {}
-
-impl KeyView {
-    /// No key: what a declaration answers when the engine's record of the entity is gone before
-    /// the declaration returns (a liveliness subscriber its own history's callback undeclared), so
-    /// there is nothing to lend. A door binds no loan to it.
-    pub const ABSENT: Self = Self {
-        start: core::ptr::null(),
-        len: 0,
-        own: None,
-    };
-
-    /// Whether this is [`Self::ABSENT`]: no record keeps the key.
-    pub fn is_absent(&self) -> bool {
-        self.start.is_null()
-    }
-
-    /// `key`, named whole: no declaration of it is held.
-    pub fn literal(key: &str) -> Self {
-        Self {
-            start: key.as_ptr(),
-            len: key.len(),
-            own: None,
-        }
-    }
-
-    /// `key`, with the declaration of `declared`, id `mapping`, in `row`, whose count of
-    /// holders is `count`, when `key` begins with `declared`; with none otherwise, as a key the
-    /// declaration does not begin cannot be named by it.
-    ///
-    /// # Safety
-    /// As [`KeyHold::taken`]: `count` is the count of the head of `row`, and stays at its
-    /// address while the row stands and the session's tables do; and the engine's record of the
-    /// entity holds the declaration until the entity is retracted.
-    // Inlined into an engine's reader of the row, which has read every argument off it.
-    #[inline]
-    pub unsafe fn holding(
-        key: &str,
-        row: wz_session_core::session_tables::KeyexprHandle,
-        declared: &str,
-        mapping: wz_session_core::wire_id::ExprId,
-        count: &wz_session_core::session_tables::KeyexprCount,
-    ) -> Self {
-        let own = key
-            .as_bytes()
-            .starts_with(declared.as_bytes())
-            .then_some(OwnKey {
-                row,
-                mapping,
-                prefix_len: declared.len(),
-                count: count as *const wz_session_core::session_tables::KeyexprCount as usize,
-            });
-        Self {
-            start: key.as_ptr(),
-            len: key.len(),
-            own,
-        }
-    }
-}
-
 /// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
 /// length because they are lent past the engine's lock, the record keeping them at one address
 /// while the entity stands (a publisher's schema, [`crate::SessionApi::filter_schema`]).
@@ -2137,8 +2055,8 @@ pub struct BytesView {
     pub len: usize,
 }
 
-// SAFETY: as `KeyView`'s: the bytes are read only, through shared borrows, where the engine's
-// record of the entity keeps them while it stands.
+// SAFETY: the bytes are read only, through shared borrows, where the engine's record of the
+// entity keeps them while it stands.
 unsafe impl Send for BytesView {}
 // SAFETY: as `Send`.
 unsafe impl Sync for BytesView {}
@@ -2165,15 +2083,12 @@ impl BytesView {
 }
 
 /// What a declaration of the port answers: what the entity is retracted by (its row,
-/// [`EntityRow`], for every kind of the session's tables of declarations), and its key as the
-/// engine's record of the entity keeps it ([`KeyView`]), valid until the entity is retracted. The
-/// door keeps both from here on, so it asks the engine for neither again.
+/// [`EntityRow`], for every kind of the session's tables of declarations). The entity's key is
+/// lent where the engine's record of it keeps it ([`crate::SessionApi::entity_key_loan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Declared<Id> {
     /// What the entity is retracted by.
     pub id: Id,
-    /// The entity's key, where the engine's record of it keeps it.
-    pub key: KeyView,
 }
 
 // What a declaration answers crosses the port as plain data: reading it runs no drop at the door, and
@@ -2191,7 +2106,6 @@ impl Declared<wz_session_core::wire_id::EntityId> {
     pub fn by_id(self) -> Declared<EntityRow> {
         Declared {
             id: EntityRow::by_id(self.id),
-            key: self.key,
         }
     }
 }
@@ -2278,43 +2192,6 @@ const ROW_TAG: u64 = 0b11 << 62;
 const MATCHING_ROW: u64 = 0b10 << 62;
 /// The tag of a declaration watch's row ([`EntityRow::of_decl_watch`]).
 const DECL_WATCH_ROW: u64 = 0b01 << 62;
-
-/// The declaration an engine's record of an entity holds for the entity's key ([`KeyView`]): the
-/// declaration of the entity's own key, or else the one its key is named by, either of which the
-/// key begins with. What a lent key names on the wire, and what a copy of it takes its own hold
-/// of, read with no lock of the session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnKey {
-    /// The row the declaration lies in.
-    pub row: wz_session_core::session_tables::KeyexprHandle,
-    /// The id the wire names the declaration by.
-    pub mapping: wz_session_core::wire_id::ExprId,
-    /// How many bytes of the key the declaration covers.
-    pub prefix_len: usize,
-    /// The address of the row's count of holders.
-    count: usize,
-}
-
-impl OwnKey {
-    /// The address of the row's count of holders
-    /// ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)): what a lent key names
-    /// its declaration by.
-    pub fn row_address(&self) -> usize {
-        self.count
-    }
-
-    /// The record's hold of the declaration, as a holder names it: one more is taken at the row's
-    /// count ([`KeyexprCount::retain`](wz_session_core::session_tables::KeyexprCount::retain)). It
-    /// is the record's hold, given back by the record alone, so a holder that names it gives it
-    /// back to no one
-    /// ([`KeyHold::outlived_its_session`]).
-    pub fn named_hold(&self) -> KeyHold {
-        KeyHold {
-            row: Some(self.row),
-            head: self.count,
-        }
-    }
-}
 
 /// What a key kept alive besides its name on the wire, taken out of the key that kept it
 /// ([`WireKey::into_anchor`]): an object of the ABI's that retracts a declaration when its last
@@ -3851,13 +3728,8 @@ mod tests {
             core::num::NonZeroU32::new(0x0003_0002).expect("not zero"),
         )
         .expect("a row's bits");
-        let hold = OwnKey {
-            row,
-            mapping: 5,
-            prefix_len: 0,
-            count: 0,
-        }
-        .named_hold();
+        // SAFETY: the parts name no count, so no count is reached.
+        let hold = unsafe { KeyHold::from_parts(Some(row), 0) };
         // SAFETY: the hold names no count, so no row is reached.
         let key = unsafe { WireKey::literal().handing_own(&hold) };
         assert!(key.hands_own(), "the hold is handed");
@@ -3875,14 +3747,8 @@ mod tests {
             "a declaration named alone is not handed"
         );
         hold.outlived_its_session();
-        let empty = OwnKey {
-            row,
-            mapping: 6,
-            prefix_len: 0,
-            count: 0,
-        }
-        .named_hold()
-        .unheld();
+        // SAFETY: as above.
+        let empty = unsafe { KeyHold::from_parts(Some(row), 0) }.unheld();
         // SAFETY: the hold names no count, so no row is reached.
         let unheld = unsafe { WireKey::literal().handing_own(&empty) };
         assert!(!unheld.hands_own());
@@ -4178,36 +4044,29 @@ mod tests {
             .expect("an index half that is not zero")
     }
 
-    /// A hold that names no count of its row, as a record's named with none does, reaches none; the
-    /// hold itself goes back to its session by its row, and naming a record's hold of the
-    /// declaration gives nothing back.
+    /// A hold that names no count of its row reaches none; the hold itself goes back to its session
+    /// by its row, and one that outlived its session gives nothing back.
     ///
     /// # Control
     ///
-    /// A `named_hold` that names another row or address, or an id where it names no count, reds the
-    /// first assertion; one whose naming gives a hold back reds `released` before the last.
+    /// A `from_parts` that names another row or address, or an id where it names no count, reds
+    /// the first assertion; an `outlived_its_session` that gives a hold back reds `released`
+    /// before the last.
     #[test]
     fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
-        let own = OwnKey {
-            row: row(),
-            mapping: 4,
-            prefix_len: 5,
-            count: 0,
-        };
-        let named = own.named_hold();
+        // SAFETY: the parts name no count, so no count is reached.
+        let named = unsafe { KeyHold::from_parts(Some(row()), 0) };
         // SAFETY: the hold names no count, so no row is reached.
         let id = unsafe { named.mapping_id() };
-        assert_eq!(
-            (id, named.row(), named.row_address()),
-            (0, Some(row()), own.row_address())
-        );
+        assert_eq!((id, named.row(), named.row_address()), (0, Some(row()), 0));
         // SAFETY: the hold names no count, so no row is reached.
         assert!(
             unsafe { named.head() }.is_none(),
             "a hold that names no count reaches none"
         );
-        own.named_hold().outlived_its_session();
+        // SAFETY: as above.
+        unsafe { KeyHold::from_parts(Some(row()), 0) }.outlived_its_session();
         assert!(
             session.released.read().is_empty(),
             "the naming gave no hold back"
@@ -4217,11 +4076,6 @@ mod tests {
             session.released.read(),
             [ROW_BITS],
             "CONTROL: the hold goes back by its row"
-        );
-        assert_eq!(
-            KeyView::literal("demo/key").own,
-            None,
-            "CONTROL: a literal names none"
         );
     }
 

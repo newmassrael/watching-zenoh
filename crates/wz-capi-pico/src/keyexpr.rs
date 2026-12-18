@@ -4258,14 +4258,17 @@ mod arena_key_tests {
             canon: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
-        let own = declared
-            .key
-            .own
-            .expect("the record holds its own declaration");
-        assert_eq!(own.prefix_len, "demo/hand/pub".len(), "the whole key");
+        // SAFETY: the words are the filter's record's loan, laid out as a key's, written as the
+        // record was made, and read before the filter is undeclared below.
+        let lent = unsafe { &*declared.loan.as_ptr().cast::<DeclaredKeyexpr>() };
+        let mapping = lent
+            .facts()
+            .expect("the record holds its own declaration")
+            .id();
+        assert_eq!(lent.covers, "demo/hand/pub".len(), "the whole key");
         // SAFETY: the declaration's row stands while the record holds it, which it does until the
         // filter is undeclared below, after the last read of the count.
-        let count = unsafe { &*(own.row_address() as *const KeyexprCount) };
+        let count = unsafe { &*(lent.row_address() as *const KeyexprCount) };
         assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
         engine.undeclare_write_filter(declared.filter);
         let again = engine
@@ -4273,10 +4276,7 @@ mod arena_key_tests {
             .expect("room for a declaration");
         // SAFETY: the hold was taken of `engine`, which stands for the read.
         let again_id = unsafe { again.mapping_id() };
-        assert_ne!(
-            again_id, own.mapping,
-            "the declaration went with the filter"
-        );
+        assert_ne!(again_id, mapping, "the declaration went with the filter");
         again.release(crate::session::EngineHold::as_ref(&engine));
 
         let program = DeclaredKeyexpr::declare(&engine, "demo/hand/pub", None).expect("room");
@@ -4289,8 +4289,10 @@ mod arena_key_tests {
         let named = engine
             .declare_filtered(request(Some(held)))
             .expect("declared");
+        // SAFETY: as above: the record's loan, read while the filter stands.
+        let named_lent = unsafe { &*named.loan.as_ptr().cast::<DeclaredKeyexpr>() };
         assert_eq!(
-            named.key.own.map(|own| own.mapping),
+            named_lent.facts().map(|facts| facts.id()),
             Some(held.declaration.id),
             "the caller's declaration"
         );
@@ -4360,18 +4362,20 @@ mod arena_key_tests {
                 ),
             })
             .expect("declared");
-        let own = subscriber
-            .key
-            .own
-            .expect("the record holds its own declaration");
-        assert_eq!(
-            own.prefix_len,
-            "demo/hand".len(),
-            "the key's non-wild start"
-        );
+        let loan = engine
+            .entity_key_loan(subscriber.id)
+            .expect("the record's words");
+        // SAFETY: the words are the record's loan, laid out as a key's, written as the record was
+        // made, and read before the subscriber is undeclared below.
+        let lent = unsafe { &*loan.as_ptr().cast::<DeclaredKeyexpr>() };
+        let mapping = lent
+            .facts()
+            .expect("the record holds its own declaration")
+            .id();
+        assert_eq!(lent.covers, "demo/hand".len(), "the key's non-wild start");
         // SAFETY: the declaration's row stands while the record holds it, which it does until the
         // subscriber is undeclared below, after the last read of the count.
-        let count = unsafe { &*(own.row_address() as *const KeyexprCount) };
+        let count = unsafe { &*(lent.row_address() as *const KeyexprCount) };
         assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
         engine.undeclare_entity(subscriber.id);
         let again = engine
@@ -4380,7 +4384,7 @@ mod arena_key_tests {
         // SAFETY: the hold was taken of `engine`, which stands for the read.
         let again_id = unsafe { again.mapping_id() };
         assert_ne!(
-            again_id, own.mapping,
+            again_id, mapping,
             "the declaration went with the subscriber"
         );
         again.release(crate::session::EngineHold::as_ref(&engine));

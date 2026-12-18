@@ -895,9 +895,14 @@ fn a_request_declares_the_entitys_own_key_and_its_row_takes_over_the_hold() {
         let (id, text) = &declarations[0];
         assert_eq!(text, "demo/req", "up to the non-wild prefix");
         assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
+        let (_, mapping, covers) = crate::tests::lent_of(
+            engine
+                .entity_key_loan(declared.id)
+                .expect("the row's words"),
+        );
         assert_eq!(
-            declared.key.own.map(|own| (own.mapping, own.prefix_len)),
-            Some((*id, "demo/req".len())),
+            (mapping, covers),
+            (*id, "demo/req".len()),
             "the key is lent with its own declaration"
         );
         engine.undeclare_entity(declared.id);
@@ -1007,7 +1012,16 @@ fn a_request_whose_key_opens_wild_declares_no_key() {
             ))
             .expect("declared");
         assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
-        assert!(declared.key.own.is_none(), "no declaration names the key");
+        let (text, mapping, covers) = crate::tests::lent_of(
+            engine
+                .entity_key_loan(declared.id)
+                .expect("the row's words"),
+        );
+        assert_eq!(
+            (text.as_str(), mapping, covers),
+            ("**/x", 0, 0),
+            "no declaration names the key"
+        );
         engine.undeclare_entity(declared.id);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     });
@@ -1182,7 +1196,6 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 order: EntityOrder::token(),
             })
             .expect("the engine has liveliness");
-        assert!(token.key.is_absent(), "a token answers no key");
         let subscriber = engine
             .declare_entity(DeclareRequest {
                 keyexpr: "demo/ls/**",
@@ -1292,9 +1305,10 @@ fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold(
             "the filter's row took the key step's hold"
         );
         assert_eq!(declared.own.id, *id);
+        let (_, mapping, covers) = crate::tests::lent_of(declared.loan);
         assert_eq!(
-            declared.key.own.map(|own| (own.mapping, own.prefix_len)),
-            Some((*id, key.len())),
+            (mapping, covers),
+            (*id, key.len()),
             "the key is lent with its own declaration"
         );
         let next = engine.next_entity_id().expect("ids left");
@@ -1414,11 +1428,7 @@ fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
             canon: Some(KeyexprDialect::Pico),
             ..publisher_request(keyexpr, None)
         };
-        // SAFETY: the record keeps the text while its filter stands, which it does while read.
-        let lent = |key: &wz_capi_port::KeyView| unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len))
-                .to_owned()
-        };
+        let lent = |words| crate::tests::lent_of(words).0;
         let before = engine.key_counts().used;
         assert_eq!(
             engine.declare_filtered(canon("demo//canon")).err(),
@@ -1435,7 +1445,7 @@ fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
         let form = engine
             .declare_filtered(canon("demo/$*$*/canon"))
             .expect("a filter with room");
-        assert_eq!(lent(&form.key), "demo/*/canon");
+        assert_eq!(lent(form.loan), "demo/*/canon");
         assert_eq!(
             engine.key_counts().used,
             as_given,
@@ -1444,7 +1454,7 @@ fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
         let given = engine
             .declare_filtered(publisher_request("demo/*/canon", None))
             .expect("a filter with room");
-        assert_eq!(lent(&given.key), "demo/*/canon");
+        assert_eq!(lent(given.loan), "demo/*/canon");
         assert_eq!(
             engine.key_counts().used,
             as_given,
