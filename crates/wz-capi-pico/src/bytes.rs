@@ -2110,9 +2110,7 @@ const _: () = assert!(
 /// When [`slice_from`] refuses a null source.
 #[derive(Clone, Copy)]
 enum NullSource {
-    /// Never: a null source is an empty value.
-    Empty,
-    /// Unless the length is zero.
+    /// Unless the length is zero: a null buffer of no bytes is an empty value.
     Counted,
     /// Always.
     Refused,
@@ -2146,16 +2144,19 @@ impl SliceMode {
         }
     }
 
-    /// `z_bytes_copy_from_buf`: a null source is an empty payload.
-    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Empty, false);
+    /// `z_bytes_copy_from_buf`: a null buffer of some length is refused, as zenoh-pico holds a
+    /// slice it copies to have bytes where it has a length
+    /// (`vendor/zenoh-pico/src/collections/slice.c` @
+    /// `assert(src->len == 0 || src->start != NULL);`).
+    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Counted, false);
     /// `z_bytes_copy_from_str`.
     const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused, false);
     /// `z_bytes_from_static_buf`: the payload describes the source and never frees it; a null
-    /// source is an empty payload.
-    const BYTES_STATIC: Self = Self::row(Makes::Bytes, false, false, NullSource::Empty, false);
+    /// buffer of some length is refused, as a payload that describes no bytes it counts.
+    const BYTES_STATIC: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, false);
     /// `z_bytes_from_buf`: the payload describes the source, its deleter owed on every path; a
-    /// null source is an empty payload.
-    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Empty, true);
+    /// null buffer of some length is refused, as `z_bytes_from_static_buf` refuses it.
+    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, true);
     /// `z_bytes_from_static_str`: the payload describes the source and never frees it.
     const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused, false);
     /// `z_bytes_from_str`: the payload describes the source, its deleter owed on every path.
@@ -2215,7 +2216,6 @@ unsafe fn slice_from(
             len
         };
         let refused = match mode.null {
-            NullSource::Empty => false,
             NullSource::Counted => data.is_null() && len != 0,
             NullSource::Refused => data.is_null(),
         };
@@ -5089,13 +5089,12 @@ mod slice_from_tests {
         }
     }
 
-    /// What each constructor answers for a null source and for no place to write in, as its
-    /// export answered as a body of its own: a payload copied from a null buffer is empty, a
-    /// slice or a string copied from a null buffer of some length is refused, every other null
-    /// source, a string copied from a null text among them, is refused; a payload or a slice that
-    /// takes a buffer runs its deleter when refused, and a string does not; a payload described
-    /// over a null buffer is empty. Turned red by one mode's rule read as another's, such as
-    /// `SliceMode::BYTES_STATIC` refusing a null source.
+    /// What each constructor answers for a null source and for no place to write in: a payload,
+    /// a slice or a string made from a null buffer of some length is refused and one of no bytes
+    /// is empty, every other null source, a string copied from a null text among them, is
+    /// refused; a payload or a slice that takes a buffer runs its deleter when refused, and a
+    /// string does not. Turned red by one mode's rule read as another's, such as
+    /// `SliceMode::BYTES_STATIC` refusing a null buffer of no bytes.
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.
@@ -5103,13 +5102,18 @@ mod slice_from_tests {
             let null = core::ptr::null::<u8>();
             let text = core::ptr::null::<c_char>();
             let mut bytes = z_owned_bytes_t::null_value();
-            assert_eq!(z_bytes_copy_from_buf(&mut bytes, null, 3), Z_OK);
+            assert_eq!(z_bytes_copy_from_buf(&mut bytes, null, 3), Z_ERR_NULL);
+            assert_eq!(z_bytes_copy_from_buf(&mut bytes, null, 0), Z_OK);
             assert_eq!(payload_of(&bytes), b"", "an empty payload");
             z_bytes_drop(z_bytes_move(&mut bytes));
             assert_eq!(z_bytes_copy_from_str(&mut bytes, text), Z_ERR_NULL);
             assert_eq!(z_bytes_from_static_str(&mut bytes, text), Z_ERR_NULL);
             assert_eq!(
                 crate::platform::z_bytes_from_static_buf(&mut bytes, null, 3),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut bytes, null, 0),
                 Z_OK
             );
             assert_eq!(payload_of(&bytes), b"", "an empty payload");
@@ -5295,6 +5299,53 @@ mod slice_from_tests {
                 (slice_view._start, slice_view._len),
                 (mark.as_ptr(), 7),
                 "CONTROL: a slice's view"
+            );
+        }
+    }
+
+    /// Every payload constructor of a counted buffer refuses a null buffer of some length with
+    /// `Z_ERR_NULL`, its owned value left null and a taken buffer's deleter run once, as
+    /// zenoh-pico holds a buffer to have bytes where it has a length; the CONTROL, a null buffer
+    /// of no bytes, is an empty payload. Turned red by a payload mode that reads every null buffer
+    /// as an empty one (a null source answered `Z_OK` whatever its length).
+    #[test]
+    fn a_null_buffer_of_some_length_is_refused_by_every_payload_constructor() {
+        // SAFETY: values this test owns, each dropped once; the refused ones are never read live.
+        unsafe {
+            let null = core::ptr::null::<u8>();
+            let runs = AtomicUsize::new(0);
+            let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
+            let mut bytes = z_owned_bytes_t::null_value();
+            let at: *mut z_owned_bytes_t = &mut bytes;
+            let doors: [(&str, &dyn Fn(usize) -> ZResult); 3] = [
+                ("z_bytes_copy_from_buf", &|len| {
+                    z_bytes_copy_from_buf(at, null, len)
+                }),
+                ("z_bytes_from_static_buf", &|len| {
+                    crate::platform::z_bytes_from_static_buf(at, null, len)
+                }),
+                ("z_bytes_from_buf", &|len| {
+                    crate::platform::z_bytes_from_buf(
+                        at,
+                        null.cast_mut(),
+                        len,
+                        Some(counted),
+                        context,
+                    )
+                }),
+            ];
+            for (door, make) in doors {
+                assert_eq!(make(0), Z_OK, "CONTROL: {door} of no bytes");
+                assert_eq!(payload_of(&*at), b"", "{door}");
+                z_bytes_drop(z_bytes_move(at));
+                core::ptr::write_bytes(at, 0xa5, 1);
+                assert_eq!(make(3), Z_ERR_NULL, "{door}");
+                assert!((*at).handle.is_null(), "{door} leaves its payload null");
+            }
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                2,
+                "the taken buffer's deleter, once a call"
             );
         }
     }
