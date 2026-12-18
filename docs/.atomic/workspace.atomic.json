@@ -10431,6 +10431,21 @@
       "carry_forward_bullets": [
         "OI-7 continues with the remaining heap cells into the image span; the client face table bytes (assemble +72) are still to be read."
       ]
+    },
+    "Round 6357": {
+      "decision_summary": "Defect fix: a peer with no link left did not wait its bound on each read (step.rs:316 red on main since cf43f1a7e8).",
+      "changes_bullets": [
+        "After cf43f1a7e8 the walk that receives a peer Close no longer served the session, leaving the pump due at once so a read waited 0. FaceRx::stands() is added (LinkRx and runtime-coop read is_established); run_rx serves after the unit that set a standing session down, so the walk ends the link as pico ends the transport on a Close."
+      ],
+      "verification_bullets": [
+        "Lane: bisected on main first-parent (f03e9ca1d2 green, cf43f1a7e8 red); session-core walk::tests 20 passed incl. new a_unit_that_ends_its_links_session_has_the_walk_end_the_link; capi-coop step/listen/listen_host/direct_receive/open_turn 157 passed 0 failed; runtime-coop session_drive 5 passed; clippy rc 0 on six forms; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size of the extra branch (tens of bytes expected) is read with the next verdict."
+      ]
     }
   },
   "inventory_entries": {
