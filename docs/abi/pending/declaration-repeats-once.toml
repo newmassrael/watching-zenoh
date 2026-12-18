@@ -1,0 +1,3 @@
+summary = '''A peer's subscriber or queryable entity declared under a second id, told once and told gone with its last declaration, in a build with declaration-repeats-once (off by default, as in the zenoh-pico preset); without it each id is an entity, told and retracted under its own id.'''
+change = "addition"
+adds = ["declaration-repeats-once"]

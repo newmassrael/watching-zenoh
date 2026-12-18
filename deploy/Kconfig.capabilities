@@ -1630,4 +1630,25 @@ config WZ_CAP_UNHELD_TOKEN_RETRACTION
 	  A peer's retraction of a token the session does not hold is told to the liveliness subscribers as a Delete under the key the retraction carries, as zenoh's session tells it. Off, such a retraction tells nothing, as zenoh-pico's session drops a retraction of an id it does not hold; a held token's retraction is told either way.
 	  Exported by: pico.
 
+config WZ_CAP_DECLARATION_REPEATS_ONCE
+	bool "declaration-repeats-once"
+	default n
+	help
+	  A peer that declares one subscriber or queryable entity under a second id is told to the application once, and told gone when its last declaration goes, under the id it was told by, as zenoh's session tells it; each declaration and retraction then reads the peer's rows of the kind for the same keyexpr. Off, each id is an entity, told and retracted under its own id, as zenoh-pico's session holds a declaration by its id and kind.
+	  Exported by: pico.
+
+config WZ_CAP_SOURCED_TOKENS
+	bool "sourced-tokens"
+	default n
+	help
+	  A token a peer declares by its keyexpr (id 0, as a node that brokers tokens sends them) is held under an id of the session's own for each keyexpr, and a retraction by keyexpr finds it again, as zenoh's session holds it. Off, such a token is held under the id 0 it came by, as zenoh-pico's session keeps a token by its id: a second one is a repeat of the first, told nothing.
+	  Exported by: pico.
+
+config WZ_CAP_UNKNOWN_RETRACTION_COUNT
+	bool "unknown-retraction-count"
+	default n
+	help
+	  A peer's retraction of a subscriber or queryable id the session does not hold is counted for a reader of the session's tables; it is told to no one either way. Off, nothing is counted, as zenoh-pico's session answers such a retraction with an error alone.
+	  Exported by: pico.
+
 endmenu

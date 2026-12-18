@@ -107,7 +107,7 @@ impl DeclKind {
     /// The slot the repeats of this kind are lent: none for a token, which keeps none, as both
     /// references tell every token of a peer apart (`zenoh/src/api/session.rs` @
     /// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id) {`).
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "declaration-repeats-once")]
     const fn repeats(self) -> Option<PeerSlot> {
         match self {
             Self::Subscriber => Some(PeerSlot::SubRepeats),
@@ -215,9 +215,12 @@ impl<T> ByTabled<T> {
         }
     }
 
-    /// What is kept for `kind`, to change: the repeats a declaration records (`alloc`) and the
-    /// unknown retractions a dispatch counts (`codec-declare`).
-    #[cfg(any(feature = "alloc", feature = "codec-declare"))]
+    /// What is kept for `kind`, to change: the repeats a declaration records and the unknown
+    /// retractions a dispatch counts.
+    #[cfg(any(
+        feature = "declaration-repeats-once",
+        all(feature = "unknown-retraction-count", feature = "codec-declare")
+    ))]
     fn of_mut(&mut self, kind: Tabled) -> &mut T {
         match kind {
             Tabled::Subscriber => &mut self.subscriber,
@@ -439,7 +442,7 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     missing: ByKind<bool>,
     /// Undeclarations of each tabled kind that named an id its rows do not hold
     /// ([`Self::unknown_undeclares`]).
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "storage-profile", feature = "unknown-retraction-count"))]
     unknown_undeclares: ByTabled<u32>,
     /// Moves after every change to a tabled kind's rows, one for each such kind: a shared counter
     /// on a policy that can share one ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
@@ -451,7 +454,7 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// is told it once: upstream's hat holds one registration per face and resource
     /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn register_subscriber`). A change of
     /// completeness is news and is told.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "declaration-repeats-once")]
     aliases: ByTabled<crate::id_map::DeclaredAliases<P>>,
     /// Whether the peer has ended its initial declarations: it sent the `DeclareFinal` of the
     /// initial interest (`crate::extbound::INITIAL_INTEREST_ID`). Until then the rows are what has
@@ -492,11 +495,11 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             key_quota: ByKind::each(crate::limits::MaxKeyexprBytesHeld::build_default()),
             #[cfg(feature = "storage-profile")]
             missing: ByKind::each(false),
-            #[cfg(feature = "storage-profile")]
+            #[cfg(all(feature = "storage-profile", feature = "unknown-retraction-count"))]
             unknown_undeclares: ByTabled::each(0),
             #[cfg(feature = "storage-profile")]
             epoch: ByTabled::from_fn(<P::Epoch as Default>::default),
-            #[cfg(feature = "alloc")]
+            #[cfg(feature = "declaration-repeats-once")]
             aliases: ByTabled::from_fn(crate::id_map::DeclaredAliases::default),
             #[cfg(feature = "storage-profile")]
             initial_final: false,
@@ -534,11 +537,11 @@ impl RemoteDeclPeer<Static> {
             key_quota: ByKind::each(crate::limits::MaxKeyexprBytesHeld::build_default()),
             #[cfg(feature = "storage-profile")]
             missing: ByKind::each(false),
-            #[cfg(feature = "storage-profile")]
+            #[cfg(all(feature = "storage-profile", feature = "unknown-retraction-count"))]
             unknown_undeclares: ByTabled::each(0),
             #[cfg(feature = "storage-profile")]
             epoch: ByTabled::each(()),
-            #[cfg(feature = "alloc")]
+            #[cfg(feature = "declaration-repeats-once")]
             aliases: ByTabled {
                 subscriber: crate::id_map::DeclaredAliases::new_static(),
                 queryable: crate::id_map::DeclaredAliases::new_static(),
@@ -745,8 +748,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// (`zenoh/src/api/session.rs` @ `Undeclare Subscriber for unknown id`;
     /// `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_undeclares(`).
     /// Kept when the rows are forgotten; none for a token, whose retraction of an unknown id is
-    /// told by the keyexpr it carries.
-    #[cfg(feature = "storage-profile")]
+    /// told by the keyexpr it carries. A build without `unknown-retraction-count` counts none, as
+    /// zenoh-pico's session answers such a retraction with an error and keeps nothing of it.
+    #[cfg(all(feature = "storage-profile", feature = "unknown-retraction-count"))]
     pub fn unknown_undeclares(&self, kind: DeclKind) -> u32 {
         kind.tabled()
             .map_or(0, |at| *self.unknown_undeclares.of(at))
@@ -843,7 +847,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 kind.rows(),
             );
         }
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "declaration-repeats-once")]
         if let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) {
             // SAFETY: as `declared_ref`'s.
             unsafe { self.aliases.of_mut(at).clear_lent(keys, slot) };
@@ -857,7 +861,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// nothing the application has not heard.
     #[cfg(all(
         feature = "storage-profile",
-        feature = "alloc",
+        feature = "declaration-repeats-once",
         feature = "codec-declare"
     ))]
     fn told_as(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
@@ -870,7 +874,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// answered without its rows' space.
     #[cfg(all(
         feature = "storage-profile",
-        feature = "alloc",
+        feature = "declaration-repeats-once",
         feature = "codec-declare"
     ))]
     #[inline]
@@ -884,7 +888,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// The walk of [`Self::held_as`], one body for a declaration and an undeclaration.
     #[cfg(all(
         feature = "storage-profile",
-        feature = "alloc",
+        feature = "declaration-repeats-once",
         feature = "codec-declare"
     ))]
     #[inline(never)]
@@ -965,7 +969,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// The id the application was told the entity of `id` under, if `id` repeats one; none for a
     /// kind that keeps no repeats.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(feature = "declaration-repeats-once", feature = "codec-declare"))]
     fn alias_told(&self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
         let (at, slot) = (kind.tabled()?, kind.repeats()?);
         // SAFETY: as `declared_ref`'s.
@@ -974,7 +978,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Whether the rows of the repeats of `kind` have their memory, taken now where they take it at
     /// their first repeat; `false` for a kind that keeps no repeats.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(feature = "declaration-repeats-once", feature = "codec-declare"))]
     fn alias_rows_taken(&mut self, keys: &P::Keys, kind: DeclKind) -> bool {
         let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) else {
             return false;
@@ -985,7 +989,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Record that `id` of `kind` repeats an entity the application was told of under `told`;
     /// nothing for a kind that keeps no repeats.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(feature = "declaration-repeats-once", feature = "codec-declare"))]
     fn alias_insert(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, told: u64) {
         let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) else {
             return;
@@ -995,7 +999,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Forget the repeat `id` of `kind`, the id it stood for if it was one.
-    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[cfg(all(feature = "declaration-repeats-once", feature = "codec-declare"))]
     fn alias_remove(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
         let (at, slot) = (kind.tabled()?, kind.repeats()?);
         // SAFETY: as `declared_ref`'s.
@@ -1055,7 +1059,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         unsafe {
             PeerIds::release(self.declared.of_mut(kind), keys, kind.rows());
         }
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "declaration-repeats-once")]
         if let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) {
             // SAFETY: as `declared_ref`'s.
             unsafe {
@@ -1591,12 +1595,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let keys = lent.keys();
         // Consumed only by the `session-matching` re-evaluation below.
         let _ = &local_matching;
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "declaration-repeats-once")]
         let told_as = peer.told_as(keys, kind, resolved, complete);
         // A repeat is kept as an alias, whose rows may be taken at their first alias: one they
         // find no memory for is refused before anything of it is kept, as a declaration the
         // table has no room for, so no id stands that the application was not told of.
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "declaration-repeats-once")]
         if told_as.is_some_and(|told| told != id) && !peer.alias_rows_taken(keys, kind) {
             peer.count_refused(keys, kind);
             return self.missed(kind, peer, keys, local_matching);
@@ -1611,7 +1615,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer.changed(kind);
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "declaration-repeats-once")]
         match told_as {
             Some(told) => {
                 if told != id {
@@ -1665,6 +1669,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // call: the observers are told the key the id was declared on, which a holder that reads
         // it past the call holds the block of, as it does a declaration's.
         let Some(row) = peer.unbind(keys, kind, id) else {
+            #[cfg(feature = "unknown-retraction-count")]
             if let Some(at) = kind.tabled() {
                 let unknown = peer.unknown_undeclares.of_mut(at);
                 *unknown = unknown.saturating_add(1);
@@ -1676,7 +1681,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let met = watches.of_row(&row.met, row.keyexpr.as_ref());
         // Told gone when the entity's last declaration goes, under the id it was told by: while
         // one of the rows left still names it, it is not.
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "declaration-repeats-once")]
         let report = {
             let told = peer.alias_remove(keys, kind, id);
             if peer
@@ -1687,7 +1692,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             }
             told.unwrap_or(id)
         };
-        #[cfg(not(feature = "alloc"))]
+        #[cfg(not(feature = "declaration-repeats-once"))]
         let report = id;
         self.dispatch_undeclared_of(&BorrowedDecl {
             id: report,

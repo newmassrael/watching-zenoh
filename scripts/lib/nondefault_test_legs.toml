@@ -3656,6 +3656,7 @@
 "wz-capi-pico:*:24b1f6a5 connect-joins-group" = ""
 "wz-capi-pico:*:24b1f6a5 connectivity" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
+"wz-capi-pico:*:24b1f6a5 declaration-repeats-once" = ""
 "wz-capi-pico:*:24b1f6a5 device-requires" = ""
 "wz-capi-pico:*:24b1f6a5 dial-address-reader" = ""
 "wz-capi-pico:*:24b1f6a5 dial-in-flight" = ""
@@ -3693,6 +3694,7 @@
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
 "wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
 "wz-capi-pico:*:24b1f6a5 session-step" = ""
+"wz-capi-pico:*:24b1f6a5 sourced-tokens" = ""
 "wz-capi-pico:*:24b1f6a5 thread-names" = ""
 "wz-capi-pico:*:24b1f6a5 time-base" = ""
 "wz-capi-pico:*:24b1f6a5 tx-expiry-run" = ""
@@ -3700,6 +3702,7 @@
 "wz-capi-pico:*:24b1f6a5 tx-held-wait" = ""
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
 "wz-capi-pico:*:24b1f6a5 unheld-token-retraction" = ""
+"wz-capi-pico:*:24b1f6a5 unknown-retraction-count" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
 "wz-capi-pico:*:24b1f6a5 window-joins" = ""
 
@@ -3848,6 +3851,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 connect-joins-group" = ""
 "wz-capi-pico:--test-target=it:80ccec16 connectivity" = ""
 "wz-capi-pico:--test-target=it:80ccec16 declaration-refusal-excludes" = ""
+"wz-capi-pico:--test-target=it:80ccec16 declaration-repeats-once" = ""
 "wz-capi-pico:--test-target=it:80ccec16 device-requires" = ""
 "wz-capi-pico:--test-target=it:80ccec16 dial-address-reader" = ""
 "wz-capi-pico:--test-target=it:80ccec16 dial-in-flight" = ""
@@ -3880,6 +3884,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
 "wz-capi-pico:--test-target=it:80ccec16 session-step" = ""
+"wz-capi-pico:--test-target=it:80ccec16 sourced-tokens" = ""
 "wz-capi-pico:--test-target=it:80ccec16 thread-names" = ""
 "wz-capi-pico:--test-target=it:80ccec16 time-base" = ""
 "wz-capi-pico:--test-target=it:80ccec16 tx-expiry-run" = ""
@@ -3887,6 +3892,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 tx-held-wait" = ""
 "wz-capi-pico:--test-target=it:80ccec16 udp-listen" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unheld-token-retraction" = ""
+"wz-capi-pico:--test-target=it:80ccec16 unknown-retraction-count" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
 "wz-capi-pico:--test-target=it:80ccec16 window-joins" = ""
 
@@ -7771,9 +7777,11 @@
 "wz-session-core:declaration_sync::tests:::a6e2b0f8 session-unicast" = ""
 "wz-session-core:declaration_sync::tests:::a6e2b0f8 storage-profile" = ""
 
-# A build that drops a retraction of a token it does not hold, as zenoh-pico's session does: the
-# session core without `unheld-token-retraction`, which its defaults turn on.
-"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it|"
+# The zenoh-pico preset's forms of a peer's declarations: the session core without
+# `unheld-token-retraction`, `declaration-repeats-once`, `sourced-tokens` and
+# `unknown-retraction-count`, which its defaults turn on, so an unheld retraction tells nothing,
+# each id is an entity, a token is held by the id it came by and nothing is counted.
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::preset_forms::|"
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 -default" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 alloc" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 codec-declare" = ""

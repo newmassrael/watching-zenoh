@@ -194,6 +194,9 @@ default = [
     "declaration-refusal-excludes",
     "get-legs-by-face",
     "unheld-token-retraction",
+    "declaration-repeats-once",
+    "sourced-tokens",
+    "unknown-retraction-count",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
@@ -961,6 +964,14 @@ get-legs-by-face = []
 # the key its extension carries, as zenoh's session tells it, the session core's feature of the same
 # name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.
 unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
+# `declaration-repeats-once`, `sourced-tokens` and `unknown-retraction-count`: a peer's entity
+# declared under a second id told once, a token declared by its keyexpr held for each keyexpr, and
+# a retraction of an id not held counted, each as zenoh's session does, the session core's features
+# of the same names. Without them each id is an entity, a token is held under the id it came by and
+# nothing is counted, as zenoh-pico's session does.
+declaration-repeats-once = ["wz-session-core/declaration-repeats-once"]
+sourced-tokens = ["wz-session-core/sourced-tokens"]
+unknown-retraction-count = ["wz-session-core/unknown-retraction-count"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`), and an interface
 # named by an address it holds (`wz-runtime-posix`'s `interface-by-address`): a host group's

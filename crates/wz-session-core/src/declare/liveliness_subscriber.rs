@@ -588,7 +588,7 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
 #[cfg(all(
     feature = "codec-declare",
     feature = "storage-profile",
-    feature = "alloc"
+    feature = "sourced-tokens"
 ))]
 const SOURCED_ID_BASE: u64 = 1 << 62;
 
@@ -597,11 +597,12 @@ const SOURCED_ID_BASE: u64 = 1 << 62;
 /// names it to no one else; `id` for any other.
 #[cfg(all(feature = "declare-relay", feature = "storage-profile"))]
 pub(crate) const fn wire_token_id(id: u64) -> u64 {
+    // A build without `sourced-tokens` holds every token under the id it came by.
+    #[cfg(all(feature = "codec-declare", feature = "sourced-tokens"))]
     if id >= SOURCED_ID_BASE {
-        0
-    } else {
-        id
+        return 0;
     }
+    id
 }
 
 /// Whether a peer's retraction of a token the table does not hold is told under the key the
@@ -892,7 +893,7 @@ impl<P: Storage> RemoteTokens<P> {
 #[cfg(all(
     feature = "codec-declare",
     feature = "storage-profile",
-    feature = "alloc"
+    feature = "sourced-tokens"
 ))]
 impl<P: Storage> RemoteTokens<P> {
     /// The id the token declared by its keyexpr `keyexpr` is held under ([`SOURCED_ID_BASE`]), if
@@ -2021,10 +2022,11 @@ impl<P: Storage> RemoteTokens<P> {
         // retraction truthful.
         //
         // A token declared by its keyexpr (id `0`) is not one id repeated but a token for each
-        // keyexpr: it is held under an id of its own, found again by the keyexpr.
-        #[cfg(not(feature = "alloc"))]
+        // keyexpr: it is held under an id of its own, found again by the keyexpr. Without
+        // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by.
+        #[cfg(not(feature = "sourced-tokens"))]
         let _ = resolved;
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             if self.sourced_id(keys, resolved).is_some() {
                 return None;
@@ -2059,7 +2061,7 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> (u64, Option<crate::id_map::KeyText<P>>) {
         // A retraction by keyexpr (id `0`) names a token held under the id its declaration was
         // given: the one the keyexpr was found under.
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             let mut named = KeyexprBuf::new();
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
@@ -2073,9 +2075,9 @@ impl<P: Storage> RemoteTokens<P> {
         } else {
             id
         };
-        // Read only to find a token declared by its keyexpr, which a build without the heap
-        // holds none of.
-        #[cfg(not(feature = "alloc"))]
+        // Read only to find a token declared by its keyexpr, which a build without
+        // `sourced-tokens` holds under the id it came by.
+        #[cfg(not(feature = "sourced-tokens"))]
         let _ = (exts, peer_keyexpr_table);
         (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
     }
@@ -2841,7 +2843,7 @@ mod tests {
     /// the greatest id there is is held, none is left past it, and the token is refused rather
     /// than held under an id another token has, which the rows then miss. Turned red by a refusal
     /// that leaves the rows read as whole (`RemoteTokens::bound_as`).
-    #[cfg(all(feature = "storage-profile", feature = "alloc"))]
+    #[cfg(all(feature = "storage-profile", feature = "sourced-tokens"))]
     #[test]
     fn a_keyexpr_token_past_the_last_sourced_id_is_refused() {
         let mut reg = LivelinessSubscriberRegistry::new();
@@ -4097,6 +4099,7 @@ mod tests {
     /// Tokens a node declares by their keyexpr (the id `0` of each) are a token for each
     /// keyexpr and not one id declared again: every one is told, and a retraction by keyexpr
     /// retracts its own.
+    #[cfg(feature = "sourced-tokens")]
     #[test]
     fn tokens_declared_by_keyexpr_are_one_token_for_each_keyexpr() {
         let mut reg = LivelinessSubscriberRegistry::new();
@@ -4206,41 +4209,6 @@ mod tests {
             (captured[0].0, captured[0].1.as_str()),
             (LivelinessSampleKind::Delete, "liveliness/svc/api"),
             "the Delete names the keyexpr the ext_wire_expr carried",
-        );
-    }
-
-    /// A build without `unheld-token-retraction` (the zenoh-pico preset's) tells nothing of a
-    /// retraction of a token it does not hold, even one whose extension names its key, as
-    /// zenoh-pico's session drops it; a held token's retraction is still told. The CONTROL is the
-    /// held token's `Put` and `Delete` around it. Turned red by the fallback reached in such a
-    /// build (the `TELLS_UNHELD_RETRACTION` arm of `retracted_key` dropped).
-    #[cfg(not(feature = "unheld-token-retraction"))]
-    #[test]
-    fn an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it() {
-        let mut reg = LivelinessSubscriberRegistry::new();
-        let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
-        reg.register(1, "t/a", false, make_subscriber(sink.clone()))
-            .unwrap();
-        let declared = DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a")));
-        let unheld = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "t/a"))).body;
-        let retracted = DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7));
-        for record in [&unheld, &declared, &retracted, &unheld] {
-            reg.dispatch_declare(record, &HashMap::new());
-        }
-
-        let told: Vec<(LivelinessSampleKind, String)> = sink
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(kind, key, ..)| (*kind, key.clone()))
-            .collect();
-        assert_eq!(
-            told,
-            [
-                (LivelinessSampleKind::Put, "t/a".to_string()),
-                (LivelinessSampleKind::Delete, "t/a".to_string()),
-            ],
-            "the unheld retractions told nothing around the held token's two samples"
         );
     }
 
@@ -4816,5 +4784,182 @@ mod tests {
             sub.history_complete(sub_interest_id),
             "the responder's Declare(DeclFinal) must complete the history snapshot",
         );
+    }
+
+    /// The zenoh-pico preset's forms of a peer's declarations, each a build without one of the
+    /// session core's switches its defaults turn on; one leg of the core without its defaults
+    /// runs them all.
+    #[cfg(not(all(
+        feature = "unheld-token-retraction",
+        feature = "declaration-repeats-once",
+        feature = "sourced-tokens",
+        feature = "unknown-retraction-count"
+    )))]
+    mod preset_forms {
+        use super::*;
+
+        /// A build without `unheld-token-retraction` (the zenoh-pico preset's) tells nothing of a
+        /// retraction of a token it does not hold, even one whose extension names its key, as
+        /// zenoh-pico's session drops it; a held token's retraction is still told. The CONTROL is
+        /// the held token's `Put` and `Delete` around it. Turned red by the fallback reached in
+        /// such a build (the `TELLS_UNHELD_RETRACTION` arm of `retracted_key` dropped).
+        #[cfg(not(feature = "unheld-token-retraction"))]
+        #[test]
+        fn an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it() {
+            let mut reg = LivelinessSubscriberRegistry::new();
+            let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
+            reg.register(1, "t/a", false, make_subscriber(sink.clone()))
+                .unwrap();
+            let declared = DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a")));
+            let unheld = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "t/a"))).body;
+            let retracted = DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7));
+            for record in [&unheld, &declared, &retracted, &unheld] {
+                reg.dispatch_declare(record, &HashMap::new());
+            }
+
+            let told: Vec<(LivelinessSampleKind, String)> = sink
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(kind, key, ..)| (*kind, key.clone()))
+                .collect();
+            assert_eq!(
+                told,
+                [
+                    (LivelinessSampleKind::Put, "t/a".to_string()),
+                    (LivelinessSampleKind::Delete, "t/a".to_string()),
+                ],
+                "the unheld retractions told nothing around the held token's two samples"
+            );
+        }
+
+        /// A build without `sourced-tokens` (the zenoh-pico preset's) holds a token declared by its
+        /// keyexpr under the id it came by, `0`, as zenoh-pico keeps a token by its id: a second
+        /// keyexpr under `0` is a repeat of the first, told nothing, and a retraction of `0` takes
+        /// the first. The CONTROL is the first token's `Put` and `Delete`. Turned red by a token of
+        /// id `0` held under an id of the table's own (`RemoteTokens::bound_as`) in such a build.
+        #[cfg(not(feature = "sourced-tokens"))]
+        #[test]
+        fn tokens_declared_by_keyexpr_are_held_under_id_zero_where_the_build_keeps_no_sourced_ids()
+        {
+            let mut reg = LivelinessSubscriberRegistry::new();
+            let sink: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
+            for (subscriber, key) in [(1u64, "liveliness/first"), (2, "liveliness/second")] {
+                reg.register(subscriber, key, false, make_subscriber(sink.clone()))
+                    .unwrap();
+            }
+            for key in ["liveliness/first", "liveliness/second"] {
+                reg.dispatch_declare(
+                    &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(0, 0, Some(key))),
+                    &HashMap::new(),
+                );
+            }
+            assert_eq!(reg.peer_token_count(), 1, "the second is a repeat of id 0");
+            let retract = fx::stamped(fx::declare(fx::undecl_token_naming(
+                0,
+                0,
+                "liveliness/first",
+            )))
+            .body;
+            reg.dispatch_declare(&retract, &HashMap::new());
+            let captured = sink.lock().unwrap().clone();
+            assert_eq!(
+                captured
+                    .iter()
+                    .map(|(kind, key, _)| (*kind, key.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    (LivelinessSampleKind::Put, "liveliness/first"),
+                    (LivelinessSampleKind::Delete, "liveliness/first"),
+                ]
+            );
+            assert_eq!(reg.peer_token_count(), 0);
+        }
+
+        /// A build without `declaration-repeats-once` (the zenoh-pico preset's) tells a keyexpr the
+        /// peer declares under a second id as a second entity, and each retraction under its own
+        /// id, as zenoh-pico's session holds a declaration by its id and kind. The CONTROL is the
+        /// table still matching the keyexpr while one row stands. Turned red by a repeat found
+        /// again by its keyexpr (`RemoteDeclPeer::told_as`) in such a build.
+        #[cfg(not(feature = "declaration-repeats-once"))]
+        #[test]
+        fn a_keyexpr_declared_under_two_ids_is_told_under_each_where_the_build_keeps_no_repeats() {
+            let mut reg = crate::declare::subscriber::RemoteSubscriberRegistry::new();
+            let declared: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+            let undeclared: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+            let declared_for_cb = declared.clone();
+            reg.on_subscriber_declared(move |decl| declared_for_cb.lock().unwrap().push(decl.id()))
+                .expect("no quota is stated on this table");
+            let undeclared_for_cb = undeclared.clone();
+            reg.on_subscriber_undeclared(move |id| undeclared_for_cb.lock().unwrap().push(id))
+                .expect("no quota is stated on this table");
+
+            let declare = |id: u64| {
+                DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(
+                    id,
+                    0,
+                    Some("home/temp"),
+                ))
+            };
+            let undeclare =
+                |id: u64| DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(id));
+            reg.dispatch_declare(&declare(1), &HashMap::new());
+            reg.dispatch_declare(&declare(2), &HashMap::new());
+            assert_eq!(
+                *declared.lock().unwrap(),
+                vec![1, 2],
+                "each id is an entity"
+            );
+
+            reg.dispatch_declare(&undeclare(1), &HashMap::new());
+            assert_eq!(
+                *undeclared.lock().unwrap(),
+                vec![1],
+                "told under its own id"
+            );
+            assert!(reg.has_matching("home/temp"), "id 2 still declares it");
+
+            reg.dispatch_declare(&undeclare(2), &HashMap::new());
+            assert_eq!(*undeclared.lock().unwrap(), vec![1, 2]);
+            assert!(!reg.has_matching("home/temp"));
+        }
+
+        /// A build without `unknown-retraction-count` (the zenoh-pico preset's) keeps no count of
+        /// an undeclaration of an id the table does not hold, and tells it to no one, as
+        /// zenoh-pico's session answers it with an error alone; the same undeclaration once the id
+        /// is held is told (the CONTROL). Turned red by an `apply_undeclared` that dispatches
+        /// whatever `unbind` returned.
+        #[cfg(not(feature = "unknown-retraction-count"))]
+        #[test]
+        fn an_undeclaration_of_an_id_not_held_is_told_to_no_one_where_the_build_counts_none() {
+            let mut reg = crate::declare::subscriber::RemoteSubscriberRegistry::new();
+            let captured: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+            let captured_for_cb = captured.clone();
+            reg.on_subscriber_undeclared(move |id| {
+                captured_for_cb.lock().unwrap().push(id);
+            })
+            .expect("no quota is stated on this table");
+
+            let undeclare = DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(42));
+            reg.dispatch_declare(&undeclare, &HashMap::new());
+            assert!(
+                captured.lock().unwrap().is_empty(),
+                "an id never declared is told to no one"
+            );
+            assert_eq!(
+                reg.peer().refusals(),
+                0,
+                "a miss is not a refused declaration"
+            );
+
+            let declare = DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(
+                42,
+                0,
+                Some("home/temp"),
+            ));
+            reg.dispatch_declare(&declare, &HashMap::new());
+            reg.dispatch_declare(&undeclare, &HashMap::new());
+            assert_eq!(*captured.lock().unwrap(), vec![42], "a held id is told");
+        }
     }
 }
