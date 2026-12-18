@@ -52,6 +52,11 @@ none of the above are the table `deploy/policy_fold_ratchet.json`, counted by
 the tree no longer reaches until the step lowers it. Each step lowers it and none raises it. Its
 legs are in Layer C0 (`scripts/run-ci.sh`, beside `size_register_gate`).
 
+A function `fn <name>(&self) -> <policy>` whose body is one expression read so is an accessor of
+the tree's own, and a branch on its call is read as the build's. A row whose branch takes a value
+the build's domain does not bound is kept, under `kept` with its reason: a program's own option
+for one object, or a seam generic over the package whose build caller reads the value first.
+
 What it does not read:
 
 - `.get()` is accepted by its name, so a `Cell` of a policy's value reads as the build's.
@@ -95,7 +100,7 @@ Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 | --- | --- | --- | --- |
 | 1 (lopen-4) | posix `keep_alive`, udp_link `dial_socket` / `listen_socket` | branch links-open-e3-1218 | estimate 130-150 client, peer |
 | 2 (gate) | none: the gate and its table | this commit's branch | 0: no Rust |
-| ib-3 | links, handshake, group (5.3) | not started | measured |
+| ib-3 | links, handshake, group (5.3) | branch ib3-1218 | measured |
 | ib-4 | declarations, keys, interests (5.4) | not started | measured |
 | ib-5 | delivery, replies, queries, replay (5.5) | not started | measured |
 | 6 | crates outside the pico images | not started | none in a case |
@@ -116,6 +121,23 @@ verdict records its measured delta in its row.
   - `multicast_join.rs::judge_join`, `multicast_params.rs::keep_alive`, `::keep_alive_of`,
     `multicast_rx.rs::group_control` (GroupJoinRule);
   - `reassembly_dispatch.rs::of_policy` (FragmentFirstAfterGap, ReassemblyPoolOverflow).
+
+Where each value comes from, and what the step did (branch `ib3-1218`):
+
+| row | value from | read |
+| --- | --- | --- |
+| `scout.rs::takes_options` | `policy.multicast_loopback()` (scout.rs, open_plan.rs, scouted.rs), `OsDefault` (scout_datagram.rs); look_up.rs and autoconnect.rs hand it on | `.in_build()` at the match |
+| `host_group.rs::host_loopback` | the session's through the accessor, and a group's own (`zext_group_options_t`), which the program states beside the policy | kept: no domain bounds a group's own option (`a_groups_own_loopback_is_taken_over_the_sessions`) |
+| `faces.rs::keeps_each`, `::tell_crossing` | the session's `Bound`; a link's stated crossing, refused outside the domain when it is stated (`link_settings.rs`, `LinkSettings` judged by `CrossingLinks::DOMAIN`) | `.in_build()`, `.map(PolicyValue::in_build)` |
+| `link_admission.rs::by`, `::takeover_by` | `policy.link_tie_order()`, `policy.link_takeover()` (wz-capi-coop engine.rs) | read in the build's callers `Ranks::of` and `takeover`; the two `_by` are kept: generic over the package, a test hands another package `package` |
+| `link_step.rs` (3) | `policy.handshake_stray_message()` (drive.rs) | `in_build(policy)`, the const form |
+| `locator_grammar.rs::rule` | `EndpointPairRule::DEFAULT` alone | `in_build(self)` |
+| `reassembly_dispatch.rs::of_policy` (2) | the snapshot's accessors | `in_build(policy)` |
+| the four `GroupJoinRule` rows | `MulticastParams::join_rule`, whose body is the snapshot's accessor | none: the gate reads `join_rule` as an accessor of the tree's own |
+
+`PolicyValue::in_build` gained its const form, `policy_binding::in_build`, for the `const fn` tables
+(`judge`, `of_policy`, `rule`), which cannot call a trait's method. The gate gained the tree's own
+accessors and the kept rows (section 3). Rows: 67 in `sites`, 3 kept.
 
 ### 5.4 ib-4: declarations, keys, interests
 
