@@ -153,6 +153,10 @@ pub struct Def {
     /// which a use binds them.
     pub impl_params: Vec<Param>,
     pub impl_self: Option<Shape>,
+    /// Of an impl's associated type: the trait the impl is of, by the last segment of its path.
+    pub of_trait: Option<String>,
+    /// Of a trait: its supertraits, by the last segment of their paths.
+    pub supertraits: Vec<String>,
 }
 
 impl Def {
@@ -222,15 +226,43 @@ pub fn keeps_by_value(holdings: &[Vec<Holding>], at: DefId, field: usize, held: 
 struct Carry<'v> {
     value: &'v BTreeSet<DefId>,
     kept: Vec<Vec<bool>>,
+    /// The supertraits of each trait of the workspace, by the last segments of their paths.
+    supers: BTreeMap<String, Vec<String>>,
+}
+
+impl Carry<'_> {
+    /// The traits `named` and their supertraits: those an associated type read through them
+    /// may be of.
+    fn traits_of(&self, named: &[String]) -> BTreeSet<String> {
+        let mut traits: BTreeSet<String> = BTreeSet::new();
+        let mut work: Vec<&String> = named.iter().collect();
+        while let Some(name) = work.pop() {
+            if traits.insert(name.clone()) {
+                work.extend(self.supers.get(name).into_iter().flatten());
+            }
+        }
+        traits
+    }
 }
 
 /// What a walk of `TypeGraph::carriers` found: each carrier with why, and each projection left
-/// to answer, by its holder, the name an impl's associated type ends in, and where it was
-/// written.
+/// to answer.
 #[derive(Default)]
 struct Carried {
     by: BTreeMap<DefId, String>,
-    projected: Vec<(DefId, String, String)>,
+    projected: Vec<Projected>,
+}
+
+/// A projection (`E::Config`, `<Q as Engine>::Config`) a walk of `TypeGraph::carriers` left to
+/// answer from the impls' associated types: by its holder, the name the associated type ends in
+/// (`>::Config`), the traits whose impls give it (none where the path does not say: a chain of
+/// associated types, a qualified path with no trait) and where it was written.
+#[derive(Clone)]
+struct Projected {
+    holder: DefId,
+    suffix: String,
+    traits: Option<BTreeSet<String>>,
+    field: String,
 }
 
 /// Whether a type of no workspace's, `ident`, points at what it names rather than keeping it:
@@ -609,6 +641,8 @@ impl TypeGraph {
                     of_impl: false,
                     impl_params: Vec::new(),
                     impl_self: None,
+                    of_trait: None,
+                    supertraits: def.supertraits.clone(),
                 });
                 self.module_mut(dir, at)
                     .defs
@@ -636,6 +670,8 @@ impl TypeGraph {
                     of_impl: true,
                     impl_params: assoc.impl_params.clone(),
                     impl_self: Some(assoc.self_shape.clone()),
+                    of_trait: Some(assoc.trait_name.clone()),
+                    supertraits: Vec::new(),
                 });
             }
             for decl in syntax.mod_decls() {
@@ -1673,7 +1709,7 @@ impl TypeGraph {
         struct Given {
             itself: bool,
             inner: BTreeMap<DefId, String>,
-            projected: Vec<(DefId, String, String)>,
+            projected: Vec<Projected>,
         }
         let assocs: Vec<DefId> = self
             .defs
@@ -1682,16 +1718,33 @@ impl TypeGraph {
             .filter(|(_, def)| def.of_impl && def.alias.is_some())
             .map(|(id, _)| id)
             .collect();
-        let matching = |suffix: &str| -> Vec<DefId> {
+        let gives = |given: DefId, asked: &Projected| -> bool {
+            let def = &self.defs[given];
+            def.name.ends_with(&asked.suffix)
+                && asked.traits.as_ref().is_none_or(|traits| {
+                    def.of_trait
+                        .as_ref()
+                        .is_some_and(|name| traits.contains(name))
+                })
+        };
+        let matching = |asked: &Projected| -> Vec<DefId> {
             assocs
                 .iter()
                 .copied()
-                .filter(|&given| self.defs[given].name.ends_with(suffix))
+                .filter(|&given| gives(given, asked))
                 .collect()
         };
+        let mut supers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for def in self.defs.iter().filter(|def| def.kind == DefKind::Trait) {
+            supers
+                .entry(def.name.clone())
+                .or_default()
+                .extend(def.supertraits.iter().cloned());
+        }
         let cx = Carry {
             value,
             kept: self.params_kept(),
+            supers,
         };
         let mut walked: BTreeMap<DefId, Given> = BTreeMap::new();
         for &assoc in &assocs {
@@ -1716,9 +1769,9 @@ impl TypeGraph {
         // carries nothing by that.
         let mut askers: BTreeMap<DefId, Vec<DefId>> = BTreeMap::new();
         for (&assoc, given) in &walked {
-            for (holder, suffix, _) in &given.projected {
-                if *holder == assoc {
-                    for asked in matching(suffix) {
+            for asked in &given.projected {
+                if asked.holder == assoc {
+                    for asked in matching(asked) {
                         askers.entry(asked).or_default().push(assoc);
                     }
                 }
@@ -1755,17 +1808,14 @@ impl TypeGraph {
         // The associated types a field projects, and those they project in turn, are kept where
         // the field is: the generic types their shapes give the value to carry it there.
         let mut reached: BTreeSet<DefId> = BTreeSet::new();
-        let mut work: Vec<DefId> = pending
-            .iter()
-            .flat_map(|(_, suffix, _)| matching(suffix))
-            .collect();
+        let mut work: Vec<DefId> = pending.iter().flat_map(matching).collect();
         while let Some(assoc) = work.pop() {
             if !reached.insert(assoc) {
                 continue;
             }
             if let Some(given) = walked.get(&assoc) {
-                for (_, suffix, _) in &given.projected {
-                    work.extend(matching(suffix));
+                for asked in &given.projected {
+                    work.extend(matching(asked));
                 }
             }
         }
@@ -1780,18 +1830,16 @@ impl TypeGraph {
                 given
                     .projected
                     .iter()
-                    .filter(|(holder, _, _)| holder != assoc)
+                    .filter(|asked| asked.holder != *assoc)
                     .cloned(),
             );
         }
-        for (holder, suffix, field) in pending {
-            if let Some(&given) = carrying
-                .iter()
-                .find(|&&given| self.defs[given].name.ends_with(&suffix))
-            {
-                out.entry(holder).or_insert_with(|| {
+        for asked in pending {
+            if let Some(&given) = carrying.iter().find(|&&given| gives(given, &asked)) {
+                out.entry(asked.holder).or_insert_with(|| {
                     format!(
-                        "{field} projects {}, which carries it",
+                        "{} projects {}, which carries it",
+                        asked.field,
                         self.defs[given].key()
                     )
                 });
@@ -1828,13 +1876,25 @@ impl TypeGraph {
                     if last.ident == "PhantomData" {
                         continue;
                     }
-                    let param = def.params.iter().any(|p| p.name == first.ident);
-                    if (param && segments.len() > 1) || first.ident == QUALIFIED {
-                        into.projected
-                            .push((holder, format!(">::{}", last.ident), field));
+                    let param = def.params.iter().find(|p| p.name == first.ident);
+                    if (param.is_some() && segments.len() > 1) || first.ident == QUALIFIED {
+                        // The trait is known of one associated type read of a parameter by its
+                        // bounds, or of a qualified path by the trait it names.
+                        let named: Vec<String> = match param {
+                            Some(param) => param.bounds.clone(),
+                            None => first.as_trait.iter().cloned().collect(),
+                        };
+                        let traits = (segments.len() == 2 && !named.is_empty())
+                            .then(|| cx.traits_of(&named));
+                        into.projected.push(Projected {
+                            holder,
+                            suffix: format!(">::{}", last.ident),
+                            traits,
+                            field,
+                        });
                         continue;
                     }
-                    if param {
+                    if param.is_some() {
                         continue;
                     }
                     let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
@@ -3418,6 +3478,49 @@ mod tests {
                     "a parameter of Wrap given by a::<Tok as Engine>::Deep names a::Config"
                         .to_string()
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_projection_is_answered_by_the_impls_of_its_trait_alone() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Config { port: u16 }\n\
+             pub trait Callbacks { type Fixed; }\n\
+             pub trait Growth { type Fixed; }\n\
+             pub trait Hooks: Callbacks {}\n\
+             pub trait Store where Self: Growth {}\n\
+             pub struct Pico;\n\
+             pub struct Grow;\n\
+             impl Callbacks for Pico { type Fixed = Config; }\n\
+             impl Growth for Grow { type Fixed = u8; }\n\
+             pub struct Rows<G: Growth> { fixed: G::Fixed }\n\
+             pub struct Kept<S: Store> { fixed: S::Fixed }\n\
+             pub struct Other { fixed: <Grow as Growth>::Fixed }\n\
+             pub struct Asked<C> where C: Callbacks { fixed: C::Fixed }\n\
+             pub struct Through<H: Hooks> { fixed: H::Fixed }\n\
+             pub struct Named { fixed: <Pico as Callbacks>::Fixed }\n",
+        )]);
+        let value: BTreeSet<usize> = [id(&g, "a::Config")].into_iter().collect();
+        let mut found: Vec<(String, String)> = g
+            .carriers(&value)
+            .into_iter()
+            .map(|(d, why)| (g.defs[d].key(), why))
+            .collect();
+        found.sort();
+        // Two traits give an associated type of one name, and only Callbacks's impl gives the
+        // value: a projection through a parameter bounded by Growth, or by a trait whose
+        // supertrait it is, or a qualified path naming it, reads none of it.
+        let why = |field: &str| {
+            format!("{field} projects a::<Pico as Callbacks>::Fixed, which carries it")
+        };
+        assert_eq!(
+            found,
+            [
+                ("a::Asked".to_string(), why("Asked.fixed")),
+                ("a::Named".to_string(), why("Named.fixed")),
+                ("a::Through".to_string(), why("Through.fixed")),
             ]
         );
     }
