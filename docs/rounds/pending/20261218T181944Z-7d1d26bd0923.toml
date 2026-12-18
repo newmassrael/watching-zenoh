@@ -1,0 +1,17 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"]
+decision = '''
+Answer the C ABI's refusals as zenoh-pico does (owner rulings 12-18): a required NULL is refused with -127, an owned out-parameter refused is left null, a plain out-parameter refused is left untouched, an empty payload views at NULL, and a null buffer of some length is refused by every payload constructor. A reply tie keeps the first reply by default (zenoh-pico), the later one under the policy consolidation-tie=last (zenoh, zenoh-c), and the session's value reaches the hold.
+'''
+changes = '''
+- crates/wz-capi-pico/src/bytes.rs: null-source rows, refuse_owned, contiguous view, clone of no bytes
+- crates/wz-session-core: policy consolidation-tie, HoldRules carries the session's value to the hold
+- crates/wz-capi-core: the deadline policy test judged as the build holds it (main red since 12-15)
+'''
+verification = '''
+- size-verdict.sh: nostd -32, pdef -96, api -160, ship -32 flash; RAM +0 on all four
+- named tests of wz-capi-pico, wz-session-core (default, original-zenoh, ALLOWS_LAST) and wz-capi-core router-node pass; clippy per crate rc 0
+- test_sets.py --census-shards --write reproduces C1cn at 53
+'''
+carry = '''
+- the new nondefault test legs run first in their lanes after this landing
+'''
