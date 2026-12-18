@@ -2842,7 +2842,7 @@ mod open_persistence_tests {
             let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes it");
             judged_endpoints(&open, &EXITING, None, policy.listen_port_zero())
         };
-        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok(()));
+        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok(None));
         assert_eq!(
             judged_on("tcp/127.0.0.1:+0"),
             Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
