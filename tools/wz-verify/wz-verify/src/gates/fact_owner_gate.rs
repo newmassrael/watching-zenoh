@@ -2194,7 +2194,7 @@ fn cases() -> Vec<Case> {
                 );
             },
             1,
-            Some("entity link: wz-capi-demo::engine::Flows keeps its state and is not among its holders (Flows.rows holds"),
+            Some("entity link: wz-capi-demo::engine::Flows keeps its state and is not among its holders (Flows holds wz-core-demo::link::Flow in a collection"),
         ),
         case(
             "the owner placed where the register does not place it",
@@ -2217,6 +2217,15 @@ fn cases() -> Vec<Case> {
         case(
             "a value contained in a type of more fields is no form of it",
             |f| append(f, ENGINE, "pub struct Sample {\n    payload: wz_core_demo::key::Bytes,\n    n: u8,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a part the owner's row shares with another type holds neither's state",
+            |f| {
+                edit(f, "crates/wz-core-demo/src/link.rs", "pub struct Peer {\n", "pub struct Common {\n    n: u8,\n}\npub struct Peer {\n    common: Common,\n");
+                append(f, ENGINE, "pub struct Member {\n    common: wz_core_demo::link::Common,\n    n: u8,\n}\n");
+            },
             1,
             None,
         ),
@@ -2324,7 +2333,7 @@ mod tests {
         for (name, change, ceiling, want) in cases() {
             assert_eq!(case_failure(name, change, ceiling, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 41);
+        assert_eq!(cases().len(), 42);
     }
 
     #[test]

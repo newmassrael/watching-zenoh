@@ -1229,7 +1229,10 @@
       "what": "a member of a multicast group: its receive row and its interceptors",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_multicast_t;`",
       "owner": [
-        "wz-session-core::peer_row::PeerRow"
+        "wz-session-core::peer_row::PeerRow",
+        "wz-session-core::peer_row::PeerCommon",
+        "wz-capi-coop::engine::group::GroupState",
+        "wz-session-core::multicast_dispatch::PeerSlot"
       ],
       "placement": [],
       "lane": "ONE-group",
@@ -1373,7 +1376,8 @@
       "owner": [
         "wz-session-core::session_tables::SessionTables",
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::get_legs::OwedLegs"
+        "wz-session-core::get_legs::OwedLegs",
+        "wz-session-core::session_tables::GetRow"
       ],
       "placement": [],
       "lane": "ONE-query",

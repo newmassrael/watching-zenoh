@@ -835,23 +835,23 @@ impl TypeGraph {
     /// The types that hold the state of an entity, by the rule of `fact_owner_gate`'s entities,
     /// `seeds` being its state and `owner` the types of the one place that is to keep it. A
     /// RECORD is a seed, or a type a field of which holds a record by value; a TABLE is a type a
-    /// field of which holds a record, a table or an owner's type in a collection. The holders are
-    /// the records, the tables and the owner's types. An id that names one of it, alone or in a
-    /// collection, is a handle and holds nothing, and so is a borrow (`&`, `&mut`, a pointer); a
-    /// type that holds a table by value only keeps it, as a session keeps its tables, and is
-    /// neither. The owner's own types are no record by what they hold, its types but the
-    /// outermost are its rows (records: one held by value elsewhere is kept twice), and its outermost
-    /// type, held by value, is placed, not held ([`TypeGraph::placements`]): the type that places it
-    /// and the types around that are holders only by a record of their own. Each holder is given
-    /// with why: the field and what it holds. An alias is none: it is a name of what it stands
-    /// for, read through.
+    /// field of which holds a record or a table in a collection. The holders are the records, the
+    /// tables and the owner's types. An id that names one of it, alone or in a collection, is a
+    /// handle and holds nothing, and so is a borrow (`&`, `&mut`, a pointer); a type that holds a
+    /// table by value only keeps it, as a session keeps its tables, and is neither. The owner's
+    /// types hold the state and spread it to none. Its outermost types (none of its types holds
+    /// them) are PLACED, not held ([`TypeGraph::placements`]); an outermost type kept in a
+    /// collection is a row, and one of those held by value elsewhere is a record kept twice, as is
+    /// any of the owner's inner types. Each holder is given with why: the field and what it holds.
+    /// An alias is none: it is a name of what it stands for, read through.
     pub fn holders(
         &self,
         holdings: &[Vec<Holding>],
         seeds: &BTreeSet<DefId>,
         owner: &BTreeSet<DefId>,
     ) -> BTreeMap<DefId, String> {
-        let tops = self.tops(holdings, owner);
+        let (tops, rows) = self.tops(holdings, owner);
+        let placed: BTreeSet<DefId> = tops.difference(&rows).copied().collect();
         let mut why: BTreeMap<DefId, String> = seeds
             .iter()
             .map(|&s| (s, "its state".to_string()))
@@ -859,10 +859,12 @@ impl TypeGraph {
         for &o in owner {
             why.entry(o).or_insert_with(|| "its owner".to_string());
         }
-        // The owner's types but its outermost are its rows: one held by value elsewhere is kept
-        // twice.
-        let rows: BTreeSet<DefId> = owner.difference(&tops).copied().collect();
-        let mut records: BTreeSet<DefId> = seeds.union(&rows).copied().collect();
+        let inner: BTreeSet<DefId> = owner.difference(&tops).copied().collect();
+        let mut records: BTreeSet<DefId> = seeds
+            .union(&inner)
+            .copied()
+            .chain(rows.iter().copied())
+            .collect();
         loop {
             let mut changed = false;
             for (id, held) in holdings.iter().enumerate() {
@@ -870,7 +872,7 @@ impl TypeGraph {
                     continue;
                 }
                 if let Some(h) = held.iter().find(|h| {
-                    h.mode == Mode::Value && records.contains(&h.held) && !tops.contains(&h.held)
+                    h.mode == Mode::Value && records.contains(&h.held) && !placed.contains(&h.held)
                 }) {
                     records.insert(id);
                     why.insert(id, self.because(id, h, "by value"));
@@ -890,9 +892,8 @@ impl TypeGraph {
                 }
                 if let Some(h) = held.iter().find(|h| {
                     h.mode == Mode::Collection
-                        && (records.contains(&h.held)
-                            || tables.contains(&h.held)
-                            || owner.contains(&h.held))
+                        && !tops.contains(&h.held)
+                        && (records.contains(&h.held) || tables.contains(&h.held))
                 }) {
                     tables.insert(id);
                     why.insert(id, self.because(id, h, "in a collection"));
@@ -908,18 +909,16 @@ impl TypeGraph {
             .collect()
     }
 
-    /// The owner's outermost types: those no other type of the owner holds and none holds in a
-    /// collection (a row is kept in a table, not placed: one held by value elsewhere is a record
-    /// kept twice).
-    fn tops(&self, holdings: &[Vec<Holding>], owner: &BTreeSet<DefId>) -> BTreeSet<DefId> {
-        let inner: BTreeSet<DefId> = holdings
+    /// The owner's outermost types, those none of its types holds, with an alias that stands for
+    /// one; and those of them some type keeps in a collection, its rows.
+    fn tops(
+        &self,
+        holdings: &[Vec<Holding>],
+        owner: &BTreeSet<DefId>,
+    ) -> (BTreeSet<DefId>, BTreeSet<DefId>) {
+        let inner: BTreeSet<DefId> = owner
             .iter()
-            .enumerate()
-            .flat_map(|(id, held)| {
-                held.iter()
-                    .filter(move |h| owner.contains(&id) || h.mode == Mode::Collection)
-                    .map(|h| h.held)
-            })
+            .flat_map(|&o| holdings[o].iter().map(|h| h.held))
             .filter(|h| owner.contains(h))
             .collect();
         let mut tops: BTreeSet<DefId> = owner.difference(&inner).copied().collect();
@@ -938,21 +937,29 @@ impl TypeGraph {
                 .map(|(id, _)| id)
                 .collect();
             if named.is_empty() {
-                break tops;
+                break;
             }
             tops.extend(named);
         }
+        let rows = holdings
+            .iter()
+            .flatten()
+            .filter(|h| h.mode == Mode::Collection && tops.contains(&h.held))
+            .map(|h| h.held)
+            .collect();
+        (tops, rows)
     }
 
     /// Where the owner of an entity is placed: each field, of a type that is none of `owner`'s,
-    /// that holds one of its outermost types by value, by the type and the field's index. One
-    /// place is the entity's; a second is its state kept twice.
+    /// that holds one of its outermost types by value, or one of its rows in a collection (the
+    /// table of them), by the type and the field's index. One place is the entity's; a second is
+    /// its state kept twice.
     pub fn placements(
         &self,
         holdings: &[Vec<Holding>],
         owner: &BTreeSet<DefId>,
     ) -> Vec<(DefId, usize)> {
-        let tops = self.tops(holdings, owner);
+        let (tops, rows) = self.tops(holdings, owner);
         let mut out: Vec<(DefId, usize)> = Vec::new();
         for (id, held) in holdings.iter().enumerate() {
             // A transparent type is the owner under another name, read through its place.
@@ -963,14 +970,12 @@ impl TypeGraph {
                 continue;
             }
             for h in held {
+                let places = match h.mode {
+                    Mode::Value => tops.contains(&h.held) && !rows.contains(&h.held),
+                    Mode::Collection => rows.contains(&h.held),
+                };
                 match h.field {
-                    Some(field)
-                        if h.mode == Mode::Value
-                            && tops.contains(&h.held)
-                            && !out.contains(&(id, field)) =>
-                    {
-                        out.push((id, field));
-                    }
+                    Some(field) if places && !out.contains(&(id, field)) => out.push((id, field)),
                     _ => {}
                 }
             }
@@ -1125,11 +1130,14 @@ impl TypeGraph {
 }
 
 /// The associated types a parameter is used through (`P::Row`, `P::Told<K>`, `T::Links::Body`),
-/// each with its own arguments, written in the type `at`.
+/// each with its own arguments, written in the type `at`, and the type that keeps what those
+/// arguments name where the associated type keeps it in a collection (`keeper`): `at`, or, where
+/// `at` is an alias, the type that names the alias.
 #[derive(Clone, Debug, PartialEq)]
 struct Projection {
     names: Vec<(String, Vec<Shape>)>,
     at: DefId,
+    keeper: DefId,
 }
 
 /// The associated types `segments` names after its first, ahead of `then`.
@@ -1303,6 +1311,7 @@ impl Walker<'_> {
                         let projection = Projection {
                             names: chain(segments, &[]),
                             at,
+                            keeper: at,
                         };
                         self.project(at, q, &projection, mode, to);
                     }
@@ -1317,6 +1326,7 @@ impl Walker<'_> {
                             let projection = Projection {
                                 names: chain(segments, &[]),
                                 at,
+                                keeper: at,
                             };
                             self.project(written, &shape, &projection, mode, to);
                         }
@@ -1331,6 +1341,7 @@ impl Walker<'_> {
                         let projection = (segments.len() > 1).then(|| Projection {
                             names: chain(segments, &[]),
                             at,
+                            keeper: at,
                         });
                         let holder = to.or_else(|| self.collects(at, mode));
                         self.out.uses.push((
@@ -1456,6 +1467,7 @@ impl Walker<'_> {
                 let through = Projection {
                     names: chain(segments, &projection.names),
                     at: projection.at,
+                    keeper: projection.keeper,
                 };
                 self.depth += 1;
                 self.project(at, q, &through, mode, to);
@@ -1467,6 +1479,7 @@ impl Walker<'_> {
             let through = Projection {
                 names: chain(segments, &projection.names),
                 at: projection.at,
+                keeper: projection.keeper,
             };
             self.depth += 1;
             self.project(written, &shape, &through, mode, to);
@@ -1476,9 +1489,16 @@ impl Walker<'_> {
         if let Some(index) = self.own_param(at, segments) {
             if self.owner == at {
                 let holder = to.or_else(|| self.collects(at, mode));
+                // What an alias keeps, the type that names it keeps.
+                let keeper = if self.graph.defs[projection.keeper].kind == DefKind::Alias {
+                    at
+                } else {
+                    projection.keeper
+                };
                 let projection = Projection {
                     names: chain(segments, &projection.names),
                     at: projection.at,
+                    keeper,
                 };
                 self.out.uses.push((
                     index,
@@ -1534,6 +1554,7 @@ impl Walker<'_> {
                         let next = Projection {
                             names: rest.to_vec(),
                             at: projection.at,
+                            keeper: projection.keeper,
                         };
                         self.project(assoc, shape, &next, mode, to);
                     }
@@ -1550,7 +1571,7 @@ impl Walker<'_> {
                             // type, which holds it where the associated type keeps it in a
                             // collection.
                             let next_to =
-                                next_to.or_else(|| self.collects(projection.at, next_mode));
+                                next_to.or_else(|| self.collects(projection.keeper, next_mode));
                             self.walk(projection.at, given, next_mode, next_to);
                         }
                     }
@@ -1834,6 +1855,36 @@ mod tests {
             names(g.forms(&holdings, &value, &value)),
             ["a::Bytes", "a::Buf"]
         );
+    }
+
+    #[test]
+    fn a_table_of_the_owner_s_rows_places_them_and_a_shared_part_holds_nothing() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Common { sn: u32 }\n\
+             pub struct Slot { common: Common, n: u8 }\n\
+             pub struct Row { common: Common }\n\
+             pub struct Dispatcher { members: Vec<Slot> }\n\
+             pub struct Kept { slot: Slot }\n\
+             pub struct Other { common: Common }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let set = |keys: &[&str]| -> BTreeSet<usize> { keys.iter().map(|k| id(&g, k)).collect() };
+        let owner = set(&["a::Slot"]);
+        let found: Vec<String> = g
+            .holders(&holdings, &owner, &owner)
+            .keys()
+            .map(|&h| g.defs[h].key())
+            .collect();
+        // The table of the owner's rows is its place; a row held by value elsewhere is kept
+        // twice; a part the row shares with another entity's row is neither's state.
+        assert_eq!(found, ["a::Slot", "a::Kept"]);
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|&(t, f)| format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name))
+            .collect();
+        assert_eq!(placed, ["a::Dispatcher.members"]);
     }
 
     #[test]
