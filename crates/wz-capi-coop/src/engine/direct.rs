@@ -4895,7 +4895,20 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// What the engine's other parts ask of a face's row: the acts of the row's read slot, its send
-/// place and its words, which the row lays out (`PeerLocked`).
+/// place and its words, which the row lays out (`PeerLocked`). Built where one of its acts is.
+#[cfg(any(
+    all(feature = "link-times", wz_send_waits, not(wz_one_link)),
+    all(wz_face_joins, feature = "connectivity"),
+    feature = "group",
+    feature = "router",
+    wz_plans,
+    all(
+        any(wz_send_waits, wz_in_place),
+        all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
+    ),
+    all(wz_owes_answers, wz_send_legs, wz_send_lock),
+    all(not(wz_told_at_once), test)
+))]
 pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
     fn stated_send_wait_us(&self) -> Option<u64>;
@@ -4913,6 +4926,14 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(feature = "group")]
     fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>>;
 
+    #[cfg(all(
+        any(wz_send_waits, wz_in_place),
+        any(
+            feature = "router",
+            all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
+            wz_plans
+        )
+    ))]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U>;
 
     #[cfg(feature = "router")]
@@ -4952,6 +4973,19 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     fn forget_reading(&self);
 }
 
+#[cfg(any(
+    all(feature = "link-times", wz_send_waits, not(wz_one_link)),
+    all(wz_face_joins, feature = "connectivity"),
+    feature = "group",
+    feature = "router",
+    wz_plans,
+    all(
+        any(wz_send_waits, wz_in_place),
+        all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
+    ),
+    all(wz_owes_answers, wz_send_legs, wz_send_lock),
+    all(not(wz_told_at_once), test)
+))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectRow<L, C, Abi>
     for DirectFace<L, C, Abi>
 {
@@ -5013,6 +5047,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
     /// on the link told to the place as it lets go; `None` while the place holds no link.
+    // A router's messages to a face, and a put's legs written after the take that decided them where
+    // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
+    // with its place waited for, as is what a plan's decision left a face owed.
+    #[cfg(all(
+        any(wz_send_waits, wz_in_place),
+        any(
+            feature = "router",
+            all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
+            wz_plans
+        )
+    ))]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         let site = &self.site;
         site.lend(|parts| {
@@ -6770,20 +6815,6 @@ pub(super) struct ReadHalf {
 // two threads orders those calls itself (the crate's `threads` feature).
 #[cfg(not(feature = "threads"))]
 unsafe impl Sync for ReadHalf {}
-
-/// A face as the engine's router reaches it (`router`): its row, and the actions of its link lent
-/// through its send place, as a publish's leg reaches them.
-// A router's messages to a face, and a put's legs written after the take that decided them where
-// the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
-// with its place waited for, as is what a plan's decision left a face owed.
-#[cfg(all(
-    any(wz_send_waits, wz_in_place),
-    any(
-        feature = "router",
-        all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-        wz_plans
-    )
-))]
 
 /// The rows of the read slots' table, where they lie. Where the build takes no face beside the dial
 /// role's, its one row lies inline in the engine's place, so a reach of it is a constant offset of
