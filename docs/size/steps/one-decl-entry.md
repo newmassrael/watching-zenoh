@@ -201,7 +201,30 @@ is 202,459 -> 207,510. By what each group of bodies does:
 | the entity, judged and written | `declare` 1,320, `declare_listener_on` 458, `put_entity_filter` 1,950, `plane_room` 241, `EntityPlace::put` (a filter's) 225, `put_listener` (an entity's) 271, `EntityPlace::write` 323 + 439 | 5,227 | `declare` 4,252, `admit_filter` 1,717, `EntityParts::admit_listener` 679, `EntityPlace::write` 622 + 705, `FilterPlace::put` 339, `filter_room` 320, `put_entity` 92 | 8,726 | +3,499 |
 | the key, judged and written | `name_key` 234, `declare_keyexpr_on` 1,154, `evict_retired_keyexpr` 336, `give_back` 310, `untell_keyexpr` 51, `declare_own` 425, `admit_key` 681, `number_and_hold` 306 | 3,497 | `judge_own` 1,233, `judge_key` 369, `place_keyexpr` 423, `find_declarations` 402, `hold_again` 160, `KeyexprPlace::put` 131, `tell_own` 112, `declare_own` 501, `admit_key` 612, `number_and_hold` 176, `RowPlace::refused` 229, `RowPlace::put` 135, `name_made` 117 | 4,600 | +1,103 |
 | the matching listener | `SessionTables::admit_listener` 615, `put_listener` (a listener's) 237, `Session::declare_matching` 935 | 1,787 | `SessionTables::admit_listener` 400, `Session::declare_matching` 741, `entity_word` 194, `kept_write_filter_mut` 58 | 1,393 | -394 |
-| the engine | `declare_row` 2,791, `order_of` 75, `declare_entity` 444, `declare_filtered` 787 | 4,097 | `declare_row` 3,012, `declare_entity` 301, `declare_filtered` 653 | 3,966 | -131 |
+| the engine | `declare_row` 2,791, `order_of` 75, `declare_entity` 444, `declare_filtered` 787 | 4,097 | `declare_row` 3,012, `DeclareOrder::new` 588, `declare_entity` 301, `declare_filtered` 653 | 4,554 | +457 |
+
+The same groups in the other two images (base probe -> tip probe, B; the images 415,370 -> 420,313
+and 502,207 -> 507,816):
+
+| role | pdef | api |
+|---|---:|---:|
+| the entity, judged and written | 5,944 -> 9,070 (+3,126) | 6,026 -> 8,813 (+2,787) |
+| the key, judged and written | 3,834 -> 5,168 (+1,334) | 3,545 -> 4,981 (+1,436) |
+| the matching listener | 1,947 -> 1,024 (-923) | 1,911 -> 1,229 (-682) |
+| the engine | 6,313 -> 6,277 (-36) | 5,957 -> 5,919 (-38) |
+
+The marks alone (base probe against the base) are +732 / +796 / +668 B: the base's callees of the
+declaration were each inlined once, where the tip's three were inlined twice (section 2).
+
+The size explanation of the tip `f8ecb8c6b4` (`scripts/size-explain.sh`, pico-client-coop-nostd,
+by source line) reads the declaration's 9,007 B (its callees inlined) so: the entity's admission
+answered and carried (`own_key.rs`, the `map_err` of the admission, `RowPlace::Listener` and
+`RowPlace::Filter` built, the order taken out of its place) 1,083; the key's place taken and
+carried (`place_keyexpr`'s `map` and `transpose`, the refusal's `RowPlace::refused`) 525; the write
+(the key put, the row put, what is told, `Made`) 869; `RowPlace`'s own bodies 250; the slots
+taken and written (`slot_map.rs`) 532; the admission's parts in `session_tables.rs` (`admit_key`'s
+answer, `EntityPlace` and `FilterPlace` built, the loan's declaration found) about 600; the key's
+judgment 966.
 
 The growth is the entity's body, +3,499 of it. In the base each kind's admission and write were
 one body (`declare_listener_on` and `put_listener`, `put_entity_filter`): what was admitted was
