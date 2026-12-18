@@ -1994,10 +1994,17 @@ unsafe fn copy_run(
     if dst.is_null() {
         return Z_ERR_NULL;
     }
-    if src.is_null() || (*src)._start.is_null() {
+    // A slice of no bytes, one that starts nowhere among them, is copied empty, as zenoh-pico copies it
+    // whatever its start (`vendor/zenoh-pico/src/collections/slice.c` @
+    // `assert(src->len == 0 || src->start != NULL);`); one that counts bytes at no start is refused.
+    if src.is_null() || ((*src)._start.is_null() && (*src)._len != 0) {
         return refuse_owned(dst.cast());
     }
-    let bytes = core::slice::from_raw_parts((*src)._start, (*src)._len);
+    let bytes: &[u8] = if (*src)._len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts((*src)._start, (*src)._len)
+    };
     let made = if terminated {
         ByteBuf::text_of(&[bytes])
     } else {
@@ -5347,6 +5354,72 @@ mod slice_from_tests {
                 2,
                 "the taken buffer's deleter, once a call"
             );
+        }
+    }
+
+    /// A slice or a string of no bytes that starts nowhere clones as an empty one, as zenoh-pico
+    /// copies a slice of no bytes whatever its start, and so does a take from it; a slice that
+    /// counts bytes at no start is refused and its clone left null. The CONTROL is a clone of
+    /// three bytes. Turned red by a clone that refuses any null start (`copy_run` testing
+    /// `_start` alone).
+    #[test]
+    fn a_slice_or_string_of_no_bytes_clones_empty() {
+        // SAFETY: values this test owns, each dropped once.
+        unsafe {
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(z_slice_copy_from_buf(&mut slice, b"abc".as_ptr(), 3), Z_OK);
+            let mut copy = z_owned_slice_t::null_value();
+            assert_eq!(
+                z_slice_clone(&mut copy, z_slice_loan(&slice)),
+                Z_OK,
+                "CONTROL"
+            );
+            assert_eq!(slice_of(&copy), b"abc");
+            z_slice_drop(z_slice_move(&mut copy));
+            z_slice_drop(z_slice_move(&mut slice));
+
+            // A slice and a string of no bytes that start nowhere, as zenoh-pico's empty view is.
+            let mut nowhere = z_view_slice_t {
+                _start: core::ptr::null(),
+                _len: 0,
+                _pad: [0; 2],
+            };
+            assert_eq!(z_slice_clone(&mut copy, z_view_slice_loan(&nowhere)), Z_OK);
+            assert_eq!(z_slice_len(z_slice_loan(&copy)), 0);
+            z_slice_drop(z_slice_move(&mut copy));
+            let text_nowhere = z_view_string_t {
+                _start: core::ptr::null(),
+                _len: 0,
+                _pad: [0; 2],
+            };
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_string_clone(
+                    &mut string,
+                    crate::keyexpr::z_view_string_loan(&text_nowhere)
+                ),
+                Z_OK
+            );
+            assert_eq!(string_of(&string), b"");
+            z_string_drop(z_string_move(&mut string));
+            assert_eq!(
+                z_slice_take_from_loaned(&mut copy, z_view_slice_loan_mut(&mut nowhere)),
+                Z_OK
+            );
+            assert_eq!(z_slice_len(z_slice_loan(&copy)), 0, "a take of no bytes");
+            z_slice_drop(z_slice_move(&mut copy));
+
+            let counted = z_view_slice_t {
+                _start: core::ptr::null(),
+                _len: 3,
+                _pad: [0; 2],
+            };
+            core::ptr::write_bytes(&mut copy, 0xa5, 1);
+            assert_eq!(
+                z_slice_clone(&mut copy, z_view_slice_loan(&counted)),
+                Z_ERR_NULL
+            );
+            assert!(copy.handle.is_null(), "a refused clone is left null");
         }
     }
 }
