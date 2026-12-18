@@ -1867,6 +1867,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 {
                     tx.join_ahead();
                 }
+                // Called through a pointer, where the session's flag is not known: the domain's
+                // constant leaves the put-off path out of a build without `answer-once`.
+                let once = super::replay::ANSWER_ONCE_ALLOWED && once;
                 if let Some(mut held) = session.live() {
                     if let Some(asked) = record.interest().filter(|asked| once && !asked.c()) {
                         notes.let_go_member_ask(record.sender(), asked.interest_id);
@@ -1998,6 +2001,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// link's taken again after it where the step is made under it.
     #[cfg(any(feature = "interest-answer", feature = "group"))]
     fn answer_put_off(&mut self) {
+        if !super::replay::ANSWER_ONCE_ALLOWED {
+            return;
+        }
         // A group's records owe through its notes, and never through the link's mark.
         #[cfg(feature = "group")]
         if self

@@ -1005,6 +1005,21 @@ enum LinkAnswer<'a, L: ?Sized> {
     ),
 }
 
+/// Whether the build's domain of `repeated-current-interest` holds `answer-once`, the one
+/// value whose session reads a linked peer's Interest once its frame is read
+/// ([`LinkAnswer::Once`]): where it does not, no arm of that read is in the image, whether or
+/// not the read is inlined where it is made.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare",
+    feature = "carries-interest-answer"
+))]
+const ANSWER_ONCE_ALLOWED: bool =
+    <crate::policy::RepeatedCurrentInterest as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::RepeatedCurrentInterest::AnswerOnce as usize);
+
 /// What a linked peer's Interest read once its frame is read came to
 /// (`TableViewMut::owe_link_interest_once`): what the caller does with the answer under way of the
 /// same id.
@@ -5927,7 +5942,7 @@ impl<P: Storage> SubscriberPeer<P> {
                         feature = "declare-undeclare",
                         feature = "carries-interest-answer"
                     ))]
-                    if matches!(answer, LinkAnswer::Once(..)) {
+                    if ANSWER_ONCE_ALLOWED && matches!(answer, LinkAnswer::Once(..)) {
                         interests.forget_owed(keys, id);
                     }
                     return OnceRead::Taken;
@@ -5952,7 +5967,7 @@ impl<P: Storage> SubscriberPeer<P> {
             feature = "carries-interest-answer"
         ))]
         let settled = match &answer {
-            LinkAnswer::Once(_, under_way) if interest.c() => {
+            LinkAnswer::Once(_, under_way) if ANSWER_ONCE_ALLOWED && interest.c() => {
                 let asked = LinkInterest {
                     id,
                     subscribers: body.su(),
@@ -5971,7 +5986,7 @@ impl<P: Storage> SubscriberPeer<P> {
                     None
                 }
             }
-            LinkAnswer::Once(..) => {
+            LinkAnswer::Once(..) if ANSWER_ONCE_ALLOWED => {
                 interests.forget_owed(keys, id);
                 None
             }
@@ -6025,11 +6040,20 @@ impl<P: Storage> SubscriberPeer<P> {
                 feature = "declare-undeclare",
                 feature = "carries-interest-answer"
             ))]
-            LinkAnswer::Once(made_from, _) => match settled {
+            LinkAnswer::Once(made_from, _) if ANSWER_ONCE_ALLOWED => match settled {
                 Some(settled) => return settled,
                 None if !interests.owe(keys, &read, made_from) => return OnceRead::NoRoom,
                 None => {}
             },
+            // Never made where the domain leaves `answer-once` out.
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "declare-subscriber",
+                feature = "interest-future",
+                feature = "declare-undeclare",
+                feature = "carries-interest-answer"
+            ))]
+            LinkAnswer::Once(..) => {}
         }
         OnceRead::Taken
     }
