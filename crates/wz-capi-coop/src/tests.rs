@@ -4752,6 +4752,14 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares) > declares_before
     });
+    // The router's opening keep-alive goes out ahead of what it reads of the session's
+    // declarations, and may still lie in the session's socket: a push the router sends after it
+    // is handed only once the keep-alive was taken, which leaves the datagram alone there.
+    router.send(Command::Push("demo/first", b"first"));
+    until(&engine, "the push ahead of the datagram", || {
+        got.lock().unwrap().len() == 1
+    });
+    got.lock().unwrap().clear();
     router.send(Command::PushBatch("demo/batch", SAMPLES));
     // Nothing steps the session meanwhile, so the datagram lies in its socket before the read.
     std::thread::sleep(Duration::from_millis(300));
