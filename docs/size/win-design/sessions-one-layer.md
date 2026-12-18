@@ -281,6 +281,9 @@ behaviour. A behaviour that moves names its test in the step that moves it.
     `ok_or`: about 10,100), not `?` (`branch` 9,146), which carries real errors.
   - OL-5's estimate is therefore 3,000 to 6,000: half or less of the lookup checks, and at most
     700 of the atomics.
+  - Re-read 2026-12-18 by what those bytes do (`docs/size/steps/cells-and-checks.md`): the api
+    image threads by its contract, so its atomics stay, and a lookup's check is a compare and a
+    branch of a line whose other bytes are the work; OL-5 is api 500 to 1,500, OL-4b 300 to 700.
 - **OL-2's split between the lanes** was decided with L3-1's owner (the four rows OL-2a to
   OL-2d above). OL-2a goes first. OL-2d follows OL-1.
 - **The peer case** (61,314 against 29,888) is read by module only. Its JSON is needed to split the
