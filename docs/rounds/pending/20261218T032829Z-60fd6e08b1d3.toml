@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the size register gate was red on main because the link set's life note was missing from the size documents table.
+'''
+changes = '''
+- docs/size/README.md lists steps/link-set-life.md among the size documents.
+'''
+verification = '''
+- Every note under docs/size/steps and win-budget compared against the table; none other missing.
+- Kind: defect fix; docs only.
+'''
+carry = '''
+- None.
+'''
