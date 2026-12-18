@@ -415,7 +415,10 @@ fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
         assert_eq!(entries.len(), 1, "one entry for the one face: {entries:?}");
         assert_eq!(
             (entries[0].1, entries[0].2),
-            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Sent),
+            (
+                super::config_zid(super::ROUTER_ZID).map(|zid| zid.zid()),
+                LinkOutcome::Sent
+            ),
             "the face named by its peer, its send taken"
         );
         assert_eq!(reported.past_room(), 0);
@@ -447,7 +450,10 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
         assert_eq!(entries.len(), 2, "the one face, then no face: {entries:?}");
         assert_eq!(
             (entries[0].1, entries[0].2),
-            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Dropped),
+            (
+                super::config_zid(super::ROUTER_ZID).map(|zid| zid.zid()),
+                LinkOutcome::Dropped
+            ),
             "the face's link is up and was handed nothing"
         );
         assert_eq!(entries[1], (None, None, LinkOutcome::NoRoute));
@@ -1987,11 +1993,11 @@ fn a_get_whose_request_went_out_on_no_link_is_refused_with_why() {
 /// A get whose one leg is its last, and whose request its link refused, ends at once: the leg took
 /// the asker's own leg, so its forget ends the get, and the delivery after the issue hands the end
 /// out before the get returns, its callback let go of with no reply, as zenoh-pico's get whose
-/// send failed unregisters its query. The link's writer is lost (`Sim::lose_writes_to`): the
-/// first get's write is dropped, which closes the session's gate, and the second get's leg is held
-/// and its request refused at it. The row and the get's leg go back with the end, so a third get
+/// send failed unregisters its query. The link's writer is lost (`Sim::lose_writes_to`) after
+/// the first get: the second get's write is dropped, which refuses its request and closes the
+/// session's gate. The row and the get's leg go back with the end, so a third get
 /// past them is refused as the link's and not as one past a full table. The CONTROL is the first
-/// get, issued and open: the session learns of the lost writer only as that write drops. Turned
+/// get, issued on the whole link and open. Turned
 /// red by an unsent last leg that ends no count (the get stands to its deadline: open at the
 /// return), by an end not noted for the delivery after the issue (open at the return), and by a
 /// leg left in the session's legs (the third get refused as `TableFull`).
@@ -2009,8 +2015,6 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             },
             Command::Silence,
         );
-        sim.lose_writes_to(STAND_IN_AT);
-        let addressed = sim.addressed_to(STAND_IN_AT);
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(
             issued,
@@ -2018,6 +2022,8 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
             "CONTROL: the first get's leg is held and written"
         );
         assert!(!ended(&first), "CONTROL: the first get is open");
+        sim.lose_writes_to(STAND_IN_AT);
+        let addressed = sim.addressed_to(STAND_IN_AT);
 
         let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
@@ -2050,8 +2056,8 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 /// A get whose one leg is its last and whose request its link refused is refused, and told so: its
 /// callback is told it was refused and handed nothing, though the forget of its last leg ended
 /// the get answered and the issue hands out what its holds ended between that hold and the call's
-/// return (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
-/// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
+/// return (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued on the whole
+/// link and open; the link's writer is lost after it (`Sim::lose_writes_to`). Turned red by a refusal not marked in the hold whose forget ended the get
 /// (`refuse_get_in` in `Session::ask_legs`'s walk of the links, or in its hold of the legs
 /// no link took): the hand-out tells the get answered.
 #[test]
@@ -2060,10 +2066,10 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
         use wz_capi_port::GetOutcome;
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        sim.lose_writes_to(STAND_IN_AT);
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
         assert!(!ended(&first), "CONTROL: the first get is open");
+        sim.lose_writes_to(STAND_IN_AT);
 
         engine
             .takes
@@ -2090,7 +2096,8 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
 /// session whose group holds no member. A get whose one link refused its request is refused in
 /// that hold, and told so: its callback is told it was refused and handed nothing, though the
 /// issue hands out what its holds ended between that hold and the call's return
-/// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
+/// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued on the whole link and
+/// open; the link's writer is lost after it (`Sim::lose_writes_to`). Turned red by
 /// the asker's end after the groups' walk not refusing a get the call answers an error for
 /// (`Session::ask_legs`): the hand-out tells the get answered.
 #[cfg(feature = "group")]
@@ -2100,10 +2107,10 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
         use wz_capi_port::GetOutcome;
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        sim.lose_writes_to(STAND_IN_AT);
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
         assert!(!ended(&first), "CONTROL: the first get is open");
+        sim.lose_writes_to(STAND_IN_AT);
 
         engine
             .takes
@@ -2169,8 +2176,9 @@ fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
 
 /// A get under a token, whose one leg its link refused, is refused and told so in the hold that
 /// ends that leg, as a get of no token is: its callback is told it was refused and handed nothing.
-/// The CONTROL is the first get, issued and open. Turned red by a refusal not marked in the hold
-/// whose forget ended the get (`refuse_get_in` in `Session::ask_legs`): the hand-out after it
+/// The CONTROL is the first get, issued on the whole link and open; the link's writer is lost
+/// after it (`Sim::lose_writes_to`). Turned red by a refusal not marked in the hold whose forget
+/// ended the get (`refuse_get_in` in `Session::ask_legs`): the hand-out after it
 /// tells the get answered.
 #[test]
 fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
@@ -2178,10 +2186,10 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
         use wz_capi_port::GetOutcome;
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
-        sim.lose_writes_to(STAND_IN_AT);
         let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
         assert!(!ended(&first), "CONTROL: the first get is open");
+        sim.lose_writes_to(STAND_IN_AT);
 
         let token = CancellationToken::new().expect("a token place is free");
         let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), under(&token));
@@ -2205,8 +2213,9 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
 /// not undone. In a client's it is declared where the refused get took the face out of the view
 /// (`declaration-refusal-excludes`), which tells it nothing; without that, its one link refuses
 /// it and it fails whole as zenoh-pico's client's does (`replay::fails_whole`). The link's writer
-/// is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the face's gate.
-/// The CONTROL is that first get, issued. Turned red by the get's leg answering an ended link's
+/// is lost (`Sim::lose_writes_to`) after the first get: the next get's write is dropped, which
+/// closes the face's gate, a client's get refused at that drop and a peer's answered as with the
+/// link up. The CONTROL is the first get, issued on the whole link. Turned red by the get's leg answering an ended link's
 /// refusal in a peer's session or passing over it in a client's, or by a key the ended link
 /// refused undone in a peer's.
 #[test]
@@ -2222,12 +2231,22 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
                 },
                 Command::Silence,
             );
-            sim.lose_writes_to(STAND_IN_AT);
             let (issued, _first) = ask(&engine, "demo/p/a", &remote_get(), None);
             assert_eq!(
                 issued,
                 Ok(1),
                 "CONTROL: {whatami:?}: the first get's leg is held and written"
+            );
+            sim.lose_writes_to(STAND_IN_AT);
+            let (cut, _) = ask(&engine, "demo/p/c", &remote_get(), None);
+            let cut_answer = if whatami == WhatAmI::Client {
+                Err(Refusal::Unavailable)
+            } else {
+                Ok(1)
+            };
+            assert_eq!(
+                cut, cut_answer,
+                "{whatami:?}: the get whose own write the lost writer dropped"
             );
             let (second, leg) = ask(&engine, "demo/p/b", &remote_get(), None);
             let key = engine.acquire_keyexpr("demo/p/key");
@@ -2252,7 +2271,8 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 
 /// A get's send that its link's end cut off is noted in its report as cut off, in a
 /// peer's session, which passes over the face, and a client's, which is refused on it alike, while
-/// a get whose link ended within its call answers the program as with the link up. Three gets: the
+/// a peer's get whose link ended within its call answers the program as with the link up and a
+/// client's, whose one link took none of its request, is refused `Unavailable`. Three gets: the
 /// first with the link whole (the CONTROL: its send taken, no reason); the second once the link's
 /// writer is lost (`Sim::lose_writes_to`), whose request's own write in its call is dropped and
 /// closes the face's gate; the third, whose leg finds the link's sends closed, noted where the get
@@ -2295,10 +2315,15 @@ fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
             );
             sim.lose_writes_to(STAND_IN_AT);
             let within = Reported::with_room(2);
+            let within_answer = if whatami == WhatAmI::Client {
+                Err(Refusal::Unavailable)
+            } else {
+                answered
+            };
             assert_eq!(
                 get("demo/c/b", &within),
-                answered,
-                "{whatami:?}: the get its link ended within answers as with the link up"
+                within_answer,
+                "{whatami:?}: the get its link ended within: a client's refused, a peer's as up"
             );
             assert_eq!(
                 told(&within),
@@ -2321,10 +2346,10 @@ fn a_gets_send_its_links_end_cut_off_is_reported_aborted() {
 /// (`Replays::exclude_refused_now`) as written from a plan after it (`Session::leg_refused`),
 /// so how the session takes its locks does not decide what a later operation finds. The link is a
 /// datagram's, whose receive reads no end. Its
-/// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
-/// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and
-/// a peer's as a link that ended. The CONTROL is the first get, issued with no face out of the
-/// view. Turned red by a form whose refused leg leaves its face in the view.
+/// writer is lost (`Sim::lose_writes_to`) after the first get: the next get's write is dropped,
+/// which closes the face's gate, and the get after it is refused at it, a client's as the link's
+/// refusal and a peer's as a link that ended. The CONTROL is the first get, issued on the whole
+/// link with no face out of the view. Turned red by a form whose refused leg leaves its face in the view.
 #[cfg(feature = "declaration-refusal-excludes")]
 #[test]
 fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
@@ -2339,7 +2364,6 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
                 },
                 Command::Silence,
             );
-            sim.lose_writes_to(STAND_IN_AT);
             let (issued, _first) = ask(&engine, "demo/x/a", &remote_get(), None);
             assert_eq!(
                 issued,
@@ -2351,6 +2375,8 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
                 0,
                 "CONTROL: {whatami:?}: no face is out of the view"
             );
+            sim.lose_writes_to(STAND_IN_AT);
+            let _ = ask(&engine, "demo/x/c", &remote_get(), None);
             let _ = ask(&engine, "demo/x/b", &remote_get(), None);
             assert_eq!(
                 engine.excluded_faces(),

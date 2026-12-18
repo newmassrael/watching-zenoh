@@ -150,6 +150,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "declare-interest",
 ] }
 
+# The ownership kernel's reach of a parent that counts nothing (`Under`), which a child that lies
+# in its session's own places holds its engine by (`EngineHolder`): no `std`, nothing allocated.
+wz-own = { path = "../wz-own" }
+
 [dev-dependencies]
 # A test build without `std` takes the platform's lock from a critical section and its mutex from
 # the kernel's functions, which an image links and a test binary does not: the platform's stand-ins

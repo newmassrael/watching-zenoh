@@ -90,16 +90,16 @@ use crate::group_transport::{
     GroupTransport, JoinedPorts, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
-use crate::ip_stack::{IpOpened, IpPump, LinkPlace};
+use crate::ip_stack::{IpPump, LinkPlace};
 use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers};
 use crate::session_drive::{
-    Dialled, IpLocator, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
-    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
+    BodyPlace, DialBegun, IpLocator, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits,
+    Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
     LOOK_US,
 };
-use crate::stream_link::{Opening, StreamEnds, StreamSocket, STREAM_RX_CAPACITY};
+use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -1116,19 +1116,19 @@ impl StreamSocket for AppStreamSocket {
     }
 }
 
-/// A dial of [`AppLinks`] ([`SessionLinks::begin_initiator`]): a link made when it was begun, or
-/// one the program was asked to open and has not reported up.
-pub struct AppDial<N: CountKind = OneTask, P: PlacedSockets = AppSockets>(AppDialing<N, P>);
+/// A dial of [`AppLinks`] ([`SessionLinks::begin_initiator`]): a link the program was asked to
+/// open and has not reported up.
+pub struct AppDial<N: CountKind = OneTask, P: PlacedSockets = AppSockets>(PendingAppLink<N, P>);
 
 /// A link of [`AppLinks`] as its session's pump reads it: a reference that counts nothing on the
 /// link its session's sink owns, the type of a host's links that hold their sockets in the place
 /// `P` ([`IpPump`]), so a session over either stack, or both, reads and sends through one type.
 pub type AppPump<N, P = AppSockets> = IpPump<N, P>;
 
-/// The link over the program's `held`, placed through `place`: a stream's for a `tcp/` end and a
-/// datagram link's for a `udp/` one, whose peer is `to`. Accepted on the listener at `on`, the end
-/// its side names, or dialled when there is none. One body for a dial, a dial answered later and a
-/// listener's accept.
+/// The link over the program's `held`, placed through `place` and written in `into`: a stream's
+/// for a `tcp/` end and a datagram link's for a `udp/` one, whose peer is `to`. Accepted on the
+/// listener at `on`, the end its side names, or dialled when there is none. One body for a dial, a
+/// dial answered later and a listener's accept.
 #[inline(never)]
 fn placed<N: CountKind, P: PlacedSockets>(
     place: &LinkPlace<N>,
@@ -1136,7 +1136,8 @@ fn placed<N: CountKind, P: PlacedSockets>(
     to: IpLocator,
     on: Option<SocketAddr>,
     (rx, tx): LinkBuffers<N>,
-) -> IpOpened<N, P>
+    into: &mut dyn BodyPlace<BodyOf<N, P>>,
+) -> Result<(), LinkOpenError>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -1155,49 +1156,33 @@ where
             peer,
         })
     };
-    place.link(over, rx, tx)
+    place.link(over, rx, tx, into)
 }
 
-/// Where an [`AppDial`] stands.
-// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
-#[allow(clippy::large_enum_variant)]
-enum AppDialing<N: CountKind, P: PlacedSockets> {
-    Made(Dialled<AppPump<N, P>, N>),
-    Pending(PendingAppLink<N, P>),
-}
-
-impl<N: CountKind, P: PlacedSockets> PendingDial<AppPump<N, P>, N> for AppDial<N, P>
+impl<N: CountKind, P: PlacedSockets> PendingDial<BodyOf<N, P>, N> for AppDial<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N, P>, N>, LinkOpenError>> {
-        match &mut self.0 {
-            AppDialing::Made(made) => made.poll(),
-            AppDialing::Pending(pending) => pending.poll(),
-        }
+    fn poll_in(
+        &mut self,
+        into: &mut dyn BodyPlace<BodyOf<N, P>>,
+    ) -> Option<Result<(), LinkOpenError>> {
+        self.0.poll_in(into)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.0.link_cells()
     }
 
     fn answered_between_steps(&self) -> bool {
-        match &self.0 {
-            AppDialing::Made(_) => false,
-            AppDialing::Pending(pending) => pending.answered_between_steps(),
-        }
+        self.0.answered_between_steps()
     }
 
     fn answer_wait(&self) -> Option<WaitOn> {
-        match &self.0 {
-            AppDialing::Made(_) => None,
-            AppDialing::Pending(pending) => pending.answer_wait(),
-        }
+        self.0.answer_wait()
     }
 
     const NAMES_ANSWER: bool = true;
-}
-
-impl<N: CountKind, P: PlacedSockets> From<OpenedLink<AppPump<N, P>, N>> for AppDial<N, P> {
-    fn from(opened: OpenedLink<AppPump<N, P>, N>) -> Self {
-        Self(AppDialing::Made(Dialled::new(opened)))
-    }
 }
 
 /// A link the program was asked to open and has not reported up ([`AppLinks`]'s begun dial):
@@ -1213,16 +1198,23 @@ struct PendingAppLink<N: CountKind, P> {
     sockets: PhantomData<fn() -> P>,
 }
 
-impl<N: CountKind, P: PlacedSockets> PendingDial<AppPump<N, P>, N> for PendingAppLink<N, P>
+impl<N: CountKind, P: PlacedSockets> PendingDial<BodyOf<N, P>, N> for PendingAppLink<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N, P>, N>, LinkOpenError>> {
+    fn poll_in(
+        &mut self,
+        into: &mut dyn BodyPlace<BodyOf<N, P>>,
+    ) -> Option<Result<(), LinkOpenError>> {
         let answer = self.asked.as_ref()?.0.open_answer()?;
         let (held, buffers) = self.asked.take()?;
         // Refused by the program, or closed before it was up: as a waiting open that ends so, the
         // link and its buffers let go of.
-        Some(answer.and_then(|()| placed(&self.place, held, self.to, None, buffers)))
+        Some(answer.and_then(|()| placed(&self.place, held, self.to, None, buffers, into)))
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.place.cells
     }
 
     // A bound transport's program reports the link up or refused on the drive thread alone,
@@ -1823,6 +1815,8 @@ impl<N: CountKind, P: PlacedSockets> SessionLinks<N> for AppLinks<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
+    type Body = BodyOf<N, P>;
+
     type Pump = AppPump<N, P>;
 
     type Dial = AppDial<N, P>;
@@ -1856,25 +1850,42 @@ where
         self.place.reads_through = through;
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+    fn open_acceptor_in(
+        &self,
+        _port: u16,
+        _: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
         // A datagram port that takes whoever sends first is a socket of the system's; the
         // program's transport accepts streams and datagram sources on listeners
         // (`open_listener`).
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
         let (ip, held, buffers) = self.begin(to)?;
-        placed(&self.place, held.opened()?.up()?, ip, None, buffers)
+        placed(&self.place, held.opened()?.up()?, ip, None, buffers, place)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.place.cells
     }
 
     /// The program is asked for the link and the dial returned before it reports the link up
     /// (`PendingAppLink`), so an open the program finishes late does not hold whoever holds the
     /// session: the engine asks between its steps and gives the open up at its own open deadline,
-    /// on the session's clock, in place of the `OPEN_WAIT_MS` a waiting open is held to.
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+    /// on the session's clock, in place of the `OPEN_WAIT_MS` a waiting open is held to. The place
+    /// is not written: the link is placed once the program reports it up ([`PendingDial::poll_in`]).
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        _: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         let (to, held, buffers) = self.begin(to)?;
-        Ok(AppDial(AppDialing::Pending(PendingAppLink {
+        Ok(DialBegun::Pending(AppDial(PendingAppLink {
             asked: Some((held, buffers)),
             to,
             place: self.place,
@@ -1927,6 +1938,9 @@ where
 
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
     const LINK_CELL_BYTES: usize = CellRc::<BodyOf<N, P>>::cell_bytes();
+
+    // Each link is written whole in its holder's place: none claims a cell beside it.
+    const LINKS_TAKE_CELLS: bool = false;
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed
     /// through `cells`.
@@ -2007,7 +2021,7 @@ pub struct AppListener<N: CountKind, P> {
     sockets: PhantomData<fn() -> P>,
 }
 
-impl<N: CountKind, P: PlacedSockets> LinkListener<AppPump<N, P>, N> for AppListener<N, P>
+impl<N: CountKind, P: PlacedSockets> LinkListener<BodyOf<N, P>, N> for AppListener<N, P>
 where
     N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
@@ -2015,21 +2029,37 @@ where
         Locator::Ip(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<AppPump<N, P>, N>>, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<BodyOf<N, P>>) -> Taken {
         // The program told a datagram source apart from the others, so the link's remote end is
         // known from the start, as a dialled link's is; the session over it still runs as the
         // acceptor.
-        let Some((held, peer)) = self.port.accept()? else {
-            return Ok(None);
+        let (held, peer) = match self.port.accept() {
+            Ok(Some(taken)) => taken,
+            Ok(None) => return Taken::Nothing,
+            Err(refused) => return Taken::of(refused),
         };
         // Claimed once the link is taken, as an IP listener claims: one the session's tables
         // have no buffers left for is let go of, not left waiting.
-        let buffers = self.lent.buffers(self.rx, 0, 0)?;
+        let buffers = match self.lent.buffers(self.rx, 0, 0) {
+            Ok(buffers) => buffers,
+            Err(refused) => return Taken::of(refused),
+        };
         let to = IpLocator {
             proto: self.at.proto,
             at: peer,
         };
-        placed(&self.place, held, to, Some(self.at.at), buffers).map(Some)
+        Taken::written(placed(
+            &self.place,
+            held,
+            to,
+            Some(self.at.at),
+            buffers,
+            place,
+        ))
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.place.cells
     }
 
     // Ready when the program has accepted a link on the listener, which wakes it.
@@ -2052,6 +2082,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::session_drive::HeldDial;
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
@@ -3111,19 +3142,14 @@ mod tests {
             let opens = script.opens.lock().unwrap();
             (opens[0].0, opens[1].0)
         };
-        assert_eq!(made.answer_wait(), Some(WaitOn::AppLink(first)));
-        assert_eq!(refused.answer_wait(), Some(WaitOn::AppLink(second)));
-        fn names_answer<
-            P: crate::session_drive::SharedPump<N>,
-            N: CountKind,
-            D: PendingDial<P, N>,
-        >(
-            _: &D,
-        ) -> bool {
-            D::NAMES_ANSWER
+        let names = |held: &HeldDial<_, _>| held.pending().and_then(PendingDial::answer_wait);
+        assert_eq!(names(&made), Some(WaitOn::AppLink(first)));
+        assert_eq!(names(&refused), Some(WaitOn::AppLink(second)));
+        fn names_answer<L: SessionLinks>(_: &L) -> bool {
+            <L::Dial as PendingDial<L::Body>>::NAMES_ANSWER
         }
         assert!(
-            names_answer(&made),
+            names_answer(&links),
             "the program's dials say they name their answers, so a read gathers them"
         );
         let woken = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
@@ -3155,12 +3181,8 @@ mod tests {
         );
         assert!(matches!(made.poll(), Some(Ok(_))));
         assert!(matches!(refused.poll(), Some(Err(LinkOpenError::Refused))));
-        assert_eq!(made.answer_wait(), None, "an answered dial names nothing");
-        assert_eq!(
-            refused.answer_wait(),
-            None,
-            "an answered dial names nothing"
-        );
+        assert_eq!(names(&made), None, "an answered dial names nothing");
+        assert_eq!(names(&refused), None, "an answered dial names nothing");
     }
 
     /// A dial the program reported up and then said is gone before the session asked it is made
@@ -3243,7 +3265,7 @@ mod tests {
         let (_script, transport) = transport();
         let links = AppLinks::new(session(&transport, 64));
         let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
-        assert!(matches!(listener.accept(), Ok(None)));
+        assert!(matches!(listener.accepted(), Ok(None)));
         let listening = transport.with(|table| {
             (1..=8)
                 .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
@@ -3252,7 +3274,7 @@ mod tests {
         transport
             .accepted(listening, "tcp/198.51.100.3:50000")
             .unwrap();
-        assert!(matches!(listener.accept(), Ok(Some(_))));
+        assert!(matches!(listener.accepted(), Ok(Some(_))));
     }
 
     /// The handle the program was asked to open as a datagram listener, and the locator it was
@@ -3278,22 +3300,28 @@ mod tests {
         assert_eq!(listener.local(), Locator::udp(PEER));
         let (listening, locator) = datagram_listener_of(&script);
         assert_eq!(locator, "udp/192.0.2.9:7447");
-        assert!(matches!(listener.accept(), Ok(None)), "no source yet");
+        assert!(matches!(listener.accepted(), Ok(None)), "no source yet");
         transport
             .accepted(listening, "udp/198.51.100.3:50000")
             .expect("a datagram listener accepts");
         let opened = listener
-            .accept()
+            .accepted()
             .expect("the listener stands")
             .expect("the accepted source is a link");
         assert!(
             !wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()),
             "an accepted source carries datagrams, each a batch"
         );
-        assert!(matches!(listener.accept(), Ok(None)), "one link per source");
+        assert!(
+            matches!(listener.accepted(), Ok(None)),
+            "one link per source"
+        );
         // A listener the program closed is broken for good, and the engine lets it go.
         transport.event(listening, ProgramEvent::Closed).unwrap();
-        assert!(matches!(listener.accept(), Err(LinkOpenError::Unsupported)));
+        assert!(matches!(
+            listener.accepted(),
+            Err(LinkOpenError::Unsupported)
+        ));
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the
@@ -4101,19 +4129,25 @@ mod tests {
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
         assert!(
-            !pending.answered_between_steps(),
+            !pending
+                .pending()
+                .is_some_and(PendingDial::answered_between_steps),
             "CONTROL: unbound, a wait sees the answer come"
         );
         let word = transport.bind_drive().expect("the test's thread binds");
         assert!(
-            pending.answered_between_steps(),
+            pending
+                .pending()
+                .is_some_and(PendingDial::answered_between_steps),
             "bound: asked at each step"
         );
         let handle = script.opens.lock().unwrap()[0].0;
         transport.event(handle, ProgramEvent::Closed).unwrap();
         assert!(matches!(pending.poll(), Some(Err(LinkOpenError::Refused))));
         assert!(
-            !pending.answered_between_steps(),
+            !pending
+                .pending()
+                .is_some_and(PendingDial::answered_between_steps),
             "a dial that answered is under way no more"
         );
         transport.release_drive(word);
@@ -4228,9 +4262,9 @@ mod tests {
         let port = port_of(&script, AppLinkKind::StreamListen);
         transport.event(port, ProgramEvent::Connected).unwrap();
         assert_eq!(listener.opening(), PortOpen::Listening);
-        assert!(matches!(listener.accept(), Ok(None)), "CONTROL: none yet");
+        assert!(matches!(listener.accepted(), Ok(None)), "CONTROL: none yet");
         transport.accepted(port, "tcp/198.51.100.3:50000").unwrap();
-        assert!(matches!(listener.accept(), Ok(Some(_))));
+        assert!(matches!(listener.accepted(), Ok(Some(_))));
         transport.release_drive(word);
     }
 
@@ -4622,7 +4656,7 @@ mod tests {
                         "woken by the accept, not the end of the wait"
                     );
                 });
-                assert!(matches!(listener.accept(), Ok(Some(_))));
+                assert!(matches!(listener.accepted(), Ok(Some(_))));
 
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
@@ -4928,7 +4962,7 @@ mod tests {
         #[test]
         fn links_waited_by_their_owner_give_a_wait_and_do_not_wait_in_their_loop() {
             check(|| {
-                use crate::session_drive::SessionDatagramLink;
+                use crate::session_drive::{OpenedLink, SessionDatagramLink};
 
                 /// The links a session over `transport` holds: two dialled, one accepted, one begun.
                 fn opened(
@@ -4952,7 +4986,7 @@ mod tests {
                         .unwrap();
                     opened.push(
                         listener
-                            .accept()
+                            .accepted()
                             .expect("the listener stands")
                             .expect("the accepted stream is a link"),
                     );

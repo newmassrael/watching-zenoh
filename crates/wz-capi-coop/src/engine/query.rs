@@ -239,12 +239,12 @@ pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopC
 // The rows a form that lays its state out at the open lends the queries answered; the on-use form
 // counts them in its own tables and names none.
 #[cfg(not(wz_on_use))]
-pub(crate) use wz_session_core::query_plane::{FinalHold, KeptRow};
-pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, Kept, KeptRows};
+pub(crate) use wz_session_core::query_plane::FinalHold;
+pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals};
 
-/// The queries the plane answers and the answers of those programs keep, of the session's policy:
-/// named where a value of it is made (`state_places`, tests).
-pub(super) type PlaneHolds = FinalHolds<crate::StatePolicy, Kept<crate::StatePolicy>>;
+/// The queries the plane answers, of the session's policy: named where a value of it is made
+/// (`state_places`, tests).
+pub(super) type PlaneHolds = FinalHolds<crate::StatePolicy>;
 
 #[cfg(feature = "local-queryable")]
 pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
@@ -300,17 +300,14 @@ pub(super) fn leaked_plane<Abi: EngineCallbacks>(rows: usize) -> Box<QueryPlane<
 #[cfg(all(test, wz_face_spans, feature = "queryable"))]
 fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
-    let held = Arena::table_bytes::<FinalHold>(rows)
-        .and_then(|held| held.checked_add(Arena::table_bytes::<KeptRow>(rows)?))
-        .expect("rows the address space holds");
+    let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
         crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
             .expect("the host has the memory"),
     ));
-    let mut lend = arena.placer();
-    let holds = FinalHolds::keeping(lend.table(rows), Kept::over(lend.table(rows)));
-    lend.whole().expect("the arena has the rows");
-    holds
+    // SAFETY: the arena holds the one table, made at its start, once.
+    let laid = unsafe { arena.laid() };
+    FinalHolds::over(laid.table(wz_session_core::bounded::At::START, rows))
 }
 
 /// The Finals of at most `rows` queries, counted, taking their rows at the first query held.
@@ -324,10 +321,7 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
 ))]
 fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::BoundedVec;
-    FinalHolds::keeping(
-        BoundedVec::counted(rows),
-        Kept::over(BoundedVec::counted(rows)),
-    )
+    FinalHolds::over(BoundedVec::counted(rows))
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>

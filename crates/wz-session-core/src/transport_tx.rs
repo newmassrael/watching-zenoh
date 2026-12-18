@@ -1836,10 +1836,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// `SessionLinkActions::try_flush_open_batch`, and of a send that finds a frame open it does
     /// not join. A frame in a slot its link lent leaves as that slot, with nothing copied
     /// ([`LinkLend`]). Out of line: that send is every message's, and the frame is open there
-    /// only while replies are held or a window is drained.
+    /// only while replies are held or a window is drained. Whether the link failed the frame,
+    /// which loses what it held ([`crate::send_place::SendPlace::flush`]).
     #[cfg(feature = "transport-batching")]
     #[inline(never)]
-    pub(crate) fn flush_conduit(&self, priority: crate::qos::Priority, batch: &mut BatchTx) {
+    pub(crate) fn flush_conduit(
+        &self,
+        priority: crate::qos::Priority,
+        batch: &mut BatchTx,
+    ) -> bool {
         // Lowered before the frame is taken, under the lock that keeps a control message from
         // being staged in between: whatever control message the mark stood for leaves here.
         #[cfg(feature = "transport-qos")]
@@ -1853,36 +1858,43 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            batch.place.flush(&LinkWire::new(self));
+            batch.place.flush(&LinkWire::new(self))
         }
         #[cfg(not(wz_data_send))]
-        let _ = batch;
+        {
+            let _ = batch;
+            false
+        }
     }
 
     /// Send the frames open in the conduits whose index `takes` answers `true` for, in
     /// ascending band, each under its own lock: waited for when `wait`, and otherwise taken only
-    /// if free. Whether every conduit walked was taken and drained; a conduit whose lock a
-    /// sender held is left as it was.
+    /// if free. A conduit whose lock a sender held is left as it was.
     // One body for every walk: generic over the predicate it was one inlined copy per caller.
     #[cfg(feature = "transport-batching")]
     #[inline(never)]
-    pub(crate) fn drain_conduits(&self, takes: &dyn Fn(usize) -> bool, wait: bool) -> bool {
-        let mut every_conduit = true;
+    pub(crate) fn drain_conduits(&self, takes: &dyn Fn(usize) -> bool, wait: bool) -> Drained {
+        let mut drained = Drained {
+            every: true,
+            lost: false,
+        };
         for idx in (0..TX_CONDUITS).filter(|&idx| takes(idx)) {
             // The walk is over BANDS, not slots: the index names a priority and
             // the priority selects its conduit, so the drain and the staging
             // seam agree by construction on which conduit is which.
             let priority = TxConduits::<R>::conduit_priority(idx);
             let drain = |batch: &mut BatchTx| self.flush_conduit(priority, batch);
-            if wait {
-                self.tx.conduits.with_conduit(priority, drain);
+            let lost = if wait {
+                Some(self.tx.conduits.with_conduit(priority, drain))
             } else {
                 // `None`: held by a sender, who will ask again. Nothing is open in this call's
                 // view of that conduit that the sender's own call does not own.
-                every_conduit &= self.tx.conduits.try_with_conduit(priority, drain).is_some();
-            }
+                self.tx.conduits.try_with_conduit(priority, drain)
+            };
+            drained.every &= lost.is_some();
+            drained.lost |= lost == Some(true);
         }
-        every_conduit
+        drained
     }
 
     /// Offer again, in ascending band, each conduit's batch its link had no room to begin
@@ -2334,22 +2346,23 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             .unwrap_or(false)
     }
 
-    /// `body`, a plain Put of `priority` and `reliable`'s lane, in one step: whether it was sent.
+    /// `body`, a plain Put of `priority` and `reliable`'s lane, in one step: what the push of it came
+    /// to where it was made.
     /// With no `at_rest` it is appended to the frame its conduit holds open in the window its
     /// caller opened, as [`Self::join`] appends it. With one it is sent as a frame of its own where
     /// the conduit is at rest (`SendPlace::rest_frame`), cut to the budget and numbered on the
     /// ring `at_rest` names, its link asked for the frame's room once, with no wait, as `at_rest`
     /// says the message would wait; an open window decides how a message rides, so under one
     /// nothing is sent here. The conduit is tried and not waited for, and where this answers
-    /// `false` nothing was written and the message is sent as any ([`Self::push`]).
+    /// `None` nothing was written and the message is sent as any ([`Self::push`]).
     #[cfg(wz_rest_puts)]
     #[inline(always)]
     pub(crate) fn one_step(
         &self,
         lane: (Priority, bool),
         at_rest: Option<((usize, crate::sn::Sn), crate::link::RoomWait)>,
-        put: (&crate::lent_push::PutHead, &[u8]),
-    ) -> bool {
+        put: (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
+    ) -> Option<crate::tx_deadline::PushOutcome> {
         let conduits = &self.tx.conduits;
         #[cfg(feature = "transport-batching")]
         {
@@ -2359,7 +2372,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 conduits.caller_window_open()
             };
             if !fits {
-                return false;
+                return None;
             }
         }
         conduits
@@ -2372,17 +2385,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     #[cfg(feature = "transport-batching")]
                     None => batch
                         .place
-                        .join_put(&LinkWire::new(self), lane.0, lane.1, put),
+                        .join_put(&LinkWire::new(self), lane.0, lane.1, put)
+                        .then_some(crate::tx_deadline::PushOutcome::Pushed),
                     #[cfg(not(feature = "transport-batching"))]
-                    None => false,
+                    None => None,
                 }
             })
-            .unwrap_or(false)
+            .flatten()
     }
 
     /// `body` as the next frame of `place`, the conduit's, written in the record its link lends
-    /// with its room now and committed in the same call ([`Self::send_on_ring`]): whether it was,
-    /// `false` with the place as it was where it is not at rest, the link has no room or no
+    /// with its room now and committed in the same call ([`Self::send_on_ring`]): what the push of
+    /// it came to, `None` with the place as it was where it is not at rest, the link has no room or no
     /// record, or the frame does not fit `budget`. No record is kept, so none is recorded on the
     /// link, whose held driver keeps it from being retired meanwhile.
     #[cfg(wz_rest_puts)]
@@ -2393,27 +2407,22 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         lane: (Priority, bool),
         (budget, sn_mask): (usize, crate::sn::Sn),
         ask: crate::link::RoomWait,
-        put: (&crate::lent_push::PutHead, &[u8]),
-    ) -> bool {
+        put: (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
+    ) -> Option<crate::tx_deadline::PushOutcome> {
         // A compressed batch is copied out of its bytes before it leaves.
         #[cfg(feature = "transport-compression")]
         if self.own.compresses_batches() {
-            return false;
+            return None;
         }
         place.numbers_mut().on_ring(sn_mask);
-        let Some(frame) = place.rest_frame(lane) else {
-            return false;
-        };
+        let frame = place.rest_frame(lane)?;
         let write = RestPut { frame, put };
         let reliability = crate::reliability::Reliability::from_reliable_bool(lane.1);
-        let Ok((sent, len)) =
-            self.send_on_ring(self.own, reliability, lane.0, budget, Some(ask), &write)
-        else {
-            return false;
-        };
+        let (sent, len) = self
+            .send_on_ring(self.own, reliability, lane.0, budget, Some(ask), &write)
+            .ok()?;
         place.lend_mut().count_whole();
-        place.rest_frame_left(&LinkWire::new(self), frame, sent, len);
-        true
+        Some(place.rest_frame_left(&LinkWire::new(self), frame, sent, len))
     }
 
     /// One message on the conduit its sender holds (`batch`), from the lock on, written by the
@@ -2452,10 +2461,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let windows = self.tx.conduits.windows();
         #[cfg(feature = "transport-batching")]
         let in_window = window_joins(windows, held);
+        // A frame the link fails ahead of the message is told with the message, as a batch the
+        // message itself sends ahead is (`PushOutcome::Lost`).
         #[cfg(feature = "transport-batching")]
-        if !in_window && window_may_hold_open(windows) && batch.place.open_frame().is_some() {
-            self.flush_conduit(priority, batch);
-        }
+        let ahead_lost = !in_window
+            && window_may_hold_open(windows)
+            && batch.place.open_frame().is_some()
+            && self.flush_conduit(priority, batch);
+        #[cfg(not(feature = "transport-batching"))]
+        let ahead_lost = false;
         // A build without batching opens no window and holds no reply.
         #[cfg(not(feature = "transport-batching"))]
         let in_window = {
@@ -2497,9 +2511,22 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
                 Pushed::ChainPutDown
             }
+            Ok(crate::tx_deadline::PushOutcome::Pushed) if ahead_lost => {
+                Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Lost))
+            }
             pushed => Pushed::Written(pushed),
         }
     }
+}
+
+/// What a walk that sends the conduits' open frames came to (`TxRoute::drain_conduits`).
+#[cfg(feature = "transport-batching")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Drained {
+    /// Whether every conduit walked was taken and drained.
+    pub(crate) every: bool,
+    /// Whether the link failed a frame the walk handed it.
+    pub(crate) lost: bool,
 }
 
 /// The limits a group's frames are cut and numbered by, settled when the group is joined: a
@@ -2728,6 +2755,11 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
+    /// Whether its sender is told that its link failed it: a publication's, a query's and that of
+    /// an interest asked once, for what is declared now. A declaration, and an interest that
+    /// stands, is the session's, which keeps it for the link that comes next, and no other message
+    /// has a caller that waits for its answer.
+    pub told: bool,
     /// The encoder of the network message the frame carries.
     pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
 }
@@ -2744,8 +2776,14 @@ impl<'a> OutboundMessage<'a> {
         Self {
             outbound,
             count: TxCount::new(class),
+            told: false,
             body,
         }
+    }
+
+    /// The message, its sender told that its link failed it where `told` (`Self::told`).
+    fn telling(self, told: bool) -> Self {
+        Self { told, ..self }
     }
 
     /// A publication: on the band its publisher chose and its channel, by its own QoS.
@@ -2762,6 +2800,7 @@ impl<'a> OutboundMessage<'a> {
             class,
             body,
         )
+        .telling(true)
     }
 
     /// A query, on the band its own QoS names.
@@ -2772,7 +2811,7 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(Outbound::own_band(qos, reliable, size), class, body)
+        Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
     }
 
     /// A reply to a query, on the band its own QoS names.
@@ -2816,10 +2855,13 @@ impl<'a> OutboundMessage<'a> {
         )
     }
 
-    /// An interest: on the Control band, as zenoh's interests ride.
+    /// An interest: on the Control band, as zenoh's interests ride. `once` is one asked for what
+    /// is declared now and no later (CURRENT without FUTURE), as a liveliness get asks it, which
+    /// no link that comes next is asked.
     pub fn interest(
         qos: crate::sample::QosLevel,
         reliable: bool,
+        once: bool,
         size: SizeHint,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
@@ -2828,6 +2870,7 @@ impl<'a> OutboundMessage<'a> {
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
             body,
         )
+        .telling(once)
     }
 
     /// An OAM: on the Control band, zenoh's `QoSType::OAM`.
@@ -3163,7 +3206,7 @@ impl<R: SessionRuntime> GroupTx<R> {
                 .conduits
                 .with_conduit(priority, |batch: &mut BatchTx| {
                     #[cfg(feature = "transport-batching")]
-                    self.route().flush_conduit(priority, batch);
+                    let _ = self.route().flush_conduit(priority, batch);
                     for reliable in [true, false] {
                         on.set_next(priority, reliable, self.sn_of(batch, reliable));
                     }
@@ -3251,7 +3294,13 @@ impl<R: SessionRuntime> GroupTx<R> {
             let band = TxConduits::<R>::conduit_index(priority);
             route.drain_conduits(&|idx| idx <= band, true);
         }
-        pushed
+        // The group's walk is the unicast one, whose wire tells a loss, and a group's sender counts
+        // what it handed its socket as sent, as a group's own wire tells none
+        // (`send_place::PlaceWire::TELLS_LOSS`).
+        pushed.map(|outcome| match outcome {
+            PushOutcome::Lost => PushOutcome::Pushed,
+            outcome => outcome,
+        })
     }
 
     /// Whether a sender holds one of the group's conduits now: staging its message, writing its
@@ -3596,7 +3645,10 @@ where
 #[cfg(wz_rest_puts)]
 struct RestPut<'p> {
     frame: crate::send_place::RestFrame,
-    put: (&'p crate::lent_push::PutHead, &'p [u8]),
+    put: (
+        &'p crate::lent_push::PutHead,
+        &'p crate::byte_run::RunRef<'p>,
+    ),
 }
 
 #[cfg(wz_rest_puts)]
@@ -5167,7 +5219,7 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(qos, true, none, &body),
+            OutboundMessage::interest(qos, true, false, none, &body),
             MessageLabel::Interest,
         );
         control(

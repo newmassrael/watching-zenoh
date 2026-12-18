@@ -31,7 +31,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::kept::{Kept, Shared, SharedClaim};
+use crate::kept::{KeptHold, Shared, SharedClaim};
 
 use crate::atomic::{AtomicBool, Ordering};
 use crate::executor::{flag_waker, ClaimedPlace, SpawnRefused, TaskJoin};
@@ -225,12 +225,12 @@ impl<C: ClockSource> CoopLocalSet<C> {
     ///
     /// # Safety
     /// `at` is aligned and valid for a write of [`Self::owner_layout`], and nothing else uses
-    /// those bytes while a count of `memory` is held; `memory` is live and its memory holds `at`.
+    /// those bytes while a count of `memory` is held; its memory holds `at`.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) unsafe fn placed(
         runtime: &CoopRuntime<C>,
         at: NonNull<u8>,
-        memory: NonNull<Kept>,
+        memory: &KeptHold,
     ) -> Self {
         // SAFETY: the caller's contract, which is the placing's.
         let claim = unsafe { SharedClaim::<SetOwner<C>>::placed(at, memory) };

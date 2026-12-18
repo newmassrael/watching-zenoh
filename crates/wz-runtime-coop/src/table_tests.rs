@@ -24,7 +24,7 @@ use std::rc::Rc;
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource};
 
 use crate::executor::{yield_now, Refusals};
-use crate::kept::Kept;
+use crate::kept::{Kept, KeptHold};
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimePlace, RuntimeRows};
 use core::ptr::NonNull;
 use wz_runtime_core::error::SpawnRefusal;
@@ -890,9 +890,11 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
     let memory = NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(Kept::new(
         taskless_given_back,
     ))));
+    // SAFETY: the memory's count of one holder, made just above, is the test's, handed over once.
+    let hold = unsafe { KeptHold::of(memory) };
     // SAFETY: the span is the layout's bytes, used by nothing else while a count of its memory is
-    // held; the memory's count is live until it is given back below.
-    let place = unsafe { RuntimePlace::new(span, layout.size(), memory) };
+    // held.
+    let place = unsafe { RuntimePlace::new(span, layout.size(), hold.clone()) };
     let (runtime, local) = CoopRuntime::placed(Hand(&NOW), rows, place).expect("the span fits");
     assert_eq!(
         local
@@ -918,10 +920,74 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
     );
     drop(local);
     drop(runtime);
-    // SAFETY: the memory's own holder lets go of its count, once.
-    unsafe { Kept::release(memory) };
+    // The memory's own holder lets go of its count.
+    drop(hold);
     assert_eq!(
         TASKLESS_GIVEN_BACK.load(Ordering::SeqCst),
+        1,
+        "the last holder gives the memory back"
+    );
+    // SAFETY: the memory's last count ran; the span and the count are freed once, here.
+    unsafe {
+        std::alloc::dealloc(span.as_ptr(), layout);
+        drop(std::boxed::Box::from_raw(memory.as_ptr()));
+    }
+}
+
+/// How many times the memory of a laid runtime's span was given back, in
+/// `a_runtime_laid_in_its_span_is_made_untested_and_a_short_span_is_refused_by_placed`.
+static LAID_GIVEN_BACK: AtomicU32 = AtomicU32::new(0);
+
+/// What the last count of that span's memory does: it records that it ran.
+unsafe fn laid_given_back(_kept: NonNull<Kept>) {
+    LAID_GIVEN_BACK.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A runtime laid in the span its owner laid out of its layout (`CoopRuntime::placed_laid`) is the
+/// runtime `placed` makes there: it refuses a spawn for want of a cell and gives its memory back
+/// when its last holder lets go. CONTROL: `placed`, which tests the span, refuses one a byte short
+/// of the layout. Turned red by a laid runtime made otherwise than a placed one, or a `placed`
+/// that no longer tests its span.
+#[test]
+fn a_runtime_laid_in_its_span_is_made_untested_and_a_short_span_is_refused_by_placed() {
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    let rows = RuntimeRows {
+        tasks: 1,
+        task_bytes: 256,
+        timers: 0,
+    };
+    let layout = CoopRuntime::<Hand>::placed_layout(rows).expect("a span of these rows");
+    // SAFETY: the layout is not of zero bytes: it holds the runtime's state.
+    let span = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("the host has the memory");
+    let memory = NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(Kept::new(
+        laid_given_back,
+    ))));
+    // SAFETY: the memory's count of one holder, made just above, is the test's, handed over once.
+    let hold = unsafe { KeptHold::of(memory) };
+    // SAFETY: the span is the layout's bytes, used by nothing else while a count of its memory is
+    // held; the place is refused before anything is written.
+    let short = unsafe { RuntimePlace::new(span, layout.size() - 1, hold.clone()) };
+    assert!(
+        CoopRuntime::placed(Hand(&NOW), rows, short).is_none(),
+        "CONTROL: a span short of the layout"
+    );
+    // SAFETY: as above, the whole layout.
+    let place = unsafe { RuntimePlace::new(span, layout.size(), hold.clone()) };
+    // SAFETY: the span holds the layout of `rows`, on its alignment (the allocator's).
+    let (runtime, local) = unsafe { CoopRuntime::placed_laid(Hand(&NOW), rows, place) };
+    assert_eq!(
+        local
+            .try_spawn_local(async { 1u8 })
+            .map(|_| ())
+            .map_err(|refused| refused.why),
+        Err(SpawnRefusal::NoTaskCell),
+        "no cell for any task"
+    );
+    drop(local);
+    drop(runtime);
+    drop(hold);
+    assert_eq!(
+        LAID_GIVEN_BACK.load(Ordering::SeqCst),
         1,
         "the last holder gives the memory back"
     );

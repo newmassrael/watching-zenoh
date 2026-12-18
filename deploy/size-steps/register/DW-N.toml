@@ -1,9 +1,14 @@
 title = "a namespace's declarations written from their parts, its prefix the key's first piece"
 design = "docs/size/steps/one-declaration-writer.md"
 section = "4"
-status = "not-started"
+change = "Iff13ace145fd1993e1eb2b8939e3104f2ec2b671"
 families = ["declare", "interest-replay"]
 cases = ["*"]
 owner = "pp-send-1217"
 after = ["DW-A"]
-deletes = ["send_owned_declaration", "namespace_egress_declare"]
+# Read on the landing's tree over its first parent (32df92876a against 97db7cd4e2); the DLL was
+# not read in that verdict. The replacement whole, DW-A, DW-B and DW-N each over its landing's
+# first parent: pico-client-coop-nostd +80, pico-api-coop-nostd +56, pico-default -1096, static
+# RAM +0 in each; the DLL is read for DW-A alone (+96).
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=-32", "pico-default=-32"]
+deletes = ["send_owned_declaration", "namespace_egress_declare", "dispatch_decorated", "send_declare", "set_namespace", "fact_namespace_egress"]

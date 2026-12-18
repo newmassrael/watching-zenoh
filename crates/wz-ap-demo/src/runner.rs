@@ -89,7 +89,7 @@ use wz::runtime_tokio::session::{
     QueryableOptions, SubscribeOptions, Subscriber, TokioSession,
 };
 use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal, IterationEvent, QueryTarget, SessionInitParams,
+    drive_session_until_terminal, IterationEvent, MadeIn, QueryTarget, SessionInitParams,
     SessionLinkActions, SessionTimeouts,
 };
 use wz::runtime_tokio::session_open::{
@@ -2656,7 +2656,38 @@ fn acceptor_offer(#[allow(unused)] shm: bool) -> SessionOffer {
     offer
 }
 
-/// Open a one-shot Initiator session with `offer` staged.
+/// The namespace a one-shot Initiator's session is made in: the `--namespace <prefix>` it was
+/// given, its keys drawn of the OS source, so every outbound keyexpr is prefixed
+/// `<prefix>/<key>` from the first byte. Applied ONLY on the one-shot open (reconnect is out of
+/// demo scope, like the cert dial config); the field is feature-uniform, only its USE is gated on
+/// the `namespace` feature, and any other role or build is made in none.
+fn initiator_namespace(role: &Role) -> io::Result<MadeIn> {
+    #[cfg(feature = "namespace")]
+    if let Role::Initiator {
+        namespace: Some(ns),
+        ..
+    } = role
+    {
+        use wz::runtime_tokio::keyexpr_prefix::OwnedNonWildKeyExpr;
+        let prefix = OwnedNonWildKeyExpr::new(ns).map_err(|e| {
+            io::Error::other(format!("wz-ap-demo: invalid --namespace {ns:?}: {e:?}"))
+        })?;
+        let namespace = wz::runtime_tokio::Namespace::draw(
+            prefix,
+            &mut wz::runtime_tokio::session_glue::OsEntropy,
+        )
+        .map_err(|e| {
+            io::Error::other(format!("wz-ap-demo: no keys for --namespace {ns:?}: {e:?}"))
+        })?;
+        return Ok(MadeIn::new(Some(namespace)));
+    }
+    #[cfg(not(feature = "namespace"))]
+    let _ = role;
+    Ok(MadeIn::default())
+}
+
+/// Open a one-shot Initiator session with `offer` staged, made in `made_in`, the namespace
+/// its keys go out under from its first byte.
 ///
 /// One call for every combination: the per-mode match this replaced could not
 /// express two offers at once, which is exactly why the demo used to reject
@@ -2675,6 +2706,7 @@ async fn open_initiator_with_offer(
     offer: SessionOffer,
     dialed: DialedLink,
     params: SessionInitParams,
+    made_in: MadeIn,
     clock: TokioTime,
     south_partition: wz::runtime_tokio::region_partition::SouthPartition,
     timeouts: SessionTimeouts,
@@ -2683,6 +2715,7 @@ async fn open_initiator_with_offer(
         dialed,
         params,
         offer,
+        made_in,
         move |actions| {
             actions.set_south_partition(south_partition);
             Ok(())
@@ -2715,7 +2748,7 @@ async fn open_initiator_in_connect_phase(
     role: &Role,
     tuning: &TransportTuning,
     offer: SessionOffer,
-    params: SessionInitParams,
+    (params, made_in): (SessionInitParams, MadeIn),
     clock: TokioTime,
     phase: PhasePolicy,
     schedule: RetryPolicy,
@@ -2752,8 +2785,10 @@ async fn open_initiator_in_connect_phase(
     let holds = params.policy.client_connect_holds_endpoint();
     let outcome = drive_connect_phase(phase.budget, &scheduled, holds, |endpoint, attempt| {
         let params = params.clone();
-        // Every attempt is a new session, and each one carries the partition.
+        // Every attempt is a new session, and each one carries the partition and is made in the
+        // namespace.
         let south_partition = south_partition.clone();
+        let made_in = made_in.clone();
         async move {
             if attempt > 1 {
                 log::info!("wz-ap-demo: connect attempt {attempt} to {endpoint}");
@@ -2768,6 +2803,7 @@ async fn open_initiator_in_connect_phase(
                     offer,
                     dialed,
                     params,
+                    made_in,
                     clock,
                     south_partition,
                     dial_cfg.handshake_timeouts(),
@@ -3335,7 +3371,7 @@ pub(crate) async fn run_demo(
                         &role,
                         &tuning,
                         offer,
-                        params,
+                        (params, initiator_namespace(&role)?),
                         session_clock,
                         phase,
                         connect_retry.unwrap_or(RetryPolicy::ZENOH_DEFAULT),
@@ -3343,30 +3379,15 @@ pub(crate) async fn run_demo(
                     .await?
                 }
             };
-            // R311y369 — an Initiator with `--namespace <prefix>` installs the
-            // keyexpr namespace on the freshly-opened session, so every outbound
-            // publish keyexpr is prefixed `<prefix>/<key>` on the wire. Applied
-            // ONLY on the one-shot open (reconnect is out of demo scope, like the
-            // cert dial config); the field is feature-uniform, only its USE is
-            // gated on the `namespace` feature.
+            // R311y369 — an Initiator with `--namespace <prefix>` opened its session in that
+            // namespace (`initiator_namespace`), so every outbound publish keyexpr is prefixed
+            // `<prefix>/<key>` on the wire.
             #[cfg(feature = "namespace")]
             if let Role::Initiator {
                 namespace: Some(ns),
                 ..
             } = &role
             {
-                use wz::runtime_tokio::keyexpr_prefix::OwnedNonWildKeyExpr;
-                let prefix = OwnedNonWildKeyExpr::new(ns).map_err(|e| {
-                    io::Error::other(format!("wz-ap-demo: invalid --namespace {ns:?}: {e:?}"))
-                })?;
-                let namespace = wz::runtime_tokio::Namespace::draw(
-                    prefix,
-                    &mut wz::runtime_tokio::session_glue::OsEntropy,
-                )
-                .map_err(|e| {
-                    io::Error::other(format!("wz-ap-demo: no keys for --namespace {ns:?}: {e:?}"))
-                })?;
-                opened.actions.set_namespace(namespace);
                 log::info!("wz-ap-demo: namespace '{ns}' installed (outbound keyexprs prefixed)");
             }
             // R311y372 — WITNESS the negotiated lowlatency capability: `&=`-merged
@@ -10169,7 +10190,7 @@ mod client_partition_tests {
     use crate::args::{demo_session_init_params, NodeKind, TransportTuning};
     use wz::runtime_tokio::region_partition::SouthPartition;
     use wz::runtime_tokio::runtime_impl::TokioTime;
-    use wz::runtime_tokio::session_glue::SessionTimeouts;
+    use wz::runtime_tokio::session_glue::{MadeIn, SessionTimeouts};
     use wz::runtime_tokio::session_open::{
         accept_and_open_session_with_offer, DialedLink, OpenError, OpenedSession, SessionOffer,
         DEFAULT_OPEN_TICK_MS,
@@ -10219,6 +10240,7 @@ mod client_partition_tests {
                 SessionOffer::universal(),
                 DialedLink::Tcp(stream),
                 client_params,
+                MadeIn::default(),
                 TokioTime::new(),
                 south,
                 SessionTimeouts::from_build(),

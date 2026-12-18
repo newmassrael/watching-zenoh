@@ -1979,6 +1979,138 @@ as in the zenoh-pico preset, a link sends one at the end of each interval it was
 policy that states after-last-send is refused. The zenoh and zenoh-c presets carry it.
 '''
 
+[[revision]]
+revision = 115
+major = 1
+records = ["host-dtls-arm"]
+summary = '''
+The dtls/ link in the arms of the pico ABI that carry it: a new arm, the profile host-dtls,
+host-peer with link-dtls on, and the two arms of host-peer-all, every extension on, which now
+carry link-dtls and link-tls-psk. Each turns on link-dtls and what it implies (link-tls-psk,
+tls-mbedtls, link-tls, udp-listen), so the capability macro of each is 1 in its header. No
+signature, value or layout changes.
+'''
+
+[[revision]]
+revision = 116
+major = 1
+records = ["connect-group-dials", "connect-joins-group", "link-tls-psk-legacy-suite", "tb1-reader-codes", "tb2a-payload-pieces", "tb3a-writer-cuts"]
+summary = '''
+z_open of a config whose connect locator names a multicast group, a client's or a peer's, dials
+that locator as a unicast UDP endpoint and joins no group, as zenoh-pico's open does; a group is
+joined only from the listen locator, or from a connect locator under the connect-joins-group
+policy, which only a build with the capability of that name allows.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a connect locator naming a group dials it as UDP unicast, as zenoh-pico does; joining stays behind connect-joins-group, off by default
+
+One capability a build may carry: connect-joins-group, the connect-joins-group policy's on, where
+a connect locator that names a group is joined as the session's one transport. Off, as in the
+zenoh-pico preset, such a locator is dialled as a unicast UDP endpoint, a group is joined only from
+the listen locator, and a policy that states on is refused.
+
+A capability a build may carry: link-tls-psk-legacy-suite, a tls/ endpoint's pre-shared key
+(link-tls-psk) spoken on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256, in place of
+TLS 1.3, for a peer that speaks no other. Off, as in every preset, a key is spoken on TLS 1.3.
+
+The payload reader's seek and the deserializers came to answer as zenoh-pico's do, where they
+answered `ZEXT_ERR_GENERIC`: `z_bytes_reader_seek` answers `ZEXT_ERR_DID_NOT_READ` (-76) for a
+target outside the bytes, the reader left at the start or the end, and `ZEXT_ERR_GENERIC` for an
+unknown origin, which was `Z_EINVAL`; a deserializer answers `ZEXT_ERR_DID_NOT_READ` for a body
+or a value shorter than it reads, the reader past what was there,
+`ZEXT_ERR_MESSAGE_DESERIALIZATION_FAILED` (-119) for a length that does not decode, and
+`ze_deserialize_<t>` and `ze_deserialize_bool` answer `Z_EDESERIALIZE` (-72) for a payload
+longer than the value or a bool above 1, which was any non-zero read as true. The two
+`ZEXT_ERR_*` names are additions to `zext/errors.h`; a program that tested these refusals for
+`ZEXT_ERR_GENERIC` sees zenoh-pico's code, a change of meaning.
+A change of meaning, approved by the owner's delegate, 2026-12-17: The pico C ABI's promise is zenoh-pico's: a program written for it reads the same codes and positions from these doors.
+
+A payload a writer's appends made is a chain of pieces, as zenoh-pico's is a vector of slices:
+`zext_interface_bytes_view` answers `Z_EINVAL` for a payload of more than one piece, as
+`z_bytes_get_contiguous_view` does, where it answered the appended bytes laid in one buffer. A
+write after an append opens a piece of its own, as zenoh-pico's writer opens a slice once an
+append dropped its cache, where it grew the appended one; and a payload of more than
+`PAYLOAD_CHAIN_PIECES` pieces is refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
+A change of meaning, approved by the owner's delegate, 2026-12-17: The pico C ABI's promise is zenoh-pico's: a program written for it walks the same slices from a payload, and the library's own view door answers a payload it cannot view in place as the contiguous view does.
+
+A bytes writer and a serializer cut the payload they write where zenoh-pico's writer cuts its
+slices: the first write after an empty writer or an append is a piece of exactly its bytes, and a
+write past the last piece's room opens one of twice its length, so a payload of two writes is two
+pieces and `z_bytes_get_contiguous_view` refuses it with `Z_EINVAL`, where it was one piece. A
+writer holds up to `PAYLOAD_CHAIN_PIECES` pieces of the largest payload block's room (69,632 B by
+default), where it held one block (4,352 B): a write past that, or one the payload pools have no
+block for, is refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the writer as it was, and a write is no
+longer refused for want of a piece. The one-shot `ze_serialize_*` forms write one piece.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a writer cuts its pieces where zenoh-pico cuts them, so two writes make two pieces, and holds up to K pieces of the largest block room
+'''
+
+[[revision]]
+revision = 117
+major = 1
+records = ["tb3b-writer-in-its-struct"]
+summary = '''
+A bytes writer and a serializer lie in the five words of the program's own
+`z_owned_bytes_writer_t` or `ze_owned_serializer_t`, as zenoh-pico's writer lies in it, where each
+took a slot of a pool of writers: `z_bytes_writer_empty` and `ze_serializer_empty` are no longer
+refused for want of a slot. So the limit `HELD_WRITERS` sizes nothing and is gone from the build's
+limits: a config or a session document that states it, under `ZEXT_CONFIG_LIMITS_KEY` among them,
+is refused as naming a limit the build does not have, with `ZEXT_ERR_CONFIG_INVALID_VALUE`, and the
+process pools and their memory hold no pool of writers. `ZEXT_OBJECT_POOL_KIND_WRITER` (23) keeps its number and
+`zext_object_pool_get_kind` answers it as a kind whose objects take no slot, as it answers a
+declared key's; the `writers` count of `zext_object_pool_counts_t` keeps its place and is accepted
+with any value and of no effect. No signature, type or layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a writer and a serializer lie in the program's own struct, so the pool of writers and its HELD_WRITERS limit are gone
+'''
+
+[[revision]]
+revision = 118
+major = 1
+records = ["advb-held-sample-pieces", "tb4-slices-in-their-words"]
+summary = '''
+A sample an advanced subscriber held back or recovered, a part of which lies across several of the
+subscriber's chunks, is handed to the program as a reply its own cache answers is: under the
+build's `held-payload-pieces` policy `fragments`, `z_sample_payload` lends the payload as the
+pieces it lies in, `z_bytes_get_contiguous_view` refusing it as for any payload of several pieces;
+under `whole`, the default, it is laid in one piece as before. The key, the attachment and the
+schema are laid in one slice each, as before. No signature, type or layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a held sample's payload across chunks follows the held-payload-pieces policy, as a reply's does
+
+An owned slice and an owned string lie in the four words of the program's own `z_owned_slice_t`
+or `z_owned_string_t`, their start and length the loaned view `z_slice_loan` and `z_string_loan`
+hand out, so a loan answers the value's own address, as zenoh-pico's does, where each was a handle
+to a state made apart on the heap. A slice or a string takes no memory beside the pool block that
+holds its bytes, and an empty one none, so with the heap exhausted the slice and string doors are
+no longer refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, and `z_slice_empty` and `z_string_empty`
+are refused by nothing. A take from a loan whose view is an owned
+value's own empties that view, and `z_internal_slice_check` and `z_internal_string_check` of
+that value now answer false, as zenoh-pico's do after the move; its bytes are let go with its
+drop, as before. No signature, type or layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a slice and a string lie in the program's own struct, so an empty one takes no memory and a loan is the value's own address
+'''
+
+[[revision]]
+revision = 119
+major = 1
+records = ["udp-interface-bind"]
+summary = '''
+z_open of a zenoh-c config whose udp/ endpoint to connect to or listen on names an interface
+(#iface=) opens it, the socket bound to that device by name where the system can, as zenoh's UDP
+link binds it, under the udp-interface-bind policy's device, zenoh-c's own value; it was refused
+as a key the engine does not carry. The same key beside bind is refused by bind, as zenoh refuses
+the two together.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a udp/ iface binds the socket to the device as zenoh's UDP link does, under udp-interface-bind device, zenoh-c's value
+'''
+
+[[revision]]
+revision = 120
+major = 1
+records = ["group-own-source-filter", "group-port-kept", "multicast-loopback"]
+summary = '''
+A multicast group's joined socket given the kernel's filter of the member's own datagrams, so they never wake its reader, in a build with group-own-source-filter (off by default); without it the receive drops them by their source address and port.
+
+The port a multicast group named on port 0 was given at its first join, kept for its joins again, in a build with group-port-kept (off by default; multicast-beside-unicast brings it); without it each join binds the port the group's endpoint names.
+
+The multicast-loopback policy's on and off, set on a session's group sockets, in a build with multicast-loopback (off by default; session-groups brings it); without it the policy holds os-default alone and a config that states on or off is refused.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3607,3 +3739,28 @@ since = 113
 id = 178
 name = "keep-alive-after-send"
 since = 114
+
+[[capability]]
+id = 179
+name = "connect-joins-group"
+since = 116
+
+[[capability]]
+id = 180
+name = "link-tls-psk-legacy-suite"
+since = 116
+
+[[capability]]
+id = 181
+name = "group-own-source-filter"
+since = 120
+
+[[capability]]
+id = 182
+name = "group-port-kept"
+since = 120
+
+[[capability]]
+id = 183
+name = "multicast-loopback"
+since = 120

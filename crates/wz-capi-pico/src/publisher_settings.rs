@@ -20,10 +20,8 @@
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
 use crate::publication::{zext_retry_t, QosBytes, StatedQos, QOS_KNOWN};
-use crate::pubsub::{publisher_at, z_loaned_publisher_t, LiveSettings};
-use crate::result::{
-    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
-};
+use crate::pubsub::{publisher_on, z_loaned_publisher_t, LiveSettings};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_OK};
 use crate::sized::{Out, SizedOut};
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
@@ -259,7 +257,7 @@ fn changed(
 /// control, priority, reliability, express flag, destination, timestamping, whether it takes
 /// matching listeners and, with the `publish-retry` capability, retry, as a change last left them.
 /// `Z_OK`; `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of
-/// the struct, nothing written.
+/// the struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -271,8 +269,9 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        let Some(handle) = (unsafe { publisher_at(publisher.cast()) }) else {
-            return Z_ERR_NULL;
+        let handle = match unsafe { publisher_on(publisher) } {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         // SAFETY: the caller's.
         let out = match unsafe { Out::of(out) } {
@@ -299,6 +298,7 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 /// away. A publisher that takes no matching listener refuses one declared on it from then on
 /// (`ZEXT_ERR_POLICY_OFF`); those it has are told as before.
 /// Refused, the publisher left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`;
+/// `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone;
 /// `Z_EINVAL` for a `struct_size` short of the struct, a value a member's enum does not name,
 /// or a destination admitting the session's own entities on a publisher
 /// declared for one node; `ZEXT_ERR_POLICY_OFF` for a retry while the session's
@@ -318,8 +318,9 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        let Some(handle) = (unsafe { publisher_at(publisher.cast()) }) else {
-            return Z_ERR_NULL;
+        let handle = match unsafe { publisher_on(publisher) } {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         // SAFETY: the caller's.
         let settings = match unsafe { crate::sized_in::read_in(settings) } {
@@ -349,7 +350,8 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
 /// library's table and the schema lies where the publisher keeps it, valid until its metadata is
 /// changed or it is undeclared. `Z_OK`; `Z_ERR_NULL`
 /// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
-/// `ZEXT_ERR_NOT_FOUND` for a publisher with no encoding. Nothing is written when refused.
+/// `ZEXT_ERR_NOT_FOUND` for a publisher with no encoding; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is
+/// written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -361,8 +363,9 @@ pub unsafe extern "C" fn zext_publisher_get_encoding(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        let Some(handle) = (unsafe { publisher_at(publisher.cast()) }) else {
-            return Z_ERR_NULL;
+        let handle = match unsafe { publisher_on(publisher) } {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         // SAFETY: the caller's.
         let out = match unsafe { Out::of(out) } {
@@ -387,6 +390,7 @@ mod tests {
         ZEXT_QOS_CONGESTION_CONTROL, ZEXT_QOS_EXPRESS, ZEXT_QOS_PRIORITY, ZEXT_QOS_RELIABILITY,
     };
     use crate::pubsub::QosLevels;
+    use crate::result::Z_ERR_NULL;
     use wz_session_core::qos::Priority;
 
     fn levels() -> QosLevels {
@@ -825,6 +829,7 @@ mod sessions {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::result::Z_ERR_NULL;
     use wz_capi_port::SessionApi as _;
 
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};

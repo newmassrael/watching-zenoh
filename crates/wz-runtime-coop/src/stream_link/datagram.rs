@@ -236,6 +236,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     where
         C: HoldsSocket<S>,
     {
+        debug_assert!(
+            peer.is_some() || !S::CONNECTS,
+            "a socket of a type that connects reaches a link through the dial alone"
+        );
         S::kept_by(socket, move |socket| {
             Self::kind_in(
                 place,
@@ -336,6 +340,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // as it waits (`Self::wait_for_datagram`).
     #[inline(never)]
     fn admit(&self, peer: &DatagramPeer, from: SocketAddr, datagram: &[u8]) -> bool {
+        // A socket the dial connected is handed its peer's datagrams alone: the stack dropped
+        // every other source, so there is none to judge or count here.
+        if P::DATAGRAM.is_some_and(|one| one.connects()) {
+            return true;
+        }
         // An accepting link takes the first `InitSyn`'s source as its peer: one whose locator the
         // build's pair of locators does not hold is not taken, so no session stands on a link it
         // cannot name.

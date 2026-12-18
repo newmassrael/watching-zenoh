@@ -1,9 +1,10 @@
 title = "one relation: one dispatcher and one hand-out of what a peer declared"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
-status = "not-started"
+status = "withdrawn"
 families = ["declare", "inbound", "interest-replay"]
 cases = ["*"]
-owner = "perf-rx"
+owner = "rx-deliver-1218"
 estimate = [8000, 11000]
 after = ["OL-2a"]
+reason = "the relation and the one dispatcher are there already (docs/size/steps/remote-one-relation.md section 3.1); the token's hand-out is read with DELIVER"

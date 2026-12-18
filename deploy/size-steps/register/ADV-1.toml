@@ -1,0 +1,10 @@
+title = "the advanced entities read a kept sample by one reader"
+design = "docs/size/steps/adv-doors.md"
+section = "4.2"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "doors-struct-1218"
+estimate = [500, 1000]
+deletes = ["HeldRuns::sample", "Held::runs", "advanced_cache::Held"]
+after = ["ADV-2"]

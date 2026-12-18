@@ -272,7 +272,7 @@ impl CountKind for Atomic {
 
 /// Counted as [`OneTask`] counts, for the handles of one face's link held together: every handle
 /// on such a cell lies in the one value a face keeps its link's parts in, which moves between
-/// threads whole and is reached by one thread at a time ([`FaceHeld`]), so the word is
+/// threads whole and is reached by one thread at a time ([`FaceParts`]), so the word is
 /// written by plain loads and stores as one task's is. The cell goes back to a table that the
 /// faces held on other threads claim cells of at the same time, so its flag is an atomic, given
 /// back by an ordered store, and what the links share is counted as an `Arc`'s is
@@ -1040,6 +1040,32 @@ pub struct CellClaim<K, N: CountKind = OneTask> {
 }
 
 impl<K, N: CountKind> CellClaim<K, N> {
+    /// The place of the cell's value, not yet written, which the claim reaches alone.
+    pub fn place(&mut self) -> &mut MaybeUninit<K> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches; the value's
+        // place is aligned for `K` and `MaybeUninit<K>` lays out as a `K`, borrowed for as long
+        // as the claim is.
+        unsafe { &mut *core::ptr::addr_of_mut!((*slot).value).cast::<MaybeUninit<K>>() }
+    }
+
+    /// The handle of the cell, its value written whole at [`Self::place`].
+    ///
+    /// # Safety
+    /// A whole `K` was written at the claim's place.
+    pub unsafe fn written(self) -> CellRc<K, N> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        let head = self.head;
+        core::mem::forget(self);
+        CellRc {
+            head,
+            // SAFETY: the place of a cell's value, which is never null.
+            value: unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*slot).value)) },
+            _owns: PhantomData,
+            _count: PhantomData,
+        }
+    }
+
     pub fn made(self, make: impl FnOnce(&mut MaybeUninit<K>) -> &mut K) -> Option<CellRc<K, N>> {
         let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
         // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches.
@@ -1310,9 +1336,10 @@ pub struct CellOwner<T: ?Sized, N: CountKind = OneTask> {
 /// copied and dropped with no write to the cell, and read only while the owner lives, which a
 /// debug build asserts at each read (`CellOwner`'s safety argument).
 pub struct CellRef<T: ?Sized, N: CountKind = OneTask> {
-    /// The cell's head, whose word a debug build reads at each read of the value.
+    /// The cell's head, whose word a debug build reads at each read of the value; `None` for a
+    /// value its holder keeps in a place of its own, outside any cell ([`Self::over_place`]).
     #[cfg(debug_assertions)]
-    head: NonNull<CellHead<N::Flag>>,
+    head: Option<NonNull<CellHead<N::Flag>>>,
     value: NonNull<T>,
     /// The owner's generation, which the cell's word holds while the owner lives.
     #[cfg(debug_assertions)]
@@ -1421,7 +1448,7 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
     pub unsafe fn reference(&self) -> CellRef<T, N> {
         CellRef {
             #[cfg(debug_assertions)]
-            head: self.head,
+            head: Some(self.head),
             value: self.value,
             #[cfg(debug_assertions)]
             generation: N::read(&self.head().word).wrapping_shr(PLACE_BITS),
@@ -1494,6 +1521,25 @@ unsafe fn release<N: CountKind>(head: NonNull<CellHead<N::Flag>>) {
 }
 
 impl<T: ?Sized, N: CountKind> CellRef<T, N> {
+    /// A reference that counts nothing on the value at `value`, which its holder keeps in a place
+    /// of its own rather than in a cell (a face's row): no owner's generation is kept, so a debug
+    /// build has nothing to check a read against.
+    ///
+    /// # Safety
+    /// `value` is a whole `T`, and the answer, every copy of it and every reference made of it
+    /// is read only while the value lies there: their holders let them go, or never read them
+    /// again, before the holder of the place drops the value.
+    pub unsafe fn over_place(value: NonNull<T>) -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            head: None,
+            value,
+            #[cfg(debug_assertions)]
+            generation: 0,
+            _count: PhantomData,
+        }
+    }
+
     /// This reference as one on `U`, the value seen through `as_u`: a trait object of it.
     ///
     /// # Safety
@@ -1553,13 +1599,17 @@ impl<T: ?Sized, N: CountKind> CellRef<T, N> {
     }
 
     /// Whether the owner the reference was made from still owns the value, read off the cell's
-    /// word: always `true` outside a debug build, which keeps no generation to tell.
+    /// word: always `true` outside a debug build, which keeps no generation to tell, and for a
+    /// reference on a value kept outside any cell ([`Self::over_place`]).
     pub fn owner_lives(this: &Self) -> bool {
         #[cfg(debug_assertions)]
         {
+            let Some(head) = this.head else {
+                return true;
+            };
             // SAFETY: the head of a cell of a session's table stays readable while the table
             // lives, whoever owns the cell (`CellOwner`'s safety argument).
-            let word = N::read(&unsafe { this.head.as_ref() }.word);
+            let word = N::read(&unsafe { head.as_ref() }.word);
             word.wrapping_shr(PLACE_BITS) == this.generation
         }
         #[cfg(not(debug_assertions))]
@@ -1593,70 +1643,19 @@ impl<T: ?Sized, N: CountKind> Deref for CellRef<T, N> {
 }
 
 /// A kind of value one face keeps its link's parts in (its pump, its actions, its sink), whose
-/// handles are counted for one task ([`OneFace`]) and so are not `Send` one by one: what
-/// [`FaceHeld`] moves between threads whole.
+/// handles are counted for one task ([`OneFace`]) and so are not `Send` one by one: the value
+/// moves between threads whole, in its face's place (`crate::faces::FaceSite`), whose lock lets
+/// one thread at a time reach it.
 ///
 /// # Safety
 ///
 /// A value of the type is not `Send` only because of handles, cells and counts whose every other
-/// holder is a part of the same value: it holds nothing bound to the thread it was made on (a
-/// guard of a lock, a value a thread-local names), and the drop of any of its parts may run on
+/// holder is a part of the same value, and safe code reaches none of them through a borrow of it:
+/// the type's makers take no such handle from outside the value, and its fields and methods hand
+/// none out, only references to what it holds. It holds nothing bound to the thread it was made on
+/// (a guard of a lock, a value a thread-local names), and the drop of any of its parts may run on
 /// any thread once the whole value has moved there.
 pub unsafe trait FaceParts: 'static {}
-
-/// The parts of one face's link, held together: every handle on a cell of the link that any code
-/// holds is a part of [`Self`], so the whole moves to another thread with nothing left behind
-/// that names what it moved. Its parts are reached only while it is lent ([`Self::lend`]), and a
-/// lend neither takes a value that is not `Send` in nor answers one out, so a clone of a handle
-/// made in a lend stays in the parts, and no handle made outside them comes in. What a face's lock
-/// holds (`crate::sync::FacePlace`) where several threads drive a session's faces.
-pub struct FaceHeld<X: FaceParts> {
-    parts: X,
-}
-
-// SAFETY: every handle on the cells of the parts is a part of `parts` (`gather` takes the parts
-// from a `Send` closure, which captures no handle made elsewhere, and `lend` takes and answers
-// only `Send` values, which no handle counted for one task is), and nothing of them is bound to a
-// thread (`FaceParts`' contract). So the counts and cells that are not atomic are reached by the
-// thread that holds the whole value alone, as one task's are, wherever it moved.
-unsafe impl<X: FaceParts> Send for FaceHeld<X> {}
-
-impl<X: FaceParts> FaceHeld<X> {
-    /// The parts `make` makes, held together. `make` is `Send`, so it captures no handle of a
-    /// link made outside it, and what it keeps of the handles it makes is what it answers.
-    pub fn gather(make: impl FnOnce() -> X + Send) -> Self {
-        Self { parts: make() }
-    }
-
-    /// `parts` made outside a [`Self::gather`], held together.
-    ///
-    /// # Safety
-    ///
-    /// No handle on a cell of `parts` lives outside `parts`: the caller let go of every clone it
-    /// made of one while it built them.
-    pub unsafe fn gathered(parts: X) -> Self {
-        Self { parts }
-    }
-
-    /// Lend the parts to `f`, and answer what it answers. `f` and its answer are `Send`, so no
-    /// handle on a cell of the parts leaves them and none comes into them.
-    #[inline]
-    pub fn lend<U: Send>(&mut self, f: impl FnOnce(&mut X) -> U + Send) -> U {
-        f(&mut self.parts)
-    }
-
-    /// The parts, borrowed for as long as the caller holds them, with no closure to bound what
-    /// comes in and goes out.
-    ///
-    /// # Safety
-    ///
-    /// The caller keeps what [`Self::lend`]'s `Send` bounds keep: no handle on a cell of the
-    /// parts outlives the borrow outside them, and no handle made outside them is put into them.
-    #[inline]
-    pub unsafe fn parts_mut(&mut self) -> &mut X {
-        &mut self.parts
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -2450,10 +2449,9 @@ mod tests {
     #[cfg(target_has_atomic = "8")]
     unsafe impl FaceParts for Parts {}
 
-    /// A handle counted for one face does not cross threads alone, so a lend, whose closure and
-    /// answer do, neither takes one in nor answers one out; the parts held together do cross.
-    /// Turned red, at build, by a `Send` handle of one face (the call below is then ambiguous),
-    /// or by held parts that are not `Send`.
+    /// A handle counted for one face does not cross threads alone: only the face's parts, whole,
+    /// do. Turned red, at build, by a `Send` handle of one face (the call below is then
+    /// ambiguous).
     #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_faces_handle_crosses_threads_only_with_the_parts_it_is_held_in() {
@@ -2463,8 +2461,6 @@ mod tests {
         impl<T: ?Sized> AmbiguousIfSend<()> for T {}
         impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
         <CellRc<u32, OneFace> as AmbiguousIfSend<_>>::some_item();
-        fn crosses<T: Send>() {}
-        crosses::<FaceHeld<Parts>>();
     }
 
     /// A source of the lent table alone makes no cell while no table is lent, where a source of
@@ -2675,41 +2671,47 @@ mod tests {
             });
         }
 
-        /// Parts placed in a table of atomic flags move to another thread whole: a clone made in a
-        /// lend counts with the parts' handles and goes with the lend, and the last handle, let go of
-        /// on that thread, drops the value once and gives the cell back to the table. Turned red by a
-        /// handle of the parts that outlives them, or a last let go that does not clear the cell's flag.
+        /// The parts of a face moved to another thread whole, as its place moves them.
+        struct Whole(Parts);
+
+        // SAFETY: the parts' two handles are the only ones on their cell (`FaceParts`), and the
+        // test reaches them on one thread at a time.
+        unsafe impl Send for Whole {}
+
+        /// Parts placed in a table of atomic flags move to another thread whole: a clone made
+        /// there counts with the parts' handles and goes with its borrow, and the last handle, let
+        /// go of on that thread, drops the value once and gives the cell back to the table. Turned
+        /// red by a handle of the parts that outlives them, or a last let go that does not clear
+        /// the cell's flag.
         #[test]
         fn a_faces_parts_move_whole_and_their_handles_stay_in_them() {
             check(|| {
                 let cells = table_of::<AtomicBool>(CellRc::<DropsOnce>::cell_bytes());
                 let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
-                let mut held = FaceHeld::gather(|| {
-                    let Ok(first) = CellRc::<DropsOnce, OneFace>::in_cells_of(
-                        &Some(cells),
-                        DropsOnce(drops.clone()),
-                    ) else {
-                        panic!("a free cell of the table");
-                    };
-                    let second = first.clone();
-                    Parts { first, second }
-                });
-                assert_eq!(held.lend(|parts| CellRc::handles(&parts.first)), 2);
+                let Ok(first) = CellRc::<DropsOnce, OneFace>::in_cells_of(
+                    &Some(cells),
+                    DropsOnce(drops.clone()),
+                ) else {
+                    panic!("a free cell of the table");
+                };
+                let second = first.clone();
+                let held = Whole(Parts { first, second });
+                assert_eq!(CellRc::handles(&held.0.first), 2);
                 assert_eq!(cells.in_use(), 1);
                 scope(|threads| {
                     threads.spawn(move || {
-                        let counted = held.lend(|parts| {
-                            let third = parts.first.clone();
+                        let counted = {
+                            let third = held.0.first.clone();
                             CellRc::handles(&third)
-                        });
+                        };
                         assert_eq!(
                             counted, 3,
-                            "a clone made in a lend counts with the parts' handles"
+                            "a clone made there counts with the parts' handles"
                         );
                         assert_eq!(
-                            held.lend(|parts| CellRc::handles(&parts.second)),
+                            CellRc::handles(&held.0.second),
                             2,
-                            "and went with the lend"
+                            "and went with its borrow"
                         );
                         drop(held);
                     });

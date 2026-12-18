@@ -40,7 +40,7 @@
 use core::ffi::c_void;
 
 use crate::ffi::{guarded, InCallback};
-use crate::pubsub::{publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
+use crate::pubsub::{with_publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 use crate::write_filter::FilterOn;
@@ -329,7 +329,11 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
     publisher: *const z_loaned_publisher_t,
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
-    guarded(|| status_on_filter(publisher_filter(publisher), matching_status))
+    guarded(|| {
+        with_publisher_filter(publisher, |filter| {
+            status_on_filter(filter, matching_status)
+        })
+    })
 }
 
 /// Declare a matching listener, handing back a handle (pico
@@ -360,12 +364,9 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
                 _ => crate::result::ZEXT_ERR_POLICY_OFF,
             };
         }
-        declare_on_filter(
-            publisher_filter(publisher),
-            publisher.cast(),
-            listener,
-            callback,
-        )
+        with_publisher_filter(publisher, |filter| {
+            declare_on_filter(filter.ok(), publisher.cast(), listener, callback)
+        })
     })
 }
 
@@ -393,9 +394,10 @@ crate::abi::retire_doors! {
 /// querier's: whether what the entity's write filter counts has a match ([`FilterOn::matches`]),
 /// written into `matching_status`.
 ///
-/// `filter` is the entity's, with the engine its owner reaches, `None` when the entity's handle
-/// was not a live one. Refused with `Z_ERR_NULL` and nothing written: a null `matching_status`,
-/// and no entity.
+/// `filter` is the entity's, with the engine its owner reaches, or the code its door refused
+/// the entity with: `Z_ERR_NULL` for a handle that was not a live one, `Z_ERR_SESSION_CLOSED` for
+/// one whose session is gone. Refused, nothing written: `Z_ERR_NULL` for a null
+/// `matching_status`, and the entity's code.
 ///
 /// # Safety
 /// `matching_status` must be null or valid and writable.
@@ -403,14 +405,15 @@ crate::abi::retire_doors! {
 // door's own check of its entity is then the body's.
 #[inline(always)]
 pub(crate) unsafe fn status_on_filter(
-    filter: Option<FilterOn<'_>>,
+    filter: Result<FilterOn<'_>, ZResult>,
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
     if matching_status.is_null() {
         return Z_ERR_NULL;
     }
-    let Some(filter) = filter else {
-        return Z_ERR_NULL;
+    let filter = match filter {
+        Ok(filter) => filter,
+        Err(code) => return code,
     };
     // SAFETY: the caller's: a valid, writable status.
     unsafe { (*matching_status).matching = filter.matches() };
@@ -499,8 +502,11 @@ mod tests {
         let mut status = z_matching_status_t { matching: true };
         // SAFETY: a live status of this frame, and none.
         unsafe {
-            assert_eq!(status_on_filter(None, &mut status), Z_ERR_NULL);
-            assert_eq!(status_on_filter(None, core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(status_on_filter(Err(Z_ERR_NULL), &mut status), Z_ERR_NULL);
+            assert_eq!(
+                status_on_filter(Err(Z_ERR_NULL), core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
         }
         assert!(status.matching, "no entity writes no status");
         // SAFETY: null loans, which name no entity, and a live status.
@@ -689,12 +695,12 @@ mod tests {
         }
     }
 
-    /// A listener's block holds an entity's handle: its session's engine, one count of it, and its
-    /// row; its undeclaration lets the closure go once and the count back, leaving the block null.
+    /// A listener's block holds an entity's handle: its session's engine, held weakly, and its row;
+    /// its undeclaration lets the closure go once, leaving the block null.
     /// A background listener holds no block, and goes with its publisher, as does a listener whose
     /// block is kept: that block's undeclaration after answers `Z_OK`, pico's answer for a
     /// listener, where the engine found nothing. The CONTROL is the session's count of its engine
-    /// before the declarations. Turned red by a handle that keeps no count or one too many, an
+    /// before the declarations. Turned red by a handle that counts the engine, an
     /// undeclaration that leaves the closure held, a publisher whose undeclaration leaves a
     /// listener standing, or a listener's row that answers what the engine found
     /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
@@ -748,8 +754,8 @@ mod tests {
             );
             assert_eq!(
                 EngineHold::holders(&engine),
-                with_publisher + 1,
-                "the block holds one count of the engine"
+                with_publisher,
+                "the block holds no count of the engine"
             );
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
@@ -798,8 +804,8 @@ mod tests {
             );
             assert_eq!(
                 EngineHold::holders(&engine),
-                before + 1,
-                "the kept listener's block still holds its count"
+                before,
+                "the kept listener's block holds no count"
             );
             assert_eq!(
                 z_undeclare_matching_listener(z_matching_listener_move(&mut kept)),

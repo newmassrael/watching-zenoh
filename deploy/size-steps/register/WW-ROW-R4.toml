@@ -1,0 +1,18 @@
+title = "the send half under the row's lock: the place holds the parts, no lend"
+design = "docs/size/steps/ww-u-row.md"
+section = "6.2"
+status = "branch"
+branch = "ww-row-r4-4c"
+change = "I59be37e2ef047f0e40b929440979a3665d64117e"
+families = ["peers", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "link-slots"
+# Read again after the fill measured 0 (the compiler had folded it): R4 goes on for the RAM.
+estimate = [200, 290]
+# The steps so far, each read against its merge base (size-verdict, RAM 0 in every one): R4-1
+# +32 / +0, R4-2 -232 / +16, R4-3's fill +0 / +0, R4-3's facts read off the row's link -768 / -24
+# (api / client), with -2 words of each row, R4-4's gate +0 api (note 6.2). The third word
+# stays: 1 word is kept for the parts' drop under the hold, its removal measured +80 B api.
+measured = ["pico-api-coop-nostd=-968", "pico-client-coop-nostd=-8"]
+deletes = ["FaceHeld", "FaceHeld::gather", "FaceHeld::gathered", "FaceHeld::lend", "FaceHeld::parts_mut", "OnLink", "ActOn", "TurnOn", "WriteOn", "LendInto", "lend_row_link", "OnThisThread", "PartsMade", "DirectParts::holding", "LinkCells::facts", "PlacedWire::facts", "LinkCalls::gate", "LinkCalls::gated_link"]
+after = ["WW-ROW-R3b"]

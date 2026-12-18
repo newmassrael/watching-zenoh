@@ -220,25 +220,25 @@ pub const REPLAY_SERVING_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Idle
+            // Idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Serving
+            // Serving
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Releasing
+            // Releasing
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Idle, transition 0
+            // Idle, transition at 53:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Serving, transition 0
+            // Serving, transition at 62:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 2: Releasing, transition 0
+            // Releasing, transition at 69:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(1)), false, false),
-            // 3: Releasing, transition 1
+            // Releasing, transition at 70:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // 4: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -247,15 +247,15 @@ pub const REPLAY_SERVING_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(3),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Idle, transition at 53:5 */ EntryRow::at(0), /* Serving, transition at 62:5 */ EntryRow::at(2), /* Releasing, transition at 69:5 */ EntryRow::at(0), /* Releasing, transition at 70:5 */ EntryRow::at(4), /* the document's initial transition */ EntryRow::at(4)],
+        entry_paths: &[/* entering Serving */ EntryStep::count(1), /* Serving */ EntryStep::new(StateId(1), false), /* entering Releasing */ EntryStep::count(1), /* Releasing */ EntryStep::new(StateId(2), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 2, 4],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(1), 2), CandidateCell::new(EventId(0), 4), CandidateCell::new(EventId(2), 6)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3))],
+            first_cell: &[/* Idle */ 0, /* Serving */ 1, /* Releasing */ 2, /* end */ 4],
+            cells: &[/* Idle on answer.begun */ CandidateCell::new(EventId(0), 0), /* Serving on answer.ended */ CandidateCell::new(EventId(1), 2), /* Releasing on answer.begun */ CandidateCell::new(EventId(0), 4), /* Releasing on released */ CandidateCell::new(EventId(2), 6)],
+            candidates: &[/* Idle, transition at 53:5 */ Candidate::count(1), /* Idle, transition at 53:5 */ Candidate::new(TransitionId(0)), /* Serving, transition at 62:5 */ Candidate::count(1), /* Serving, transition at 62:5 */ Candidate::new(TransitionId(1)), /* Releasing, transition at 69:5 */ Candidate::count(1), /* Releasing, transition at 69:5 */ Candidate::new(TransitionId(2)), /* Releasing, transition at 70:5 */ Candidate::count(1), /* Releasing, transition at 70:5 */ Candidate::new(TransitionId(3))],
         }),
     }
 };
@@ -610,12 +610,14 @@ impl<A: ReplayServingActions + 'static> StatePolicy for ReplayServingPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => ReplayServingState::Idle,
-            1 => ReplayServingState::Serving,
-            2 => ReplayServingState::Releasing,
+        match id {
+            ReplayServingState::ID_Idle => ReplayServingState::Idle,
+            ReplayServingState::ID_Serving => ReplayServingState::Serving,
+            ReplayServingState::ID_Releasing => ReplayServingState::Releasing,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -627,11 +629,11 @@ impl<A: ReplayServingActions + 'static> StatePolicy for ReplayServingPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => ReplayServingEvent::AnswerBegun,
-            1 => ReplayServingEvent::AnswerEnded,
-            2 => ReplayServingEvent::Released,
-            3 => ReplayServingEvent::Null,
+        match id {
+            ReplayServingEvent::ID_AnswerBegun => ReplayServingEvent::AnswerBegun,
+            ReplayServingEvent::ID_AnswerEnded => ReplayServingEvent::AnswerEnded,
+            ReplayServingEvent::ID_Released => ReplayServingEvent::Released,
+            ReplayServingEvent::ID_Null => ReplayServingEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -943,7 +945,7 @@ impl<A: ReplayServingActions + 'static> ReplayServingCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_2();
+        self.sce_effect_8559222810956a7c();
         Ok(())
     }
 
@@ -1001,7 +1003,7 @@ impl<A: ReplayServingActions + 'static> ReplayServingCompiled<A> {
             ReplayServingState::Idle => match event {
                 ReplayServingEvent::AnswerBegun => {
                     self.run.observe(ReplayServingState::Idle, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_c3f61e5885442836();
                     return;
                 }
                 _ => {}
@@ -1009,7 +1011,7 @@ impl<A: ReplayServingActions + 'static> ReplayServingCompiled<A> {
             ReplayServingState::Serving => match event {
                 ReplayServingEvent::AnswerEnded => {
                     self.run.observe(ReplayServingState::Serving, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_e3a29a1a45f46ae9();
                     return;
                 }
                 _ => {}
@@ -1017,12 +1019,12 @@ impl<A: ReplayServingActions + 'static> ReplayServingCompiled<A> {
             ReplayServingState::Releasing => match event {
                 ReplayServingEvent::AnswerBegun => {
                     self.run.observe(ReplayServingState::Releasing, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_c3f61e5885442836();
                     return;
                 }
                 ReplayServingEvent::Released => {
                     self.run.observe(ReplayServingState::Releasing, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_8559222810956a7c();
                     return;
                 }
                 _ => {}
@@ -1044,25 +1046,28 @@ impl<A: ReplayServingActions + 'static> ReplayServingCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(ReplayServingState::Serving);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(ReplayServingState::Releasing);
-    }
-
-    fn sce_effect_2(&mut self) {
+    // exits [], runs [], enters [], is in Idle
+    fn sce_effect_8559222810956a7c(&mut self) {
         self.run.enter(ReplayServingState::Idle);
     }
 
-    fn sce_entries_0(&mut self) {
+    // exits [], runs [], enters [Serving (enter true, initial false, invokes false)], is in Serving
+    fn sce_effect_c3f61e5885442836(&mut self) {
+        self.sce_entries_13818d4c65fab6ad();
+        self.run.enter(ReplayServingState::Serving);
+    }
+
+    // exits [], runs [], enters [Releasing (enter true, initial false, invokes false)], is in Releasing
+    fn sce_effect_e3a29a1a45f46ae9(&mut self) {
+        self.sce_entries_4d88bdadab551c44();
+        self.run.enter(ReplayServingState::Releasing);
+    }
+
+    fn sce_entries_13818d4c65fab6ad(&mut self) {
         self.policy.sce_enter_1();
     }
 
-    fn sce_entries_1(&mut self) {
+    fn sce_entries_4d88bdadab551c44(&mut self) {
         self.policy.sce_enter_2();
     }
 }

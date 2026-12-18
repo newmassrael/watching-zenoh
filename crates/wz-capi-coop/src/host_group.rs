@@ -22,8 +22,10 @@
 
 use core::marker::PhantomData;
 
+#[cfg(feature = "group-port-kept")]
+use wz_runtime_coop::group_transport::JoinedPorts;
 use wz_runtime_coop::group_transport::{
-    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedPorts, RxBytes,
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, RxBytes,
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
@@ -33,7 +35,10 @@ use wz_runtime_posix::multicast::{
     bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
-use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
+#[cfg(feature = "multicast-loopback")]
+use wz_session_core::policy::MulticastLoopback;
+use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::text_out::AddrText;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -44,6 +49,8 @@ use crate::prelude::*;
 /// sockets `S`: each UDP multicast group is joined, under the two link policies of the session
 /// that joins it.
 pub struct HostGroups<S> {
+    /// The session's `multicast-loopback`, which a group that states none of its own takes.
+    #[cfg(feature = "multicast-loopback")]
     loopback: Loopback,
     link_requires_iface: bool,
     /// The port each group was joined on at its first join: a join again after the link was lost
@@ -51,6 +58,7 @@ pub struct HostGroups<S> {
     /// session holds it, as the tokio runtime's group face keeps it; and a group on the port of
     /// another is refused where the sockets tell no groups apart. A place for each group a
     /// session's plan counts (`arena::GROUP_FACES`), which refuses a group past them before this.
+    #[cfg(feature = "group-port-kept")]
     ports: JoinedPorts<{ crate::arena::GROUP_FACES }>,
     sockets: PhantomData<fn() -> S>,
 }
@@ -61,8 +69,10 @@ impl<S> HostGroups<S> {
     /// as the tokio runtime's group sockets do.
     pub fn of_policy(policy: &SessionPolicy) -> Self {
         Self {
+            #[cfg(feature = "multicast-loopback")]
             loopback: host_loopback(policy.multicast_loopback()),
             link_requires_iface: policy.multicast_link_requires_iface(),
+            #[cfg(feature = "group-port-kept")]
             ports: JoinedPorts::default(),
             sockets: PhantomData,
         }
@@ -70,8 +80,17 @@ impl<S> HostGroups<S> {
 
     /// The loopback a group's sockets take: the one `options` states of the group, else the
     /// session's.
+    #[cfg(feature = "multicast-loopback")]
     fn loopback_for(&self, options: GroupOptions) -> Loopback {
         options.loopback.map_or(self.loopback, host_loopback)
+    }
+
+    /// The system's: a build without `multicast-loopback` holds the policy at os-default alone,
+    /// and no group states one of its own (`session-groups` brings the feature).
+    #[cfg(not(feature = "multicast-loopback"))]
+    fn loopback_for(&self, options: GroupOptions) -> Loopback {
+        let _ = options;
+        Loopback::OsDefault
     }
 }
 
@@ -97,14 +116,28 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         // Only a session that holds more than one group can join two on one port.
-        let apart = GroupJoiner::<L>::tells_groups_apart(self)
-            || cfg!(not(feature = "multicast-beside-unicast"));
-        let given = self.ports.port_of(group, apart)?;
+        #[cfg(feature = "group-port-kept")]
+        let given = self.ports.port_of(
+            group,
+            GroupJoiner::<L>::tells_groups_apart(self)
+                || cfg!(not(feature = "multicast-beside-unicast")),
+        )?;
         let slots = slots_of(&rx);
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::NoMemory)?;
+        #[cfg(feature = "group-port-kept")]
         let port = given.unwrap_or(group.group().port());
+        // Each join binds the port the group's endpoint names, as zenoh-pico's open binds its
+        // locator's (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+        // `address.sin_port = ((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_port;`).
+        #[cfg(not(feature = "group-port-kept"))]
+        let port = group.group().port();
         let loopback = self.loopback_for(options);
-        join::<S, L>(group, port, self, loopback, (rx, slots), given.is_none())
+        let joined = join::<S, L>(group, port, self, loopback, (rx, slots))?;
+        #[cfg(feature = "group-port-kept")]
+        if given.is_none() {
+            self.ports.keep(group, joined.transport.group().port());
+        }
+        Ok(joined)
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -115,11 +148,17 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
     }
 }
 
+/// Whether this build lets a group's link stand on an interface its locator did not choose: a
+/// domain of `multicast-link-requires-iface` that holds `on` alone, as the zenoh-pico preset's
+/// does, refuses every such link, so the host's choice of an interface is never read for one and
+/// none of it is linked. The policy's value says the same, held where the build cannot know it.
+const UNPINNED_LINKS: bool = <MulticastLinkRequiresIface as PolicyValue>::DOMAIN
+    .contains_index(MulticastLinkRequiresIface::Off as usize);
+
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
 /// given), as `groups` joins one with its sockets' loopback `loopback`, receiving into `rx`, the
-/// session's or its own, cut into the slots it names, the transport's two halves made apart;
-/// `first`, the port the group was given, is kept for its joins again. What the host refuses is told
-/// and answered as refused, each refusal where it is met, so the halves are made in the result the
+/// session's or its own, cut into the slots it names, the transport's two halves made apart. What
+/// the host refuses is told and answered as refused, each refusal where it is met, so the halves are made in the result the
 /// joiner answers and not moved from another. Port 0 is given its port by the bind of the joined
 /// socket, which the send socket addresses the group by, as upstream's multicast link reads the
 /// port of its bound socket
@@ -131,15 +170,16 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     groups: &HostGroups<S>,
     loopback: Loopback,
     (rx, slots): (GroupRx<Vec<u8>, L>, usize),
-    first: bool,
 ) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let config = SocketConfig {
         iface: group.iface(),
+        #[cfg(feature = "multicast-locator-keys")]
         ttl: group.ttl(),
         extra_joins: group.joins(),
+        #[cfg(feature = "multicast-locator-keys")]
         bind: group.bind(),
         loopback,
-        link_requires_iface: groups.link_requires_iface,
+        link_requires_iface: groups.link_requires_iface || !UNPINNED_LINKS,
         // No door hands a host group a rule yet, so every word of `#iface=` is a name.
         iface_rule: IfaceRule::NONE,
     };
@@ -151,9 +191,6 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     if let Some(dscp) = group.dscp() {
         mark_traffic_class(&link.write, dscp)
             .map_err(|e| refused::<S>(group, MulticastError::Socket(e)))?;
-    }
-    if first {
-        groups.ports.keep(group, link.group.port());
     }
     Ok(HostGroupTransport::halves(
         link.read,
@@ -188,6 +225,7 @@ fn slots_of<L>(rx: &GroupBuffer<L>) -> usize {
 }
 
 /// The host's value of a `multicast-loopback` value.
+#[cfg(feature = "multicast-loopback")]
 const fn host_loopback(value: MulticastLoopback) -> Loopback {
     match value {
         MulticastLoopback::OsDefault => Loopback::OsDefault,
@@ -201,6 +239,7 @@ mod tests {
     use super::*;
     use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport};
     use wz_runtime_posix::host;
+    use wz_session_core::policy::MulticastLoopback;
 
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
@@ -209,6 +248,22 @@ mod tests {
     /// The joiner of a session under the build's policies, over the host's sockets.
     fn groups() -> HostGroups<host::UdpSocket> {
         HostGroups::of_policy(&SessionPolicy::defaults())
+    }
+
+    /// A joiner whose sockets loop back, so two members on this host hear each other: by the
+    /// policy where the build sets it.
+    #[cfg(feature = "multicast-loopback")]
+    fn looped() -> HostGroups<host::UdpSocket> {
+        HostGroups {
+            loopback: Loopback::On,
+            ..groups()
+        }
+    }
+
+    /// See the form with `multicast-loopback`: the system's loopback, which a POSIX host leaves on.
+    #[cfg(not(feature = "multicast-loopback"))]
+    fn looped() -> HostGroups<host::UdpSocket> {
+        groups()
     }
 
     /// The group `endpoint` names, read as the transport reads it before it asks the joiner.
@@ -299,6 +354,40 @@ mod tests {
         assert!(joined.carrier_up(), "a send to the group fails nothing");
     }
 
+    /// A group named on port 0 joined again binds the port its first join was given, so it is
+    /// addressed by one port for as long as the session holds it. Turned red by a join again that
+    /// asks the host for a port anew (`JoinedPorts::port_of` not read), or a first join whose
+    /// port is not kept (`JoinedPorts::keep`).
+    #[cfg(all(feature = "group-port-kept", target_os = "linux"))]
+    #[test]
+    fn a_group_of_port_0_joined_again_binds_the_port_it_was_given() {
+        let joiner = groups();
+        let group = read("udp/224.0.0.1:0#iface=lo");
+        let first = joiner
+            .join(&group, GroupOptions::default(), UNSIZED)
+            .expect("the group is joined on the loopback")
+            .transport;
+        let again = joiner
+            .join(&group, GroupOptions::default(), UNSIZED)
+            .expect("the group is joined again")
+            .transport;
+        assert_ne!(first.group().port(), 0, "the port the host gave");
+        assert_eq!(again.group().port(), first.group().port());
+    }
+
+    /// A build without `group-port-kept` holds no table of its groups' ports: the joiner is its
+    /// two link policies and nothing else, and each join binds the port the group's endpoint
+    /// names, as zenoh-pico's open binds its locator's. Turned red by a table or a field the
+    /// joiner holds for a behaviour the build left out.
+    #[cfg(not(feature = "group-port-kept"))]
+    #[test]
+    fn a_build_without_the_port_table_holds_no_ports() {
+        assert_eq!(
+            core::mem::size_of::<HostGroups<host::UdpSocket>>(),
+            core::mem::size_of::<(Loopback, bool)>()
+        );
+    }
+
     /// The host's groups with the `reth/` groups of its raw packet sockets beside them, as an ABI
     /// whose build joins `reth/` groups composes the two.
     #[cfg(all(feature = "raweth", target_os = "linux"))]
@@ -335,21 +424,42 @@ mod tests {
 
     /// The session's `multicast-loopback` reaches the sockets it joins with, each value the
     /// build lets a session select as the host's same value, and its
-    /// `multicast-link-requires-iface` as it holds it.
+    /// `multicast-link-requires-iface` as it holds it. A build without `multicast-loopback`
+    /// refuses on and off, and its sockets keep the system's. Red when the joiner sets a loopback
+    /// the session did not select, or such a build lets a session select one.
     #[test]
     fn the_sockets_take_the_sessions_link_policies() {
-        for (selected, on_the_socket) in [
+        #[cfg(feature = "multicast-loopback")]
+        let values = [
             (MulticastLoopback::OsDefault, Loopback::OsDefault),
             (MulticastLoopback::On, Loopback::On),
             (MulticastLoopback::Off, Loopback::Off),
-        ] {
+        ];
+        #[cfg(not(feature = "multicast-loopback"))]
+        let values = [
+            (MulticastLoopback::OsDefault, Loopback::OsDefault),
+            (MulticastLoopback::On, Loopback::OsDefault),
+            (MulticastLoopback::Off, Loopback::OsDefault),
+        ];
+        for (selected, on_the_socket) in values {
             let mut policy = SessionPolicy::defaults();
-            if policy.select_multicast_loopback(selected).is_err() {
+            let selectable = policy.select_multicast_loopback(selected).is_ok();
+            #[cfg(not(feature = "multicast-loopback"))]
+            assert_eq!(
+                selectable,
+                selected == MulticastLoopback::OsDefault,
+                "{selected:?}"
+            );
+            if !selectable {
                 // A build that holds the policy at another value has no session that selects it.
                 continue;
             }
             let joiner = HostGroups::<host::UdpSocket>::of_policy(&policy);
-            assert_eq!(joiner.loopback, on_the_socket, "{selected:?}");
+            assert_eq!(
+                joiner.loopback_for(GroupOptions::default()),
+                on_the_socket,
+                "{selected:?}"
+            );
             assert_eq!(
                 joiner.link_requires_iface,
                 policy.multicast_link_requires_iface()
@@ -359,6 +469,7 @@ mod tests {
 
     /// A group that states its own loopback joins with it whatever the session's is, and one that
     /// states none takes the session's. Red when `join` binds every group with the session's.
+    #[cfg(feature = "multicast-loopback")]
     #[test]
     fn a_groups_own_loopback_is_taken_over_the_sessions() {
         let joiner = groups();
@@ -398,10 +509,7 @@ mod tests {
             .expect("a free port")
             .port();
         let endpoint = format!("udp/239.255.77.11:{port}");
-        let joiner = HostGroups {
-            loopback: Loopback::On,
-            ..groups()
-        };
+        let joiner = looped();
         let group = read(&endpoint);
         let GroupHalves {
             transport: mut a,
@@ -474,6 +582,7 @@ mod tests {
     /// Needs an interface that carries multicast and is not a loopback one: on a loopback
     /// interface what is sent is what is received, so a member that loops nothing back is still
     /// heard there, and the test refuses to read such a host's answer as a verdict.
+    #[cfg(feature = "multicast-loopback")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn each_group_loops_back_as_its_own_option_says() {

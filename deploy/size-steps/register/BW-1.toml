@@ -1,0 +1,14 @@
+title = "a writer's bytes are written by one fill-and-open loop, as zenoh-pico's"
+design = "docs/size/steps/byte-writer-loop.md"
+section = "4"
+status = "branch"
+branch = "doors-struct-1218"
+change = "I32b169ae9660602092b8415cfb0653d1f159a899"
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"
+estimate = [1500, 3000]
+# ChainWriter::write_all -2,764 and ChainWriter::gather +636 (out of line) in each image;
+# pico-peer-coop by the explain of 03ed6315f0 against 40e52bfc6e: doors -2,128, no other area moved
+measured = ["nostd=-2128", "pdef=-2128", "api=-2128", "pico-peer-coop=-2128"]
+deletes = ["ChainWriter::plan", "ChainWriter::write_planned", "ChainWriter::widen_last"]

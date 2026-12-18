@@ -1,10 +1,13 @@
 title = "a group's join placed as a link's placing, by the look's one placing"
 design = "docs/size/steps/group-one-face.md"
 section = "2.2"
-status = "not-started"
+status = "branch"
+branch = "group-g0e-place-1217"
+change = "I4a04a51b937fc4ab8024fa878b9140c47fb10e4a"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "l3-group"
+owner = "group-one"
 estimate = [1500, 2500]
+measured = ["pico-api-coop-nostd=+0"]
 deletes = ["GroupPump::seat", "GroupRow::place", "Session::group_after", "Session::group_last"]
 after = ["G0-d"]

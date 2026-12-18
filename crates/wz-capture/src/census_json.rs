@@ -2351,7 +2351,7 @@ pub(crate) mod fed_tests {
                 id: 2,
                 mapping_id: 0,
                 suffix: Some("demo/q"),
-                complete: false,
+                info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .to_vec()

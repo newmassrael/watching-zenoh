@@ -1,0 +1,10 @@
+title = "an owned payload is a chain of pieces, read by one walk"
+design = "docs/size/steps/t-bytes.md"
+section = "5.2"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"
+estimate = [-500, 200]
+deletes = ["ByteBuf::segments", "ByteBuf::segment", "ByteBuf::append_segments", "ByteBuf::end_table", "ByteBuf::is_contiguous", "Block::words", "Block::top"]
+after = ["TB-1"]

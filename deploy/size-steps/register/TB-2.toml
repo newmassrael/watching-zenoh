@@ -1,0 +1,8 @@
+title = "a payload is a chain of pieces, read by one walk"
+design = "docs/size/steps/t-bytes.md"
+section = "5.2"
+status = "folded"
+into = ["TB-2a", "TB-2b"]
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"

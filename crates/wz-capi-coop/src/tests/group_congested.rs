@@ -517,6 +517,40 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
     SessionDrive::close(&*member);
 }
 
+/// Under the policy on, a step of the group's session that offers its held frame to a socket still
+/// full leaves the group's row due on the group's tick, armed by the tail of the step's walk, not
+/// at the next beacon a minute away. CONTROL: the socket takes nothing before the read or at it.
+/// Turned red by a walk's tail that arms the row at the session's own due alone
+/// (`GroupPump::due_us` leaving the held frame out), or by one that arms nothing
+/// (`Session::group_step`).
+#[cfg(feature = "multicast-send-hold")]
+#[test]
+fn a_step_that_leaves_its_frame_held_keeps_the_groups_row_due_on_its_tick() {
+    let (member, stack, _transport) = open_filling_with(true, |config| {
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+    })
+    .expect("the build carries the hold");
+    let row_due = || member.group_row_due_us().expect("the group's row");
+    let at_the_beacon = row_due();
+    stack.full.store(true, Ordering::SeqCst);
+    let sent = stack.sent.load(Ordering::SeqCst);
+    put_with(&member, CongestionControl::Drop);
+    SessionDrive::read(&*member, false).expect("the session reads");
+    assert_eq!(
+        stack.sent.load(Ordering::SeqCst),
+        sent,
+        "CONTROL: the socket takes nothing while it is full"
+    );
+    let after = row_due();
+    assert!(
+        after.saturating_add(30_000_000) < at_the_beacon,
+        "the row is due on the group's tick after the step, not at the beacon: {after} against \
+         {at_the_beacon}"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// The looks of a group's row, from the open's, and the session's lock they took: equal where each
 /// look took the lock once, as a face's look takes it.
 fn looks_and_locks(member: &Engine) -> (usize, usize) {

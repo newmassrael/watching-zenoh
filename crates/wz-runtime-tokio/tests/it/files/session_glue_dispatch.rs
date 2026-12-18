@@ -137,11 +137,12 @@ fn r57_session_script_actions_produce_real_wire_bytes() {
     binding.enable_rx_tx_regions();
     binding.start_lease_monitor();
     binding.start_keepalive_worker();
-    // The start duties arm the link's liveness: the counters asserted below
-    // only record that they ran.
+    // The keepalive's start arms its worker; the lease monitor runs while the session is
+    // established, which this walk never is (its Close below is the link's). The counters
+    // asserted below only record that the duties ran.
     assert!(
-        actions.link.lease_armed(),
-        "start_lease_monitor arms the lease monitor"
+        !actions.link.lease_armed(),
+        "no lease monitor runs outside Established"
     );
     assert!(
         actions.link.keepalive_armed(),

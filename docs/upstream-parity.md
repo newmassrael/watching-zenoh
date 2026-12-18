@@ -522,7 +522,8 @@ derived from the declaration and never chosen by hand:
      held to one of three targets, which the lane that grades it declares and the row states
      (`target`); a row that states another than its lane declares fails, so no case leaves the
      win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
-     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all`, the crate's
+     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all` and the extensions
+       told apart from it (rule 12), the crate's
        default (`pico-default`, zenoh-pico's own default build) among them, and the
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
@@ -536,7 +537,8 @@ derived from the declaration and never chosen by hand:
        reading under it by more passes and prints the tighter row to commit; a reading that is a
        WIN passes and is not locked.
      - **budget** (`pico-api-windows-<width>-with-<door>`, the 34 single-door rows of rule 9): one
-       door over the like-for-like library. No win target: every extension door, at both widths,
+       door over the like-for-like library; and `pico-peer-all-with-<extension>` of Layer C1cs, an
+       extension told apart from the control (rule 12), over the case it is over. No win target: every extension door, at both widths,
        is held to a size budget of its own, the bytes of text it adds over
        `pico-api-windows-<width>` read in the same run (`door_bytes`), proposed with the reasons of
        what its work reasonably costs and approved by the owner. The row states it (`budget`, null
@@ -579,6 +581,29 @@ derived from the declaration and never chosen by hand:
      hold (a LOSS or a TIE, a door over its budget) fails as it would, naming both compilers, and
      prints no row: no row move clears a lock (rules 3 and 10). A ratchet is not refused for its
      compiler, since its tolerance is the spread between hosts (rule 4).
+  12. **The control's extensions told apart (the coordinator under the owner's delegation, ruled
+     2026-12-17).** `host-peer-all` is the superset every library a repository ships subsets, so an
+     extension of the pico ABI joins it when it lands, `link-dtls` and `link-tls-psk` the first that
+     zenoh-pico has no switch of at all. Layer C1cs's `pico-peer-all` is the ratchet against
+     zenoh-pico built as the same build (rule 10), and an extension zenoh-pico lacks counts on wz's
+     side alone: with it inside, the row measures the extension's growth as the control's and
+     refuses the extension, or, moved to let it in, stops refusing the control's own growth by as
+     many bytes. So the two are read apart, as rule 9 reads the release's doors apart:
+     - The control is built without the extensions told apart (`PEER_ALL_APART` of
+       `scripts/lib/capability_cost_gate.py`, its `features_off`), so its row compares the same
+       work on both sides and keeps refusing the control's growth, and it forbids each extension's
+       link, which a symbol of the extension's own names.
+     - Each extension is a case of its own, `pico-peer-all-with-<extension>`, a door (`budget`,
+       rule 10) over the control with the extensions before it in that list, so one that rides on
+       another (`link-dtls` implies `link-tls-psk`) is read over the one it rides on and each row
+       holds its own bytes alone: what it adds over the case it is over, read in the same run
+       (`door_bytes`; a run that builds a door builds that case too). It requires its link's symbol,
+       which is the control's absence check's presence.
+     - Each starts unfilled, with no text budget and no row, and is filled from its first reading;
+       until the owner approves a budget for it, its row is a ratchet at that reading.
+     The extensions the control's reading of 2026-12-08 already holds stay in it: taking one apart
+     is a commit that adds its case and re-reads the control's row lower by its bytes, never a row
+     loosened.
 - **D10. The host performance matrix of the pico ABI is a ratchet and a debt loop (owner,
   2026-11-21).** wz is to be faster than zenoh-pico and than a deployment's own build of a
   library of the pico API, and gates hold it, not a reading taken now and then. The matrix is
@@ -949,6 +974,8 @@ stops holding.
 | zenoh, zenoh-c | a TLS or QUIC peer whose certificate's common name is longer than `LINK_COMMON_NAME_BYTES` (256 bytes by default) | taken at any length: the name is read into an owned string (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `fn get_client_cert_common_name(tls_conn: &rustls::CommonState) -> ZResult<TlsAuthId> {`) | the link is refused at the end of its handshake, on both engines, and an access rule naming such a name matches no link (`link_common_name` in `crates/wz-session-core/src/credential_identity.rs`) | a link holds its peer's name in place; the default holds the longest name RFC 5280 lets a certificate carry (ub-common-name, 64 characters) at four bytes a character, so a conforming certificate is never refused for it (main session, 2026-12-10) | `a_stream_whose_peers_common_name_is_past_the_bound_is_refused_at_its_handshakes_end` (`crates/wz-runtime-coop/src/tls_stream.rs`), `peer_chain_common_name_refuses_a_name_past_the_bound` (`crates/wz-runtime-tokio/src/stream_link.rs`), `judge_tries_no_common_name_a_link_cannot_carry` (`crates/wz-access-control/src/lib.rs`) |
 | zenoh, zenoh-c | an open whose `transport/unicast/max_links` is past `MAX_FACE_LINKS` (8 by default, with the multilink extension) | taken: a transport keeps its links in a vector of the heap, as many as the key states (`io/zenoh-transport/src/unicast/manager.rs` @ `multilink: Arc::new(MultiLink::make(prng, config.max_links > 1)?),`) | the open is refused, by the key's name, and the C ABI answers `Z_EINVAL` (`OpenRefusal::LinksPastBuild` in `crates/wz-open-plan/src/open_plan.rs`); the one judgement, `admit_max_links` in `crates/wz-open-plan/src/face_links.rs`, refuses the open plan's count and `wz-ap-demo --max-links` alike | a face holds its links in place, so the bound sizes every face's snapshot; a deployment that needs more raises the limit (main session, 2026-12-10) | `a_count_past_the_links_a_face_holds_is_refused` (`crates/wz-open-plan/src/face_links.rs`), `a_document_past_the_links_a_face_holds_is_refused` (`crates/wz-capi-coop/src/open_plan.rs`), `max_links_past_the_links_a_face_holds_is_refused` (`crates/wz-ap-demo/src/args.rs`) |
 | pico | what a session's close says on the links it holds | nothing: the close writes no Close on any transport (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`), its one unicast Close being a lease's expiry on its own link (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`) | by default nothing, as the original; a build with `close-tells-peers` sends a Close on every link, behind what the link holds (`pico_link_policy` in `crates/wz-capi-pico/src/session.rs`). Off, a peer over a datagram link holds the session until its lease runs out | a preset answers as its original does, and the better behaviour is a switch, off by default: told, each peer ends the session at once, as zenoh's does (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let msg: TransportMessage = Close {`) (main session, 2026-12-13) | `a_close_tells_the_peer_of_each_link_as_the_dialect_says`, `a_pico_peers_close_tells_every_link_it_holds_where_its_abi_tells`, `a_pico_peer_holds_a_silent_peers_session_until_its_lease` (`crates/wz-capi-coop/src/tests/close_tells.rs`), `a_close_tells_the_peer_of_each_link_as_the_build_says` (`crates/wz-capi-pico/tests/it/files/close_tells_peers.rs`) |
+| pico, built with `Z_FEATURE_LOCAL_SUBSCRIBER` or `Z_FEATURE_LOCAL_QUERYABLE` | a subscriber or a queryable declared for the session alone by a client whose link was lost, on a key that begins with a wildcard or that the session declared whole | taken: such an entity sends nothing, so its declaration fails no send (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_locality_allows_remote(allowed_origin)) {`); pico's default form builds neither switch (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0 CACHE STRING "Toggle local subscriptions")`) | refused, as every declaration of such a client is (`Told` and `declaration_prologue` in `crates/wz-capi-pico/src/session.rs`) | the pico preset follows pico's default form; a package feature that turns the local form on brings this case into the same table and judgement (`ruled_declaration`), with pico's answer for it (main session, 2026-12-17) | `a_declaration_after_the_link_is_lost_answers_as_pico_rules` (`crates/wz-capi-pico/src/send_failure_world.rs`) |
+| zenoh, zenoh-c | a port unreachable that the peer's host answers a datagram of a dialled `udp/` link with | the link ends: the dial connects its socket (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `socket.connect(dst_addr).await.map_err(|e| {`), so the kernel reports the refusal as the error of its next read (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `async fn read(&self, buffer: &mut [u8]) -> ZResult<usize> {`), and the link's read task ends on it (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let batch = batch?;`) | the dial connects its socket too, on Linux and Android, and the refusal is a lost datagram: the receive that meets it reads nothing and the send that meets it loses its datagram, so the link goes on and its lease decides (`PosixUdpSocket::receive`, `PosixUdpSocket::send_to` in `crates/wz-runtime-posix/src/net.rs`) | one port unreachable answers one datagram, not the link: a peer that restarts on its port is heard again within the lease, as an unconnected socket, which hears no such report, and every zenoh-pico link hear it (coordinator, 2026-12-18) | `a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram` (`crates/wz-runtime-posix/src/net.rs`) |
 
 The rule, and why it is the pico preset's alone. A group admits a member on an unauthenticated
 Join, keyed by the source address of the datagram, and a single host on the segment can send

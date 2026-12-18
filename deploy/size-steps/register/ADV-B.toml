@@ -1,0 +1,10 @@
+title = "C sample bytes as fragments: a record across several chunks is handed where it lies"
+design = "docs/size/steps/adv-doors.md"
+section = "4.2"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "doors-struct-1218"
+estimate = [500, 1200]
+deletes = ["WalkedSample::copy_whole", "WalkedSample::flat", "get::read_part"]
+after = ["TB-2b"]

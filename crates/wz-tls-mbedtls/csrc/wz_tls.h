@@ -136,15 +136,7 @@ void wz_tls_trust_set_now(struct wz_tls_trust *trust, int check_dates, int64_t n
 
 struct wz_tls_session;
 
-/**
- * A session of `role` presenting `own`, over `io` (copied: the session keeps its own). Mutual:
- * each end must present a certificate and prove its key; no chain is the verdict, the zid of the
- * key is, and the caller reads it once the handshake is done.
- */
-int wz_tls_session_open(struct wz_tls_session **out, int role, const struct wz_tls_identity *own,
-			const struct wz_tls_io *io);
-
-/** What a client knows its server by (`wz_tls_session_open_chain`); copied by the open. */
+/** What a client knows its server by (`WZ_TLS_BY_CHAIN`); copied by the open. */
 struct wz_tls_server_name {
 	/** A host name, NUL-terminated: sent as the server's name and matched against the
 	 * certificate's names. NULL for a server known by its address. */
@@ -158,21 +150,6 @@ struct wz_tls_server_name {
 	int check;
 };
 
-/**
- * A session of `role` that answers "who is the peer" by a certificate chain, as a TLS client
- * verifies a server and a server verifies a client under mutual TLS.
- *
- * A client verifies the server's chain against `trust` (required) and presents `own` only if it
- * has one (mutual TLS); it knows the server by `name` (see `struct wz_tls_server_name`), and by
- * none when that is NULL, sending no name and checking none. An address of neither 4 nor 16
- * bytes is MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A server presents `own` (required) and, when `trust`
- * is not NULL, requires the client's chain to verify against it; with NULL it asks for none.
- * `trust` and `own` must outlive the session.
- */
-int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
-			      const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
-			      const struct wz_tls_server_name *name, const struct wz_tls_io *io);
-
 #if defined(WZ_TLS_PSK)
 /** A pre-shared key and the identity a client names it by, `key_len` and `identity_len` bytes. */
 struct wz_tls_psk {
@@ -181,17 +158,6 @@ struct wz_tls_psk {
 	const unsigned char *identity;
 	size_t identity_len;
 };
-
-/**
- * A session of `role` whose ends prove one pre-shared key (RFC 4279) and present no certificate:
- * TLS 1.2, the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. `psk` is the key, `identity` the name
- * a client sends for it and a server requires; both are copied by the open. A key or an identity
- * of no bytes is WZ_TLS_E_NO_TRUST, a key longer than the library holds
- * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,
- * fails the handshake.
- */
-int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
-			    const struct wz_tls_io *io);
 #endif
 
 #if defined(WZ_TLS_DTLS)
@@ -215,8 +181,9 @@ struct wz_tls_cookies;
 
 /**
  * The key a DTLS server's cookies (RFC 6347 section 4.2.1) are made and checked with: one for a
- * listener and every session it accepts, a fresh random key in the PSA key store. Free it only
- * after those sessions.
+ * listener and every session it accepts, a fresh random key in the PSA key store. A session
+ * keeps the key's id, not the cookies: one that outlives them fails every cookie, which the key
+ * store refuses to make or check with a destroyed key.
  */
 int wz_tls_cookies_new(struct wz_tls_cookies **out);
 
@@ -231,22 +198,6 @@ struct wz_tls_dtls_server {
 	size_t peer_len;
 };
 
-/**
- * A DTLS 1.2 session of `role` over datagrams whose ends prove one pre-shared key, as
- * `wz_tls_session_open_psk` states the key, the identity and the suite. Each `io.send` takes one
- * whole datagram of at most WZ_TLS_DTLS_DATAGRAM_MAX bytes and each `io.recv` returns one whole
- * datagram; `now_ms` times the retransmission of a flight the peer did not answer.
- *
- * A server requires a cookie of every client hello: it answers a hello without a valid one with
- * a HelloVerifyRequest and nothing more, and `wz_tls_session_handshake` then reads the next
- * hello, so a hello from a forged address takes nothing but that answer. `server` (required for
- * a server) names the listener's cookies and the client's transport address; a client reads
- * none.
- */
-int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
-			 const struct wz_tls_dtls_server *server, const struct wz_tls_io *io,
-			 wz_tls_now_ms now_ms);
-
 /** Milliseconds until the session's retransmission timer runs out (its final delay, after which
  * the next handshake call sends the flight again), 0 when it has, or -1 when no timer runs: the longest the caller may wait for a datagram before it asks the handshake
  * again. Read with the context of the session's last call. */
@@ -259,6 +210,71 @@ unsigned wz_tls_dtls_cookie_requests(const struct wz_tls_session *s);
  * done: a write of more is refused whole, as a datagram is sent whole or not at all. */
 int wz_tls_dtls_payload_max(const struct wz_tls_session *s);
 #endif
+
+/** How a session answers "who is the peer". */
+/** The zid of the key the peer proves with its certificate, which the caller reads once the
+ * handshake is done; no chain is the verdict. Each end presents `own` (required). */
+#define WZ_TLS_BY_ZID 0
+/** A certificate chain that verifies against `trust`, as a TLS client verifies a server and a
+ * server verifies a client under mutual TLS. A client verifies the server's chain against
+ * `trust` (required) and presents `own` only if it has one (mutual TLS); it knows the server by
+ * `name` (see `struct wz_tls_server_name`), and by none when that is NULL, sending no name and
+ * checking none. An address of neither 4 nor 16 bytes is MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A
+ * server presents `own` (required) and, when `trust` is not NULL, requires the client's chain
+ * to verify against it; with NULL it asks for none. */
+#define WZ_TLS_BY_CHAIN 1
+/** One pre-shared key both ends prove, `psk`, and no certificate: over a stream TLS 1.3's
+ * external key (RFC 8446 section 2.2) with the ephemeral exchange beside it, its one mode
+ * (`psk_dhe_ke`), on the suite TLS_AES_128_GCM_SHA256; over datagrams DTLS 1.2 and the suite
+ * TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), as the library carries no DTLS 1.3. The key and the identity a
+ * client sends for it and a server requires are copied by the open; a key or an identity of no
+ * bytes is WZ_TLS_E_NO_TRUST, a key longer than the library holds
+ * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,
+ * fails the handshake. A build without WZ_TLS_PSK refuses it with
+ * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. */
+#define WZ_TLS_BY_PSK 2
+
+/** What a session runs over. */
+/** A byte stream (`struct wz_tls_io`). */
+#define WZ_TLS_STREAM 0
+/**
+ * Datagrams, by a pre-shared key alone: each `io.send` takes one whole datagram of at most
+ * WZ_TLS_DTLS_DATAGRAM_MAX bytes and each `io.recv` returns one whole datagram; `now_ms`
+ * (required) times the retransmission of a flight the peer did not answer. A server requires a
+ * cookie of every client hello: it answers a hello without a valid one with a
+ * HelloVerifyRequest and nothing more, and `wz_tls_session_handshake` then reads the next hello,
+ * so a hello from a forged address takes nothing but that answer. `server` (required for a
+ * server) names the listener's cookies and the client's transport address; a client reads none.
+ * A build without WZ_TLS_DTLS refuses it with MBEDTLS_ERR_SSL_BAD_INPUT_DATA.
+ */
+#define WZ_TLS_DATAGRAMS 1
+
+/** What a session is opened as: its role, what it runs over, how it answers who the peer is, and
+ * what that answer reads; a field the answer does not read is not read. `own` and `trust` must
+ * outlive the session, and so must a datagram server's cookies. */
+struct wz_tls_opening {
+	int role;
+	int transport;
+	int answer;
+	const struct wz_tls_identity *own;
+	const struct wz_tls_trust *trust;
+	const struct wz_tls_server_name *name;
+#if defined(WZ_TLS_PSK)
+	const struct wz_tls_psk *psk;
+#endif
+#if defined(WZ_TLS_DTLS)
+	const struct wz_tls_dtls_server *server;
+	wz_tls_now_ms now_ms;
+#endif
+};
+
+/**
+ * A session opened as `how` states, over `io` (copied: the session keeps its own). A role,
+ * a transport or an answer this build does not make is MBEDTLS_ERR_SSL_BAD_INPUT_DATA, an answer
+ * missing what it reads WZ_TLS_E_NO_TRUST.
+ */
+int wz_tls_session_open(struct wz_tls_session **out, const struct wz_tls_opening *how,
+			const struct wz_tls_io *io);
 
 /** Point the session at `io`'s context for the calls that follow. */
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx);

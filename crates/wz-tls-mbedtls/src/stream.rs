@@ -19,8 +19,8 @@
 //!   ([`ChainTrust`]), as a zenoh router's and a zenoh-pico `tls/` link's does. The peer's zid
 //!   is not derived from its key (a router's is its own), so the stream offers no credential zid
 //!   and the session takes the zid the peer states; the chain was the proof.
-//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key (RFC 4279) over
-//!   TLS 1.2 and present no certificate, so the stream offers no credential zid and the session
+//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key over TLS 1.3 with
+//!   the ephemeral exchange beside it and present no certificate, so the stream offers no credential zid and the session
 //!   takes the zid the peer states; the key was the proof.
 //!
 //! Mbed TLS sends and reads its records through the stream below each call of the channel hands
@@ -45,7 +45,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(feature = "psk")]
 use crate::channel::Psk;
 use crate::channel::{
-    AnyTransport, Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid,
+    Answer, AnyTransport, Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid,
 };
 
 /// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
@@ -268,45 +268,45 @@ impl Policy {
         role: Role,
         name: Option<DialName<'_>>,
     ) -> Result<Session<'static, AnyTransport>, TlsError> {
-        match *self {
-            Policy::Pinned(identity) => Session::open(role, identity),
+        let host;
+        let answer = match *self {
+            Policy::Pinned(identity) => Answer::Zid(identity),
             // No name is sent or checked: no certificate is read.
             #[cfg(feature = "psk")]
-            Policy::Psk(psk) => Session::open_psk(role, psk),
+            Policy::Psk(psk) => Answer::Psk(psk),
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
                 if chain.mutual && (chain.identity.is_none() || chain.roots.is_none()) {
                     return Err(TlsError::NoTrust);
                 }
-                match role {
-                    Role::Client => {
-                        let own = chain.identity.filter(|_| chain.mutual);
-                        // A host name that cannot be handed on whole is a dial refused, never one
-                        // known by no name: that would send none and check none.
-                        let host = match name {
-                            Some(DialName::Host(host)) => {
-                                Some(NameText::of(host).ok_or(TlsError::NoTrust)?)
-                            }
-                            _ => None,
-                        };
-                        let name = match (name, &host) {
-                            (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
-                            (Some(DialName::Address(at)), None) => Some(ServerName::Address(at)),
-                            _ => None,
-                        };
-                        Session::open_chain(role, own, chain.roots, name, chain.verify_name)
+                // A client presents its identity only under mutual TLS and always verifies the
+                // server; a server always presents its identity and verifies the client only
+                // under mutual TLS, and reads no name.
+                let client = role == Role::Client;
+                // A host name that cannot be handed on whole is a dial refused, never one known
+                // by no name: that would send none and check none.
+                host = match name {
+                    Some(DialName::Host(host)) if client => {
+                        Some(NameText::of(host).ok_or(TlsError::NoTrust)?)
                     }
-                    Role::Server => Session::open_chain(
-                        role,
-                        chain.identity,
-                        chain.roots.filter(|_| chain.mutual),
-                        None,
-                        false,
-                    ),
+                    _ => None,
+                };
+                Answer::Chain {
+                    own: chain.identity.filter(|_| chain.mutual || !client),
+                    trust: chain.roots.filter(|_| chain.mutual || client),
+                    name: match (name, &host) {
+                        (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
+                        (Some(DialName::Address(at)), None) if client => {
+                            Some(ServerName::Address(at))
+                        }
+                        _ => None,
+                    },
+                    check_name: client && chain.verify_name,
                 }
             }
-        }
+        };
+        Session::open_by(role, answer)
     }
 }
 
@@ -671,7 +671,7 @@ mod over_memory {
     use std::time::{Duration, Instant};
     use std::vec::Vec;
     use wz_runtime_coop::session_drive::LinkProto;
-    use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket};
+    use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket, Taken};
 
     /// One direction of an in-memory connection, holding at most `room` bytes; every change wakes
     /// whoever waits on it.
@@ -1049,8 +1049,14 @@ mod over_memory {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447)
         }
 
-        fn accept(&self) -> Result<Option<End>, LinkOpenError> {
-            Ok(self.0.borrow_mut().take())
+        fn accept(&self, into: &mut Option<End>) -> Taken {
+            match self.0.borrow_mut().take() {
+                Some(end) => {
+                    *into = Some(end);
+                    Taken::Link
+                }
+                None => Taken::Nothing,
+            }
         }
     }
 
@@ -1104,7 +1110,7 @@ mod over_memory {
         })
         .listener(Handing(RefCell::new(Some(server_end))))
         .expect("a listener");
-        assert!(listener.accept().expect("the handshake begins").is_none());
+        assert!(listener.accepted().expect("the handshake begins").is_none());
         assert!(
             !listener.waits_for_room(),
             "CONTROL: it waits for the client's hello"
@@ -1112,10 +1118,16 @@ mod over_memory {
         to_client.room.store(0, Ordering::SeqCst);
         let mut client = handshaking(client_end, Role::Client, c"CN=wz-client");
         assert!(!client.connected().expect("the client's hello is sent"));
-        assert!(listener.accept().expect("the handshake goes on").is_none());
+        assert!(listener
+            .accepted()
+            .expect("the handshake goes on")
+            .is_none());
         assert!(listener.waits_for_room(), "its flight found no room");
         to_client.room.store(usize::MAX, Ordering::SeqCst);
-        assert!(listener.accept().expect("the handshake goes on").is_none());
+        assert!(listener
+            .accepted()
+            .expect("the handshake goes on")
+            .is_none());
         assert!(
             !listener.waits_for_room(),
             "the flight went: it waits for the client's"

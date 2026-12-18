@@ -68,11 +68,16 @@ const KEY_IDS: [u8; TLS_MATERIAL.len()] = [
     Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 ];
 
-/// Whether `endpoint` names a link whose config is TLS material: pico's `tls/` link, and with
+/// The key of a `tls/` endpoint that names the transport its link runs on: `tls`, a stream, as
+/// with no such key, or `dtls`, the `dtls/` link of the same address and key. Read from the
+/// endpoint alone, as its pre-shared key is, so two endpoints of one session may name two.
+#[cfg(feature = "link-tls-psk")]
+pub(crate) const TRANSPORT_KEY: &str = "transport";
+
+/// Whether `scheme` names a link whose config is TLS material: pico's `tls/` link, and with
 /// `link-dtls` wz's `dtls/` link, whose material is a pre-shared key alone.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-fn reads_tls_keys(endpoint: &str) -> bool {
-    let scheme = read_endpoint(endpoint).scheme;
+pub(crate) fn reads_tls_keys(scheme: Scheme) -> bool {
     #[cfg(feature = "link-dtls")]
     if scheme == Scheme::Dtls {
         return true;
@@ -128,8 +133,61 @@ impl<'a> LocatorTls<'a> {
             .any(|key| self.words.get(*key).is_some())
     }
 
-    /// Whether the locator names a `dtls/` link, which is made of a pre-shared key or not at all.
-    fn is_dtls(&self) -> bool {
+    /// Whether the locator names a `dtls/` link, which is made of a pre-shared key or not at all:
+    /// one written `dtls/`, or a `tls/` one whose transport is `dtls`.
+    pub(crate) fn is_dtls(&self) -> bool {
+        #[cfg(feature = "link-dtls")]
+        {
+            self.dtls || self.transport == Some("dtls")
+        }
+        #[cfg(not(feature = "link-dtls"))]
+        {
+            false
+        }
+    }
+
+    /// The locator of the link the endpoint names, as the engine is handed it and the link's
+    /// material is found by: the locator as written, or for a `tls/` locator whose
+    /// [`TRANSPORT_KEY`] is `dtls` the `dtls/` locator of its address. A transport other than
+    /// `tls` and `dtls`, or `tls` on a `dtls/` locator, is a value pico's config refuses
+    /// ([`crate::result::Z_ERR_CONFIG_INVALID_VALUE`]); `dtls` in a build without the `dtls/`
+    /// link names a link the build has none of
+    /// ([`crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`]), as a `dtls/` locator does.
+    pub(crate) fn link_locator(
+        &self,
+    ) -> Result<wz_session_core::endpoint::EndpointText<'a>, crate::result::ZResult> {
+        use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
+
+        let written = EndpointText {
+            scheme: "",
+            address: AddressText::Text(self.locator),
+            metadata: "",
+            config: ConfigText::Span(""),
+        };
+        #[cfg(feature = "link-tls-psk")]
+        match self.transport {
+            None => {}
+            Some("tls") if !self.is_written_dtls() => {}
+            Some("dtls") => {
+                #[cfg(feature = "link-dtls")]
+                if !self.is_written_dtls() {
+                    return Ok(EndpointText {
+                        scheme: "dtls",
+                        address: AddressText::Text(self.address),
+                        ..written
+                    });
+                }
+                #[cfg(not(feature = "link-dtls"))]
+                return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+            }
+            Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+        }
+        Ok(written)
+    }
+
+    /// Whether the locator is written `dtls/`.
+    #[cfg(feature = "link-tls-psk")]
+    fn is_written_dtls(&self) -> bool {
         #[cfg(feature = "link-dtls")]
         {
             self.dtls
@@ -491,7 +549,7 @@ fn own_endpoints<'a>(
         .enumerate()
         .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
         .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
-        .filter(|(_, _, endpoint)| reads_tls_keys(endpoint))
+        .filter(|(_, _, endpoint)| reads_tls_keys(read_endpoint(endpoint).scheme))
         .map(|(role, row, endpoint)| (role, row, LocatorTls::read(endpoint)))
         .filter(|(_, _, own)| own.states_any() || own.is_dtls())
 }
@@ -528,8 +586,10 @@ pub(crate) fn resolve_session_tls(
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     let endpoints = own_endpoints(open, port_zero)
         .map(|(role, row, own)| {
+            let mut endpoint = String::new();
+            own.link_locator()?.write(&mut endpoint);
             Ok(EndpointTls {
-                endpoint: String::from(own.handed),
+                endpoint,
                 row,
                 role,
                 tls: endpoint_material(cfg, &own)?,
@@ -1237,6 +1297,70 @@ mod tests {
                     dial(own, &[]).map(|_| ()),
                     Err(Z_ERR_CONFIG_INVALID_VALUE),
                     "{own:?}"
+                );
+            }
+        }
+
+        /// One session's `tls/` endpoints of a key each open the link their transport names: a
+        /// dial whose transport is `tls` the stream of its locator, a dial and a listen whose
+        /// transport is `dtls` the `dtls/` link of their address, each made of its own key.
+        /// Turned red by [`LocatorTls::link_locator`] handing over the locator as written, so the
+        /// key is found by no `dtls/` link, or by a transport read from the session's keys.
+        #[test]
+        fn each_tls_endpoint_of_a_session_opens_the_link_its_transport_names() {
+            let stream = format!("tls/127.0.0.1:7447#psk={KEY_16};psk_identity=n;transport=tls");
+            let datagrams =
+                format!("tls/127.0.0.1:7448#psk={KEY_16};psk_identity=n;transport=dtls");
+            let listen = format!("tls/0.0.0.0:7449#transport=dtls;psk_identity=n;psk={KEY_16}");
+            let tls = session_tls(&config(&[
+                (Z_CONFIG_CONNECT_KEY, stream.as_str()),
+                (Z_CONFIG_CONNECT_KEY, datagrams.as_str()),
+                (Z_CONFIG_LISTEN_KEY, listen.as_str()),
+            ]))
+            .expect("each endpoint's key");
+            // The rows are the order the engine is handed the dials in, which is the config's
+            // and not the order they were inserted in: each endpoint is found by its text.
+            let mut found: Vec<(&str, TlsRole)> = tls
+                .endpoints
+                .iter()
+                .map(|own| (own.endpoint.as_str(), own.role))
+                .collect();
+            found.sort_by_key(|(endpoint, _)| *endpoint);
+            assert_eq!(
+                found,
+                [
+                    ("dtls/0.0.0.0:7449", TlsRole::Listen),
+                    ("dtls/127.0.0.1:7448", TlsRole::Dial),
+                    ("tls/127.0.0.1:7447", TlsRole::Dial),
+                ]
+            );
+            let mut dial_rows: Vec<usize> = tls
+                .endpoints
+                .iter()
+                .filter(|own| own.role == TlsRole::Dial)
+                .map(|own| own.row)
+                .collect();
+            dial_rows.sort_unstable();
+            assert_eq!(dial_rows, [0, 1], "a row each");
+            assert!(tls.endpoints.iter().all(|own| own.tls.psk.get().is_some()));
+        }
+
+        /// A `tls/` endpoint whose transport is `dtls` and that states no key, half of one, or a
+        /// certificate in place of one refuses the open as a `dtls/` one does. Turned red by
+        /// [`LocatorTls::is_dtls`] reading the scheme alone.
+        #[test]
+        fn a_tls_endpoint_of_the_dtls_transport_and_no_key_refuses_the_open() {
+            for own in [
+                String::from("transport=dtls"),
+                format!("psk={KEY_16};transport=dtls"),
+                String::from("psk_identity=n;transport=dtls"),
+                String::from("transport=dtls;root_ca_certificate_base64=T1dO"),
+            ] {
+                let endpoint = format!("tls/127.0.0.1:7447#{own}");
+                assert_eq!(
+                    session_tls(&config(&[(Z_CONFIG_CONNECT_KEY, endpoint.as_str())])).map(|_| ()),
+                    Err(Z_ERR_CONFIG_INVALID_VALUE),
+                    "{own}"
                 );
             }
         }

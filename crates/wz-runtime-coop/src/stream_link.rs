@@ -525,7 +525,7 @@ pub trait StreamSocket: Sized {
     /// and idle timers) runs them in its calls, so an owner that waits on its input
     /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
     /// has no timer, which input alone wakes.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -721,6 +721,57 @@ pub trait StreamDial {
     }
 }
 
+/// What an accept came to ([`StreamListen::accept`], and a port's): the connection itself, when one
+/// was taken, is written into the place the caller handed the accept, so it is laid down once where
+/// the link is made from and not moved out of an answer, as zenoh-pico's accept fills the socket it
+/// is handed (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `sock_out->_fd = con_socket;`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// A connection, written into the place.
+    Link,
+    /// None waits, or the one that did gave up before it was taken: nothing to take.
+    Nothing,
+    /// The stack had no descriptor, socket, buffer or memory to give it: it stays queued or is
+    /// closed, as the stack says, and a later call tries again.
+    NoRoom,
+    /// The listener is broken for good, which no later call mends.
+    Gone,
+}
+
+impl Taken {
+    /// What an accept whose link's making in its place came to `made` answers: [`Self::Link`]
+    /// once the place is written, or the refusal of its making sorted as an accept's
+    /// ([`Self::of`]).
+    #[inline(always)]
+    pub fn written(made: Result<(), LinkOpenError>) -> Self {
+        match made {
+            Ok(()) => Self::Link,
+            Err(refused) => Self::of(refused),
+        }
+    }
+
+    /// The refusal a caller that reads an accept as one value is answered ([`StreamListen::accepted`]):
+    /// [`LinkOpenError::Exhausted`] for no room, [`LinkOpenError::Unsupported`] for a listener
+    /// gone, and none for an accept that took a connection or found none.
+    pub const fn refused(self) -> Option<LinkOpenError> {
+        match self {
+            Self::Link | Self::Nothing => None,
+            Self::NoRoom => Some(LinkOpenError::Exhausted),
+            Self::Gone => Some(LinkOpenError::Unsupported),
+        }
+    }
+
+    /// What a refusal of a link's making answers an accept: no room for
+    /// ([`LinkOpenError::Exhausted`], [`LinkOpenError::NoMemory`]), and gone for good otherwise.
+    pub const fn of(refused: LinkOpenError) -> Self {
+        match refused {
+            LinkOpenError::Exhausted | LinkOpenError::NoMemory => Self::NoRoom,
+            _ => Self::Gone,
+        }
+    }
+}
+
 /// How a stack takes the connections that arrive on a port it listens on: the other half of
 /// [`StreamDial`], and for the same reason a value the stack holds. What it yields is a
 /// [`StreamSocket`] like a dial's, because a connection is the same thing from either end: the
@@ -733,12 +784,23 @@ pub trait StreamListen {
     /// The address and port the listener is bound to.
     fn local(&self) -> SocketAddr;
 
-    /// The connection waiting on the listener, taken without blocking: `Ok(None)` when none waits
-    /// (or when the one that did gave up before it was taken, which leaves nothing to take).
-    /// [`LinkOpenError::Exhausted`] when the platform had no descriptor to give it: the
-    /// connection stays queued and the next call tries again. [`LinkOpenError::Unsupported`]
-    /// when the listener itself is broken, which no later call mends.
-    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError>;
+    /// Take the connection waiting on the listener without blocking, written into `into` when
+    /// one is taken ([`Taken::Link`]); `into` is left as it was otherwise. [`Taken::Nothing`] when
+    /// none waits (or when the one that did gave up before it was taken), [`Taken::NoRoom`] when
+    /// the platform had no descriptor to give it, which leaves it queued for the next call, and
+    /// [`Taken::Gone`] when the listener itself is broken.
+    fn accept(&self, into: &mut Option<Self::Stream>) -> Taken;
+
+    /// [`Self::accept`] read as one value, for a caller that holds no place of its own: the
+    /// connection taken, `Ok(None)` when none waited, and the refusal otherwise
+    /// ([`Taken::refused`]).
+    fn accepted(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
+        let mut into = None;
+        match self.accept(&mut into).refused() {
+            None => Ok(into),
+            Some(refused) => Err(refused),
+        }
+    }
 
     /// What a thread other than the one that accepts waits on for a connection
     /// ([`StreamSocket::input_wait`] is the stream's): ready when a connection is queued.
@@ -797,8 +859,8 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
         (**self).local()
     }
 
-    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
-        (**self).accept()
+    fn accept(&self, into: &mut Option<Self::Stream>) -> Taken {
+        (**self).accept(into)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -1193,7 +1255,7 @@ impl<S: StreamSocket> StreamListen for NoListen<S> {
         match self.0 {}
     }
 
-    fn accept(&self) -> Result<Option<S>, LinkOpenError> {
+    fn accept(&self, _: &mut Option<S>) -> Taken {
         match self.0 {}
     }
 }
@@ -5064,11 +5126,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
-    pub(crate) fn write_owed_now(&self) {
+    // A stream that failed a write, at this one or before, answers its failure: what the link
+    // owes leaves no more, though the link stands until its receive ends it
+    // (`Self::owes_its_end`).
+    pub(crate) fn write_owed_now(&self) -> Result<(), LostCause> {
         if let Some(tx) = self.tx.try_hold() {
             if self.owes_held(&tx) {
                 self.write_owed(&tx);
             }
+        }
+        match self.error.get() {
+            Some(first) if self.owes_its_end() => Err(first.cause()),
+            _ => Ok(()),
         }
     }
 
@@ -5115,10 +5184,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // A datagram link's socket has no timer of its own.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    // A datagram link's socket has a timer of its own only where its layer keeps one (`dtls`).
+    #[cfg(wz_link_steps)]
     pub(crate) fn step_due_ms(&self) -> Option<u64> {
         if self.datagram().is_some() {
+            #[cfg(feature = "dtls")]
+            return self.datagram_socket().step_due_ms();
+            #[cfg(not(feature = "dtls"))]
             return None;
         }
         self.stream_socket().step_due_ms()
@@ -5157,6 +5229,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
     }
 
+    /// Whether the link carries the session's messages yet (`SessionDatagramLink::sealed`): a
+    /// datagram link once its socket says so, the cause of its failure the socket's or, where the
+    /// socket names none, one the stack gave no number for. A stream was made before its link was.
+    #[cfg(feature = "dtls")]
+    pub(crate) fn sealed(&self) -> Result<bool, LostCause> {
+        if self.datagram().is_none() {
+            return Ok(true);
+        }
+        self.datagram_socket()
+            .sealed()
+            .map_err(|fault| fault.lost.unwrap_or(LostCause::OsError(0)))
+    }
+
     pub(crate) fn lost(&self) -> Option<LostCause> {
         match self.stream() {
             Some(state) => state.lost.get(),
@@ -5176,6 +5261,33 @@ mod tests {
     use std::collections::VecDeque;
     use std::vec::Vec;
     use wz_session_core::link::LinkEndpoints;
+
+    /// An accept's answer sorts a refusal of a link's making as the port reads it: no room for
+    /// the memory's and the tables' refusals, gone for good for any other; a link written in its
+    /// place is answered as one; and a caller that reads the accept as one value is answered the
+    /// refusal each answer stands for, none for a link or nothing. Turned red by a refusal sorted
+    /// into the other class (a port let go of for a full table, or one asked for ever after it
+    /// broke), and by a written link not answered as one.
+    #[test]
+    fn an_accepts_answer_sorts_a_refusal_and_writes_a_link_made() {
+        for refused in [LinkOpenError::Exhausted, LinkOpenError::NoMemory] {
+            assert_eq!(Taken::of(refused), Taken::NoRoom, "{refused:?}");
+        }
+        for refused in [
+            LinkOpenError::Unsupported,
+            LinkOpenError::Refused,
+            LinkOpenError::AddressInUse,
+            LinkOpenError::GroupPortShared,
+        ] {
+            assert_eq!(Taken::of(refused), Taken::Gone, "{refused:?}");
+        }
+        assert_eq!(Taken::written(Ok(())), Taken::Link);
+        assert_eq!(Taken::written(Err(LinkOpenError::NoMemory)), Taken::NoRoom);
+        assert_eq!(Taken::Link.refused(), None);
+        assert_eq!(Taken::Nothing.refused(), None);
+        assert_eq!(Taken::NoRoom.refused(), Some(LinkOpenError::Exhausted));
+        assert_eq!(Taken::Gone.refused(), Some(LinkOpenError::Unsupported));
+    }
 
     /// A dial and a listener that size no socket refuse an endpoint that states a buffer before
     /// they connect or bind, and dial one that states none, or no endpoint at all. Turned red by a
@@ -8518,6 +8630,31 @@ mod tests {
             link.owes_write_if_free(),
             Some(false),
             "a link that is gone owes nothing"
+        );
+    }
+
+    /// A link whose stream failed a write answers the write of what it owes with that failure
+    /// while it stands, until its receive ends it: a caller that waits for what it owes (a
+    /// flush's) waits for nothing. The CONTROL is the same link before the failure, whose write
+    /// answers none. Turned red by a `write_owed_now` that answers a failed stream's write as one
+    /// that went.
+    #[test]
+    fn a_link_whose_stream_failed_a_write_answers_its_owed_write_with_the_failure() {
+        let link = trying();
+        assert_eq!(
+            link.write_owed_now(),
+            Ok(()),
+            "CONTROL: a stream that writes"
+        );
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(link.lost(), None, "the link stands");
+        assert_eq!(
+            link.write_owed_now(),
+            Err(LostCause::OsError(BROKEN_NUMBER))
         );
     }
 

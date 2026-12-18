@@ -1231,11 +1231,6 @@ pub struct LinkKeys {
     /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
     #[cfg(feature = "shared-key-ids")]
     withheld: Vec<ExprId>,
-    /// The key expressions of this node the link was told under `on-use`, by id: a declaration
-    /// goes to the link only before the first message that names a key by it, and its
-    /// retraction only where the declaration went.
-    #[cfg(feature = "keyexpr-declare-on-use")]
-    told: Vec<ExprId>,
     /// Under the `south-on-interest` value of `key-declaration-demand`, on a link of the
     /// `declared` form ([`Self::on_interest`]): the Interests in key expressions its peer holds.
     #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -1300,8 +1295,6 @@ impl LinkKeys {
             noted_requests: 1,
             #[cfg(feature = "shared-key-ids")]
             withheld: Vec::new(),
-            #[cfg(feature = "keyexpr-declare-on-use")]
-            told: Vec::new(),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             asked: None,
         }
@@ -1319,8 +1312,6 @@ impl LinkKeys {
             requests: Vec::new(),
             noted_requests: noted_requests.max(1),
             withheld: Vec::new(),
-            #[cfg(feature = "keyexpr-declare-on-use")]
-            told: Vec::new(),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             asked: None,
         }
@@ -1480,35 +1471,6 @@ impl LinkKeys {
             return true;
         }
         self.form == KeyWireForm::OnUse
-    }
-
-    /// Whether the link was told the key expression declared under `id`: under every form but
-    /// `on-use` each declaration is told at once, so always.
-    #[cfg(feature = "keyexpr-declare-on-use")]
-    pub fn was_told(&self, id: ExprId) -> bool {
-        !self.declares_on_use() || self.told.contains(&id)
-    }
-
-    /// The link was told the key expression declared under `id`.
-    #[cfg(feature = "keyexpr-declare-on-use")]
-    pub fn note_told(&mut self, id: ExprId) {
-        if self.declares_on_use() && !self.told.contains(&id) {
-            self.told.push(id);
-        }
-    }
-
-    /// Whether the retraction of the key expression declared under `id` goes to the link: under
-    /// `on-use` only where the declaration went, which the link then forgets.
-    #[cfg(feature = "keyexpr-declare-on-use")]
-    pub fn retracts(&mut self, id: ExprId) -> bool {
-        if !self.declares_on_use() {
-            return true;
-        }
-        let at = self.told.iter().position(|told| *told == id);
-        if let Some(at) = at {
-            self.told.swap_remove(at);
-        }
-        at.is_some()
     }
 
     /// Keep the key form of the request `rid` that arrived as `(id, suffix)` with the mapping bit
@@ -3252,41 +3214,19 @@ mod forms_tests {
         );
     }
 
-    /// A link under `on-use` is told a declaration once, at its first use, and is sent its
-    /// retraction only where it was told it, which it then forgets; a key it names outside a first
-    /// use goes whole. Turned red by a link that counts a declaration told before it was, that
-    /// retracts one it never told, or that names a token's key by a declaration.
+    /// A link under `on-use` declares at a first use and names a key outside one whole, and one
+    /// of the `declared` form does neither. What its peer was told is the link's record of its
+    /// declarations (`declared_keyexprs::LinkKeyexprs::was_told`). Turned red by `on-use` read as
+    /// the `declared` form, or by a key outside a first use named by a declaration.
     #[cfg(feature = "keyexpr-declare-on-use")]
     #[test]
-    fn an_on_use_link_retracts_only_what_it_was_told() {
-        let mut on_use = LinkKeys::of_form(KeyWireForm::OnUse);
+    fn an_on_use_link_declares_at_a_first_use_and_names_other_keys_whole() {
+        let on_use = LinkKeys::of_form(KeyWireForm::OnUse);
         assert!(on_use.declares_on_use());
         assert_eq!(on_use.key_wire("lab/rig", false), KeyWire::Literal);
         assert_eq!(on_use.key_wire("lab/rig", true), KeyWire::Literal);
-        assert!(!on_use.was_told(7), "nothing is told before a first use");
-        on_use.note_told(7);
-        on_use.note_told(7);
-        assert!(on_use.was_told(7));
-        assert!(!on_use.was_told(9));
-        assert!(
-            !on_use.retracts(9),
-            "a declaration never told is not retracted"
-        );
-        assert!(on_use.retracts(7));
-        assert!(
-            !on_use.retracts(7),
-            "a declaration told twice is one declaration, retracted once"
-        );
-        assert!(
-            !on_use.was_told(7),
-            "a retracted declaration is told again at its next use"
-        );
-
-        let mut declared = LinkKeys::of_form(KeyWireForm::Declared);
+        let declared = LinkKeys::of_form(KeyWireForm::Declared);
         assert!(!declared.declares_on_use(), "CONTROL: upstream's form");
-        assert!(declared.was_told(7), "every declaration is told at once");
-        declared.note_told(7);
-        assert!(declared.retracts(7) && declared.retracts(9));
     }
 
     /// A link of the `declared` form under `south-on-interest` is told its declarations at their

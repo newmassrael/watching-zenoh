@@ -28,7 +28,13 @@
 #
 #   bash scripts/verify.sh asan tests library/wz-capi-pico -- files::coop_sends_overlap::
 #
-# A unit whose filters match no test fails, as any unit that runs none does.
+# A unit whose filters match no test fails, as any unit that runs none does, and so does a unit one of
+# whose filters no test passed under.
+#
+# WZ_VERIFY_BUDGET_S, when set, is the seconds since this script started past which it starts no
+# further unit of a lane's tests: the units left are named, as `<unit>.<crate>`, the parts of
+# `verify_plan.py --parts`, and the lane fails with no verdict for them, so a job's own time limit
+# never ends a run that said nothing of what it did not reach.
 #
 # Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
 # deploy/coverage_floor.json (scripts/wz-verify.sh coverage_floor_gate).
@@ -60,6 +66,11 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo_root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$repo_root" || exit 2
 out_home="$(realpath -m "${WZ_VERIFY_HOME:-$WZ_ARTIFACTS/target/verify}")"
+budget="${WZ_VERIFY_BUDGET_S:-}"
+if [[ -n "$budget" && ! "$budget" =~ ^[1-9][0-9]*$ ]]; then
+    echo "verify.sh: WZ_VERIFY_BUDGET_S is $budget, not a whole number of seconds" >&2
+    exit 2
+fi
 build_home="$(realpath -m "$WZ_ARTIFACTS/target/verify")"
 plan_py="$repo_root/scripts/lib/verify_plan.py"
 channel=""
@@ -211,26 +222,42 @@ run_unit() {
 # Every unit of unit_lines under COMMAND..., past a failure: test_lane LANE COMMAND...
 test_lane() {
     local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env harness
-    local -a ue=()
+    local -a ue=() unrun=()
     shift
     mkdir -p "$out_home/$lane"
+    local -a filters=()
     for line in "${unit_lines[@]}"; do
         IFS='|' read -r id crate cargo_args test_args unit_env harness <<<"$line"
+        if [[ -n "$budget" ]] && ((SECONDS >= budget)); then
+            unrun+=("$id.$crate")
+            continue
+        fi
         # The tests named take the place of the unit's own filters; its harness arguments stay.
         if ((${#picked[@]})); then
             test_args="${picked[*]}"
         fi
+        read -r -a filters <<<"$test_args"
         test_args="$test_args${harness:+ $harness}"
         # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
         read -r -a ue <<<"$unit_env"
-        if run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
+        if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
             env "${ue[@]}" "$@"; then
-            ran=$((ran + 1))
-        else
             fail=1
+        # Each filter is held to a test that passed under it: one whose tests the build left out,
+        # or the interpreter ignores, reads nothing while the unit passes on the others'.
+        elif ((${#filters[@]})) && ! python3 "$plan_py" --filtered "$out_home/$lane/$id-$crate.log" "${filters[@]}"; then
+            echo "verify.sh: FAIL $lane $id $crate -- a filter it names ran no test; log $out_home/$lane/$id-$crate.log" >&2
+            fail=1
+        else
+            ran=$((ran + 1))
         fi
     done
     echo "verify.sh: $lane -- $ran of ${#unit_lines[@]} unit(s) passed"
+    if ((${#unrun[@]})); then
+        echo "verify.sh: FAIL $lane -- no verdict: parts not run within WZ_VERIFY_BUDGET_S=${budget}s:" \
+            "${unrun[*]}" >&2
+        fail=1
+    fi
     return "$fail"
 }
 

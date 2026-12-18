@@ -116,6 +116,7 @@ mod host {
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::host::TcpDial::of_layer(layer).keeping_alive(policy.tcp_keepalive()),
         )
+        .binding_interfaces(policy.udp_interface_bind())
         .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)
             .closed()

@@ -74,7 +74,7 @@ fn heard_by(router: &super::sim::StandIn) -> Vec<String> {
 /// subscriber the samples under it with the namespace taken off; a sample outside the namespace,
 /// which the subscriber's bare key would match, is dropped. Turned red by a link whose actions
 /// carry no namespace (`LinkMaking::tell_made`), by a declaration or a put sent undecorated
-/// (`SessionLinkActions::send_owned_declaration`, `LinkLeg::owned_push`), or by an ingress that
+/// (`SessionLinkActions::dispatch_written`, `LinkLeg::owned_push`), or by an ingress that
 /// keeps what lies outside.
 #[test]
 #[cfg(feature = "push")]

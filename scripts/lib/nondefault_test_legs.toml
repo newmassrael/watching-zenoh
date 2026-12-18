@@ -2398,6 +2398,13 @@
 "wz-capi-coop:tests::host_serial:::b124630a queryable" = ""
 "wz-capi-coop:tests::host_serial:::b124630a serial-host" = ""
 
+# The host's `tls/` links of a pre-shared key on TLS 1.2 and its one suite
+# (`link-tls-psk-legacy-suite`): two sessions over a link of one key carry a put and a dial of
+# another key is refused (`tests::host_tls::`).
+"wz-capi-coop:tests::host_tls:::04a0565e" = "wz-capi-coop|hook|tests::host_tls::|"
+"wz-capi-coop:tests::host_tls:::04a0565e link-tls-psk-legacy-suite" = ""
+"wz-capi-coop:tests::host_tls:::04a0565e listen" = ""
+
 # The host's `tls/` links with a pre-shared key (`link-tls-psk`): two sessions over a link of one
 # key carry a put and a dial of another key is refused (`tests::host_tls::`), beside the
 # certificate links of the same module.
@@ -3646,6 +3653,7 @@
 "wz-capi-pico:*:24b1f6a5 config-policy" = ""
 "wz-capi-pico:*:24b1f6a5 conformance-digest" = ""
 "wz-capi-pico:*:24b1f6a5 congestion-control-check" = ""
+"wz-capi-pico:*:24b1f6a5 connect-joins-group" = ""
 "wz-capi-pico:*:24b1f6a5 connectivity" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
 "wz-capi-pico:*:24b1f6a5 device-requires" = ""
@@ -3655,6 +3663,8 @@
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
+"wz-capi-pico:*:24b1f6a5 group-port-kept" = ""
 "wz-capi-pico:*:24b1f6a5 group-rx-burst" = ""
 "wz-capi-pico:*:24b1f6a5 group-tx-coalesce" = ""
 "wz-capi-pico:*:24b1f6a5 handshake-regions" = ""
@@ -3667,6 +3677,7 @@
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-beside-unicast" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
+"wz-capi-pico:*:24b1f6a5 multicast-loopback" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
 "wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
 "wz-capi-pico:*:24b1f6a5 peer-close-final" = ""
@@ -3834,6 +3845,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 config-policy" = ""
 "wz-capi-pico:--test-target=it:80ccec16 conformance-digest" = ""
 "wz-capi-pico:--test-target=it:80ccec16 congestion-control-check" = ""
+"wz-capi-pico:--test-target=it:80ccec16 connect-joins-group" = ""
 "wz-capi-pico:--test-target=it:80ccec16 connectivity" = ""
 "wz-capi-pico:--test-target=it:80ccec16 declaration-refusal-excludes" = ""
 "wz-capi-pico:--test-target=it:80ccec16 device-requires" = ""
@@ -7522,6 +7534,7 @@
 "wz-session-core:*:991a4e99 declare-interest" = ""
 "wz-session-core:*:991a4e99 declare-keyexpr" = ""
 "wz-session-core:*:991a4e99 declare-queryable" = ""
+"wz-session-core:*:991a4e99 declare-relay" = ""
 "wz-session-core:*:991a4e99 declare-subscriber" = ""
 "wz-session-core:*:991a4e99 declare-token" = ""
 "wz-session-core:*:991a4e99 declare-undeclare" = ""
@@ -8028,6 +8041,12 @@
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
 
+# The declarations a node relays, written by the one writer, in a build of `declare-relay` and no
+# declaration plane.
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes|"
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
+
 # A reply whose key a deployment's shared ids name (`lent_response`'s mirrored key): written by
 # the direct writer as the codec's owned reply names it. Its test is built with
 # `shared-key-ids`; the filter is the module path.
@@ -8305,6 +8324,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-congestion-control-check" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
@@ -8320,6 +8340,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-local-queryable" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-local-subscriber" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-declarations" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-loopback" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-send-hold" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-outbound-key-canon" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-query-replies-with-final" = ""
@@ -8697,6 +8718,22 @@
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 tx-lend-only" = ""
+
+# The same egress gate in a build that cuts a message too long for a frame into a chain
+# (`transport-fragmentation`): the leg below has none, so the put promised room for a chain and
+# a pass of a chain run here, where the leg below runs the long put a build without it refuses.
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba" = "wz-session-core|hook|session_actions::bundle_tests::egress_gate::|"
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-linkstate" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-request" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba codec-response" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-interest" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-subscriber" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba reply-egress-gate" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba transport-fragmentation" = ""
 
 # The egress gate a link's owner installs on everything the link sends
 # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
@@ -9744,6 +9781,12 @@
 "wz-session-mcu:client_node:::0b24a11c" = "wz-session-mcu|hook|client_node::|"
 "wz-session-mcu:client_node:::0b24a11c client-node" = ""
 
+# The dialer alone (`dial`), the build of a firmware that dials a router it was built to know and
+# takes no admin space: its own module (`dial::`), a dial held to its node under each value of
+# the session's `establishment-failure`.
+"wz-session-mcu:dial:::35b2f97e" = "wz-session-mcu|hook|dial::|"
+"wz-session-mcu:dial:::35b2f97e dial" = ""
+
 # And with `transport-batching`: the group's batch window holds the session's messages in one
 # frame until it is flushed (`group_drive::stage::tests`), and the rest of the group's suite
 # runs with the window built and closed, a JOIN and a Close each flushing what it holds first.
@@ -9943,6 +9986,14 @@
 "wz-tls-mbedtls:tests::psk:::b16a0f46 host-lock" = ""
 "wz-tls-mbedtls:tests::psk:::b16a0f46 psk" = ""
 "wz-tls-mbedtls:tests::psk:::b16a0f46 vendored" = ""
+
+# A stream's key on TLS 1.2 and its one suite (`psk-legacy-suite`): two ends of it carry data, its
+# client offers TLS 1.2 and that suite alone, and a hello of the key on TLS 1.3 is refused for its
+# suite (`tests::psk::`), where the default's tests of TLS 1.3 are not built.
+"wz-tls-mbedtls:tests::psk:::ea50c5fc" = "wz-tls-mbedtls|hook|tests::psk::|"
+"wz-tls-mbedtls:tests::psk:::ea50c5fc host-lock" = ""
+"wz-tls-mbedtls:tests::psk:::ea50c5fc psk-legacy-suite" = ""
+"wz-tls-mbedtls:tests::psk:::ea50c5fc vendored" = ""
 
 # The material a channel is made of, in the build that runs no channel (`channel` off) and links no
 # runtime: an identity, the roots and a chain's expiry. No filter, so a test added there is claimed.

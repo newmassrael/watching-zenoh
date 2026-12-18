@@ -25,7 +25,7 @@ use crate::LinkCount;
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::session_drive::{
-    LinkWait, LinkWaits, LinksRefused, Locator, OpenedLink, SessionLinks, WaitOn,
+    BodyPlace, LinkWait, LinkWaits, LinksRefused, Locator, SessionLinks, WaitOn,
 };
 use wz_runtime_posix::host;
 use wz_session_core::link_life::LinkPhase;
@@ -351,6 +351,8 @@ impl LinkWaits for KeptWaits {
 }
 
 impl SessionLinks<LinkCount> for Refusals {
+    type Body = <HostLinks as SessionLinks<LinkCount>>::Body;
+
     type Pump = <HostLinks as SessionLinks<LinkCount>>::Pump;
 
     type Dial = <HostLinks as SessionLinks<LinkCount>>::Dial;
@@ -370,8 +372,12 @@ impl SessionLinks<LinkCount> for Refusals {
         }
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-        self.inner.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.inner.open_acceptor_in(port, place)
     }
 
     // The session's tables reach the links it dials through, as they reach the host's links.
@@ -383,6 +389,8 @@ impl SessionLinks<LinkCount> for Refusals {
     // lent and of nothing else: a link of the host's opened in none would be refused.
     const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
+    const LINKS_TAKE_CELLS: bool = <HostLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
+
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
     }
@@ -391,10 +399,15 @@ impl SessionLinks<LinkCount> for Refusals {
         self.inner.lend_cells(cells);
     }
 
-    fn open_initiator(
+    fn link_cells(&self) -> <LinkCount as CountKind>::Cells {
+        self.inner.link_cells()
+    }
+
+    fn open_initiator_in(
         &self,
         _to: Locator,
-    ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
+        _: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
         self.dials.fetch_add(1, Ordering::SeqCst);
         Err(LinkOpenError::Refused)
     }

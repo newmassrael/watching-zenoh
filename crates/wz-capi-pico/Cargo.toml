@@ -52,7 +52,7 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk", "link-dtls"] },
+    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk", "link-tls-psk-legacy-suite", "link-dtls"] },
     { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
@@ -71,6 +71,7 @@ feature-sets = [
         "instance-key",
         "link-tls",
         "link-dtls",
+        "link-tls-psk-legacy-suite",
         "tls-material-at-link",
         "tls-empty-roots-refused",
         "message-catalog",
@@ -250,7 +251,17 @@ multicast-transport = [
 # group-beside-links form. This door never asks for either: `z_open` joins a group as the
 # session's one transport.
 multicast-beside-unicast = [
+    "group-port-kept",
     "wz-capi-coop?/multicast-beside-unicast",
+]
+# `connect-joins-group`: a connect locator that names a group joined as the session's one
+# transport, under the session's policy of the same name (wz-own). Off, as zenoh-pico's connect
+# opens no multicast link (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_link(`), such
+# a locator is dialled as a unicast UDP endpoint, and a group is joined only from the listen
+# locator: the library links no reading of a group off the connect locators.
+connect-joins-group = [
+    "multicast-transport",
+    "wz-session-core/carries-connect-joins-group",
 ]
 # `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
 # sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
@@ -272,6 +283,7 @@ session-groups = [
     "unstable-api",
     "multicast-transport",
     "multicast-beside-unicast",
+    "multicast-loopback",
     "wz-capi-coop?/runtime-plan",
 ]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
@@ -1202,6 +1214,24 @@ group-tx-coalesce = [
 # Off in a build that names nothing and in the zenoh-pico preset: a group's socket is read a
 # datagram a call, as zenoh-pico's link reads it.
 group-rx-burst = ["wz-capi-coop?/group-rx-burst"]
+# `group-own-source-filter`: a group's joined socket given the kernel's filter of the member's own
+# datagrams, so they never wake its reader (`wz-capi-coop`'s feature of the same name). Off in a
+# build that names nothing and in the zenoh-pico preset: those datagrams reach the joined socket and
+# its receive drops each by its source address and port, as zenoh-pico's group read drops them.
+group-own-source-filter = ["wz-capi-coop?/group-own-source-filter"]
+# `group-port-kept`: the port a group named on port 0 was given at its first join, kept for its
+# joins again (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in
+# the zenoh-pico preset: each join binds the port the group's endpoint names, as zenoh-pico's open
+# binds its locator's, and no table of the groups' ports is held.
+group-port-kept = ["wz-capi-coop?/group-port-kept"]
+# `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in the
+# zenoh-pico preset: the policy holds os-default alone, as no socket of zenoh-pico's sets the
+# loopback, and a config that states on or off is refused by name.
+multicast-loopback = [
+    "wz-capi-coop?/multicast-loopback",
+    "wz-session-core/carries-multicast-loopback",
+]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
@@ -1860,10 +1890,10 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # is the one every capability carries and turns nothing on.
 tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tls"]
-# A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates: the
+# A `tls/` endpoint whose link is made of a pre-shared key in place of certificates: the
 # endpoint's `psk` (hex) and `psk_identity` keys, read from its locator alone and never from the
-# session's config, run over Mbed TLS's session of such a key (TLS 1.2, the one suite
-# TLS_PSK_WITH_AES_128_GCM_SHA256, no certificate read). A locator that states one of the two
+# session's config, run over Mbed TLS's session of such a key (TLS 1.3 with the ephemeral
+# exchange beside the key, no certificate read). A locator that states one of the two
 # without the other, a key that is not hex of 16 to 32 bytes, an identity of no bytes or past 128,
 # or either beside mutual TLS or a certificate or key of its own, is refused at `z_open` with
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
@@ -1874,6 +1904,11 @@ link-tls-psk = [
     "wz-platform/tls-psk",
     "wz-session-core/carries-tls-psk-at-link",
 ]
+# A `tls/` endpoint's pre-shared key spoken on TLS 1.2 and its one suite,
+# TLS_PSK_WITH_AES_128_GCM_SHA256, in place of TLS 1.3's exchange, for a peer that speaks no other:
+# the same keys read the same way (`link-tls-psk`), and neither end meets an end of a build
+# without it. A wz extension, off by default (`deploy/wz-config.toml`).
+link-tls-psk-legacy-suite = ["link-tls-psk", "wz-capi-coop/link-tls-psk-legacy-suite"]
 # The `dtls/` link, dial and listen: a session's batches as datagrams of a DTLS 1.2 session
 # (RFC 6347) over the host's UDP sockets, one record each, under the endpoint's pre-shared key
 # (`psk` and `psk_identity`, read as a `tls/` endpoint's are, with `link-tls-psk`). The link is
@@ -1882,9 +1917,12 @@ link-tls-psk = [
 # by the address each datagram came from as a `udp/` listener's peers are (`udp-listen`, which it
 # turns on). A `dtls/` endpoint that states no key, half of one,
 # or one beside mutual TLS or a certificate or key is refused at `z_open` with
-# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built
-# on Linux and QNX alone (`wz-tls-mbedtls` refuses any other target by name): without it a
-# `dtls/` endpoint is a scheme the build has no link for.
+# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built on
+# every host the library is (over the host's UDP sockets): without it a `dtls/` endpoint is a
+# scheme the build has no link for. A `tls/` endpoint whose `transport` key
+# is `dtls` is the `dtls/` link of its address (`tls`, as with no such key, its stream; any other
+# value `_Z_ERR_CONFIG_INVALID_VALUE`), read from the endpoint alone, so one session's endpoints
+# may name both; without this feature such an endpoint is a link the build has none of.
 link-dtls = ["link-tls-psk", "udp-listen", "wz-capi-coop/link-dtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
@@ -2005,7 +2043,11 @@ pinning-lock = [
     "multicast-send-hold",
     "group-tx-coalesce",
     "group-rx-burst",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
     "multicast-beside-unicast",
+    "connect-joins-group",
     "group-shared-port",
     "session-groups",
     "advanced-source-retention",
@@ -2091,6 +2133,7 @@ pinning-lock = [
     "tls-empty-roots-refused",
     "tls-mbedtls",
     "link-tls-psk",
+    "link-tls-psk-legacy-suite",
     "link-dtls",
     "transport-link-ws",
     "transport-link-serial",
@@ -2356,6 +2399,9 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
 # The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
 wz-heap = { path = "../wz-heap", default-features = false }
+# The ownership kernel's reach of a parent that counts nothing (`Under`), which what lies in a
+# session's own places reads the session's engine by: no `std`, nothing allocated.
+wz-own = { path = "../wz-own" }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).

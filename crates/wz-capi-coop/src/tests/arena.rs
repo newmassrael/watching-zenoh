@@ -213,10 +213,14 @@ pub(super) fn plan_into<
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     #[cfg(not(wz_on_use))]
-    let holds = crate::Session::<L, C>::open_holds(
-        <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-        runtime,
-    );
+    let holds = crate::engine::OpenHolds {
+        links_in_place:
+            !<L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINKS_TAKE_CELLS,
+        ..crate::Session::<L, C>::open_holds(
+            <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            runtime,
+        )
+    };
     #[cfg(wz_on_use)]
     let holds = crate::Session::<L, C>::open_holds();
     #[cfg(feature = "lookup-walk")]
@@ -762,13 +766,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
         1,
         "one record for the table of slots"
     );
-    let mut session =
+    let session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = listening.transport().links_from(&mut lend);
-    let ports = listening.transport().ports_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    // SAFETY: the arena was reserved by `listening`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let ports = listening.transport().ports_from(&laid);
     let table = ports.expect("a table for the ports").slots();
     assert_eq!(
         (table.capacity(), table.size()),
@@ -795,13 +797,11 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
         dialling.rows().all(|row| !PORT_PARTS.contains(&row.part())),
         "a session that listens on nothing lays out no row of the ports: {dialling:?}"
     );
-    let mut session =
+    let session =
         SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = dialling.transport().links_from(&mut lend);
-    let ports = dialling.transport().ports_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    // SAFETY: the arena was reserved by `dialling`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let ports = dialling.transport().ports_from(&laid);
     assert!(
         ports.is_none(),
         "a session that listens on nothing is lent no table for ports"
@@ -1075,13 +1075,10 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         row(&plan, "link group receive record").count,
         usize::from(asked != 0)
     );
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = plan.transport().links_from(&mut lend);
-    let groups = plan.transport().group_rx_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let groups = plan.transport().group_rx_from(&laid);
     let table = groups.expect("a table for the groups");
     assert_eq!((table.capacity(), table.size()), (asked, bytes));
 
@@ -1091,13 +1088,10 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
             .all(|row| !row.part().starts_with("link group receive")),
         "a config that names no group plans no table of them: {none:?}"
     );
-    let mut session =
-        SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    #[cfg(wz_links_lent)]
-    let _links = none.transport().links_from(&mut lend);
-    let groups = none.transport().group_rx_from(&mut lend);
-    lend.whole().expect("the plan lays the links out");
+    let session = SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
+    // SAFETY: the arena was reserved by `none`, whose tables are made of it once.
+    let laid = unsafe { session.laid() };
+    let groups = none.transport().group_rx_from(&laid);
     assert!(groups.is_none(), "and lends none");
 }
 
@@ -2327,29 +2321,12 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
         row(&plan, "link transmit slots").entry_bytes,
         LINK_TX_SLOTS * batch
     );
-    let links: usize = plan
-        .rows()
-        .filter(|row| row.part().starts_with("link "))
-        .map(|row| row.span().expect("within the address space"))
-        .sum();
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.placer();
-    let tables = plan.transport().links_from(&mut lend).tables;
-    lend.whole().expect("the plan lays the links out");
-    assert_eq!(session.arena_mut().high_water(), links);
-    for row in plan.rows().filter(|row| !row.part().starts_with("link ")) {
-        let bytes = row.bytes().expect("within the address space");
-        let _span: BoundedVec<u8, { usize::MAX }, Lent> = session
-            .arena_mut()
-            .lend(bytes)
-            .expect("the arena is laid out for every row");
-    }
-    assert_eq!(
-        Some(session.arena_mut().high_water()),
-        plan.reserved_bytes(),
-        "the links' rows and the others take the whole arena and no more"
-    );
+    let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
+    let tables = plan
+        .transport()
+        .links_from(&unsafe { session.laid() })
+        .tables;
     let claimed: Vec<_> = (0..held)
         .map(|_| tables.claim().expect("a link's buffers"))
         .collect();
@@ -2391,21 +2368,23 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             (buffers.count, CELL_HEAD),
             "a head for each buffer"
         );
-        let links: usize = plan
-            .rows()
-            .filter(|row| row.part().starts_with("link "))
-            .map(|row| row.span().expect("within the address space"))
-            .sum();
-        let mut session =
-            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-        let mut lend = session.placer();
-        let _tables = plan.transport().links_from(&mut lend);
-        lend.whole().expect("the plan lays the links out");
+        let rows = plan.transport().link_rows();
+        let cells = buffers.span().zip(heads.span()).map(|(b, h)| b + h);
         assert_eq!(
-            session.arena_mut().high_water(),
-            links,
-            "the links' rows are what their lend takes, a batch of {batch}"
+            wz_session_core::bounded::Arena::counted_cells_bytes(rows.rx_len, rows.rx_buffers)
+                .and_then(wz_session_core::bounded::Arena::span),
+            cells,
+            "the receive cells take the buffers' and the heads' rows, a batch of {batch}"
         );
+        assert_eq!(
+            cells.map(|cells| rows.rx_at.past(cells)),
+            Some(rows.tx_at),
+            "the transmit rings lie past the receive cells, a batch of {batch}"
+        );
+        let session =
+            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+        // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
+        let _tables = plan.transport().links_from(&unsafe { session.laid() });
     }
 }
 
@@ -2906,12 +2885,29 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     );
     let of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
     assert_eq!(of_peer.len(), client.rows().count());
+    // A table's record is the span ahead of its entries, a link for each of them
+    // (`ArenaRow::record`): sized by the peer's own count of entries, not item for item.
+    let records: Vec<_> = peer.rows().filter_map(|row| row.record()).collect();
     for (theirs, ours) in of_peer.into_iter().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
             "the same rows in the same order"
         );
+        if let Some(record) = records.iter().find(|record| record.part() == theirs.part()) {
+            assert_eq!(
+                (theirs.count, theirs.entry_bytes),
+                (record.count, record.entry_bytes),
+                "{}: the record of the peer's own table",
+                theirs.part()
+            );
+            assert!(
+                theirs.entry_bytes >= ours.entry_bytes,
+                "{}: a record of more entries is no smaller",
+                theirs.part()
+            );
+            continue;
+        }
         if POOL_PARTS.contains(&theirs.part()) {
             assert!(
                 theirs.entry_bytes >= ours.entry_bytes,
@@ -2932,8 +2928,10 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             continue;
         }
         assert_eq!(
-            theirs.entry_bytes, ours.entry_bytes,
-            "a face's and a link's items are the same size on either"
+            theirs.entry_bytes,
+            ours.entry_bytes,
+            "{}: a face's and a link's items are the same size on either",
+            theirs.part()
         );
         // The peer listens and dials nothing: no link and no face of the dial role's. Its links
         // share the preset's pool of receive buffers, of which the client's one link takes one.
@@ -3244,6 +3242,16 @@ impl Recorded {
         assert!(reserved > 0, "the arena was reserved before the refusal");
         assert_eq!(self.released.load(Ordering::SeqCst), reserved);
     }
+
+    /// Nothing reserved, so nothing to give back.
+    fn never_taken(&self) {
+        assert_eq!(self.reserves.load(Ordering::SeqCst), 0, "no block reserved");
+        assert_eq!(
+            self.releases.load(Ordering::SeqCst),
+            0,
+            "nothing given back"
+        );
+    }
 }
 
 impl ArenaMemory for Recorded {
@@ -3263,9 +3271,13 @@ impl ArenaMemory for Recorded {
 }
 
 /// An open refused once its arena has lent every table (an endpoint's text longer than a row,
-/// which the source writes after the lend) lets go of what it was lent whole: its tables, then
-/// the arena, given back once and every byte of it. Turned red by a value of the lent tables that
-/// keeps the arena past a refusal, or gives it back twice.
+/// which the lend writes into its row after its one pass) lets go of what it was lent whole: the
+/// runtime the lend made in its span and the places it reserved, its tables, then the arena, given
+/// back once and every byte of it; where the block holds the tables the refusal comes before any
+/// part is written where the engine is kept, and where they take their memory on use the lend's
+/// hold lets go of the parts written. Turned red by a value of the lent tables that keeps the arena
+/// past a refusal, a refusal that passes over the runtime (which holds a count of the arena's
+/// memory), or one that gives it back twice.
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
     use crate::arena::{OpenStorage, PlanFrom};
@@ -3334,13 +3346,11 @@ fn a_session_let_go_of_whole_gives_its_arena_back_once() {
     });
 }
 
-/// An open refused at its drawn zid (a source that gives nothing, for a config that states no zid),
-/// once its arena lent every table, its texts were written and its entropy's cell was taken, lets
-/// go of what it was lent whole: the cell, the tables, then the arena, given back once and every
-/// byte of it. Turned red by a refusal after the lend that keeps the arena past it, or gives it
-/// back twice.
+/// An open refused at its drawn zid (a source that gives nothing, for a config that states no zid)
+/// is refused before its image is taken: the zid reads nothing of the image, so no block is
+/// reserved and none given back. Turned red by a zid drawn after the image is taken.
 #[test]
-fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
+fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
     use crate::arena::{OpenStorage, PlanFrom};
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::policy::ZidDerivation;
@@ -3374,15 +3384,78 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
             )
             .err();
         assert_eq!(refused, Some(OpenError::EntropyUnavailable));
-        recorded.given_back_once();
+        recorded.never_taken();
+    });
+}
+
+/// The zid is the first of the open's refusals of what it is handed, as zenoh-pico's `z_open`
+/// checks its zid before it allocates its session or reads a locator
+/// (`vendor/zenoh-pico/src/api/api.c` @ `_z_id_t zid = _z_session_get_zid(cfg);`): a source that
+/// gives nothing, for a config that states no zid, is refused as such over a memory that holds
+/// nothing and a text longer than a row. Turned red by the zid drawn after the image is taken or
+/// after the texts are written.
+#[test]
+fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
+    use crate::arena::{OpenStorage, PlanFrom};
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+    use wz_session_core::policy::ZidDerivation;
+
+    struct Dry;
+    impl EntropySource for Dry {
+        fn try_fill_bytes(&mut self, _buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            Err(EntropyUnavailable)
+        }
+    }
+
+    /// A memory that holds nothing: every reserve refused.
+    struct NoRoom;
+    impl ArenaMemory for NoRoom {
+        fn reserve(&self, _layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+            None
+        }
+
+        unsafe fn release(&self, _base: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
+            unreachable!("a memory that reserves nothing is given nothing back")
+        }
+    }
+    static NO_ROOM: NoRoom = NoRoom;
+
+    let long = format!("tcp/127.0.0.1:{}", "7".repeat(caps::MAX_LOCATOR_LEN));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_zid_derivation(ZidDerivation::Random)
+            .expect("a host build allows every value of the zid derivation");
+        let open = |memory: &'static dyn ArenaMemory| {
+            sim.try_open_made_in(
+                Dry,
+                || CoopConfig {
+                    zid: None,
+                    endpoints: vec![long.clone()],
+                    ..client_config()
+                },
+                policy,
+                OpenStorage {
+                    memory,
+                    plan: PlanFrom::config(),
+                },
+            )
+            .err()
+        };
+        assert_eq!(open(&NO_ROOM), Some(OpenError::EntropyUnavailable));
+        let recorded = Recorded::leaked();
+        assert_eq!(open(recorded), Some(OpenError::EntropyUnavailable));
+        recorded.never_taken();
     });
 }
 
 /// An open refused at its last refusal, the heap's book of its udp ports (links whose book the heap
-/// refuses), once its runtime was made of the place it read out of its lend, its ports were handed
-/// to its links and its rooms, faces and admission were made beside the lend, lets go of the lend
-/// once, where it lies: what it made beside the lend, then the tables, then the arena, given back
-/// once and every byte of it. Turned red by a refusal there that leaves the lend held (its arena
+/// refuses), once its lend made its runtime, reserved its places and lent its links their records,
+/// lets go of what it was lent once: the runtime and the places, then the tables, then the arena,
+/// given back once and every byte of it. Where the block holds the tables the book is made before
+/// any part is written where the engine is kept; where they take their memory on use it is the
+/// lend's hold's last refusal. Turned red by a refusal there that leaves the lend held (its arena
 /// kept), lets go of it twice, or keeps the runtime that holds a count of the arena's memory.
 #[cfg(feature = "udp-listen")]
 #[test]
@@ -3392,7 +3465,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     use crate::engine::heap_refused;
     use crate::{LinkCount, OpenKeyIds};
     use wz_runtime_coop::link_cells::CountKind;
-    use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
+    use wz_runtime_coop::session_drive::{BodyPlace, Locator, SessionLinks};
     use wz_session_core::transport_refusal::LinkOpenError;
 
     /// The bytes the heap refuses the ports' book.
@@ -3402,6 +3475,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     struct BookRefused(SimLinks);
 
     impl SessionLinks<LinkCount> for BookRefused {
+        type Body = <SimLinks as SessionLinks<LinkCount>>::Body;
+
         type Pump = <SimLinks as SessionLinks<LinkCount>>::Pump;
 
         type Dial = <SimLinks as SessionLinks<LinkCount>>::Dial;
@@ -3418,22 +3493,26 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             }
         }
 
-        fn open_acceptor(
+        fn open_acceptor_in(
             &self,
             port: u16,
-        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-            self.0.open_acceptor(port)
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.0.open_acceptor_in(port, place)
         }
 
-        fn open_initiator(
+        fn open_initiator_in(
             &self,
             to: Locator,
-        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-            self.0.open_initiator(to)
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.0.open_initiator_in(to, place)
         }
 
         // The plan lays the links' cells out by the world's links, as an open over them does.
         const LINK_CELL_BYTES: usize = <SimLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+        const LINKS_TAKE_CELLS: bool = <SimLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
 
         fn link_cell_bytes(&self) -> usize {
             self.0.link_cell_bytes()
@@ -3735,6 +3814,33 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     );
     assert_eq!(*region.region().plan(), as_an_open_reads(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
+}
+
+/// The span an open makes its runtime in untested (`RuntimeTables::laid_runtime`) is laid out by
+/// its plan, one row of the bytes the runtime of the session's tables is placed in, whether the
+/// open takes a region laid out when the build was compiled or walks its config: the plan is the
+/// one proof the span holds the runtime; the region lays it where the walk does
+/// (`a_region_with_the_engines_places_holds_every_row_an_open_lays_out`). Turned red by a plan that lays no span for the runtime
+/// (`lay_out_open` not laying `holds.runtime`), or one of other bytes than its layout's.
+#[cfg(not(wz_on_use))]
+#[test]
+fn an_open_plan_lays_out_the_runtimes_span_of_its_layouts_bytes() {
+    use crate::arena::ArenaPart;
+    let bytes = crate::engine::RuntimeTables
+        .placed_bytes::<SetClock>()
+        .expect("the runtime of the session's tables has a layout");
+    let runtime_rows = |plan: &ArenaPlan| {
+        plan.rows()
+            .filter(|row| row.name == ArenaPart::RuntimeState)
+            .map(|row| (row.count, row.entry_bytes))
+            .collect::<Vec<_>>()
+    };
+    let config = dialer_client(caps::MAX_STATIC_CONNECT);
+    let walked = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
+    assert_eq!(runtime_rows(&walked), [(1, bytes)], "the walk's span, once");
+    let region = SimEngine::open_region(dialer_rows(), engine_places())
+        .expect("the engine's places lay out");
+    assert_eq!(region.region().runtime_bytes(), bytes, "the region's span");
 }
 
 /// For a config of each shape a region is laid out for, under the region's limits, the walk an

@@ -23,7 +23,7 @@ use core::ptr::NonNull;
 use wz_capi_port::{AbiPlaces, KindRows, PlaceRow, PlacesPer};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
-use wz_session_core::bounded::Placer;
+use wz_session_core::bounded::{At, Laid};
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::session_tables::EntityKind;
 
@@ -224,6 +224,11 @@ pub(crate) struct PicoPlaces {
     /// The memory of the session's advanced caches, once one was made in its place.
     #[cfg(feature = "advanced")]
     cache: Option<NonNull<CacheMemory>>,
+    /// The lender of the last place of an entity's object lent and not given back, each linking
+    /// the one lent before it (`crate::object_slot::Lender::next`): what the engine's last holder
+    /// walks to retire what an owner still held ([`AbiPlaces::take_orphan`]).
+    #[cfg(feature = "advanced")]
+    standing: Option<NonNull<crate::object_slot::Lender>>,
 }
 
 // SAFETY: the places are addresses in the session's region, or allocations the places took, which
@@ -247,6 +252,8 @@ impl PicoPlaces {
             },
             #[cfg(feature = "advanced")]
             cache: None,
+            #[cfg(feature = "advanced")]
+            standing: None,
         }
     }
 
@@ -327,6 +334,41 @@ impl PicoPlaces {
         Self::row_of(kind).is_some_and(|row| self.give_back(row, at))
     }
 
+    /// Hold the place whose lender lies at `lender` standing, until it goes back
+    /// ([`Self::give_back_lent`]) or the engine's last holder takes it as an orphan.
+    ///
+    /// The lender is written whole in a place these places lent, and stays there until the place
+    /// goes back.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn stand(&mut self, mut lender: NonNull<crate::object_slot::Lender>) {
+        // SAFETY: the lender lies in a place these places lent, read and written under the
+        // session's lock alone, which the call holds.
+        unsafe { lender.as_mut() }.next = self.standing.replace(lender);
+    }
+
+    /// Give back `at`, the place of an object of `kind` whose lender lies at `lender`, taken off
+    /// the places held standing first ([`Self::stand`]); a place the engine's last holder took
+    /// as an orphan is found standing no more. `false`, changing nothing more, for a place these
+    /// places did not lend.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn give_back_lent(
+        &mut self,
+        (kind, at, lender): (EntityKind, NonNull<u8>, NonNull<crate::object_slot::Lender>),
+    ) -> bool {
+        let mut link = &mut self.standing;
+        while let Some(mut standing) = *link {
+            if standing == lender {
+                // SAFETY: a lender these places hold standing lies in a place they lent, reached
+                // under the session's lock alone.
+                *link = unsafe { standing.as_mut() }.next.take();
+                break;
+            }
+            // SAFETY: as above.
+            link = &mut unsafe { standing.as_mut() }.next;
+        }
+        self.give_back_object((kind, at))
+    }
+
     /// The place of the session's value, once, for the value to be made in and then kept
     /// ([`Self::keep_value`]): `None` when it was claimed, or the session holds none.
     #[cfg(feature = "publisher-settings")]
@@ -399,9 +441,22 @@ impl PicoPlaces {
 impl AbiPlaces for PicoPlaces {
     const ROWS: &'static [PlaceRow] = &ROWS;
 
-    fn lent_from(lend: &mut Placer<'_>, rows: &KindRows) -> Self {
+    /// The last place of an entity's object still standing, taken off the places held standing,
+    /// retired by its owner's body and given back ([`crate::object_slot::retire_orphan`]).
+    #[cfg(feature = "advanced")]
+    fn take_orphan(&mut self, (): ()) -> Option<wz_capi_port::Orphan> {
+        let mut lender = self.standing?;
+        // SAFETY: a lender these places hold standing lies in a place they lent, reached under the
+        // session's lock alone.
+        self.standing = unsafe { lender.as_mut() }.next.take();
+        // SAFETY: the orphan is taken with no holder of the engine left (`AbiPlaces::take_orphan`),
+        // once, as it is taken off the places held standing here.
+        Some(unsafe { wz_capi_port::Orphan::new(lender.cast(), crate::object_slot::retire_orphan) })
+    }
+
+    fn laid(laid: &Laid, mut at: At, rows: &KindRows) -> Self {
         Self::of(ROWS.map(|row| Table {
-            cells: row.lend(lend, rows),
+            cells: row.lend(laid, &mut at, rows),
             #[cfg(feature = "tables-on-use")]
             own: OwnTable::NONE,
         }))

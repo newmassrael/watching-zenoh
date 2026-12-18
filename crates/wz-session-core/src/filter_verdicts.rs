@@ -96,6 +96,16 @@ pub enum PutWay {
     Goes,
 }
 
+/// The verdict a row's `word` was written with ([`FilterVerdicts::publish`]).
+fn verdict_of(word: u32) -> RowVerdict {
+    RowVerdict {
+        holds_back: word & HOLDS_BACK != 0,
+        wanted_here: word & WANTED_HERE != 0,
+        shut_own: word & SHUT_OWN != 0,
+        shut_peers: word & SHUT_PEERS != 0,
+    }
+}
+
 /// The generation half of `filter`'s word.
 fn generation_of(filter: WriteFilterHandle) -> u32 {
     filter.to_bits().get() & GENERATION
@@ -258,16 +268,18 @@ impl FilterVerdicts {
 
     /// Write the word of every row of `rows`, the filters' rows in slot order
     /// (`SessionTables::kept_write_filter_rows`), `read` reading what the rest of the session
-    /// says of the row, and no word where a row was let go of. Under the session's lock, before
+    /// says of the row, handed the verdict the row's word was last written with (`None` where
+    /// none was), and no word where a row was let go of. Under the session's lock, before
     /// it is let go of, so a reader that finds the session held by a later holder reads at least
     /// what this wrote.
     pub fn publish<'r, Key: KeyBacking + 'r>(
         &self,
         rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
-        mut read: impl FnMut(&WriteFilterRow<Key>) -> RowVerdict,
+        mut read: impl FnMut(&WriteFilterRow<Key>, Option<RowVerdict>) -> RowVerdict,
     ) {
         publish_rows(&self.words, &self.written, rows, |filter, row| {
-            let verdict = read(row);
+            let before = word_of(&self.words, filter, PUBLISHED).map(verdict_of);
+            let verdict = read(row, before);
             let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
             if verdict.holds_back {
                 word |= HOLDS_BACK;

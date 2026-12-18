@@ -31,6 +31,7 @@
   <sce:feature name="carries-concurrent-reads"/>
   <sce:feature name="carries-congestion-control-check"/>
   <sce:feature name="carries-connect-holds-endpoint"/>
+  <sce:feature name="carries-connect-joins-group"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>
   <sce:feature name="carries-dial-address-reader"/>
   <sce:feature name="carries-dial-in-flight"/>
@@ -49,6 +50,7 @@
   <sce:feature name="carries-local-queryable"/>
   <sce:feature name="carries-local-subscriber"/>
   <sce:feature name="carries-multicast-declarations"/>
+  <sce:feature name="carries-multicast-loopback"/>
   <sce:feature name="carries-multicast-send-hold"/>
   <sce:feature name="carries-outbound-key-canon"/>
   <sce:feature name="carries-peer-close-final"/>
@@ -94,6 +96,7 @@
   <sce:feature name="declare-interest" requires="alloc codec-declare"/>
   <sce:feature name="declare-keyexpr" requires="alloc codec-declare"/>
   <sce:feature name="declare-queryable" requires="codec-declare"/>
+  <sce:feature name="declare-relay" requires="alloc codec-declare declare-final"/>
   <sce:feature name="declare-subscriber" requires="codec-declare declare-final rx-control rx-push"/>
   <sce:feature name="declare-token" requires="codec-declare rx-control"/>
   <sce:feature name="declare-undeclare" requires="codec-declare"/>

@@ -1,0 +1,8 @@
+title = "the readers' codes and positions are zenoh-pico's"
+design = "docs/size/steps/t-bytes.md"
+section = "5.1"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"
+estimate = [0, 60]

@@ -20,7 +20,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::ip_stack::OwnedHeapLink;
-use crate::session_drive::{Dialled, NoWaits, SessionDatagramLink};
+use crate::session_drive::{Dialled, HeldDial, NoWaits, OpenedLink, SessionDatagramLink};
 use crate::stream_link::StreamEnds;
 
 /// The bytes one end wrote and the other has not read yet.
@@ -186,8 +186,14 @@ impl StreamListen for TestListener {
         self.at
     }
 
-    fn accept(&self) -> Result<Option<TestConnection>, LinkOpenError> {
-        Ok(self.accepting.borrow_mut().pop_front())
+    fn accept(&self, into: &mut Option<TestConnection>) -> Taken {
+        match self.accepting.borrow_mut().pop_front() {
+            Some(connection) => {
+                *into = Some(connection);
+                Taken::Link
+            }
+            None => Taken::Nothing,
+        }
     }
 
     fn step_due_ms(&self) -> Option<u64> {
@@ -303,21 +309,30 @@ struct NoLinks {
 }
 
 impl SessionLinks for NoLinks {
+    type Body = crate::session_drive::HeapBody;
     type Pump = OwnedHeapLink;
-    type Dial = Dialled<OwnedHeapLink>;
+    type Dial = Dialled<crate::session_drive::HeapBody>;
     type Group = crate::group_transport::NoGroup;
-    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+    type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
         NoWaits
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_acceptor_in(
+        &self,
+        _port: u16,
+        _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        _to: Locator,
+        _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         self.dials.set(self.dials.get() + 1);
         Err(LinkOpenError::Unsupported)
     }
@@ -381,10 +396,10 @@ fn a_dial_and_a_listener_make_a_link_once_the_handshake_is_done() {
         _ => panic!("the handshake done makes the dial's link"),
     };
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("a sound listener")
         .expect("the listener's end of the connection");
-    assert!(listener.accept().expect("a sound listener").is_none());
+    assert!(listener.accepted().expect("a sound listener").is_none());
     assert_eq!(dst(&dialled).as_deref(), Some("quic/192.0.2.1:7447"));
     assert_eq!(dst(&accepted).as_deref(), Some("quic/10.0.0.2:40000"));
     assert_eq!(
@@ -448,7 +463,7 @@ fn a_dial_whose_handshake_fails_is_refused() {
     assert!(dial.poll().is_none());
     assert!(matches!(dial.poll(), Some(Err(LinkOpenError::Refused))));
     assert!(dial.poll().is_none(), "answered once");
-    assert!(listener.accept().expect("a sound listener").is_none());
+    assert!(listener.accepted().expect("a sound listener").is_none());
 }
 
 /// A `quic/` link is made by its handshake on the session's turns: an open that is not asked
@@ -495,9 +510,10 @@ fn a_locator_s_streams_reach_the_host_as_written() {
     };
     let listener = links.open_listener(quic(asked)).expect("a listener");
     assert_eq!(listener.local(), quic(asked));
-    let _dial = links
-        .begin_initiator_for(quic(asked), DialPeer::of("quic/host.example:7447"))
-        .expect("a dial");
+    let _dial = HeldDial::begin(&links.link_cells(), |place| {
+        links.begin_initiator_for(quic(asked), DialPeer::of("quic/host.example:7447"), place)
+    })
+    .expect("a dial");
     let required = QuicStreams {
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,
@@ -528,7 +544,7 @@ fn a_connection_of_datagrams_carries_every_frame_apart() {
     assert_eq!(listener.local(), datagrams);
     let dialled = dialled(&links, datagrams);
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("a sound listener")
         .expect("the listener's end of the connection");
     assert_eq!(

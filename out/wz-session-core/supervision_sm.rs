@@ -228,33 +228,33 @@ pub const SUPERVISION_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Disarmed
+            // Disarmed
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Armed
+            // Armed
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Expiring
+            // Expiring
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Expired
+            // Expired
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Disarmed, transition 0
+            // Disarmed, transition at 63:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Armed, transition 0
+            // Armed, transition at 72:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(1)), false, false),
-            // 2: Armed, transition 1
+            // Armed, transition at 73:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 3: Armed, transition 2
+            // Armed, transition at 74:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 4: Expiring, transition 0
+            // Expiring, transition at 82:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 5: Expired, transition 0
+            // Expired, transition at 86:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, false),
-            // 6: Expired, transition 1
+            // Expired, transition at 87:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(0)), false, false),
-            // 7: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -263,15 +263,15 @@ pub const SUPERVISION_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(6),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(6), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(1), EntryStep::new(StateId(3), false)],
+        entry_rows: &[/* Disarmed, transition at 63:5 */ EntryRow::at(0), /* Armed, transition at 72:5 */ EntryRow::at(0), /* Armed, transition at 73:5 */ EntryRow::at(2), /* Armed, transition at 74:5 */ EntryRow::at(4), /* Expiring, transition at 82:5 */ EntryRow::at(6), /* Expired, transition at 86:5 */ EntryRow::at(0), /* Expired, transition at 87:5 */ EntryRow::at(4), /* the document's initial transition */ EntryRow::at(4)],
+        entry_paths: &[/* entering Armed */ EntryStep::count(1), /* Armed */ EntryStep::new(StateId(1), false), /* entering Expiring */ EntryStep::count(1), /* Expiring */ EntryStep::new(StateId(2), false), /* entering Disarmed */ EntryStep::count(1), /* Disarmed */ EntryStep::new(StateId(0), false), /* entering Expired */ EntryStep::count(1), /* Expired */ EntryStep::new(StateId(3), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 4, 5, 7],
-            cells: &[CandidateCell::new(EventId(4), 0), CandidateCell::new(EventId(0), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(5), 6), CandidateCell::new(EventId(1), 8), CandidateCell::new(EventId(3), 10), CandidateCell::new(EventId(5), 12)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(6))],
+            first_cell: &[/* Disarmed */ 0, /* Armed */ 1, /* Expiring */ 4, /* Expired */ 5, /* end */ 7],
+            cells: &[/* Disarmed on supervision.start */ CandidateCell::new(EventId(4), 0), /* Armed on deadline.expired */ CandidateCell::new(EventId(0), 2), /* Armed on supervision.feed */ CandidateCell::new(EventId(2), 4), /* Armed on supervision.stop */ CandidateCell::new(EventId(5), 6), /* Expiring on hook.done */ CandidateCell::new(EventId(1), 8), /* Expired on supervision.rearm */ CandidateCell::new(EventId(3), 10), /* Expired on supervision.stop */ CandidateCell::new(EventId(5), 12)],
+            candidates: &[/* Disarmed, transition at 63:5 */ Candidate::count(1), /* Disarmed, transition at 63:5 */ Candidate::new(TransitionId(0)), /* Armed, transition at 73:5 */ Candidate::count(1), /* Armed, transition at 73:5 */ Candidate::new(TransitionId(2)), /* Armed, transition at 72:5 */ Candidate::count(1), /* Armed, transition at 72:5 */ Candidate::new(TransitionId(1)), /* Armed, transition at 74:5 */ Candidate::count(1), /* Armed, transition at 74:5 */ Candidate::new(TransitionId(3)), /* Expiring, transition at 82:5 */ Candidate::count(1), /* Expiring, transition at 82:5 */ Candidate::new(TransitionId(4)), /* Expired, transition at 86:5 */ Candidate::count(1), /* Expired, transition at 86:5 */ Candidate::new(TransitionId(5)), /* Expired, transition at 87:5 */ Candidate::count(1), /* Expired, transition at 87:5 */ Candidate::new(TransitionId(6))],
         }),
     }
 };
@@ -634,13 +634,15 @@ impl<A: SupervisionActions + 'static> StatePolicy for SupervisionPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => SupervisionState::Disarmed,
-            1 => SupervisionState::Armed,
-            2 => SupervisionState::Expiring,
-            3 => SupervisionState::Expired,
+        match id {
+            SupervisionState::ID_Disarmed => SupervisionState::Disarmed,
+            SupervisionState::ID_Armed => SupervisionState::Armed,
+            SupervisionState::ID_Expiring => SupervisionState::Expiring,
+            SupervisionState::ID_Expired => SupervisionState::Expired,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -652,14 +654,14 @@ impl<A: SupervisionActions + 'static> StatePolicy for SupervisionPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => SupervisionEvent::DeadlineExpired,
-            1 => SupervisionEvent::HookDone,
-            2 => SupervisionEvent::SupervisionFeed,
-            3 => SupervisionEvent::SupervisionRearm,
-            4 => SupervisionEvent::SupervisionStart,
-            5 => SupervisionEvent::SupervisionStop,
-            6 => SupervisionEvent::Null,
+        match id {
+            SupervisionEvent::ID_DeadlineExpired => SupervisionEvent::DeadlineExpired,
+            SupervisionEvent::ID_HookDone => SupervisionEvent::HookDone,
+            SupervisionEvent::ID_SupervisionFeed => SupervisionEvent::SupervisionFeed,
+            SupervisionEvent::ID_SupervisionRearm => SupervisionEvent::SupervisionRearm,
+            SupervisionEvent::ID_SupervisionStart => SupervisionEvent::SupervisionStart,
+            SupervisionEvent::ID_SupervisionStop => SupervisionEvent::SupervisionStop,
+            SupervisionEvent::ID_Null => SupervisionEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1003,7 +1005,7 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_2();
+        self.sce_effect_3d16a60fb13d8322();
         Ok(())
     }
 
@@ -1061,7 +1063,7 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
             SupervisionState::Disarmed => match event {
                 SupervisionEvent::SupervisionStart => {
                     self.run.observe(SupervisionState::Disarmed, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_e7cd7551c22b888d();
                     return;
                 }
                 _ => {}
@@ -1069,17 +1071,17 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
             SupervisionState::Armed => match event {
                 SupervisionEvent::DeadlineExpired => {
                     self.run.observe(SupervisionState::Armed, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_878e676d376c8e50();
                     return;
                 }
                 SupervisionEvent::SupervisionFeed => {
                     self.run.observe(SupervisionState::Armed, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_e7cd7551c22b888d();
                     return;
                 }
                 SupervisionEvent::SupervisionStop => {
                     self.run.observe(SupervisionState::Armed, 2);
-                    self.sce_effect_2();
+                    self.sce_effect_3d16a60fb13d8322();
                     return;
                 }
                 _ => {}
@@ -1087,7 +1089,7 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
             SupervisionState::Expiring => match event {
                 SupervisionEvent::HookDone => {
                     self.run.observe(SupervisionState::Expiring, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_4a390b2395a77993();
                     return;
                 }
                 _ => {}
@@ -1095,12 +1097,12 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
             SupervisionState::Expired => match event {
                 SupervisionEvent::SupervisionRearm => {
                     self.run.observe(SupervisionState::Expired, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_e7cd7551c22b888d();
                     return;
                 }
                 SupervisionEvent::SupervisionStop => {
                     self.run.observe(SupervisionState::Expired, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_3d16a60fb13d8322();
                     return;
                 }
                 _ => {}
@@ -1122,34 +1124,38 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(SupervisionState::Armed);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(SupervisionState::Expiring);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_2();
+    // exits [], runs [], enters [Disarmed (enter true, initial false, invokes false)], is in Disarmed
+    fn sce_effect_3d16a60fb13d8322(&mut self) {
+        self.sce_entries_c5e9e830e301dccd();
         self.run.enter(SupervisionState::Disarmed);
     }
 
-    fn sce_effect_3(&mut self) {
+    // exits [], runs [], enters [], is in Expired
+    fn sce_effect_4a390b2395a77993(&mut self) {
         self.run.enter(SupervisionState::Expired);
     }
 
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_1();
+    // exits [], runs [], enters [Expiring (enter true, initial false, invokes false)], is in Expiring
+    fn sce_effect_878e676d376c8e50(&mut self) {
+        self.sce_entries_563846043db22e29();
+        self.run.enter(SupervisionState::Expiring);
     }
 
-    fn sce_entries_1(&mut self) {
+    // exits [], runs [], enters [Armed (enter true, initial false, invokes false)], is in Armed
+    fn sce_effect_e7cd7551c22b888d(&mut self) {
+        self.sce_entries_a6930f363efc8c3f();
+        self.run.enter(SupervisionState::Armed);
+    }
+
+    fn sce_entries_563846043db22e29(&mut self) {
         self.policy.sce_enter_2();
     }
 
-    fn sce_entries_2(&mut self) {
+    fn sce_entries_a6930f363efc8c3f(&mut self) {
+        self.policy.sce_enter_1();
+    }
+
+    fn sce_entries_c5e9e830e301dccd(&mut self) {
         self.policy.sce_enter_0();
     }
 }

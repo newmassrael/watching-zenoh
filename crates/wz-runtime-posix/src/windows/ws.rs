@@ -71,7 +71,7 @@ wz_runtime_coop::with_heap_link_seams! {
         use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
         use wz_runtime_coop::session_drive::{
-            LinkListener, Locator, PendingDial, SessionDatagramLink, SessionLinks,
+            LinkListener, Locator, SessionDatagramLink, SessionLinks,
         };
         use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
@@ -123,7 +123,7 @@ wz_runtime_coop::with_heap_link_seams! {
                     client = dial.poll().map(|made| made.expect("upgraded"));
                 }
                 if server.is_none() {
-                    server = listener.accept().expect("no failure");
+                    server = listener.accepted().expect("no failure");
                 }
                 if client.is_some() && server.is_some() {
                     break;

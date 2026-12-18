@@ -1,0 +1,12 @@
+title = "one KeepAlive send, out of line, for the tick, the owed one and the door"
+design = "docs/size/steps/lease-two-tasks.md"
+section = "4.1"
+status = "not-started"
+change = "I3bdc5935ad2bc8575caf01c7dc0f372c09bc4579"
+families = ["lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "lease-one"
+estimate = [60, 220]
+# Read whole with LO-2 to LO-4 (the landed rows' reason): this step's bodies are read_due -183
+# (nostd -186) and send_to -111 (nostd alone) against the out-of-line send +135, so api -48,
+# under the estimate's 60: the one send is 135 B where the design read 105 for an inlined copy.

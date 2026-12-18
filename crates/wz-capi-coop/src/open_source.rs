@@ -174,6 +174,17 @@ impl OpenEndpoints<'_> {
         }
         Ok(())
     }
+
+    /// Hand `read` each text to listen on, in the list's order, read as [`Self::write_into`] writes
+    /// it into its row: what the open reads of them before it takes the rows. Out of line and
+    /// generic over nothing, as `write_into` is.
+    #[inline(never)]
+    pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
+        for endpoint in self.listen.texts() {
+            let mut kept = LocatorText::new();
+            read((self.reading)(endpoint, &mut kept));
+        }
+    }
 }
 
 /// Write `endpoint`, the config's in row `row` of the list of `role`, as far as the driver's one
@@ -389,6 +400,33 @@ mod tests {
         };
         assert_eq!(rows.text(EndpointRole::Dial, 0), kept);
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447#tout");
+    }
+
+    /// The texts to listen on are handed out as the open writes them into their rows: the views
+    /// then the strings, each as the reading reads it, and none of the texts to dial. Turned red
+    /// by a text handed as the ABI holds it, a dial's text handed, or the strings handed first.
+    #[test]
+    fn the_texts_to_listen_on_are_read_as_they_are_written() {
+        use alloc::vec::Vec;
+
+        let found = [String::from("udp/0.0.0.0:7449#iface=lo")];
+        let endpoints = OpenEndpoints {
+            dial: EndpointTextList {
+                views: &["tcp/10.0.0.1:7447"],
+                strings: &[],
+            },
+            listen: EndpointTextList {
+                views: &["tcp/0.0.0.0:7448#iface=lo"],
+                strings: &found,
+            },
+            reading: up_to_hash,
+        };
+        let mut read = Vec::new();
+        endpoints.read_listens(&mut |text| read.push(String::from(text)));
+        assert_eq!(read, ["tcp/0.0.0.0:7448", "udp/0.0.0.0:7449"]);
+        let mut none = 0;
+        OpenEndpoints::NONE.read_listens(&mut |_| none += 1);
+        assert_eq!(none, 0, "endpoints that name none hand nothing");
     }
 
     /// Endpoints that name none write nothing and are not refused.

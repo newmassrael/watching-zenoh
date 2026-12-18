@@ -29,7 +29,7 @@ use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
 use wz_runtime_coop::stream_link::WallClock;
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, Taken};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -717,11 +717,11 @@ where
         self.inner.local()
     }
 
-    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<Self::Stream>) -> Taken {
         state_the_time::<H>(self.roots);
-        let accepted = self.inner.accept();
+        let taken = self.inner.accept(into);
         self.tell_the_log();
-        accepted
+        taken
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

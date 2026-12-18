@@ -533,23 +533,46 @@ pub struct Psk {
 impl Psk {
     /// The key `key` named by `identity`. A key or an identity of no bytes, or one longer than
     /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`].
-    pub fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
-        if key.is_empty()
-            || key.len() > PSK_KEY_MAX
-            || identity.is_empty()
-            || identity.len() > PSK_IDENTITY_MAX
-        {
+    pub const fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
+        if !Self::fits(key, identity) {
             return Err(TlsError::NoTrust);
         }
+        Ok(Self::filled(key, identity))
+    }
+
+    /// The key `key` named by `identity` that a program's build states, made when it compiles so
+    /// that the program lends it from a `static`: a key or an identity [`Self::new`] refuses
+    /// stops the build (and panics where it is made at run time).
+    pub const fn stated(key: &[u8], identity: &[u8]) -> Self {
+        assert!(
+            Self::fits(key, identity),
+            "a pre-shared key or its identity is empty or longer than its buffer"
+        );
+        Self::filled(key, identity)
+    }
+
+    /// Whether `key` and `identity` each hold at least one byte and fit their buffers.
+    const fn fits(key: &[u8], identity: &[u8]) -> bool {
+        !key.is_empty()
+            && key.len() <= PSK_KEY_MAX
+            && !identity.is_empty()
+            && identity.len() <= PSK_IDENTITY_MAX
+    }
+
+    /// The value of `key` and `identity`, which fit their buffers ([`Self::fits`]).
+    const fn filled(key: &[u8], identity: &[u8]) -> Self {
         let mut psk = Self {
             key: [0; PSK_KEY_MAX],
             key_len: key.len(),
             identity: [0; PSK_IDENTITY_MAX],
             identity_len: identity.len(),
         };
-        psk.key[..key.len()].copy_from_slice(key);
-        psk.identity[..identity.len()].copy_from_slice(identity);
-        Ok(psk)
+        psk.key.split_at_mut(key.len()).0.copy_from_slice(key);
+        psk.identity
+            .split_at_mut(identity.len())
+            .0
+            .copy_from_slice(identity);
+        psk
     }
 
     /// The key and its identity as the C side reads them, borrowed from this value.
@@ -590,7 +613,8 @@ pub const DTLS_PEER_MAX: usize = ffi::DTLS_PEER_MAX;
 
 /// The key a DTLS server's cookies (RFC 6347 section 4.2.1) are made and checked with: one for a
 /// listener and every session it accepts, a fresh random key in the PSA key store, destroyed when
-/// the value is dropped. The sessions that check by it borrow it.
+/// the value is dropped. A session keeps the key's id and borrows nothing: one that outlives the
+/// cookies fails every cookie, as the key store refuses a destroyed key.
 #[cfg(feature = "dtls")]
 pub struct Cookies {
     raw: NonNull<ffi::Cookies>,
@@ -600,7 +624,7 @@ pub struct Cookies {
 // holds the library's lock.
 #[cfg(all(feature = "dtls", feature = "host-lock"))]
 unsafe impl Send for Cookies {}
-// SAFETY: as `Send`; the sessions that borrow the cookies read them inside calls under the lock.
+// SAFETY: as `Send`; a session opened with the cookies reads them inside its open, under the lock.
 #[cfg(all(feature = "dtls", feature = "host-lock"))]
 unsafe impl Sync for Cookies {}
 
@@ -620,8 +644,7 @@ impl Cookies {
 #[cfg(feature = "dtls")]
 impl Drop for Cookies {
     fn drop(&mut self) {
-        // SAFETY: these cookies' own pointer, freed once; a session borrowing them cannot outlive
-        // them (`Session<'id, _>`).
+        // SAFETY: these cookies' own pointer, freed once; no session holds it past its open.
         unsafe { ffi::wz_tls_cookies_free(self.raw.as_ptr()) }
     }
 }
@@ -719,6 +742,28 @@ fn step(rc: c_int) -> Result<Step<usize>, TlsError> {
     }
 }
 
+/// An opening of `role` that answers who the peer is by `answer`, over a byte stream, every
+/// pointer null: each opener fills what its answer reads.
+fn opening(role: Role, answer: c_int) -> ffi::Opening {
+    ffi::Opening {
+        role: match role {
+            Role::Client => ffi::CLIENT,
+            Role::Server => ffi::SERVER,
+        },
+        transport: ffi::STREAM,
+        answer,
+        own: ptr::null(),
+        trust: ptr::null(),
+        name: ptr::null(),
+        #[cfg(feature = "psk")]
+        psk: ptr::null(),
+        #[cfg(feature = "dtls")]
+        server: ptr::null(),
+        #[cfg(feature = "dtls")]
+        now_ms: None,
+    }
+}
+
 /// What a client knows its server by ([`Session::open_chain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerName<'a> {
@@ -728,6 +773,24 @@ pub enum ServerName<'a> {
     /// no address is a server name (RFC 6066 section 3). The scope of a link-local end is no
     /// part of what a certificate can name, so it is not read.
     Address(IpAddr),
+}
+
+/// Who the peer of a stream session is answered by, and what that answer reads
+/// ([`Session::open_by`]).
+pub(crate) enum Answer<'id, 'n> {
+    /// The zid of the key the peer proves, this end presenting the identity
+    /// ([`Session::open`]).
+    Zid(&'id Identity),
+    /// A certificate chain against roots ([`Session::open_chain`]).
+    Chain {
+        own: Option<&'id Identity>,
+        trust: Option<&'id Trust>,
+        name: Option<ServerName<'n>>,
+        check_name: bool,
+    },
+    /// A pre-shared key both ends prove ([`Session::open_psk`]).
+    #[cfg(feature = "psk")]
+    Psk(&'n Psk),
 }
 
 /// The bytes of `at` in network order, as a certificate's IP address holds them, and how many
@@ -767,11 +830,7 @@ unsafe impl<T: Handed> Send for Session<'_, T> {}
 impl<'id, T: Handed> Session<'id, T> {
     /// A session of `role` presenting `own`, the peer pinned by the zid of its key.
     pub fn open(role: Role, own: &'id Identity) -> Result<Self, TlsError> {
-        Self::open_with(role, |out, role, io| {
-            // SAFETY: a live out-pointer, a live identity the session's lifetime is tied to, and
-            // an `Io` the library copies.
-            unsafe { ffi::wz_tls_session_open(out, role, own.raw.as_ptr(), io) }
-        })
+        Self::open_by(role, Answer::Zid(own))
     }
 
     /// A session of `role` whose peer is verified by a certificate chain.
@@ -790,58 +849,85 @@ impl<'id, T: Handed> Session<'id, T> {
         name: Option<ServerName<'_>>,
         check_name: bool,
     ) -> Result<Self, TlsError> {
-        let (octets, octets_len) = match name {
-            Some(ServerName::Address(at)) => address_octets(at),
-            _ => ([0; 16], 0),
-        };
-        let raw_name = name.map(|name| ffi::ServerName {
-            host: match name {
-                ServerName::Host(host) => host.as_ptr(),
-                ServerName::Address(_) => ptr::null(),
+        Self::open_by(
+            role,
+            Answer::Chain {
+                own,
+                trust,
+                name,
+                check_name,
             },
-            address: octets.as_ptr(),
-            address_len: octets_len,
-            check: c_int::from(check_name),
-        });
-        Self::open_with(role, |out, role, io| {
-            // SAFETY: a live out-pointer, an identity and a trust (or null) the session's
-            // lifetime is tied to, a name (or null) whose host text and address bytes live
-            // through the call and which the library copies, and an `Io` it copies.
-            unsafe {
-                ffi::wz_tls_session_open_chain(
-                    out,
-                    role,
-                    own.map_or(ptr::null(), |id| id.raw.as_ptr()),
-                    trust.map_or(ptr::null(), |t| t.raw.as_ptr()),
-                    raw_name.as_ref().map_or(ptr::null(), ptr::from_ref),
-                    io,
-                )
-            }
-        })
+        )
     }
 
     /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
-    /// TLS 1.2 and the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. The open copies the key and
+    /// TLS 1.3's external key with the ephemeral exchange beside it (`psk_dhe_ke`) and the suite
+    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. A build of
+    /// `psk-legacy-suite` opens it on TLS 1.2 and TLS_PSK_WITH_AES_128_GCM_SHA256 alone instead,
+    /// and neither end meets an end of the other build. The open copies the key and
     /// its identity, so the session borrows neither. A client names the key by its identity and
     /// a server requires that identity; a peer of another key or identity fails the handshake.
     /// The peer has no zid of a key ([`Session::peer_zid`] is
     /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
     #[cfg(feature = "psk")]
     pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
-        let raw = psk.raw();
-        Self::open_with(role, |out, role, io| {
-            // SAFETY: a live out-pointer, a key and an identity readable for their lengths, which
-            // the library copies, and an `Io` it copies.
-            unsafe { ffi::wz_tls_session_open_psk(out, role, &raw, io) }
-        })
+        Self::open_by(role, Answer::Psk(psk))
     }
 
-    /// The part of opening a session the openers share, see below; first the datagram sessions.
+    /// A stream session of `role` that answers who the peer is by `answer`: the one opening every
+    /// opener and every policy of a stream (`stream::MbedPolicy`) makes, so which answer a session
+    /// takes is chosen once, here, and the C side reads it from the opening.
+    pub(crate) fn open_by(role: Role, answer: Answer<'id, '_>) -> Result<Self, TlsError> {
+        let mut how = opening(role, ffi::BY_ZID);
+        let (octets, octets_len) = match answer {
+            Answer::Chain {
+                name: Some(ServerName::Address(at)),
+                ..
+            } => address_octets(at),
+            _ => ([0; 16], 0),
+        };
+        let raw_name;
+        #[cfg(feature = "psk")]
+        let key;
+        match answer {
+            Answer::Zid(own) => how.own = own.raw.as_ptr(),
+            Answer::Chain {
+                own,
+                trust,
+                name,
+                check_name,
+            } => {
+                raw_name = name.map(|name| ffi::ServerName {
+                    host: match name {
+                        ServerName::Host(host) => host.as_ptr(),
+                        ServerName::Address(_) => ptr::null(),
+                    },
+                    address: octets.as_ptr(),
+                    address_len: octets_len,
+                    check: c_int::from(check_name),
+                });
+                how.answer = ffi::BY_CHAIN;
+                how.own = own.map_or(ptr::null(), |id| id.raw.as_ptr());
+                how.trust = trust.map_or(ptr::null(), |t| t.raw.as_ptr());
+                how.name = raw_name.as_ref().map_or(ptr::null(), ptr::from_ref);
+            }
+            #[cfg(feature = "psk")]
+            Answer::Psk(psk) => {
+                key = psk.raw();
+                how.answer = ffi::BY_PSK;
+                how.psk = &key;
+            }
+        }
+        Self::open_as(&how)
+    }
+
+    /// A datagram session of `psk`: a client's, or with `server` the accepting end's, bound to
+    /// the listener's cookies and the client's transport address.
     #[cfg(feature = "dtls")]
     fn open_dtls_psk(
         role: Role,
         psk: &Psk,
-        server: Option<(&'id Cookies, &[u8])>,
+        server: Option<(&Cookies, &[u8])>,
     ) -> Result<Self, TlsError>
     where
         T: Datagrams,
@@ -852,41 +938,28 @@ impl<'id, T: Handed> Session<'id, T> {
             peer: peer.as_ptr(),
             peer_len: peer.len(),
         });
-        Self::open_with(role, |out, role, io| {
-            // SAFETY: a live out-pointer, a key, an identity and a peer address readable for their
-            // lengths, which the library copies, cookies (or null for a client) the session's
-            // lifetime is tied to, an `Io` it copies, and a clock it calls only inside a call
-            // that holds the transport.
-            unsafe {
-                ffi::wz_tls_dtls_open_psk(
-                    out,
-                    role,
-                    &raw,
-                    server.as_ref().map_or(ptr::null(), ptr::from_ref),
-                    io,
-                    now_on::<T>,
-                )
-            }
+        Self::open_as(&ffi::Opening {
+            transport: ffi::DATAGRAMS,
+            psk: &raw,
+            server: server.as_ref().map_or(ptr::null(), ptr::from_ref),
+            now_ms: Some(now_on::<T>),
+            ..opening(role, ffi::BY_PSK)
         })
     }
 
-    /// The part of opening a session the openers share: the transport callbacks, the role,
-    /// and the pointer the library hands back.
-    fn open_with(
-        role: Role,
-        open: impl FnOnce(*mut *mut ffi::Session, c_int, *const ffi::Io) -> c_int,
-    ) -> Result<Self, TlsError> {
+    /// Open the session `how` states over this session's transport callbacks.
+    fn open_as(how: &ffi::Opening) -> Result<Self, TlsError> {
         let io = ffi::Io {
             ctx: ptr::null_mut(),
             send: send_on::<T>,
             recv: recv_on::<T>,
         };
-        let role = match role {
-            Role::Client => ffi::CLIENT,
-            Role::Server => ffi::SERVER,
-        };
         let mut raw = ptr::null_mut();
-        check(open(&mut raw, role, &io))?;
+        // SAFETY: a live out-pointer; every pointer of `how` is null or live through the call,
+        // an identity and a trust borrowed for the session's `'id` by the opener's signature,
+        // cookies whose key's id, a name, a key and a peer address the library copies; an `Io`
+        // it copies; and a clock it calls only inside a call that holds the transport.
+        check(unsafe { ffi::wz_tls_session_open(&mut raw, how, &io) })?;
         NonNull::new(raw)
             .map(|raw| Session {
                 raw,
@@ -996,7 +1069,7 @@ impl<'id, T: Handed> Session<'id, T> {
 }
 
 /// DTLS 1.2 (RFC 6347) over datagrams, whose ends prove one pre-shared key as
-/// [`Session::open_psk`]'s do, on the same suite. Each datagram either end sends holds at most
+/// [`Session::open_psk`]'s do, on TLS 1.2's suite of a key, TLS_PSK_WITH_AES_128_GCM_SHA256. Each datagram either end sends holds at most
 /// [`DTLS_DATAGRAM_MAX`] bytes, and a write of application data is one record, refused whole when
 /// it is longer than [`Session::payload_max`]: a datagram is sent whole or not at all.
 #[cfg(feature = "dtls")]
@@ -1012,11 +1085,7 @@ impl<'id, T: Datagrams> Session<'id, T> {
     /// hello: one without is answered with a HelloVerifyRequest and nothing more
     /// ([`Session::cookie_requests`]), so a hello from a forged address costs the server no state
     /// and draws no flight larger than the hello.
-    pub fn accept_dtls_psk(
-        psk: &Psk,
-        cookies: &'id Cookies,
-        peer: &[u8],
-    ) -> Result<Self, TlsError> {
+    pub fn accept_dtls_psk(psk: &Psk, cookies: &Cookies, peer: &[u8]) -> Result<Self, TlsError> {
         Self::open_dtls_psk(Role::Server, psk, Some((cookies, peer)))
     }
 
@@ -1067,5 +1136,77 @@ mod tests {
         assert_eq!(address_octets(IpAddr::V6(at)), (at.octets(), 16));
         let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
         assert_eq!(address_octets(IpAddr::V6(mapped)).1, 16);
+    }
+
+    /// A transport no byte crosses: the openings below are refused or opened, never stepped.
+    #[cfg(feature = "vendored")]
+    struct Nowhere;
+
+    #[cfg(feature = "vendored")]
+    impl Transport for Nowhere {
+        fn send(&self, _: &[u8]) -> Io {
+            Io::WouldBlock
+        }
+
+        fn recv(&self, _: &mut [u8]) -> Io {
+            Io::WouldBlock
+        }
+    }
+
+    /// An opening the C side does not make is refused before a session is made: an answer no
+    /// build knows, a transport no build knows, datagrams answered by a certificate (or any
+    /// datagrams, in a build without them), and a key a build without keys does not read. Turned
+    /// red by an opener that reads an answer or a transport it does not know as another
+    /// (`opening_refused` in `csrc/wz_tls.c`).
+    #[cfg(feature = "vendored")]
+    #[test]
+    fn an_opening_no_build_makes_is_refused() {
+        const BAD_INPUT: i32 = -135;
+        let _library = crate::tests::library();
+        let own = Identity::generate(c"CN=wz-opening").expect("an identity");
+        let by_zid = || ffi::Opening {
+            own: own.raw.as_ptr(),
+            ..opening(Role::Client, ffi::BY_ZID)
+        };
+        let refusal = |how: ffi::Opening| Session::<Nowhere>::open_as(&how).err();
+        assert_eq!(refusal(by_zid()), None, "CONTROL: a pinned client opens");
+        assert_eq!(
+            refusal(ffi::Opening {
+                answer: 3,
+                ..by_zid()
+            }),
+            Some(TlsError::Code(BAD_INPUT)),
+            "an answer no build knows"
+        );
+        for transport in [1, 2] {
+            assert_eq!(
+                refusal(ffi::Opening {
+                    transport,
+                    ..by_zid()
+                }),
+                Some(TlsError::Code(BAD_INPUT)),
+                "transport {transport} by the zid of a key"
+            );
+        }
+        #[cfg(feature = "psk")]
+        let keyless = TlsError::NoTrust;
+        #[cfg(not(feature = "psk"))]
+        let keyless = TlsError::Code(BAD_INPUT);
+        assert_eq!(
+            refusal(ffi::Opening {
+                answer: 2,
+                ..by_zid()
+            }),
+            Some(keyless),
+            "an answer by a key, none handed"
+        );
+        assert_eq!(
+            refusal(ffi::Opening {
+                own: ptr::null(),
+                ..by_zid()
+            }),
+            Some(TlsError::NoTrust),
+            "a pinned client presenting nothing"
+        );
     }
 }

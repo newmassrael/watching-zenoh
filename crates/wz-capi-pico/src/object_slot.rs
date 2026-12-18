@@ -76,9 +76,8 @@ pub(crate) enum Kind {
     #[cfg(feature = "advanced")]
     AdvancedSubscriber = 21,
     // 22 was a link events listener's, whose handle is a transport events listener's.
-    /// A bytes writer or a serializer the program holds (`crate::serde::WriterState`), from its
-    /// empty to its finish or its drop.
-    Writer = 23,
+    // 23 was a bytes writer's and a serializer's, which are the five words of the program's own
+    // struct (`crate::serde::WriterState`).
     // 24 to 26 are the pools of payload blocks.
     /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
     /// Its pool follows the pools of payload blocks, and no door's number names it: the pools of
@@ -193,10 +192,17 @@ impl<T> Drop for Slot<T> {
 
 /// The session that lent a place of its own for an entity's object, and the kind it lent it for:
 /// kept beside the object, so the object's release gives the place back to the session that lent
-/// it, and holding the session so the place stands while the object lies in it.
+/// it. It reaches the session's engine without counting it: the place is a child of the engine,
+/// which its owner's release, or the engine's last holder before the engine goes, retires
+/// ([`retire_orphan`]), so nothing in the place holds the engine that holds the place.
 pub(crate) struct Lender {
-    engine: crate::session::EngineHold,
+    engine: crate::session::EngineUnder,
     kind: wz_session_core::session_tables::EntityKind,
+    /// The lender of the next place the session's places hold standing, which the engine's last
+    /// holder walks (`crate::session_places::PicoPlaces::take_orphan`); read and written under
+    /// the session's lock alone.
+    #[cfg(feature = "advanced")]
+    pub(crate) next: Option<NonNull<Lender>>,
 }
 
 impl Lender {
@@ -225,18 +231,30 @@ impl Lender {
         let base = crate::session::EngineHold::as_ref(engine)
             .with_places(entity, crate::session_places::PicoPlaces::claim_object)?;
         let lender = Self {
-            engine: crate::session::EngineHold::clone(engine),
+            // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
+            // release gives back, or the engine's last holder retires before the engine goes.
+            engine: unsafe { crate::session::under(engine) },
             kind: entity,
+            #[cfg(feature = "advanced")]
+            next: None,
         };
         // SAFETY: the place is at least as large and as aligned as `needed`, the layout of an
         // `InSession` whose lender lies `lender_at` bytes in, which nothing has written yet.
-        unsafe {
+        let at = unsafe {
             base.as_ptr().write_bytes(0, needed.size());
-            base.as_ptr()
+            let at = base
+                .as_ptr()
                 .add(lender_at)
-                .cast::<core::mem::ManuallyDrop<Self>>()
-                .write(core::mem::ManuallyDrop::new(lender));
-        }
+                .cast::<core::mem::ManuallyDrop<Self>>();
+            at.write(core::mem::ManuallyDrop::new(lender));
+            NonNull::new_unchecked(at.cast::<Self>())
+        };
+        // Standing from here until it goes back, so the engine's last holder finds it.
+        #[cfg(feature = "advanced")]
+        crate::session::EngineHold::as_ref(engine)
+            .with_places(at, crate::session_places::PicoPlaces::stand);
+        #[cfg(not(feature = "advanced"))]
+        let _ = at;
         Some(base)
     }
 }
@@ -275,34 +293,36 @@ unsafe fn give_back_lent(
 ) {
     // SAFETY: the caller's: the lender was written there as the place was lent, and is read out
     // once, here.
-    let Lender { engine, kind } = core::mem::ManuallyDrop::into_inner(unsafe {
-        core::ptr::read(
-            place
-                .as_ptr()
-                .add(lender_at)
-                .cast::<core::mem::ManuallyDrop<Lender>>(),
-        )
+    let at = unsafe { NonNull::new_unchecked(place.as_ptr().add(lender_at).cast::<Lender>()) };
+    // SAFETY: as above.
+    let lender = core::mem::ManuallyDrop::into_inner(unsafe {
+        core::ptr::read(at.as_ptr().cast::<core::mem::ManuallyDrop<Lender>>())
     });
     if let Some(open) = open {
         // SAFETY: the caller's: the count is live and nothing reads it after.
         unsafe { core::ptr::drop_in_place(open.as_ptr()) };
     }
-    let given = crate::session::EngineHold::as_ref(&engine).with_places(
-        (kind, place),
+    #[cfg(feature = "advanced")]
+    let given = lender.engine.with_places(
+        (lender.kind, place, at),
+        crate::session_places::PicoPlaces::give_back_lent,
+    );
+    #[cfg(not(feature = "advanced"))]
+    let given = lender.engine.with_places(
+        (lender.kind, place),
         crate::session_places::PicoPlaces::give_back_object,
     );
     debug_assert!(given, "a place goes back to the session that lent it");
 }
 
 /// The engine of the session whose arena lent the place `object` lies in, as the place's lender
-/// holds it: an entity's object reaches its session through the one count its place keeps, and
-/// keeps none of its own beside it.
+/// reaches it, counting nothing: the place stands no longer than the engine does.
 ///
 /// # Safety
 /// `object` is the object of a place [`Slot::take_entity`] lent for a `T` and filled, read through
 /// the pointer the place was filled at, and the place stands for `'a`.
 #[cfg(feature = "advanced")]
-unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineHold {
+unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineUnder {
     // SAFETY: the caller's: the object is the start of an `InSession<T>` (`repr(C)`, its value
     // first), whose lender the take wrote `LENDER_AT` bytes in, where it stays until the place goes
     // back.
@@ -316,9 +336,7 @@ unsafe fn lent_engine<'a, T>(object: *const T) -> &'a crate::session::EngineHold
 }
 
 /// An entity's object that reaches the engine of the session it was declared on
-/// ([`entity_engine`]): on the cooperative engine through the one count its place's lender keeps,
-/// so the object keeps none beside it; on the tokio engine, whose places are its pools' and hold
-/// none, through the count the object keeps.
+/// ([`entity_engine`]) through its place's lender, which counts nothing.
 #[cfg(feature = "advanced")]
 pub(crate) trait SessionEntity {
     /// What the entity's place was taken for: the object itself, or the [`Answering`] the object
@@ -336,9 +354,58 @@ pub(crate) trait SessionEntity {
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
     object: *const T,
-) -> &'a crate::session::EngineHold {
+) -> &'a crate::session::EngineUnder {
     // SAFETY: the caller's: the object begins a filled `T::Placed` its session's arena lent.
     unsafe { lent_engine(object.cast::<T::Placed>()) }
+}
+
+/// Retire the place whose lender lies at `lender` for an owner the engine's last holder found
+/// still standing, by the body its owner's release runs, and give the place back whatever still
+/// counts in it: the engine closed first, which let go of every hold and keep its rows held, and
+/// what the program still holds (a miss listener's handle) finds the engine gone and reaches the
+/// place no more. One body for every kind of entity, its kind read from the lender.
+///
+/// # Safety
+/// `lender` is the lender of a place [`Lender::lend_into`] lent and filled, taken off its session's
+/// standing places by the engine's last holder with no holder left, and retired once, here.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn retire_orphan(lender: NonNull<u8>) {
+    use wz_session_core::session_tables::EntityKind;
+    // SAFETY: the caller's: the lender stands where the place was lent.
+    let kind = unsafe { lender.cast::<Lender>().as_ref() }.kind;
+    // SAFETY: the caller's: the place begins `LENDER_AT` bytes before its lender, of the kind the
+    // lender names.
+    unsafe {
+        match kind {
+            EntityKind::AdvancedPublisher => crate::advanced::retire_orphan_publisher(
+                lender
+                    .as_ptr()
+                    .sub(InSession::<crate::advanced::AdvPubPlace>::LENDER_AT)
+                    .cast(),
+            ),
+            EntityKind::AdvancedSubscriber => crate::advanced::retire_orphan_subscriber(
+                lender
+                    .as_ptr()
+                    .sub(InSession::<crate::advanced::AdvSubPlace>::LENDER_AT)
+                    .cast(),
+            ),
+            // No other kind is lent a place (`entity_place`).
+            _ => {}
+        }
+    }
+}
+
+/// Give back the place of the entity whose object is at `object` whatever its owner and what
+/// counts in it still hold, what it keeps ended first as `K` says: the engine's last holder's
+/// retirement of an orphan, after the owner's body ran ([`retire_orphan`]).
+///
+/// # Safety
+/// `object` begins an [`Answering<T, K>`] place whose object was dropped, given back once, here,
+/// with nothing reaching it after.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn give_back_orphan<T, K: KeptPast>(object: *mut T) {
+    // SAFETY: the caller's.
+    unsafe { give_back_answering::<T, K>(NonNull::new_unchecked(object.cast())) }
 }
 
 /// The layout of the place the object of an entity of `entity` takes, its lender with it: of no
@@ -747,21 +814,6 @@ pub(crate) unsafe fn release<T>(object: *mut T) {
             drop_of::<T>(),
             core::alloc::Layout::new::<T>(),
         )
-    }
-}
-
-/// The object at `object`, read out of its place, and the place given back: what a door that moves
-/// an object out of its handle into a value of its own takes, the object not dropped.
-///
-/// # Safety
-/// As [`release`]'s: `object` is a live handle made for a `T`, and is not used again.
-pub(crate) unsafe fn take_out<T>(object: *mut T) -> T {
-    // SAFETY: the caller's: the object is read out once, then its place, which is not null and
-    // holds no live value any more, is given back once.
-    unsafe {
-        let value = core::ptr::read(object);
-        give_back(NonNull::new_unchecked(object.cast::<MaybeUninit<T>>()));
-        value
     }
 }
 

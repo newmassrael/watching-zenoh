@@ -250,6 +250,7 @@ pub(crate) unsafe fn door_entity<'a>(
             zs,
             keyexpr,
             crate::session::OnClosed::Declare,
+            crate::session::Told::Filter,
             #[cfg(feature = "entity-link-table")]
             (Some(kind), &mut set),
         )
@@ -493,7 +494,7 @@ impl WriteFilter {
     /// inside a callback), then the filter, which releases the Interest it took. Its owner calls it
     /// once, on every path that lets go of the filter (`z_undeclare_*` and `z_*_drop` alike), and
     /// uses the filter no more.
-    pub(crate) fn retract(&self, engine: &EngineHold) {
+    pub(crate) fn retract(&self, engine: &crate::session::Engine) {
         engine.undeclare_write_filter(self.id);
     }
 }

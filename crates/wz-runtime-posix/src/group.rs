@@ -208,7 +208,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// Have the kernel drop every datagram whose source is `own` before it is queued on this
     /// socket: `true` when the kernel took it. The provided form takes none, and a socket that
     /// does not leaves its receive to drop them.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-own-source-filter")]
     fn drop_sent_by(&self, own: SocketAddr) -> bool {
         let _ = own;
         false
@@ -486,7 +486,7 @@ impl MulticastSocket for PosixUdpSocket {
     }
 
     // A socket filter, which Linux runs on each datagram before it is queued.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     fn drop_sent_by(&self, own: SocketAddr) -> bool {
         PosixUdpSocket::drop_sent_by(self, own)
     }
@@ -682,6 +682,7 @@ mod tests {
             PosixNetError::Listen(1),
             PosixNetError::SockName(1),
             PosixNetError::NoPortChosen,
+            PosixNetError::NoInterface,
             PosixNetError::Send(-1, 2),
             PosixNetError::Poll(1),
             PosixNetError::Recv(1),
@@ -691,6 +692,7 @@ mod tests {
             PosixNetError::Write(1),
             PosixNetError::Buffer(1),
             PosixNetError::KeepAlive(1),
+            PosixNetError::BindDevice(1),
         ];
         for failure in every {
             let debug = std::format!("{failure:?}");

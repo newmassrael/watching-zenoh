@@ -33,7 +33,7 @@ use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
-    LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
+    BodyPlace, LinkProto, Locator, OpenedBody, OpenedLink, SessionDatagramLink, SessionLinks,
 };
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
@@ -316,14 +316,17 @@ impl MemoryLinks {
 }
 
 impl SessionLinks for MemoryLinks {
+    // The network keeps each end in the cell it made, so the holder keeps the end's owner.
+    type Body = OpenedBody<Self::Pump>;
+
     type Pump = OwnedLink<MemoryEnd, OneTask>;
 
-    type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
+    type Dial = wz_runtime_coop::session_drive::Dialled<Self::Body>;
 
     // A memory link joins no group and listens on no port.
     type Group = wz_runtime_coop::group_transport::NoGroup;
 
-    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body>;
 
     wz_runtime_coop::with_heap_link_seams! {
         // Its links name no handle a thread outside them could wait on.
@@ -334,12 +337,21 @@ impl SessionLinks for MemoryLinks {
         }
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        Self::opened(self.net.bind(SocketAddr::new(self.host, port), None)?)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let end = self.net.bind(SocketAddr::new(self.host, port), None)?;
+        OpenedBody::write_opened(place, Self::opened(end)?)
     }
 
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
-        Self::opened(self.dial_end(to)?)
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        OpenedBody::write_opened(place, Self::opened(self.dial_end(to)?)?)
     }
 }
 

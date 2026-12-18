@@ -458,7 +458,7 @@ pub fn hello_datagram(identity: &ResponderIdentity) -> Option<Vec<u8>> {
 /// [`hello_datagram`] carrying `advertised` in place of the identity's own list, for the asker the
 /// list was chosen for.
 fn hello_datagram_with(identity: &ResponderIdentity, advertised: &[String]) -> Option<Vec<u8>> {
-    let mut locators = Vec::with_capacity(advertised.len().min(HELLO_LOCATORS_HELD));
+    let mut texts = Vec::with_capacity(advertised.len().min(HELLO_LOCATORS_HELD));
     for l in advertised {
         // A locator past the `u8` length the protocol reads one with has no
         // frame, so it is left out of the list as a locator the list has no
@@ -471,11 +471,18 @@ fn hello_datagram_with(identity: &ResponderIdentity, advertised: &[String]) -> O
         // propagate but a list to TRUNCATE: a Hello carrying 64 of a node's
         // locators is still a usable dial hint that every wz node can read, while
         // a responder that returned an error would stop answering entirely.
-        if locators.len() == HELLO_LOCATORS_HELD {
+        if texts.len() == HELLO_LOCATORS_HELD {
             break;
         }
-        locators.push(LocatorParts { locator });
+        texts.push(locator);
     }
+    // The parts lend each text where the list above holds it.
+    let locators: Vec<LocatorParts<'_>> = texts
+        .iter()
+        .map(|locator| LocatorParts {
+            locator: sce_forge_runtime::codec::Bounded::lent(locator),
+        })
+        .collect();
     let zid =
         sce_forge_runtime::codec::Bytes::<'_, 16, 1>::try_from(identity.zid.as_slice()).ok()?;
     let body = HelloParts {

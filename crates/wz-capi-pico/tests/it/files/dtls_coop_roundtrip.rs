@@ -6,7 +6,8 @@
 //! program would reach it: a session listens on `dtls/127.0.0.1:<port>` with a pre-shared key its
 //! endpoint states, a second dials it with the same key, and what each puts reaches the other over
 //! the DTLS session. A dial of another key opens no session, and an endpoint that states no key is
-//! refused at the open with pico's invalid-value code.
+//! refused at the open with pico's invalid-value code. A `tls/` endpoint whose transport is `dtls`
+//! is that `dtls/` link, beside a `tls/` link of a key in the same session.
 //!
 //! RED reproduction: with `crate::coop_host::with_dtls` left out of the session's links, a
 //! `dtls/` endpoint is the host stack's `Unsupported` and the listener's `z_open` fails.
@@ -24,7 +25,7 @@ use wz_capi_pico::{
     z_session_loan_mut, z_session_move, z_string_data, z_string_len, z_subscriber_move,
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_host_test_support::free_port;
 
@@ -60,13 +61,20 @@ unsafe extern "C" fn on_drop_set(ctx: *mut c_void) {
 
 /// The open of a session whose `role` key is `endpoint`, and the code the open answered.
 unsafe fn open(role: u8, endpoint: &str) -> (z_owned_session_t, i8) {
+    open_with(&[(role, endpoint)])
+}
+
+/// The open of a session of the config `keys`, and the code the open answered.
+unsafe fn open_with(keys: &[(u8, &str)]) -> (z_owned_session_t, i8) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    let value = CString::new(endpoint).unwrap();
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), role, value.as_ptr()),
-        Z_OK
-    );
+    for &(key, value) in keys {
+        let value = CString::new(value).unwrap();
+        assert_eq!(
+            zp_config_insert(z_config_loan_mut(&mut cfg), key, value.as_ptr()),
+            Z_OK
+        );
+    }
     let mut session: z_owned_session_t = std::mem::zeroed();
     let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
     (session, rc)
@@ -195,6 +203,54 @@ fn a_dial_of_another_key_does_not_open() {
 
         close_session(&mut client);
         close_session(&mut listener);
+    }
+}
+
+/// One session listens on a `tls/` endpoint of a key whose link is a stream and dials a `tls/`
+/// endpoint of a key whose transport is `dtls`: each opens its own link, a second session's
+/// stream dial reaches the first and the first's datagram dial reaches a `dtls/` listener, and a
+/// put of the first is heard over each. Turned red by a transport read from the session rather
+/// than the endpoint, or a `tls/` endpoint of the `dtls` transport dialled as a stream, which
+/// the `dtls/` listener never answers.
+#[test]
+fn a_session_opens_a_stream_and_a_datagram_tls_endpoint_each_on_its_own_link() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let (stream_port, datagram_port) = (free_port(), free_port());
+        let (mut datagrams, rc) = open(Z_CONFIG_LISTEN_KEY, &keyed(datagram_port, KEY));
+        assert_eq!(rc, Z_OK, "the dtls/ listener opens at {datagram_port}");
+        let (heard_over_datagrams, mut datagrams_sub) = hearing(&datagrams);
+
+        let stream_listen =
+            format!("tls/127.0.0.1:{stream_port}#psk={KEY};psk_identity=wz-node;transport=tls");
+        let datagram_dial =
+            format!("tls/127.0.0.1:{datagram_port}#psk={KEY};psk_identity=wz-node;transport=dtls");
+        let (mut both, rc) = open_with(&[
+            (Z_CONFIG_MODE_KEY, "peer"),
+            (Z_CONFIG_LISTEN_KEY, &stream_listen),
+            (Z_CONFIG_CONNECT_KEY, &datagram_dial),
+        ]);
+        assert_eq!(rc, Z_OK, "the session of both endpoints opens");
+
+        let stream_dial = format!("tls/127.0.0.1:{stream_port}#psk={KEY};psk_identity=wz-node");
+        let (mut stream, rc) = open(Z_CONFIG_CONNECT_KEY, &stream_dial);
+        assert_eq!(rc, Z_OK, "the stream dial opens to {stream_port}");
+        let (heard_over_stream, mut stream_sub) = hearing(&stream);
+
+        assert!(
+            put_until_seen(&both, c"demo/over/datagrams", &heard_over_datagrams),
+            "a put reaches the dtls/ listener over the datagram dial"
+        );
+        assert!(
+            put_until_seen(&both, c"demo/over/stream", &heard_over_stream),
+            "a put reaches the stream dial over the stream listener"
+        );
+
+        z_undeclare_subscriber(z_subscriber_move(&mut stream_sub));
+        z_undeclare_subscriber(z_subscriber_move(&mut datagrams_sub));
+        close_session(&mut stream);
+        close_session(&mut both);
+        close_session(&mut datagrams);
     }
 }
 

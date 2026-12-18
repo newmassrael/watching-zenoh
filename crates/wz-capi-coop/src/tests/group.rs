@@ -1630,7 +1630,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
 /// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
 /// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
-/// group's stop that writes its Close whatever the session's queue says (`GroupStep::stop`).
+/// group's stop that writes its Close whatever the session's queue says (`GroupStep::begin`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
@@ -1660,6 +1660,36 @@ fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
             "a session that tells its peers: {tells}"
         );
     }
+}
+
+/// A member dropped with no close leaves its group as a close does, with one Close, which its
+/// row's step whose stop is asked writes (`Session::leave_group_row`). CONTROL: no Close before
+/// the drop. No read task runs, so only the drop steps the row. Turned red by a drop that lets the
+/// group go with no leave (`Session::leave_group_rows` not called at the drop), or a leave that
+/// sends nothing.
+#[test]
+fn a_member_dropped_with_no_close_leaves_its_group_with_a_close() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
+    assert_eq!(closes(), 0, "CONTROL: no Close before the drop");
+    drop(member);
+    assert_eq!(closes(), 1, "the drop left the group with its Close");
 }
 
 /// A JOIN asked while another thread holds the group's row's send place waits for that place and
@@ -4908,7 +4938,7 @@ mod cut {
     /// refused while the row's places are taken has its Final dropped and counted as a reply the
     /// group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
-    /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
+    /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
     /// or one kept in the place of the first.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
@@ -5989,13 +6019,16 @@ mod woken {
     /// and the stop each take it for the faces and again for the group's row. CONTROL: the datagram. Turned red by an ask that
     /// takes the session for a transport its groups hold for its life
     /// (`Session::has_transport` through `live`), or a step that takes it to read faces none
-    /// of which is up (`Session::batch_all`).
+    /// of which is up (`Session::batch_all`), or a stop that takes it to learn the group owes no
+    /// link a wait (`Session::batch_written`).
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;
         let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
+        member.takes.live_sites.lock().unwrap().clear();
+        member.takes.track_sites.store(true, SeqCst);
         assert!(
             wz_capi_port::SessionApi::has_transport(&*member),
             "its group is its transport"
@@ -6018,10 +6051,12 @@ mod woken {
             "CONTROL: written at the stop"
         );
         let doors = if cfg!(wz_one_lock) { 4 } else { 0 };
+        member.takes.track_sites.store(false, SeqCst);
+        let sites = std::mem::take(&mut *member.takes.live_sites.lock().unwrap());
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
             1 + doors,
-            "the put's one take, and the doors' only where the session's lock keeps the row"
+            "the put's one take, and the doors' only where the session's lock keeps the row: {sites:?}"
         );
         SessionDrive::close(&*member);
         assert!(
@@ -6117,7 +6152,6 @@ mod in_place {
     use std::sync::Arc;
 
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
-    use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::limits::SessionLimits;
@@ -6129,6 +6163,7 @@ mod in_place {
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
     use wz_session_core::WhatAmI;
+    use wz_session_core_test_support as fx;
 
     use super::{eventually, member_config, open_member, source, subscribe, Network, GROUP};
 
@@ -6224,13 +6259,7 @@ mod in_place {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    2,
-                    0,
-                    Some(key),
-                )
-                .expect("a subscriber"),
+                fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some(key)))),
                 true,
             ));
             hand_in(&network, 1, member, &datagram);
@@ -6658,7 +6687,7 @@ mod in_place {
     }
 
     /// A read that does not wait in the group's receive steps the group by the run of no wait
-    /// (`StepReads::run` with no time to wait), whose outcome is the step of a burst: the one
+    /// (`GroupStep::waits_until` with no time to wait), whose outcome is the step of a burst: the one
     /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
     /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
     /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads
@@ -6894,13 +6923,7 @@ mod in_place {
         let mut datagram = beacon(7);
         datagram.extend_from_slice(&encode_frame_with_declare(
             0,
-            build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some(KEY),
-            )
-            .expect("a subscriber"),
+            fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some(KEY)))),
             true,
         ));
         hand_in(&network, 1, 7, &datagram);
@@ -7379,11 +7402,11 @@ mod member_keyexprs {
     use std::sync::Arc;
 
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
-    use wz_session_core::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::locality::Locality;
     use wz_session_core::push_build::build_push_aliased;
+    use wz_session_core_test_support as fx;
 
     use super::in_place::{beacon, hand_in};
     use super::{eventually, member_config, open_member, subscribe, Network, GROUP};
@@ -7398,8 +7421,7 @@ mod member_keyexprs {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 1, key)
-                    .expect("a keyexpr"),
+                fx::stamped(fx::declare(fx::decl_kexpr(1, key))),
                 true,
             ));
             hand_in(network, 1, member, &datagram);
@@ -7467,13 +7489,7 @@ mod member_keyexprs {
         );
         declare_one_id_for_two_keys(&network);
         for (member, _) in MEMBERS {
-            let subscriber = build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                2,
-                1,
-                None,
-            )
-            .expect("a subscriber by the id");
+            let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
             hand_in(
                 &network,
                 1,
@@ -7514,13 +7530,7 @@ mod member_keyexprs {
         let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
         declare_one_id_for_two_keys(&network);
         for (member, _) in MEMBERS {
-            let subscriber = build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                2,
-                1,
-                None,
-            )
-            .expect("a subscriber by the id");
+            let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
             hand_in(
                 &network,
                 1,
@@ -7590,9 +7600,8 @@ mod member_keyexprs {
             // One member may not declare as many as one peer's bound: the face is never full.
             return;
         }
-        let declare = |id, key: &str| {
-            build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, id, key)
-                .expect("a keyexpr")
+        let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
+            fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
         };
         for (told, kept) in [
             (GroupDeclarations::Mapped, true),

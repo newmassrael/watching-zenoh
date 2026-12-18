@@ -11,9 +11,9 @@
 //! In every other form the place is a lock of its own, or a flag of the program's one thread: the
 //! proof says nothing, and the place's own doors ([`FaceSite`]) are reached through it as well.
 
-#[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group", wz_joins_apart)))]
+#[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
 use super::super::CoreGuard;
-#[cfg(all(wz_send_lock, any(wz_owes_answers, feature = "group", wz_joins_apart)))]
+#[cfg(all(wz_send_lock, any(wz_owes_answers, feature = "group")))]
 use super::super::SendHeld;
 use super::*;
 
@@ -69,8 +69,15 @@ pub(super) struct RowSite<L: CoopLinks + 'static, C: ClockSource + 'static, Abi:
 );
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowSite<L, C, Abi> {
-    /// A place that holds no parts yet.
+    /// A place that holds no parts yet. The reader it keeps once its parts go lies in the room
+    /// they took, so the place grows no row (`FaceSite::KEEPS_READER_IN_PLACE`).
     pub(super) fn empty() -> Self {
+        const {
+            assert!(
+                DirectSite::<L, C, Abi>::KEEPS_READER_IN_PLACE,
+                "a face's place keeps its reader in the room of its parts"
+            );
+        };
         Self(FaceSite::empty())
     }
 
@@ -92,7 +99,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     pub(super) fn fill_under(
         &self,
         _key: PlaceKey<'_>,
-        make: impl FnOnce() -> FaceHeld<DirectParts<L, C, Abi>>,
+        make: impl FnOnce() -> DirectParts<L, C, Abi>,
     ) {
         self.0.fill(make);
     }
@@ -107,39 +114,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     pub(super) fn try_lend_under<U>(
         &self,
         _key: PlaceKey<'_>,
-        f: impl FnOnce(&mut FaceHeld<DirectParts<L, C, Abi>>) -> U,
+        f: impl FnOnce(&mut DirectParts<L, C, Abi>) -> U,
     ) -> Lend<U> {
         self.0.try_lend(f)
     }
 
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
-    ///
-    /// # Safety
-    ///
-    /// As [`FaceSite::hold_send`].
-    #[cfg(any(wz_owes_answers, feature = "group"))]
+    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
     #[inline(always)]
-    pub(super) unsafe fn hold_send_under<'h>(
+    pub(super) fn hold_send_under<'h>(
         &'h self,
         _key: PlaceKey<'h>,
     ) -> Option<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
-        // SAFETY: the caller's contract.
-        unsafe { self.0.hold_send() }
+        self.0.hold_send()
     }
 
     /// [`FaceSite::try_hold_send`], the send let go of before the hold `_key` names ends.
-    ///
-    /// # Safety
-    ///
-    /// As [`FaceSite::try_hold_send`].
-    #[cfg(feature = "group")]
+    #[cfg(any(feature = "group", all(wz_owes_answers, wz_place_waits)))]
     #[inline(always)]
-    pub(super) unsafe fn try_hold_send_under<'h>(
+    pub(super) fn try_hold_send_under<'h>(
         &'h self,
         _key: PlaceKey<'h>,
     ) -> Lend<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
-        // SAFETY: the caller's contract.
-        unsafe { self.0.try_hold_send() }
+        self.0.try_hold_send()
     }
 }
 
@@ -179,14 +176,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> cor
 /// of the session held: the session's send lock where the faces share one (`wz_send_lock`), the
 /// session's lock where it keeps every place (`wz_one_lock`), nothing elsewhere. Let go of after
 /// the place.
-#[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 pub(in crate::engine) struct PlaceTurn<
     's,
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
-    #[cfg_attr(not(any(wz_owes_answers, feature = "group")), allow(dead_code))]
     engine: &'s Session<L, C, Abi>,
     #[cfg(wz_send_lock)]
     _send: Option<SendHeld<'s>>,
@@ -198,7 +194,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
-    #[cfg(any(wz_owes_answers, feature = "group"))]
+    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
@@ -206,19 +202,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Take what a face's send place is taken after, to let go of the link it holds
-    /// ([`PlaceTurn`]), where a link that joined another row's face goes under that face's place,
-    /// waited for (`DirectFace::let_go`): elsewhere the row's close lets go of it under the
-    /// session's lock.
-    #[cfg(wz_joins_apart)]
-    pub(super) fn let_go_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
-        self.turn_of(
+    /// [`Self::place_turn`] for the read, which waits on no send: `None` while another send holds
+    /// the session's send lock, whose holder is told to wake the session's reader as it lets go
+    /// (`Session::try_send_for_read`).
+    #[cfg(all(wz_owes_answers, wz_place_waits))]
+    pub(in crate::engine) fn try_place_turn(&self) -> Option<PlaceTurn<'_, L, C, Abi>> {
+        Some(self.turn_of(
             #[cfg(wz_send_lock)]
-            Some(self.send_held()),
-        )
+            Some(self.try_send_for_read()?),
+        ))
     }
 
-    #[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
+    #[cfg(any(wz_owes_answers, feature = "group"))]
     fn turn_of<'s>(
         &'s self,
         #[cfg(wz_send_lock)] send: Option<SendHeld<'s>>,
@@ -235,11 +230,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {
     /// What the place is taken with.
+    #[cfg(feature = "group")]
     #[inline(always)]
     pub(in crate::engine) fn key(&self) -> PlaceKey<'_> {
         #[cfg(wz_one_lock)]

@@ -101,8 +101,9 @@ use crate::link_pipeline::{first_reachable, resolve_locator_addrs};
 use crate::runtime_impl::TokioTime;
 use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastMachine};
 use crate::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
-    DriverLoopOutcome, LinkRxConf, SessionActionsBinding, SessionInitParams, SessionLinkActions,
+    new_session_actions_made_in, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
+    CloseReason, DriverLoopOutcome, LinkRxConf, MadeIn, SessionActionsBinding, SessionInitParams,
+    SessionLinkActions,
 };
 use crate::writer_queue::WriterHandle;
 use crate::{LinkDriver, LinkEvent, LostCause, Reliability, TxFrame};
@@ -5122,6 +5123,7 @@ impl From<crate::session_glue::SessionNotMade> for OpenError {
 fn wire_session_engine(
     outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
     params: SessionInitParams,
+    made_in: MadeIn,
     clock: TokioTime,
 ) -> Result<
     (
@@ -5130,7 +5132,7 @@ fn wire_session_engine(
     ),
     OpenError,
 > {
-    let actions = new_session_actions(outbound, params, clock)?;
+    let actions = new_session_actions_made_in(outbound, params, clock, made_in)?;
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     Ok((actions, engine))
@@ -5390,6 +5392,7 @@ pub async fn connect_and_open_session(
         initiate_installing(
             dialed,
             params,
+            MadeIn::default(),
             |_actions| {},
             clock,
             max_iters,
@@ -5439,6 +5442,7 @@ pub async fn connect_and_open_session_with_auth(
         initiate_installing(
             dialed,
             params,
+            MadeIn::default(),
             move |actions| actions.install_auth_dispatch(auth),
             clock,
             max_iters,
@@ -5504,6 +5508,7 @@ pub async fn connect_and_open_session_with_offer(
             dialed,
             params,
             offer,
+            MadeIn::default(),
             |_actions| Ok(()),
             clock,
             max_iters,
@@ -5675,8 +5680,8 @@ pub async fn connect_and_open_session_with_shm(
     .await
 }
 
-/// §5.21 routing-namespace — [`connect_and_open_session`] that installs a
-/// namespace: dials the locator then opens with the decorator seeded. Every
+/// §5.21 routing-namespace — [`connect_and_open_session`] of a session made in
+/// `namespace`: dials the locator then opens a session that keeps it for its life. Every
 /// application keyexpr on the resulting session is relative to `namespace`
 /// (the public deploy seam for a namespaced peer, the
 /// `connect_and_open_session_with_compression` sibling).
@@ -5694,7 +5699,8 @@ pub async fn connect_and_open_session_with_namespace(
         initiate_installing(
             dialed,
             params,
-            move |actions| actions.set_namespace(namespace),
+            MadeIn::new(Some(namespace)),
+            |_actions| {},
             clock,
             max_iters,
             tick_interval_ms,
@@ -5731,6 +5737,7 @@ pub async fn initiate_and_open_session(
     initiate_installing(
         connected,
         params,
+        MadeIn::default(),
         |_actions| {},
         clock,
         max_iters,
@@ -5744,9 +5751,11 @@ pub async fn initiate_and_open_session(
 /// before any wire byte, held to `timeouts`: the one body of the bare, auth-on and namespaced
 /// opens, so a dial that holds its node's open bound and one that does not differ in nothing
 /// else.
+#[allow(clippy::too_many_arguments)]
 async fn initiate_installing<I>(
     connected: DialedLink,
     params: SessionInitParams,
+    made_in: MadeIn,
     install: I,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -5762,7 +5771,7 @@ where
         .map_err(OpenError::SnResolution)?;
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(connected, params.link_rx, &params.policy, &params.limits);
-    let actions = new_session_actions(outbound, params, clock)?;
+    let actions = new_session_actions_made_in(outbound, params, clock, made_in)?;
     install(&actions);
     initiator_open(
         inbound,
@@ -5796,6 +5805,7 @@ pub async fn initiate_and_open_session_with_auth(
     initiate_installing(
         connected,
         params,
+        MadeIn::default(),
         move |actions| actions.install_auth_dispatch(auth),
         clock,
         max_iters,
@@ -5845,6 +5855,7 @@ pub async fn initiate_and_open_session_with_multilink(
         connected,
         params,
         offer,
+        MadeIn::default(),
         band,
         |_actions| Ok(()),
         clock,
@@ -5866,6 +5877,7 @@ pub(crate) async fn initiate_multilink_with_staging<S>(
     connected: DialedLink,
     params: SessionInitParams,
     offer: SessionOffer,
+    made_in: MadeIn,
     band: (Priority, Priority),
     stage: S,
     clock: TokioTime,
@@ -5880,6 +5892,7 @@ where
         connected,
         params,
         offer,
+        made_in,
         |actions| {
             actions.install_multilink_dispatch(crate::multilink::open_multilink_dispatch());
             stage_link_priority_band(actions, &offer, band, LinkEnd::Dialled);
@@ -6027,6 +6040,7 @@ pub async fn initiate_and_open_session_with_offer(
         connected,
         params,
         offer,
+        MadeIn::default(),
         |_actions| Ok(()),
         clock,
         max_iters,
@@ -6065,6 +6079,9 @@ pub async fn initiate_and_open_session_with_offer(
 /// EXISTING surface reachable at the one instant when installing on it still
 /// changes the wire.
 ///
+/// `made_in` is the namespace the session is made in and keeps for its life, which no
+/// staging installs after: `MadeIn::default()` makes it in none.
+///
 /// `timeouts` are the handshake deadlines of this open, as on the accept-side
 /// twin `accept_and_open_session_with_staging`: a caller that holds its
 /// node's `transport/unicast/open_timeout` passes
@@ -6076,6 +6093,7 @@ pub async fn initiate_and_open_session_with_staging<S>(
     connected: DialedLink,
     params: SessionInitParams,
     offer: SessionOffer,
+    made_in: MadeIn,
     stage: S,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -6089,6 +6107,7 @@ where
         connected,
         params,
         offer,
+        made_in,
         stage,
         clock,
         max_iters,
@@ -6139,6 +6158,7 @@ async fn initiator_open_offering<S>(
     connected: DialedLink,
     params: SessionInitParams,
     offer: SessionOffer,
+    made_in: MadeIn,
     stage: S,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -6180,7 +6200,12 @@ where
     #[cfg(not(feature = "transport-lowlatency"))]
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(connected, params.link_rx, &params.policy, &params.limits);
-    let actions = new_session_actions(outbound, with_offered_region(params, &offer), clock)?;
+    let actions = new_session_actions_made_in(
+        outbound,
+        with_offered_region(params, &offer),
+        clock,
+        made_in,
+    )?;
     // Staged BEFORE the handshake drives, and BEFORE any wire byte: an offer
     // this build cannot honour fails here rather than opening a session whose
     // wire form silently differs from the configuration.
@@ -6282,12 +6307,12 @@ pub async fn initiate_and_open_session_with_shm(
     .await
 }
 
-/// §5.21 routing-namespace — [`initiate_and_open_session`] with the
-/// per-participant namespace installed on the session actions before the drive
-/// loop spins. Namespace is NOT handshake-negotiated (unlike lowlatency /
-/// compression / shm); it is a unilateral LOCAL decorator that acts only on the
-/// post-Established data plane, so it is simply seeded here. Initiator side; the
-/// acceptor installs its own via [`accept_and_open_session_with_namespace`].
+/// §5.21 routing-namespace — [`initiate_and_open_session`] of a session made in the
+/// per-participant namespace, which it keeps for its life. Namespace is NOT
+/// handshake-negotiated (unlike lowlatency / compression / shm); it is a unilateral
+/// LOCAL decorator that acts only on the post-Established data plane, so the session
+/// is simply made in it. Initiator side; the acceptor states its own via
+/// [`accept_and_open_session_with_namespace`].
 #[cfg(feature = "routing-namespace")]
 pub async fn initiate_and_open_session_with_namespace(
     connected: DialedLink,
@@ -6300,7 +6325,8 @@ pub async fn initiate_and_open_session_with_namespace(
     initiate_installing(
         connected,
         params,
-        move |actions| actions.set_namespace(namespace),
+        MadeIn::new(Some(namespace)),
+        |_actions| {},
         clock,
         max_iters,
         tick_interval_ms,
@@ -6418,7 +6444,7 @@ pub async fn accept_and_open_session(
         .map_err(OpenError::SnResolution)?;
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(accepted, params.link_rx, &params.policy, &params.limits);
-    let (actions, mut engine) = wire_session_engine(outbound, params, clock)?;
+    let (actions, mut engine) = wire_session_engine(outbound, params, MadeIn::default(), clock)?;
 
     // Accepting activation -> AwaitingInitSyn, whose onentry arms
     // `accepting.inactivity_timeout` (the open-deadline this path enforces).
@@ -6445,7 +6471,7 @@ pub async fn accept_and_open_session(
 /// fanned it out to every method, so a responder running usrpwd and pubkey
 /// sent pubkey's secret challenge in the clear as usrpwd's nonce (open-debt
 /// item 803). The session now draws one per method at every InitAck, from the
-/// OS-entropy source [`new_session_actions`] installs, which is where zenoh
+/// OS-entropy source [`new_session_actions_made_in`] installs, which is where zenoh
 /// draws too — `prng.gen()` per method, inside
 /// its accept path. The freshness is still enforced by construction: a caller
 /// cannot reach an InitAck without passing the draw.
@@ -6464,7 +6490,7 @@ pub async fn accept_and_open_session_with_auth(
         .map_err(OpenError::SnResolution)?;
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(accepted, params.link_rx, &params.policy, &params.limits);
-    let (actions, mut engine) = wire_session_engine(outbound, params, clock)?;
+    let (actions, mut engine) = wire_session_engine(outbound, params, MadeIn::default(), clock)?;
     actions.install_auth_dispatch(auth);
 
     wz_session_core::drive::step_session(&mut engine, E::InboundStart);
@@ -6513,6 +6539,7 @@ pub async fn accept_and_open_session_with_multilink(
         accepted,
         params,
         offer,
+        MadeIn::default(),
         band,
         |_actions| Ok(()),
         clock,
@@ -6532,6 +6559,7 @@ pub(crate) async fn accept_multilink_with_staging<S>(
     accepted: DialedLink,
     params: SessionInitParams,
     offer: SessionOffer,
+    made_in: MadeIn,
     band: (Priority, Priority),
     stage: S,
     clock: TokioTime,
@@ -6546,6 +6574,7 @@ where
         accepted,
         params,
         offer,
+        made_in,
         |actions| {
             actions.install_multilink_dispatch(crate::multilink::accept_multilink_dispatch());
             stage_link_priority_band(actions, &offer, band, LinkEnd::Accepted);
@@ -6615,6 +6644,7 @@ pub async fn accept_and_open_session_with_offer(
         accepted,
         params,
         offer,
+        MadeIn::default(),
         |_actions| Ok(()),
         clock,
         max_iters,
@@ -6632,7 +6662,8 @@ pub async fn accept_and_open_session_with_offer(
 /// `SessionLinkActions` surface, not a capability that deserves its own entrypoint.
 ///
 /// `stage` runs after the offer is applied and before the drive, so it is in
-/// place when the acceptor decides its OpenAck.
+/// place when the acceptor decides its OpenAck. `made_in` is the namespace the session is
+/// made in, as on the initiator twin.
 ///
 /// `timeouts` are the handshake deadlines, the node's accept bound among them: see
 /// `accept_open_offering`.
@@ -6642,6 +6673,7 @@ pub async fn accept_and_open_session_with_staging<S>(
     accepted: DialedLink,
     params: SessionInitParams,
     offer: SessionOffer,
+    made_in: MadeIn,
     stage: S,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -6655,6 +6687,7 @@ where
         accepted,
         params,
         offer,
+        made_in,
         stage,
         clock,
         max_iters,
@@ -6689,6 +6722,7 @@ async fn accept_open_offering<S>(
     accepted: DialedLink,
     params: SessionInitParams,
     offer: SessionOffer,
+    made_in: MadeIn,
     stage: S,
     clock: TokioTime,
     max_iters: Option<usize>,
@@ -6723,8 +6757,12 @@ where
     #[cfg(not(feature = "transport-lowlatency"))]
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(accepted, params.link_rx, &params.policy, &params.limits);
-    let (actions, mut engine) =
-        wire_session_engine(outbound, with_offered_region(params, &offer), clock)?;
+    let (actions, mut engine) = wire_session_engine(
+        outbound,
+        with_offered_region(params, &offer),
+        made_in,
+        clock,
+    )?;
     actions
         .apply_offer(&offer)
         .map_err(OpenError::UnsupportedCapability)?;
@@ -6801,7 +6839,7 @@ pub async fn accept_and_open_session_with_compression(
     .await
 }
 
-/// §5.21 routing-namespace — [`accept_and_open_session`] that installs a
+/// §5.21 routing-namespace — [`accept_and_open_session`] of a session made in a
 /// namespace on the ACCEPT side. The accept-side counterpart of
 /// [`connect_and_open_session_with_namespace`]; the namespace is LOCAL (each
 /// participant configures its own), never reflected from the peer.
@@ -6820,8 +6858,8 @@ pub async fn accept_and_open_session_with_namespace(
         .map_err(OpenError::SnResolution)?;
     let (inbound, outbound, writer_handle) =
         wire_dialed_link_with_rx(accepted, params.link_rx, &params.policy, &params.limits);
-    let (actions, mut engine) = wire_session_engine(outbound, params, clock)?;
-    actions.set_namespace(namespace);
+    let (actions, mut engine) =
+        wire_session_engine(outbound, params, MadeIn::new(Some(namespace)), clock)?;
 
     wz_session_core::drive::step_session(&mut engine, E::InboundStart);
     drive_open_loop(

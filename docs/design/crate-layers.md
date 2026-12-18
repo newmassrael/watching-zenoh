@@ -39,7 +39,7 @@ named only as a build-dependency.
 
 | rank | layer | kind | members |
 |---:|---|---|---|
-| 0 | `sys` | runtime-free | `lwip-sys`, `freertos-sys`, `zephyr-sys`, `zenoh-pico-sys`, `wz-host-sync`, `wz-dgram-dest`, `wz-link-cause` |
+| 0 | `sys` | runtime-free | `lwip-sys`, `freertos-sys`, `zephyr-sys`, `zenoh-pico-sys`, `wz-host-sync`, `wz-dgram-dest`, `wz-link-cause`, `wz-own` |
 | 1 | `provider` | runtime-free | `wz-msvc-runtime`, `wz-cdylib-runtime` |
 | 2 | `foundation` | runtime-free | `wz-codecs`, `wz-keyexpr-match`, `wz-runtime-core`, `wz-abi-stamp`, `wz-heap`, `wz-command-seal`, `wz-quic`, `wz-switchboard-schema`, `wz-workload`, `wz-tls-pem`, `wz-plugin-abi`, `wz-volume-abi`, `wz-platform`, `zenoh-result` |
 | 3 | `core` | runtime-free | `wz-session-core` |
@@ -53,7 +53,7 @@ named only as a build-dependency.
 | 11 | `application` |  | `wz`, `wz-rest`, `wz-storage-host`, `wz-mesh-client`, `wz-analyze`, `wz-ap-demo-app`, `wz-switchboard-example` |
 | 12 | `artifact` | chooses | `wz-capi-pico-lib`, `wz-capi-pico-ext`, `wz-capi-dissect`, `wz-capi-replay`, `wz-replay`, `wz-plugin-example`, `wz-volume-example`, `wz-ap-demo` |
 | 13 | `test` | chooses | `wz-codecs-test-support`, `wz-session-core-test-support`, `wz-runtime-tokio-test-support`, `wz-host-test-support`, `wz-packet-fixtures`, `wz-session-wire-fixtures`, `wz-integration-tests`, `wz-host-interop-tests`, `wz-runtime-tokio-multicast-tests`, `wz-mcu-session-acceptor`, `wz-mcu-multicast-e2e`, `wz-e2e-harness`, `wz-e2e-pubsub`, `wz-e2e-queryable`, `wz-e2e-zget`, `wz-e2e-liveliness`, `wz-e2e-liveliness-token`, `wz-e2e-declare-observer`, `wz-e2e-silent-peer`, `wz-e2e-admin-probe`, `wz-conformance-suite` |
-| 14 | `tool` | build-only | `wz-cdylib-build`, `wz-codegen-build`, `wz-conformance-build`, `wz-switchboard-codegen` |
+| 14 | `tool` | build-only | `wz-cdylib-build`, `wz-codegen-build`, `wz-conformance-build`, `wz-decl-build`, `wz-switchboard-codegen` |
 
 The table agrees with `tools/wz-verify`'s `layer_direction_gate` (the server layer above the
 session core; `wz-platform` and `wz-heap` below it). `zenoh-result` stands in the foundation

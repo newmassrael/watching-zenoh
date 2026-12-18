@@ -1,9 +1,10 @@
 title = "the op once: the open and the close one method of the core"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["OI-2", "OI-3"]
 families = ["open-close"]
 cases = ["*"]
-owner = "session-open"
+owner = "session-open-s1c-1216"
 estimate = [2500, 3500]
-after = ["OL-2d"]
+# Folded: the open written once and the close one walk are OI-2's and OI-3's, the same bodies.

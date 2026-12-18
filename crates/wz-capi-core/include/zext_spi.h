@@ -166,12 +166,14 @@ zext_interface_version(zext_interface_version_t *out);
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_runtime_facts(zext_runtime_facts_t *out);
 
-/* Where the bytes of a payload are, in place: the library keeps a payload in
- * one buffer, so the view is the whole payload, copied from nothing and
- * valid while the loan is; an empty payload is a length of 0.
+/* Where the bytes of a payload of one piece are, in place: the view is the
+ * whole payload, copied from nothing and valid while the loan is; an empty
+ * payload is a length of 0.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL data or len, and for a NULL payload or the
- * gravestone, with *data NULL and *len 0. */
+ * gravestone; since revision @abi-revision(tb2a-payload-pieces), Z_EINVAL for
+ * a payload of more than one piece, which a writer's appends make, as
+ * z_bytes_get_contiguous_view answers it; each with *data NULL and *len 0. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
                           size_t *len);

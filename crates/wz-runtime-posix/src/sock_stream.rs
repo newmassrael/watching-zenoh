@@ -22,7 +22,8 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(target_os = "macos")]
 use crate::net::set_no_sigpipe;
 use crate::net::{
-    errno, open_socket, poll_writable, set_close_on_exec, set_nonblocking, PosixNetError,
+    accept_on_port, errno, open_socket, poll_writable, set_close_on_exec, set_nonblocking,
+    PosixNetError, ACCEPT_SETS_FLAGS,
 };
 use crate::stream::SEND_FLAGS;
 
@@ -219,9 +220,7 @@ pub(crate) fn bind_and_listen<A>(
 /// The connection waiting on the listening socket `fd`, taken without blocking: `Ok(None)` when
 /// none waits, or when the one taken could not be set as a dialled socket is.
 pub(crate) fn accept_on(fd: c_int) -> Result<Option<PosixFamilySocket>, LinkOpenError> {
-    // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
-    // listener's.
-    let fd = unsafe { libc::accept(fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+    let fd = accept_on_port(fd);
     if fd < 0 {
         return match errno() {
             libc::EAGAIN | libc::EINTR | libc::ECONNABORTED => Ok(None),
@@ -235,7 +234,8 @@ pub(crate) fn accept_on(fd: c_int) -> Result<Option<PosixFamilySocket>, LinkOpen
     // non-blocking, as a dialled one is, whatever the kernel's accept passed on; one whose setting
     // fails is a connection that gave up.
     let socket = PosixFamilySocket { fd };
-    if set_close_on_exec(fd).is_err() || set_nonblocking(fd, true).is_err() {
+    if !ACCEPT_SETS_FLAGS && (set_close_on_exec(fd).is_err() || set_nonblocking(fd, true).is_err())
+    {
         return Ok(None);
     }
     #[cfg(target_os = "macos")]

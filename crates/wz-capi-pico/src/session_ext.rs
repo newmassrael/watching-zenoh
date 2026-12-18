@@ -515,7 +515,7 @@ mod heapless_tests {
                         policy: SessionPolicy::defaults(),
                         limits: &limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_sets: crate::link_table::EntitySets::EMPTY,
+                        entity_sets: crate::link_table::EntitySets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
                     },
@@ -563,7 +563,7 @@ mod refused_tests {
                         policy: SessionPolicy::defaults(),
                         limits: &limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_sets: crate::link_table::EntitySets::EMPTY,
+                        entity_sets: crate::link_table::EntitySets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
                         #[cfg(feature = "admin-space")]

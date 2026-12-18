@@ -16,7 +16,6 @@ use crate::faces::{DialEndpoint, FaceId, HandshakeEnd};
 // A group's transport as a stack joined it, its two halves apart (`TransportState::open_group`).
 #[cfg(feature = "group")]
 pub use crate::group_transport::GroupHalves;
-use crate::link_cells::CellRef;
 use crate::session_drive::{DynLink, LinkWait, SessionDatagramLink};
 use crate::session_runtime::SessionHandle;
 use crate::sync::LockKind;
@@ -30,8 +29,9 @@ mod state;
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    ActionsCell, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RowSession, RowSessionOf,
-    StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
+    RowSession, RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState,
+    WireMaking,
 };
 
 /// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
@@ -79,12 +79,14 @@ impl From<HandshakeEnd> for Refusal {
 
 /// What the session does in the making of each of its links' sessions, in the engine's own types
 /// (`TransportState::place_wire`): the transport makes the link's actions in its owner's row and
-/// places its pump; the session tells its tables of the link, puts the link's pump behind its gates,
-/// and says what the link's pump hands its reads to and what its face keeps of the link. `L` is the type the
+/// places its pump; the session tells its tables of the link and says what the link's pump hands its
+/// reads to and what its face keeps of the link. `L` is the type the
 /// stack's shared handle on a link reads it as (`crate::session_drive::SharedPump::Link`), and `D`
 /// the type the link's actions send through it as (`crate::session_drive::SharedPump::Sink`): each
 /// the stack's own type where its set of links is closed, the link's trait where it is open. The
-/// pump and the gates read the link through references that count nothing (`CellRef`).
+/// pump reads the link through a reference that counts nothing (`CellRef`), with nothing of the
+/// session's between them, so what a face reads of its link (`RowLink::facts`) is the link the
+/// pump steps.
 pub trait LinkCalls<
     C: ClockSource + 'static,
     K: LockKind = crate::sync::Shared,
@@ -92,13 +94,6 @@ pub trait LinkCalls<
     D: ?Sized + BoxedLinkDriver + 'static = dyn BoxedLinkDriver,
 >
 {
-    /// The gates the session puts a link's pump behind, as the link's session and its pump hold
-    /// them: the link's own handle where nothing holds the link back ([`Self::gate`]).
-    type Gate: Clone + 'static;
-    /// The type the pump of a link's session reads the link as behind its gates
-    /// ([`Self::gated_link`]): `L` where the link is its own gate, the gates' trait where they
-    /// hold it back.
-    type Link: ?Sized + DynLink;
     /// What the owner of a link's session hands each step of it (`TransportState::place_wire`).
     type Dispatch;
     /// The session's half of a link, as its face keeps it.
@@ -114,23 +109,12 @@ pub trait LinkCalls<
         key_form: Option<KeyWireForm>,
     );
 
-    /// The gates over `pump`, the link's one shared handle, whose session sends through
-    /// `actions`. Where nothing holds the link back its gate is `pump` itself, which takes no
-    /// place of its own, so every call on the link goes through the link's own table and not first
-    /// through a table of the gates over it.
-    fn gate(&self, pump: CellRef<L, K::LinkCount>, actions: &SessionHandle<C, D, K>) -> Self::Gate;
-
-    /// The link as it is read behind `gate`: what the pump of its session steps and what its face
-    /// waits on.
-    fn gated_link(gate: &Self::Gate) -> CellRef<Self::Link, K::LinkCount>;
-
     /// What the owner of the link of face `face` hands each step of its session, and what the face
-    /// keeps of the link: its actions and its gates.
+    /// keeps of the link: its actions.
     fn wire_parts(
         &self,
         face: FaceId,
         actions: SessionHandle<C, D, K>,
-        gate: &Self::Gate,
     ) -> (Self::Dispatch, Self::Session);
 }
 

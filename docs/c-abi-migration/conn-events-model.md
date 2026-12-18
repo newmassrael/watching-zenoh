@@ -664,7 +664,7 @@ departures. Each is the engine's shape and is taken here:
 | `SinceFilter` | `row.since <= change` (`next_listener`, `connectivity.rs:965-983`) |
 | `RegisterInOneSpan` | the count read, the history counted and the listener put in the hub in one span of the core lock (`begin_face_history`, `engine.rs:12262-12265`; `declare`, `connectivity.rs:1158-1162`) |
 | `HistoryOfAnnounced` | `Untold::announced` (`face_plane.rs:128-138`), read by `announced_face_link_at` (`engine/told.rs:121-151`) |
-| `CountApart` | a refusal counted apart when the places held for untold departures fill the table (`faces_full`, `engine/faces_added.rs:86-98`; `full_for_untold`, `engine/told.rs:21-27`, `209-221`; `refused_for_untold`, `face_plane.rs:297-304`) |
+| `CountApart` | withdrawn: the counter had no reader outside its tests and no preset counts it, so it and the walk that fed it are gone; the refusal stays and is observed by its outcome, a face refused and the places unchanged while the places held for untold departures fill the table (`faces_full`, `engine/faces_added.rs`; `tests/listen.rs` `a_place_owing_a_departure_refuses_a_face_until_it_is_told`) |
 | `WaitForCall`, `RetireOwnCall` | `Delivery::retire` (`connectivity.rs:734-747`) |
 
 ## 5. What is not settled here

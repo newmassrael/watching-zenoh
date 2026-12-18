@@ -121,6 +121,11 @@ extern crate alloc;
 ))]
 extern crate std;
 
+// The declarations a peer sends, built apart from the session's writer so that a test holds the
+// writer to a second source, under the short name every test reads them by.
+#[cfg(test)]
+extern crate wz_session_core_test_support as fx;
+
 // R311y211 (reconnect×multilink coherence slice-1) — the y205
 // `transport-multilink` × `session-reconnect` `compile_error!` XOR is REMOVED.
 // The single real hazard it guarded — `reset_for_reopen` (gated
@@ -157,6 +162,9 @@ pub use wz_codecs::whatami::WhatAmI;
 // The session core's diagnostics, compiled in with the `log` feature and out without it
 // (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`).
 pub mod diag;
+
+// The messages of a peer a session drops and goes on, and how often its log says so.
+pub mod dropped;
 
 // R221 — zenoh keyexpr structural canonicalization mirror.
 //
@@ -713,15 +721,23 @@ pub mod instance_admission;
 // zenoh-ext cache and the C API's share. Pure and unconditional, as `wrapping_ticks`.
 pub mod publication_cache_store;
 
+// The bit each capability has in a snapshot's `features` word, as the declaration assigns it
+// (`deploy/wz-config.toml`, `observation_bit`): made by the build script (`wz-decl-build`) into
+// the output directory and named in `resource_snapshot::feature_bits`. A bit is assigned once and
+// never moved or reused. The file also holds `built_feature_bits!`, the word of the instruments
+// the crate that expands it was built with. The macro comes from an `include!`, so this crate names
+// it by its textual scope (`#[macro_use]`, declared before the modules that expand it): a path
+// `crate::built_feature_bits!` to a macro another macro made is refused (rust-lang/rust#52234).
+#[macro_use]
+mod feature_bits_generated {
+    include!(concat!(env!("OUT_DIR"), "/feature_bits_generated.rs"));
+}
+
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
 // unconditional, in the way of `event_ring`: a build that instantiates no sampler carries no code of
 // it. Documented in its own `//!`; see the note at `event_ring`.
 pub mod resource_snapshot;
-
-// The bit each capability has in a snapshot's `features` word, generated from the declaration
-// (`deploy/wz-config.toml`, `observation_bit`); named in `resource_snapshot::feature_bits`.
-mod feature_bits_generated;
 
 // The message counter of a receive path that runs on several threads: the same rules as
 // `resource_snapshot::MessageStats`, in atomics. Its counts and its latest-message word are 64 bits,
@@ -1774,15 +1790,6 @@ pub mod routed_push;
 #[cfg(all(feature = "alloc", feature = "codec-linkstate"))]
 pub mod linkstate_oam;
 
-// Outbound DECLARE / UNDECLARE network-message builders
-// (`build_declare_*` / `build_undeclare_*` / `build_declare_final`)
-// hoisted from `wz-runtime-tokio::session_glue` so both runtime profiles
-// share one DECLARE-builder SSOT. Owned `Vec` output (alloc-gated) and
-// `codec-declare` gated. Distinct from the `declare` module (the
-// remote-declaration registries) — this is the outbound encode side.
-#[cfg(all(feature = "alloc", feature = "codec-declare"))]
-pub mod declare_build;
-
 // Declare routing-context source `node_id` (P4 routing, linkstate port step
 // c3c-3 atom3a): `read_declare_source` / `set_declare_source` over the
 // Declare `ext_nodeid` extension — the control-plane forward seam naming the
@@ -1807,7 +1814,7 @@ pub mod declare_ext_keyexpr;
 // `read_declare_qos` / `set_declare_qos` over the `zextz64!(0x1, false)` QoS
 // extension zenoh stamps on the Declare ENVELOPE — `Priority::Control` plus
 // `CongestionControl::Block`, the class that keeps a declaration out of the
-// drop-on-congestion band. Every `declare_build` envelope carries it; the
+// drop-on-congestion band. Every Declare envelope a stamped session writes carries it; the
 // module owns the value, the header byte and the omit-on-DEFAULT rule.
 // `alloc`-gated only — the Interest arm rides the SAME extension (upstream's
 // Interest codec compares against `declare::ext::QoSType`), and
@@ -1830,14 +1837,14 @@ pub mod interest_build;
 #[cfg(all(feature = "alloc", feature = "codec-response-final"))]
 pub mod response_final_build;
 
-// Fixed-memory step S9d -- the control messages (a `Declare`, an `Interest`, a
-// `ResponseFinal`) written as the codec's BORROWED views over the caller's own
-// text, ready to encode into the slot a link lends, where `declare_build`,
-// `interest_build` and `response_final_build` make the owned mirror (a `String`
-// and a `Vec` per message) and encode that. Byte-equal to those builders, which
-// the module's tests hold for every input they take. The Declare family is
-// `codec-declare`-gated and the `ResponseFinal` writer `codec-response-final`-gated,
-// as their builders are.
+// Fixed-memory step S9d -- the control messages written from the caller's own
+// text, ready to encode into the slot a link lends: every declaration by its one
+// writer (`LentDeclaration`), and an `Interest` and a `ResponseFinal` as the
+// codec's BORROWED views, where `interest_build` and `response_final_build` make
+// the owned mirror and encode that. The module's tests hold a declaration to a
+// peer's and to zenoh-pico's bytes, and the rest to their builders. The Declare
+// family is `codec-declare`-gated and the `ResponseFinal` writer
+// `codec-response-final`-gated.
 #[cfg(feature = "storage-profile")]
 pub mod lent_control;
 

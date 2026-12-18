@@ -3413,6 +3413,7 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
+ "wz-own",
  "wz-platform",
  "wz-router-core",
  "wz-routing-graph",
@@ -3446,6 +3447,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-own",
  "wz-platform",
  "wz-session-core",
 ]
@@ -3461,6 +3463,13 @@ dependencies = [
 [[package]]
 name = "wz-codegen-build"
 version = "0.1.0"
+
+[[package]]
+name = "wz-decl-build"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
 
 [[package]]
 name = "wz-dgram-dest"
@@ -3574,6 +3583,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "wz-package-face"
 version = "0.1.0"
 
@@ -3637,6 +3653,7 @@ dependencies = [
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-runtime-core",
  "wz-session-core",
 ]
@@ -3729,6 +3746,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-decl-build",
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",

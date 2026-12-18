@@ -7,23 +7,36 @@
 //! chunks is answered out of its chunks, so nothing is copied together on its way to the wire or
 //! to a local get.
 //!
-//! A run is one form: the bytes in the slice it starts in and, where it lies along a chain of
-//! chunks, the rest of them in the chunks after that one, as a buffer of zenoh is a list of slices
-//! and one of zenoh-pico an array of them. A byte string in one slice is the run whose rest is
-//! empty, so every reader reads both through one body. The chain is built only with
-//! `advanced-cache`, the one capability that lends a run in several slices: without it a run is
-//! its slice.
+//! A run is one form: the bytes in the slice it starts in and the rest of them past it, along a
+//! chain of chunks or as a walker of them hands them (a payload of several pieces a program
+//! puts), as a buffer of zenoh is a list of slices and one of zenoh-pico an array of them. A byte
+//! string in one slice is the run whose rest is empty, so every reader reads both through one
+//! body. A build where no run lies past its first slice (no `advanced-cache`, and a payload of
+//! one piece at most) holds no word for the rest: there a run is its slice.
 
 #[cfg(feature = "advanced-cache")]
 use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 
-/// A byte string lent for `'a`: its bytes in the slice it starts in and, where it lies along a
-/// chain of chunks, the rest of them in the chunks after that slice's, as a `ChainRun` lends it.
+use sce_forge_runtime::table::RunWalk;
+
+/// The words a run holds its rest in: one where a run can lie past its first slice, along a chain
+/// of chunks (`advanced-cache`) or across the pieces of a payload of more than one
+/// ([`crate::caps::PAYLOAD_CHAIN_PIECES`]); none where it cannot.
+const REST_SLOTS: usize =
+    if cfg!(feature = "advanced-cache") || crate::caps::PAYLOAD_CHAIN_PIECES > 1 {
+        1
+    } else {
+        0
+    };
+
+/// A byte string lent for `'a`: its bytes in the slice it starts in and, where it lies past it,
+/// the rest of them, along a chain of chunks as a `ChainRun` lends it or as a walker hands them
+/// ([`Self::along`]).
 #[derive(Clone, Copy)]
 pub struct RunRef<'a> {
     first: &'a [u8],
-    #[cfg(feature = "advanced-cache")]
-    rest: Option<&'a Rest<'a>>,
+    // One code shape in every build: the array's length is what decides whether a rest is held.
+    rest: [Option<&'a Rest<'a>>; REST_SLOTS],
 }
 
 /// A byte string kept along a chain of chunks, located once ([`Self::of`]): what a reader of a
@@ -36,34 +49,59 @@ pub struct ChainRun<'t> {
     rest: Rest<'t>,
 }
 
-/// The bytes of a run past its first slice: `len` of them along the chain from `next`, each
-/// chunk's past its link.
-#[cfg(feature = "advanced-cache")]
+/// The bytes of a run past its first slice, `len` of them: along a chain of chunks, each chunk's
+/// past its link, or as a walker of them hands them ([`Self::walked`]).
 #[derive(Clone, Copy)]
-struct Rest<'t> {
-    chunks: ChunkSpan<'t>,
-    next: Option<ChunkId>,
+pub struct Rest<'t> {
+    of: RestOf<'t>,
     len: usize,
 }
 
-#[cfg(feature = "advanced-cache")]
-impl Rest<'_> {
-    /// Hand each slice to `f`, in order, each chunk's bytes up to the run's end: a chain that
-    /// ends first ends the walk.
-    // Out of line: every reader of a run walks its chain through this one body.
+/// Where the bytes of a [`Rest`] lie.
+#[derive(Clone, Copy)]
+enum RestOf<'t> {
+    /// Along the chain from `next`.
+    #[cfg(feature = "advanced-cache")]
+    Chain {
+        chunks: ChunkSpan<'t>,
+        next: Option<ChunkId>,
+    },
+    /// In the slices the walker hands, in order.
+    Walked(&'t dyn RunWalk),
+}
+
+impl<'t> Rest<'t> {
+    /// The slices `walk` hands, as the bytes of a run past its first slice: its length read
+    /// once, here, as a codec's run reads it (`FrameRun::walked`).
+    pub fn walked(walk: &'t dyn RunWalk) -> Self {
+        Self {
+            of: RestOf::Walked(walk),
+            len: walk.len(),
+        }
+    }
+
+    /// Hand each slice to `f`, in order: a chain's each chunk's bytes up to the run's end (a chain
+    /// that ends first ends the walk), a walker's as it hands them.
+    // Out of line: every reader of a run walks its rest through this one body.
     #[inline(never)]
     fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        let (mut at, mut left) = (self.next, self.len);
-        while left != 0 {
-            let Some(id) = at else {
-                return;
-            };
-            let bytes = self.chunks.chained(id);
-            at = self.chunks.after(id);
-            let now = bytes.get(..left).unwrap_or(bytes);
-            f(now);
-            // A slice cut to what is left holds at most that.
-            left = left.wrapping_sub(now.len());
+        match self.of {
+            #[cfg(feature = "advanced-cache")]
+            RestOf::Chain { chunks, next } => {
+                let (mut at, mut left) = (next, self.len);
+                while left != 0 {
+                    let Some(id) = at else {
+                        return;
+                    };
+                    let bytes = chunks.chained(id);
+                    at = chunks.after(id);
+                    let now = bytes.get(..left).unwrap_or(bytes);
+                    f(now);
+                    // A slice cut to what is left holds at most that.
+                    left = left.wrapping_sub(now.len());
+                }
+            }
+            RestOf::Walked(walk) => walk.each(f),
         }
     }
 }
@@ -79,8 +117,7 @@ impl<'t> ChainRun<'t> {
         let mut run = Self {
             first: &[],
             rest: Rest {
-                chunks,
-                next: None,
+                of: RestOf::Chain { chunks, next: None },
                 len: 0,
             },
         };
@@ -90,7 +127,7 @@ impl<'t> ChainRun<'t> {
             at = chunks.after(id);
             if let Some(here) = bytes.get(skip..).filter(|here| !here.is_empty()) {
                 run.first = here.get(..len).unwrap_or(here);
-                run.rest.next = at;
+                run.rest.of = RestOf::Chain { chunks, next: at };
                 // The first slice is cut to the run's length.
                 run.rest.len = len.wrapping_sub(run.first.len());
                 break;
@@ -105,10 +142,7 @@ impl<'t> ChainRun<'t> {
     /// one chunk.
     #[inline]
     pub fn run(&self) -> RunRef<'_> {
-        RunRef {
-            first: self.first,
-            rest: (self.rest.len != 0).then_some(&self.rest),
-        }
+        RunRef::with_rest(self.first, (self.rest.len != 0).then_some(&self.rest))
     }
 }
 
@@ -116,13 +150,43 @@ impl<'a> RunRef<'a> {
     /// The run of no byte.
     pub const EMPTY: Self = Self::of(&[]);
 
+    /// Whether a run of this build can lie past its first slice ([`Self::along`]).
+    pub const LENDS_REST: bool = REST_SLOTS != 0;
+
     /// The run of the one slice `bytes`.
     #[inline]
     pub const fn of(bytes: &'a [u8]) -> Self {
-        Self {
-            first: bytes,
-            #[cfg(feature = "advanced-cache")]
-            rest: None,
+        Self::with_rest(bytes, None)
+    }
+
+    /// The run of `first` and then the bytes of `rest`; `None` where they are more than this
+    /// build's run holds, a rest that holds a byte in a build whose run is its slice
+    /// ([`Self::LENDS_REST`]), which a payload of no more pieces than the build's never is.
+    #[inline]
+    pub fn along(first: &'a [u8], rest: &'a Rest<'a>) -> Option<Self> {
+        let rest = (rest.len != 0).then_some(rest);
+        if rest.is_some() && !Self::LENDS_REST {
+            return None;
+        }
+        Some(Self::with_rest(first, rest))
+    }
+
+    /// The run of `first` and `rest`, which a build that holds no rest has none of.
+    #[inline]
+    const fn with_rest(first: &'a [u8], rest: Option<&'a Rest<'a>>) -> Self {
+        let mut slots = [None; REST_SLOTS];
+        if let Some(slot) = slots.first_mut() {
+            *slot = rest;
+        }
+        Self { first, rest: slots }
+    }
+
+    /// The bytes of the run past its first slice, if it lies past it.
+    #[inline]
+    const fn rest(&self) -> Option<&'a Rest<'a>> {
+        match self.rest.first() {
+            Some(rest) => *rest,
+            None => None,
         }
     }
 
@@ -132,11 +196,10 @@ impl<'a> RunRef<'a> {
     #[cfg_attr(feature = "advanced-cache", inline(never))]
     #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub fn len(&self) -> usize {
-        let len = self.first.len();
-        #[cfg(feature = "advanced-cache")]
         // A rest is what its run holds past its first slice: the sum is the run's length.
-        let len = len.wrapping_add(self.rest.map_or(0, |rest| rest.len));
-        len
+        self.first
+            .len()
+            .wrapping_add(self.rest().map_or(0, |rest| rest.len))
     }
 
     /// Whether the run holds no byte.
@@ -156,18 +219,16 @@ impl<'a> RunRef<'a> {
     #[inline]
     fn slices(&self, mut f: impl FnMut(&[u8])) {
         f(self.first);
-        #[cfg(feature = "advanced-cache")]
-        if let Some(rest) = self.rest {
+        if let Some(rest) = self.rest() {
             rest.each(&mut f);
         }
     }
 
-    /// The bytes, when they lie in one slice the run lends for `'a`; `None` for a run along a
-    /// chain past its first slice, which a reader takes slice by slice ([`Self::each`]).
+    /// The bytes, when they lie in one slice the run lends for `'a`; `None` for a run past its
+    /// first slice, which a reader takes slice by slice ([`Self::each`]).
     #[inline]
     pub const fn flat(&self) -> Option<&'a [u8]> {
-        #[cfg(feature = "advanced-cache")]
-        if self.rest.is_some() {
+        if self.rest().is_some() {
             return None;
         }
         Some(self.first)
@@ -229,6 +290,25 @@ impl<'a> RunRef<'a> {
             start = end;
         });
         same
+    }
+}
+
+/// A byte string as the codec's run within its bound `MAX`: a run in one slice lent through the
+/// bytes `held` keeps for it, and one past its first slice walked where it lies, slice by slice,
+/// with nothing copied together (`FrameRun::walked`). `LengthOutOfRange` past the bound, in either
+/// form. The one body a put's byte strings are made the codec's fields through.
+#[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+pub(crate) fn frame_run<'r, const MAX: usize>(
+    run: &'r RunRef<'r>,
+    held: &'r mut Option<sce_forge_runtime::codec::Bytes<'r, MAX>>,
+) -> Result<
+    sce_forge_runtime::codec::Bounded<sce_forge_runtime::codec::FrameRun<'r>, MAX>,
+    sce_forge_runtime::codec::CodecError,
+> {
+    use sce_forge_runtime::codec::{Bounded, CodecError, FrameRun};
+    match run.flat() {
+        Some(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
+        None => Bounded::new(FrameRun::walked(run)).ok_or(CodecError::LengthOutOfRange),
     }
 }
 
@@ -351,6 +431,22 @@ pub fn laid_in_chunks<'s>(span: &'s mut [u8], room: usize, bytes: &[u8]) -> Opti
     ))
 }
 
+/// The slices of a payload of several pieces, as a program's table of them hands them: the walker
+/// the tests of every reader of a run lay a run of pieces with ([`Rest::walked`]).
+#[cfg(test)]
+pub(crate) struct Pieces<'p>(pub(crate) &'p [&'p [u8]]);
+
+#[cfg(test)]
+impl RunWalk for Pieces<'_> {
+    fn len(&self) -> usize {
+        self.0.iter().map(|piece| piece.len()).sum()
+    }
+
+    fn each(&self, f: &mut dyn FnMut(&[u8])) {
+        self.0.iter().for_each(|piece| f(piece));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,11 +472,70 @@ mod tests {
     }
 
     /// The slices of `run`, in order.
-    #[cfg(feature = "advanced-cache")]
     fn slices_of(run: RunRef<'_>) -> std::vec::Vec<std::vec::Vec<u8>> {
         let mut slices = std::vec::Vec::new();
         run.each(&mut |slice| slices.push(slice.to_vec()));
         slices
+    }
+
+    /// A run of a first slice and a walker's rest answers the length of both, hands the first
+    /// slice and then the walker's in order, lends no slice of its own, and is copied and compared
+    /// across the break; a build whose run is its slice refuses the rest rather than drop it.
+    /// Turned red by a length that counts the first slice alone, a walk that skips a piece, or
+    /// `along` handing a run without its rest.
+    #[test]
+    fn a_walked_run_hands_its_first_slice_then_what_its_walker_hands() {
+        let pieces = Pieces(&[&b"cd"[..], &b"e"[..]]);
+        let rest = Rest::walked(&pieces);
+        let run = RunRef::along(b"ab", &rest);
+        assert_eq!(
+            run.is_some(),
+            RunRef::LENDS_REST,
+            "refused only where no rest is lent"
+        );
+        let Some(run) = run else {
+            return;
+        };
+        assert_eq!((run.len(), run.flat()), (5, None));
+        assert_eq!(slices_of(run), [&b"ab"[..], b"cd", b"e"]);
+        let mut short = [9u8; 3];
+        assert_eq!(
+            run.copy_into(&mut short),
+            3,
+            "cut inside the walker's first piece"
+        );
+        assert_eq!(&short, b"abc");
+        assert_eq!(run, &b"abcde"[..]);
+        assert_eq!(run, RunRef::of(b"abcde"));
+        assert_ne!(run, RunRef::of(b"abcdx"));
+    }
+
+    /// A walker that hands no byte leaves the run its first slice, lent flat, in every build.
+    /// Turned red by `along` keeping an empty rest, which makes `flat` refuse a run of one slice.
+    #[test]
+    fn an_empty_rest_leaves_a_run_its_first_slice() {
+        let pieces = Pieces(&[]);
+        let rest = Rest::walked(&pieces);
+        let run = RunRef::along(b"ab", &rest).expect("an empty rest is no rest");
+        assert_eq!((run.len(), run.flat()), (2, Some(&b"ab"[..])));
+    }
+
+    /// A run is the words of its first slice and one more where the build lends a rest, a cache's
+    /// chain or a payload of more than one piece, and no more where it lends none. Turned red by a
+    /// rest held in a build of one piece and no cache, or a rest of more than one word.
+    #[test]
+    fn a_run_holds_its_rest_in_one_word_or_in_none() {
+        assert_eq!(
+            RunRef::LENDS_REST,
+            cfg!(feature = "advanced-cache") || crate::caps::PAYLOAD_CHAIN_PIECES > 1
+        );
+        let slice = core::mem::size_of::<&[u8]>();
+        let rest = if RunRef::LENDS_REST {
+            core::mem::size_of::<usize>()
+        } else {
+            0
+        };
+        assert_eq!(core::mem::size_of::<RunRef<'_>>(), slice + rest);
     }
 
     /// A run along a chain answers its length and hands its bytes in order, a slice a chunk, lends

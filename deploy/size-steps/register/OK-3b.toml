@@ -1,0 +1,10 @@
+title = "the pico counts onto the kernel: last stamp, payload, reply, query; the rc doors on its raw face"
+design = "docs/design/own-kernel.md"
+section = "7.3"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "own-kernel-1217"
+estimate = [-20, 60]
+after = ["OK-1"]
+deletes = ["SharedLast::clone", "SharedLast::drop", "bytes::share", "get::Holders::hold_once_more", "get::Holders::let_go_once", "query::hold_once_more", "query::let_go_once"]

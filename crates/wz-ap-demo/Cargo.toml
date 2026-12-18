@@ -526,8 +526,8 @@ udp-reliable = ["wz/transport-link-udp-reliable"]
 # wz facade's `routing-namespace`. The mirror of `ws`/`tls`/`quic`: NOT in
 # `default` (preset-ap-client omits it), so the footprint baseline and every
 # other lane build are unchanged; only run-ci Layer Z builds wz-ap-demo with it.
-# It enables the `--namespace <prefix>` CLI that installs `set_namespace` on the
-# opened client session, so outbound keyexprs are prefixed `<prefix>/<key>` on
+# It enables the `--namespace <prefix>` CLI that opens the client session in
+# that namespace, so outbound keyexprs are prefixed `<prefix>/<key>` on
 # the wire — the plumbing the routing-namespace cross-impl leg 18 exercises
 # against a zenohd router + a zenoh-pico `<prefix>/**` subscriber.
 namespace = ["wz/routing-namespace"]
@@ -1040,6 +1040,19 @@ says = "the demo runs an AP preset's sessions"
 when = ["session-close-ingress"]
 one-of = ["tls", "quic"]
 says = "(the session lifecycle verbs) needs"
+
+# The shapes a program outside the workspace builds this crate in, each built and linked alone by
+# Layer C1bf before a landing (`allfeat_clippy_plan`, `consumer-<name>`): no build of the workspace
+# makes them, as cargo unifies what every member asks of a crate. The analyzer pins both.
+
+[[package.metadata.wz.consumer-shapes]]
+name = "analyzer-full"
+features = ["preset-ap-full"]
+profile = "release"
+
+[[package.metadata.wz.consumer-shapes]]
+name = "analyzer-peer"
+features = ["routing-peer", "adminspace-read"]
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
 # a run of several packages prints a test by its executable's name alone, which must say whose

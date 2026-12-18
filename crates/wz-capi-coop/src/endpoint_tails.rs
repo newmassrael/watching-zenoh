@@ -39,6 +39,10 @@ enum Reads {
     SocketBuffers,
     /// Where a link's socket is bound and how its packets are marked.
     SocketPlace,
+    /// The interface a `udp/` link's socket is bound by, which the engine's locator reader reads
+    /// and its stack binds the socket by as the session's `udp-interface-bind` says
+    /// (`wz_runtime_coop::udp_link::dial_socket`, `wz_runtime_coop::udp_link::listen_socket`).
+    Interface,
     /// A secure link's certificate material and switches.
     Tls,
     /// The close of a secure link when its peer's chain expires.
@@ -54,16 +58,17 @@ enum Reads {
 
 impl Reads {
     /// Whether this engine's links of `scheme` act on the keys: the connection keys, read into the
-    /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers, which the
-    /// engine reads itself ([`Self::handed`]), an endpoint's batch where the build states links
-    /// apart from the session, its waits and its link's times where the build states those, and a `tls/` endpoint's own material, which the open lays over the
+    /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers and a `udp/`
+    /// socket's interface, which the engine reads itself ([`Self::handed`]), an endpoint's batch
+    /// where the build states links apart from the session, its waits and its link's times where
+    /// the build states those, and a `tls/` endpoint's own material, which the open lays over the
     /// session's (`crate::secure_material::endpoint_tls`), where the build has the link, with its
     /// close at the peer's expiry where the build closes a link at it. A `quic/` link is made of
     /// the session's material alone, so its endpoint's keys are refused by their name, as is any
     /// key of a build without its link.
     fn acted_on(self, scheme: &str) -> bool {
         match self {
-            Self::Connection | Self::SocketBuffers => true,
+            Self::Connection | Self::SocketBuffers | Self::Interface => true,
             Self::Retry | Self::LinkTimes => cfg!(feature = "link-times"),
             Self::LinkBatch => cfg!(feature = "link-settings"),
             Self::Tls => {
@@ -78,8 +83,10 @@ impl Reads {
 
     /// Whether the keys stay in the text the engine is handed, for its locator reader to read.
     const fn handed(self) -> bool {
-        matches!(self, Self::SocketBuffers | Self::LinkBatch)
-            || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
+        matches!(
+            self,
+            Self::SocketBuffers | Self::Interface | Self::LinkBatch
+        ) || (cfg!(feature = "link-times") && matches!(self, Self::Retry | Self::LinkTimes))
     }
 }
 
@@ -91,6 +98,9 @@ const STREAM: &[&str] = &["tcp", "tls"];
 /// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let iface = config.get(BIND_INTERFACE);`,
 /// `io/zenoh-link-commons/src/quic/socket.rs` @ `dscp: parse_dscp(epconf)?,`).
 const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
+/// The schemes of [`BOUND`] whose `iface` this engine does not bind a socket by: every one but
+/// `udp`.
+const BOUND_BUT_UDP: &[&str] = &["tcp", "tls", "quic", "quic-datagram"];
 /// The schemes of a link sealed by TLS.
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
 /// The schemes whose links the engine opens with the batch their endpoint states and its batching:
@@ -134,7 +144,8 @@ const KEYS: &[(&str, Reads, &[&str])] = &[
     ),
     ("so_rcvbuf", Reads::SocketBuffers, STREAM),
     ("so_sndbuf", Reads::SocketBuffers, STREAM),
-    ("iface", Reads::SocketPlace, BOUND),
+    ("iface", Reads::Interface, &["udp"]),
+    ("iface", Reads::SocketPlace, BOUND_BUT_UDP),
     ("bind", Reads::SocketPlace, BOUND),
     ("dscp", Reads::SocketPlace, BOUND),
     ("root_ca_certificate_file", Reads::Tls, SECURE),
@@ -232,12 +243,12 @@ mod tests {
     use super::*;
 
     /// An IP endpoint is handed to the engine up to its `#` config, its `?` metadata kept, with
-    /// the stream buffers of a `tcp/` or `tls/` config and the retry waits of any IP config after
-    /// it, each link reading its own; the CONTROL is one with no config, handed as written, as is an
-    /// empty config, which no reader takes, and an endpoint of another scheme, whose link reads its
-    /// own config. Turned red by a text cut elsewhere than at the first `#`, a pair the engine's
-    /// reader refuses handed to it, a buffer or a wait cut away from its link's text, or a
-    /// `serial/` config cut away.
+    /// the stream buffers of a `tcp/` or `tls/` config, the interface of a `udp/` one and the retry
+    /// waits of any IP config after it, each link reading its own; the CONTROL is one with no
+    /// config, handed as written, as is an empty config, which no reader takes, and an endpoint of
+    /// another scheme, whose link reads its own config. Turned red by a text cut elsewhere than at
+    /// the first `#`, a pair the engine's reader refuses handed to it, a buffer, an interface or a
+    /// wait cut away from its link's text, or a `serial/` config cut away.
     #[test]
     fn an_ip_endpoint_is_handed_to_the_engine_with_the_pairs_its_reader_reads() {
         assert_eq!(
@@ -264,6 +275,14 @@ mod tests {
             "udp/127.0.0.1:7447"
         );
         assert_eq!(
+            engine_text("udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo"),
+            "udp/127.0.0.1:7447#iface=lo"
+        );
+        assert_eq!(
+            engine_text("tcp/127.0.0.1:7447#iface=lo"),
+            "tcp/127.0.0.1:7447"
+        );
+        assert_eq!(
             engine_text("quic/127.0.0.1:7447?rel=0#initial_mtu=1300"),
             "quic/127.0.0.1:7447?rel=0"
         );
@@ -287,12 +306,15 @@ mod tests {
             "tls/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true",
             "udp/127.0.0.1:7447#retry_period_init_ms=250;retry_period_max_ms=4000",
             "ws/127.0.0.1:7447#retry_period_increase_factor=2",
+            "udp/127.0.0.1:7447#iface=lo",
         ] {
             assert_eq!(uncarried_key(carried), None, "CONTROL: {carried}");
         }
         for (endpoint, key) in [
             ("tcp/127.0.0.1:7447#iface=lo", "iface"),
+            ("quic/127.0.0.1:7447#iface=lo", "iface"),
             ("udp/127.0.0.1:7447#bind=127.0.0.1:0", "bind"),
+            ("udp/127.0.0.1:7447#iface=lo;bind=127.0.0.1:0", "bind"),
             ("tcp/127.0.0.1:7447#so_rcvbuf=1;dscp=4;iface=lo", "dscp"),
             ("quic/127.0.0.1:7447#enable_mtls=true", "enable_mtls"),
             (

@@ -171,27 +171,34 @@ impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {
 }
 
 /// The place of a stack's sockets: its datagram socket `U`, the plain stream `S` its `tcp/` links
-/// run over and the secure channel `T` its `tls/` links run over, laid out as their union is
-/// ([`OneOf`]). Its datagram flow holds `U` alone, and its stream flow the one stream the stack
-/// carries ([`StreamSocket::Carried`]), or either where it carries both, read through their tables.
+/// run over, the secure channel `T` its `tls/` links run over and the sealed datagram socket `Q`
+/// its `dtls/` links run over (none by default), laid out as their union is ([`OneOf`]). Each flow
+/// holds the one socket of it the stack carries ([`DatagramSocket::Carried`],
+/// [`StreamSocket::Carried`]), or either of two where it carries both, read through their tables.
 /// Never made: [`ErasedSocket`] reads only its layout and these facts.
-pub struct StackSockets<U, S, T> {
-    _sockets: OneOf<U, OneOf<S, T>>,
+pub struct StackSockets<U, S, T, Q = NoDatagram> {
+    _sockets: OneOf<OneOf<U, Q>, OneOf<S, T>>,
 }
 
-impl<U, S, T> PlacedSockets for StackSockets<U, S, T>
+impl<U, S, T, Q> PlacedSockets for StackSockets<U, S, T, Q>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
+    Q: DatagramSocket + 'static,
 {
-    const DATAGRAM: Option<OneSocket> = Some(OneSocket::datagram::<U>());
+    const DATAGRAM: Option<OneSocket> = match (<U::Carried as Carry>::IS, <Q::Carried as Carry>::IS)
+    {
+        (_, false) => Some(OneSocket::datagram::<U>()),
+        (false, true) => Some(OneSocket::datagram::<Q>()),
+        (true, true) => None,
+    };
     const STREAM: Option<OneSocket> = match (<S::Carried as Carry>::IS, <T::Carried as Carry>::IS) {
         (_, false) => Some(OneSocket::stream::<S>()),
         (false, true) => Some(OneSocket::stream::<T>()),
         (true, true) => None,
     };
-    type Datagrams = U::Carried;
+    type Datagrams = <U::Carried as Carry>::Or<Q::Carried>;
     type Streams = <S::Carried as Carry>::Or<T::Carried>;
 }
 
@@ -203,13 +210,15 @@ pub type OneDatagram<U> = StackSockets<U, NoStream, NoStream>;
 
 /// The one socket type a place holds for a flow ([`PlacedSockets`]): the table of the type, which
 /// a holder reads as a constant, so each of its calls is the socket's own method, the drop of the
-/// type, which is all a holder keeps of it, and the type's identity, which a socket held there is
-/// checked against.
+/// type, which is all a holder keeps of it, the type's identity, which a socket held there is
+/// checked against, and whether a dial connects a socket of the type to its peer
+/// ([`DatagramSocket::CONNECTS`]), which a link over it reads as a constant.
 #[derive(Clone, Copy)]
 pub struct OneSocket {
     ops: &'static SocketOps,
     dropper: &'static Dropper,
     id: fn() -> TypeId,
+    connects: bool,
 }
 
 impl OneSocket {
@@ -219,6 +228,7 @@ impl OneSocket {
             ops: SocketOps::stream::<S>(),
             dropper: &DropOf::<S>::DROPPER,
             id: TypeId::of::<S>,
+            connects: false,
         }
     }
 
@@ -228,7 +238,14 @@ impl OneSocket {
             ops: SocketOps::datagram::<S>(),
             dropper: &DropOf::<S>::DROPPER,
             id: TypeId::of::<S>,
+            connects: S::CONNECTS,
         }
+    }
+
+    /// Whether a dial connects a socket of the type to its peer ([`DatagramSocket::CONNECTS`]):
+    /// never for a stream.
+    pub const fn connects(&self) -> bool {
+        self.connects
     }
 
     /// Whether the type is `S`.
@@ -403,7 +420,7 @@ pub struct SocketOps {
     send_apart: unsafe fn(&SocketPlace, &[u8]) -> Result<bool, SocketFault>,
     #[cfg(feature = "quic")]
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
@@ -413,6 +430,8 @@ pub struct SocketOps {
     #[cfg(feature = "posted-reads")]
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
+    #[cfg(feature = "dtls")]
+    sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
     shutdown: unsafe fn(&SocketPlace),
     delivered: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
@@ -584,7 +603,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             send_apart: stream_send_apart::<S>,
             #[cfg(feature = "quic")]
             ms_since_apart: stream_ms_since_apart::<S>,
-            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            #[cfg(wz_link_steps)]
             step_due_ms: stream_step_due_ms::<S>,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
@@ -594,6 +613,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "posted-reads")]
             read_posted: stream_read_posted::<S>,
             connected: stream_connected::<S>,
+            #[cfg(feature = "dtls")]
+            sealed: no_seal,
             shutdown: stream_shutdown::<S>,
             delivered: stream_delivered::<S>,
             ends: stream_ends::<S>,
@@ -692,7 +713,9 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             send_apart: no_send_apart,
             #[cfg(feature = "quic")]
             ms_since_apart: no_ms,
-            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            #[cfg(feature = "dtls")]
+            step_due_ms: datagram_step_due_ms::<S>,
+            #[cfg(all(wz_link_steps, not(feature = "dtls")))]
             step_due_ms: no_ms,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: no_expiry,
@@ -702,6 +725,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "posted-reads")]
             read_posted: no_read,
             connected: no_connection,
+            #[cfg(feature = "dtls")]
+            sealed: datagram_sealed::<S>,
             shutdown: no_shutdown,
             delivered: no_delivery,
             ends: no_ends,
@@ -801,7 +826,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         send_apart: no_send_apart,
         #[cfg(feature = "quic")]
         ms_since_apart: no_ms,
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(wz_link_steps)]
         step_due_ms: no_ms,
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
@@ -812,6 +837,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(feature = "posted-reads")]
         read_posted: line_try_read::<S>,
         connected: no_connection,
+        #[cfg(feature = "dtls")]
+        sealed: no_seal,
         shutdown: no_shutdown,
         delivered: no_delivery,
         ends: no_ends,
@@ -1228,7 +1255,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// How long until the stream is to be read whatever comes in (`StreamSocket::step_due_ms`).
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     pub fn step_due_ms(&self) -> Option<u64> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().step_due_ms)(self.place()) }
@@ -1284,6 +1311,15 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         let connected = self.table().connected;
         // SAFETY: as in `Self::wait_readable`.
         unsafe { connected(self.place_mut()) }
+    }
+
+    /// Whether the socket carries the session's datagrams yet, its own layer's making stepped
+    /// without waiting (`DatagramSocket::sealed`). A stream is made once it is connected, which
+    /// its dial asks (`Self::connected`), so it answers made.
+    #[cfg(feature = "dtls")]
+    pub fn sealed(&self) -> Result<bool, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().sealed)(self.place()) }
     }
 
     /// End the stream's sending direction (`StreamSocket::shutdown`).
@@ -1673,7 +1709,7 @@ unsafe fn stream_ms_since_apart<S: StreamSocket>(place: &SocketPlace) -> Option<
     unsafe { socket::<S>(place) }.ms_since_apart()
 }
 
-#[cfg(all(feature = "quic", not(feature = "session-slot")))]
+#[cfg(wz_link_steps)]
 unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.step_due_ms()
@@ -1967,6 +2003,20 @@ unsafe fn datagram_recv_posted<S: DatagramSocket>(
     unsafe { socket::<S>(place).recv_posted(buf) }.map_err(datagram_fault::<S>)
 }
 
+#[cfg(feature = "dtls")]
+unsafe fn datagram_step_due_ms<S: DatagramSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.step_due_ms()
+}
+
+#[cfg(feature = "dtls")]
+unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .sealed()
+        .map_err(datagram_fault::<S>)
+}
+
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_datagram()
@@ -2028,8 +2078,9 @@ unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> 
     Err(SocketFault::WRONG_FLOW)
 }
 
-// No time of a socket with no timer and no carriage apart.
-#[cfg(feature = "quic")]
+// No time of a socket with no timer and no carriage apart: a QUIC build's datagram and line
+// tables, and a line's in a build whose links keep a timer.
+#[cfg(any(feature = "quic", all(wz_link_steps, feature = "serial")))]
 unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
     None
 }
@@ -2054,6 +2105,12 @@ unsafe fn no_posted_read(_: &SocketPlace) -> PostedRead {
 }
 
 unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
+    Ok(true)
+}
+
+// A stream or a line is made by its connection, which carries the link from then on.
+#[cfg(feature = "dtls")]
+unsafe fn no_seal(_: &SocketPlace) -> Result<bool, SocketFault> {
     Ok(true)
 }
 

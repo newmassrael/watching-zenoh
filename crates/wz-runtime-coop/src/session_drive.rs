@@ -39,6 +39,8 @@ use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 #[cfg(feature = "session-slot")]
 use core::ops::{Deref, DerefMut};
+#[cfg(not(feature = "session-slot"))]
+use core::ptr::NonNull;
 
 #[cfg(feature = "session-slot")]
 use critical_section::Mutex;
@@ -59,9 +61,14 @@ use wz_session_core::locator_grammar::{
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE_SCHEME};
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
+#[cfg(feature = "dtls")]
+use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::transport_refusal::LinkOpenError;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::stream_link::Taken;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
@@ -144,7 +151,7 @@ pub trait LinkReadiness {
     fn fact_owes_write_if_free(&self) -> Option<bool>;
 
     /// [`SessionDatagramLink::write_owed_now`].
-    fn fact_write_owed_now(&self);
+    fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
     /// nothing.
@@ -160,7 +167,7 @@ pub trait LinkReadiness {
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
 }
 
@@ -169,8 +176,8 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.owes_write_if_free()
     }
 
-    fn fact_write_owed_now(&self) {
-        self.write_owed_now();
+    fn fact_write_owed_now(&self) -> Result<(), LostCause> {
+        self.write_owed_now()
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -183,7 +190,7 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.close_turn(now_us)
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64> {
         self.step_due_ms()
     }
@@ -336,7 +343,13 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
-    fn write_owed_now(&self) {}
+    ///
+    /// The write's answer: the cause its stack failed it with, now or at a write before, as a
+    /// socket's write answers; such a link writes nothing more of what it owes, and stands until
+    /// its receive ends it, so a caller that waits for what it owes waits for nothing.
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        Ok(())
+    }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
@@ -430,9 +443,19 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// timers), `None` for a link with none. An owner that waits on the link's input
     /// ([`Self::input_wait`]) bounds its wait by it, as the link's own loop bounds its wait by
     /// the timer itself; the step that follows runs what came due.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the link carries the session's messages yet: a link whose own layer makes it first
+    /// (a DTLS dial, whose handshake comes before the session's InitSyn) steps that making here
+    /// without waiting, `Ok(false)` while it is under way and the cause once it failed. The
+    /// session leaves its link's opening once it answers `Ok(true)`. The provided form is a link
+    /// made from the start.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        Ok(true)
     }
 
     /// How long, in milliseconds, until the link is to be ended because the certificate chain its
@@ -482,6 +505,47 @@ pub enum WaitOn {
     /// An event object a socket's readiness sets (a Windows socket's under `WSAEventSelect`):
     /// ready while it is set. A stack whose sockets set none cannot name it.
     Event(usize),
+}
+
+/// The bits of a packed [`WaitOn`] that name its kind ([`WaitOn::packed`]), above its value.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const WAIT_KIND_SHIFT: u32 = 61;
+
+/// The bits of a packed [`WaitOn`] that hold its value.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const WAIT_VALUE: u64 = u64::MAX >> 3;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const _: () = assert!(WAIT_VALUE >> WAIT_KIND_SHIFT == 0 && (WAIT_VALUE << 3) >> 3 == WAIT_VALUE);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl WaitOn {
+    /// The handle as one word, which a row keeps where a wait over the rows reads it with no lock
+    /// (`faces::SiteFacts::wait`): its kind in the three bits at the top, never all clear, and its
+    /// value below. `None` for a value the word has no room for, which no stack's handle reaches
+    /// (a descriptor's number, a handle of the program's or a pointer below 2^61).
+    pub fn packed(self) -> Option<u64> {
+        let (kind, value) = match self {
+            WaitOn::Socket(value) => (1, u64::try_from(value).ok()?),
+            WaitOn::AppLink(value) => (2, value),
+            WaitOn::Wake(value) => (3, u64::try_from(value).ok()?),
+            WaitOn::Event(value) => (4, u64::try_from(value).ok()?),
+        };
+        (value <= WAIT_VALUE).then_some((kind << WAIT_KIND_SHIFT) | value)
+    }
+
+    /// The handle a word [`Self::packed`] made holds; `None` for a word it never makes, the
+    /// clear word among them.
+    pub fn unpacked(word: u64) -> Option<Self> {
+        let value = word & WAIT_VALUE;
+        match word >> WAIT_KIND_SHIFT {
+            1 => usize::try_from(value).ok().map(WaitOn::Socket),
+            2 => Some(WaitOn::AppLink(value)),
+            3 => usize::try_from(value).ok().map(WaitOn::Wake),
+            4 => usize::try_from(value).ok().map(WaitOn::Event),
+            _ => None,
+        }
+    }
 }
 
 /// A wake a stack makes once for a session ([`LinkWaits::wake`]): what a wait names it by, and
@@ -548,6 +612,15 @@ pub struct LinkWait {
     pub input: bool,
     /// Whether room on the link ends the wait.
     pub room: bool,
+    /// The row of the port the entry waits on, one past it (`Self::port`), and `0` for an entry
+    /// that waits on no port: a wait that finds it ready names the port to ask for a connection,
+    /// with no walk of the ports. Held in the room the two flags leave, so an entry is no larger.
+    pub port: u8,
+    /// The row of the face whose input the entry waits on, one past it (`Self::of_face`), and `0`
+    /// for an entry of no face's input: a wait that finds it ready names the face to step, with no
+    /// list of the faces kept beside the wait. Held in the same room as `port`, and wide enough
+    /// for every row of a session's faces (`FACE_ROWS`).
+    pub face: u16,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -558,6 +631,8 @@ impl LinkWait {
             on,
             input: true,
             room: false,
+            port: 0,
+            face: 0,
         }
     }
 
@@ -567,6 +642,8 @@ impl LinkWait {
             on,
             input: true,
             room: true,
+            port: 0,
+            face: 0,
         }
     }
 
@@ -577,7 +654,73 @@ impl LinkWait {
             on,
             input: false,
             room: true,
+            port: 0,
+            face: 0,
         }
+    }
+
+    /// The wait of the port in row `row` on `on`, for its input, or for its input or room as
+    /// `room` says. A row past what the entry holds names no port, which no session's rows reach
+    /// (`PORT_ROWS`).
+    pub const fn port(on: WaitOn, row: usize, room: bool) -> Self {
+        Self {
+            on,
+            input: true,
+            room,
+            port: port_tag(row),
+            face: 0,
+        }
+    }
+
+    /// This entry, named as the input of the face in row `row`. A row past what the entry holds
+    /// names no face (`FACE_ROWS`), which no session's faces reach.
+    pub const fn of_face(self, row: usize) -> Self {
+        Self {
+            face: face_tag(row),
+            ..self
+        }
+    }
+
+    /// The row of the face whose input the entry waits on (`Self::of_face`), none for an entry
+    /// of a port, a wake or a dial.
+    pub fn face_row(&self) -> Option<usize> {
+        self.face.checked_sub(1).map(usize::from)
+    }
+
+    /// The row of the port the entry waits on (`Self::port`), none for an entry of a link or a wake.
+    pub fn port_row(&self) -> Option<usize> {
+        self.port.checked_sub(1).map(usize::from)
+    }
+}
+
+/// The most rows of ports an entry names (`LinkWait::port`): one fewer than its tag holds, the
+/// tag's `0` naming no row.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const PORT_ROWS: usize = u8::MAX as usize;
+
+/// The most rows of faces an entry names (`LinkWait::of_face`), as `PORT_ROWS` is of ports. A
+/// session whose faces fit names each face's row in its entry, so a wait's found entries are the
+/// rows to step, as zenoh-pico's wait marks each peer it found ready on the peer itself.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const FACE_ROWS: usize = u16::MAX as usize;
+
+/// The tag of port row `row` in an entry, one past it, `0` past `PORT_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn port_tag(row: usize) -> u8 {
+    if row < PORT_ROWS {
+        (row as u8).saturating_add(1)
+    } else {
+        0
+    }
+}
+
+/// The tag of face row `row` in an entry, one past it, `0` past `FACE_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn face_tag(row: usize) -> u16 {
+    if row < FACE_ROWS {
+        (row as u16).saturating_add(1)
+    } else {
+        0
     }
 }
 
@@ -857,7 +1000,7 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -901,9 +1044,14 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        (**self).sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -963,7 +1111,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -1007,9 +1155,14 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        (**self).sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -1069,7 +1222,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -1113,9 +1266,14 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        (**self).sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -2192,6 +2350,485 @@ pub trait SharedPump<N: crate::link_cells::CountKind = crate::link_cells::OneTas
 
     /// The pump as the one reference its readers share.
     fn share(self) -> crate::link_cells::CellRef<Self::Link, N>;
+
+    /// A second pump on the link this one reads.
+    ///
+    /// # Safety
+    /// The answer is read only while the link this pump reads lies where it lies: its holder lets
+    /// it go, or never reads it again, before the link is let go of.
+    unsafe fn again(&self) -> Self;
+}
+
+/// Where an open writes the link it makes ([`SessionLinks::open_initiator_in`]): asked for by the
+/// open once it has its link to write, after it let go of what it held while it made it (a dial's
+/// own cell), and written whole there before the open answers that it wrote it. A place the
+/// holder keeps (a row's) answers itself; a holder that keeps each link in a cell of its own
+/// claims the cell when it is asked ([`CellPlace`]), so an open that writes nothing claims none.
+#[cfg(not(feature = "session-slot"))]
+pub trait BodyPlace<B> {
+    /// The place to write the link in: refused as the holder has none, which the open answers
+    /// with, letting go of what it made the link of.
+    fn place(&mut self) -> Result<&mut MaybeUninit<B>, LinkOpenError>;
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<B> BodyPlace<B> for MaybeUninit<B> {
+    fn place(&mut self) -> Result<&mut MaybeUninit<B>, LinkOpenError> {
+        Ok(self)
+    }
+}
+
+/// The place of a link a holder keeps in a cell of `cells`: the cell claimed when the open asks
+/// for it ([`BodyPlace::place`]), given back when it is let go of unwritten.
+#[cfg(not(feature = "session-slot"))]
+pub struct CellPlace<'c, K, N: crate::link_cells::CountKind> {
+    cells: &'c N::Cells,
+    claim: Option<crate::link_cells::CellClaim<K, N>>,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<'c, K, N: crate::link_cells::CountKind> CellPlace<'c, K, N> {
+    /// A place in a cell of `cells`, none claimed yet.
+    pub fn of(cells: &'c N::Cells) -> Self {
+        Self { cells, claim: None }
+    }
+
+    /// The cell, its value written: `None` when the open never asked for it.
+    ///
+    /// # Safety
+    /// The open the place was handed to wrote a whole `K` in it (it answered that it did).
+    pub unsafe fn written(self) -> Option<crate::link_cells::CellRc<K, N>> {
+        // SAFETY: the caller's contract: the claim's place holds a whole `K`.
+        self.claim.map(|claim| unsafe { claim.written() })
+    }
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<K, N: crate::link_cells::CountKind> BodyPlace<K> for CellPlace<'_, K, N> {
+    fn place(&mut self) -> Result<&mut MaybeUninit<K>, LinkOpenError> {
+        let claim = match self.claim.take() {
+            Some(claim) => claim,
+            None => crate::link_cells::CellRc::<K, N>::try_claim_of(self.cells)?,
+        };
+        Ok(self.claim.insert(claim).place())
+    }
+}
+
+/// What an open that may write nothing yet hands back ([`LinkBody::held`]): the link it wrote,
+/// `None` where it wrote nothing, beside a value of the open's own.
+#[cfg(not(feature = "session-slot"))]
+pub type HeldOpen<P, N, T> = (Option<OpenedLink<P, N>>, T);
+
+/// The value a link of a stack is in the place its holder hands the stack's opens
+/// ([`SessionLinks::Body`]), and how a holder that keeps each link in a cell of its own (an owned
+/// session, a test) places it there and reads it: the pump of the link and the cell's owner as
+/// its sink ([`OpenedLink`]).
+#[cfg(not(feature = "session-slot"))]
+pub trait LinkBody<N: crate::link_cells::CountKind = crate::link_cells::OneTask>:
+    Sized + 'static
+{
+    /// What the drive loop pumps for the link held in a cell, and how its readers share it.
+    type Pump: SharedPump<N>;
+
+    /// The link `open` writes in the place it is handed, a cell of `cells` claimed when the open
+    /// asks for it ([`CellPlace`]): refused as the open refuses, a cell it claimed given back.
+    fn made(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(), LinkOpenError>,
+    ) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
+
+    /// [`Self::made`] for an open that may write nothing yet (a dial under way, a port with no
+    /// connection waiting): `open` answers whether it wrote its place, beside a value of its own
+    /// handed back with the link, `None` when it wrote nothing.
+    fn held<T>(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<HeldOpen<Self::Pump, N, T>, LinkOpenError>;
+
+    /// What the session's actions send through for the body at `at`, as the type the pump names
+    /// ([`SharedPump::Sink`]): the link the body is, or the one its cell's owner owns.
+    fn sink_at(at: NonNull<Self>) -> NonNull<<Self::Pump as SharedPump<N>>::Sink>;
+
+    /// The pump that reads the body at `at`, a reference on it that counts nothing.
+    ///
+    /// # Safety
+    /// `at` holds a whole body, and the pump, every copy of it and every reference made of it are
+    /// read only while the body lies there: the holder of the place drops the body after them.
+    unsafe fn pump_at(at: NonNull<Self>) -> Self::Pump;
+}
+
+/// A link of one type is its own body: held in a cell of that type, which its sink owns, and
+/// read through a reference on it that counts nothing ([`crate::ip_link::OwnedLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<E, N> LinkBody<N> for E
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: crate::link_cells::CountKind,
+{
+    type Pump = crate::ip_link::OwnedLink<E, N>;
+
+    fn made(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(), LinkOpenError>,
+    ) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+        let (made, ()) = Self::held(cells, |place| open(place).map(|()| (true, ())))?;
+        // An open that answers `Ok` wrote its place, so it asked for it.
+        made.ok_or(LinkOpenError::Exhausted)
+    }
+
+    fn held<T>(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<HeldOpen<Self::Pump, N, T>, LinkOpenError> {
+        let mut place = CellPlace::<E, N>::of(cells);
+        let (written, value) = open(&mut place)?;
+        if !written {
+            return Ok((None, value));
+        }
+        // SAFETY: the open answered that it wrote a whole link in its place.
+        let whole = unsafe { place.written() };
+        Ok((whole.map(crate::ip_link::owned_opened), value))
+    }
+
+    fn sink_at(at: NonNull<Self>) -> NonNull<Self> {
+        at
+    }
+
+    unsafe fn pump_at(at: NonNull<Self>) -> Self::Pump {
+        // SAFETY: the caller's contract: the body lies at `at` for as long as the pump is read.
+        unsafe { crate::ip_link::OwnedLink::over_place(at) }
+    }
+}
+
+/// The body of a link a stack made in a cell of its own: the two handles on it as the stack
+/// opened it ([`OpenedLink`]), held whole. Held in a cell of the holder's it would be a cell of a
+/// cell, so a holder that keeps links in cells takes the owner it holds as the link's.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct OpenedBody<
+    P: SharedPump<N>,
+    N: crate::link_cells::CountKind = crate::link_cells::OneTask,
+>(OpenedLink<P, N>);
+
+/// The body of a link of a stack whose links are of more than one type: the owner of the cell
+/// the stack placed the link in, read behind the tables of its traits
+/// ([`crate::ip_link::OwnedOpenLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type HeapBody<N = crate::link_cells::OneTask> =
+    OpenedBody<crate::ip_link::OwnedLink<dyn SessionDatagramLink, N>, N>;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P: SharedPump<N>, N: crate::link_cells::CountKind> OpenedBody<P, N> {
+    /// Write in `place` `opened`, a link a cell of the stack's holds already.
+    pub fn write_opened(
+        place: &mut dyn BodyPlace<Self>,
+        opened: OpenedLink<P, N>,
+    ) -> Result<(), LinkOpenError> {
+        place.place()?.write(Self(opened));
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<N: crate::link_cells::CountKind> HeapBody<N> {
+    /// Write in `place` the link `make` writes in a cell of `cells`: refused
+    /// [`LinkOpenError::Unsupported`] when `fits` says the rows of the build do not name both its
+    /// ends, and as the claim of the cell or the place is.
+    pub fn place<V>(
+        place: &mut dyn BodyPlace<Self>,
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut MaybeUninit<V>) -> &mut V,
+    ) -> Result<(), LinkOpenError>
+    where
+        V: SessionDatagramLink + BoxedLinkDriver + 'static,
+    {
+        if !fits {
+            return Err(LinkOpenError::Unsupported);
+        }
+        let at = place.place()?;
+        let whole = crate::link_cells::CellRc::<V, N>::try_claim_of(cells)?
+            .made(make)
+            .ok_or(LinkOpenError::Exhausted)?;
+        at.write(Self(crate::ip_link::owned_open_opened(whole)));
+        Ok(())
+    }
+
+    /// Write `link` in `place`, in a cell of the kind's own ([`Self::place`]).
+    pub fn write<V>(place: &mut dyn BodyPlace<Self>, link: V) -> Result<(), LinkOpenError>
+    where
+        V: SessionDatagramLink + BoxedLinkDriver + 'static,
+    {
+        Self::place(place, &N::Cells::default(), true, |at| at.write(link))
+    }
+}
+
+/// Where a holder keeps the link an open of its own makes (a face's dial): the open is handed a
+/// place of the holder's, and what the holder is handed back owns the link written there
+/// ([`Self::Made`]), so the link goes when that goes.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait MadeHold<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// What owns a link written in the holder's place.
+    type Made;
+
+    /// Hand `open` the holder's place, which answers whether it wrote it, beside a value of its
+    /// own: the owner of the link written, `None` where it wrote nothing. `cells` are those a
+    /// holder that keeps each link in a cell of its own claims the cell of
+    /// ([`LinkBody::held`]); refused as the open is, or as the holder has no place.
+    fn open<T>(
+        &mut self,
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError>;
+}
+
+/// The holder that keeps each link in a cell of its own ([`LinkBody::held`]): a link written
+/// is owned by its two handles ([`OpenedLink`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct InCell;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InCell {
+    type Made = OpenedLink<B::Pump, N>;
+
+    fn open<T>(
+        &mut self,
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError> {
+        B::held(cells, open)
+    }
+}
+
+/// A link written in a place its holder keeps itself (a face's row), owned where it lies: the
+/// link is dropped in that place when this goes, and read through references made over the place
+/// that count nothing ([`LinkBody::pump_at`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct PlacedBody<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
+{
+    at: NonNull<B>,
+    of: core::marker::PhantomData<(B, fn() -> N)>,
+}
+
+// SAFETY: the value owns the body it names as a field would, and nothing else reaches the place
+// while it does.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe impl<B: LinkBody<N> + Send, N: crate::link_cells::CountKind> Send for PlacedBody<B, N> {}
+// SAFETY: as `Send`: a shared borrow reaches the body as a shared borrow of a field would.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe impl<B: LinkBody<N> + Sync, N: crate::link_cells::CountKind> Sync for PlacedBody<B, N> {}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> PlacedBody<B, N> {
+    /// The owner of the body at `at`.
+    ///
+    /// # Safety
+    /// `at` holds a whole body nothing else owns, which stays where it lies while the answer
+    /// lives.
+    pub unsafe fn new(at: NonNull<B>) -> Self {
+        Self {
+            at,
+            of: core::marker::PhantomData,
+        }
+    }
+
+    /// Where the body lies.
+    pub fn at(&self) -> NonNull<B> {
+        self.at
+    }
+
+    /// What the session's actions send through.
+    pub fn sink(&self) -> &<B::Pump as SharedPump<N>>::Sink {
+        // SAFETY: the body lies at `at` while this owns it, and the borrow is this one's.
+        unsafe { B::sink_at(self.at).as_ref() }
+    }
+
+    /// The pump that reads the body, a reference on it that counts nothing.
+    ///
+    /// # Safety
+    /// The pump and every copy of it are read only while this lives.
+    pub unsafe fn pump(&self) -> B::Pump {
+        // SAFETY: the caller's contract.
+        unsafe { B::pump_at(self.at) }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> core::ops::Deref for PlacedBody<B, N> {
+    type Target = <B::Pump as SharedPump<N>>::Sink;
+
+    fn deref(&self) -> &Self::Target {
+        self.sink()
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> Drop for PlacedBody<B, N> {
+    fn drop(&mut self) {
+        // SAFETY: the body is whole and owned by this alone (`Self::new`), and dropped once.
+        unsafe { core::ptr::drop_in_place(self.at.as_ptr()) }
+    }
+}
+
+/// The place a holder keeps a link in itself (a face's row) as a [`MadeHold`]: an open writes it,
+/// and the link written is owned by a [`PlacedBody`] over it.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct InPlace<B>(NonNull<MaybeUninit<B>>);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B> InPlace<B> {
+    /// The hold of the place at `at`.
+    ///
+    /// # Safety
+    /// `at` holds no link, nothing else reaches it while an open is handed this hold, and it
+    /// stays where it lies while an owner of a link written there lives.
+    pub unsafe fn new(at: NonNull<MaybeUninit<B>>) -> Self {
+        Self(at)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InPlace<B> {
+    type Made = PlacedBody<B, N>;
+
+    fn open<T>(
+        &mut self,
+        _: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<(Option<Self::Made>, T), LinkOpenError> {
+        // SAFETY: the place is this hold's to write (`Self::new`).
+        let (written, value) = open(unsafe { self.0.as_mut() })?;
+        // SAFETY: `true` is the place written whole, which nothing else owns.
+        Ok((
+            written.then(|| unsafe { PlacedBody::new(self.0.cast()) }),
+            value,
+        ))
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P, N> LinkBody<N> for OpenedBody<P, N>
+where
+    P: SharedPump<N> + 'static,
+    N: crate::link_cells::CountKind,
+{
+    type Pump = P;
+
+    fn made(
+        cells: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(), LinkOpenError>,
+    ) -> Result<OpenedLink<P, N>, LinkOpenError> {
+        let (made, ()) = Self::held(cells, |place| open(place).map(|()| (true, ())))?;
+        made.ok_or(LinkOpenError::Exhausted)
+    }
+
+    fn held<T>(
+        _: &N::Cells,
+        open: impl FnOnce(&mut dyn BodyPlace<Self>) -> Result<(bool, T), LinkOpenError>,
+    ) -> Result<HeldOpen<P, N, T>, LinkOpenError> {
+        let mut place = MaybeUninit::uninit();
+        let (written, value) = open(&mut place)?;
+        // SAFETY: `true` is the place written whole.
+        Ok((written.then(|| unsafe { place.assume_init() }.0), value))
+    }
+
+    fn sink_at(at: NonNull<Self>) -> NonNull<P::Sink> {
+        // SAFETY: the caller hands a whole body, whose owner's cell lies where it lies while the
+        // body does.
+        NonNull::from(&**unsafe { at.as_ref() }.0.sink())
+    }
+
+    unsafe fn pump_at(at: NonNull<Self>) -> P {
+        // SAFETY: the caller's contract: the body, and the cell its owner owns, lie where they lie
+        // for as long as the pump is read.
+        unsafe { at.as_ref().0.pump().again() }
+    }
+}
+
+/// How a dial begins ([`SessionLinks::begin_initiator_in`]): its link made at once, written in the
+/// place the dial was handed, or the dial left under way, written in the place a later ask hands
+/// it ([`PendingDial::poll_in`]).
+#[cfg(not(feature = "session-slot"))]
+pub enum DialBegun<D> {
+    /// The link was made in the call, and is written in the place it was handed.
+    Made,
+    /// The dial is under way; its place holds nothing.
+    Pending(D),
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<D> DialBegun<D> {
+    /// The same beginning, a dial under way held as `side` makes it.
+    pub fn map<E>(self, side: impl FnOnce(D) -> E) -> DialBegun<E> {
+        match self {
+            Self::Made => DialBegun::Made,
+            Self::Pending(dial) => DialBegun::Pending(side(dial)),
+        }
+    }
+}
+
+/// A dial a holder that keeps each link in a cell of its own began
+/// ([`SessionLinks::begin_initiator`]): the
+/// link it made at once, or the dial under way.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub enum HeldDial<D, B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// The link made at once, until it is asked for.
+    Made(OpenedLink<B::Pump, N>),
+    /// The dial under way.
+    Pending(D),
+    /// The link made at once was handed out.
+    Answered,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<D, B, N> HeldDial<D, B, N>
+where
+    D: PendingDial<B, N>,
+    B: LinkBody<N>,
+    N: crate::link_cells::CountKind,
+{
+    /// The dial `begin` begins in the place it is handed, a cell of `cells` claimed when it asks
+    /// for it ([`LinkBody::held`]): refused as `begin` refuses, a cell it claimed given back.
+    pub fn begin(
+        cells: &N::Cells,
+        begin: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<DialBegun<D>, LinkOpenError>,
+    ) -> Result<Self, LinkOpenError> {
+        let (made, begun) = B::held(cells, |place| {
+            let begun = begin(place)?;
+            Ok((matches!(begun, DialBegun::Made), begun))
+        })?;
+        Ok(Self::of(begun, made))
+    }
+
+    /// The dial `begun` began, the link it made at once being `made`, held in a cell of the
+    /// holder's.
+    pub fn of(begun: DialBegun<D>, made: Option<OpenedLink<B::Pump, N>>) -> Self {
+        match (begun, made) {
+            (DialBegun::Pending(dial), _) => Self::Pending(dial),
+            (DialBegun::Made, Some(made)) => Self::Made(made),
+            (DialBegun::Made, None) => Self::Answered,
+        }
+    }
+
+    /// The link made at once, the first time it is asked, or the answer of the dial under way, its
+    /// link held in a cell of the dial's ([`PendingDial::poll`]); `None` while it is being made
+    /// and after it answered.
+    pub fn poll(&mut self) -> Option<Result<OpenedLink<B::Pump, N>, LinkOpenError>> {
+        if let Self::Pending(dial) = self {
+            return dial.poll();
+        }
+        match core::mem::replace(self, Self::Answered) {
+            Self::Made(made) => Some(Ok(made)),
+            _ => None,
+        }
+    }
+
+    /// The dial under way, `None` for one whose link was made at once.
+    pub fn pending(&self) -> Option<&D> {
+        match self {
+            Self::Pending(dial) => Some(dial),
+            _ => None,
+        }
+    }
 }
 
 /// The storage of the rows of a session's links over a program's transport and the count of the
@@ -2215,15 +2852,20 @@ pub type LentRows = wz_session_core::app_link_table::KeptQueues<crate::kept::Kep
 /// stack serves the sessions whose lock kind counts them so (`LockKind::LinkCount`).
 #[cfg(not(feature = "session-slot"))]
 pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneTask> {
+    /// The value a link of this stack is, written whole in the place its holder hands every open
+    /// ([`Self::open_initiator_in`]): the link itself for a stack whose links are of one type, the
+    /// owner of a cell of the heap for a stack whose links are of more than one ([`HeapBody`]).
+    /// The holder keeps the place and drops the value in it.
+    type Body: LinkBody<N, Pump = Self::Pump>;
+
     /// What the drive loop pumps for a link this stack opened, and how whatever reads the link
     /// shares it ([`SharedPump`]).
     type Pump: SharedPump<N>;
 
-    /// A dial this stack began ([`Self::begin_initiator`]), held by value where the session holds
-    /// its face: one type for each stack, so a dial is neither boxed nor called through a table of
-    /// its own. A link made at once is one ([`From`]), which is what [`Dialled`] is for a stack
-    /// whose dials do not wait.
-    type Dial: PendingDial<Self::Pump, N> + From<OpenedLink<Self::Pump, N>> + 'static;
+    /// A dial this stack began and left under way ([`Self::begin_initiator_in`]), held by value
+    /// where the session holds its face: one type for each stack, so a dial is neither boxed nor
+    /// called through a table of its own. [`Dialled`] for a stack whose dials do not wait.
+    type Dial: PendingDial<Self::Body, N> + 'static;
 
     /// The transport of a group this stack joins ([`Self::open_group`]): one type for every group
     /// it joins, which the group's session holds by value and calls with no table between.
@@ -2238,7 +2880,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// The port this stack listens on ([`Self::open_listener`]): one type for every port it
     /// opens, which the listening face holds by value. [`NoListener`] for a stack that listens on
     /// nothing.
-    type Listener: LinkListener<Self::Pump, N> + 'static;
+    type Listener: LinkListener<Self::Body, N> + 'static;
 
     /// Whether the stack opens links to an IPv6 end. `false` for a stack built without IPv6:
     /// what reads an endpoint for it refuses a bracketed address as one it never dials and reads
@@ -2306,14 +2948,58 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn waits(&self) -> Self::Waits;
 
-    /// A UDP link that accepts: bound on `port`, with no peer until the first
-    /// `InitSyn` it takes names one.
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
+    /// A UDP link that accepts, written in `place`: bound on `port`, with no peer until the
+    /// first `InitSyn` it takes names one. `place` is written exactly when the answer is `Ok`.
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError>;
 
-    /// A link that dials `to`: on a port the stack picks, with every send going
-    /// to the end it names. A protocol the stack has no link for is
-    /// [`LinkOpenError::Unsupported`].
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
+    /// A link that dials `to`, written in `place`: on a port the stack picks, with every send
+    /// going to the end it names. A protocol the stack has no link for is
+    /// [`LinkOpenError::Unsupported`]. `place` is written exactly when the answer is `Ok`.
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError>;
+
+    /// The cells a holder that keeps each link in a cell of its own places them in
+    /// ([`LinkBody::made`]): the ones the session lent the stack ([`Self::lend_cells`]), which
+    /// its ports take theirs of too, and the heap's where it lent none. The default is the kind's
+    /// own, as for a stack that keeps none it was lent.
+    fn link_cells(&self) -> N::Cells {
+        N::Cells::default()
+    }
+
+    /// [`Self::open_acceptor_in`] for a holder that keeps the link in a cell of its own, one of
+    /// [`Self::link_cells`]: [`LinkOpenError::Exhausted`] past them, the stack not asked.
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+        Self::Body::made(&self.link_cells(), |place| {
+            self.open_acceptor_in(port, place)
+        })
+    }
+
+    /// [`Self::open_initiator_in`] for a holder that keeps the link in a cell of its own, one of
+    /// [`Self::link_cells`]: [`LinkOpenError::Exhausted`] past them, the stack not asked.
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
+        Self::Body::made(&self.link_cells(), |place| {
+            self.open_initiator_in(to, place)
+        })
+    }
+
+    /// [`Self::begin_initiator_in`] for a holder that keeps the link in a cell of its own, one of
+    /// [`Self::link_cells`], claimed as the stack asks for it and given back when the dial is left
+    /// under way.
+    fn begin_initiator(
+        &self,
+        to: Locator,
+    ) -> Result<HeldDial<Self::Dial, Self::Body, N>, LinkOpenError> {
+        HeldDial::begin(&self.link_cells(), |place| {
+            self.begin_initiator_in(to, place)
+        })
+    }
 
     /// The most rows the session takes of the stack: the `links` links it may hold at once and the
     /// `ports` it opens (each endpoint it listens on, each group it joins), told at the open before
@@ -2375,7 +3061,24 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Self::LINK_CELL_BYTES
     }
 
-    /// Where every link the stack opens from now on is placed, for the session the links serve
+    /// Whether each link these links open, dialled or taken off a port, claims a cell of the
+    /// session's table ([`Self::lend_cells`]) beside the place its holder writes it in: a driver
+    /// behind the link's handle, or a dial's handshake kept apart until it makes the link. A stack
+    /// that writes each link whole in its holder's place (a face's row) claims none for its links,
+    /// only for its ports, so a session's arena lays a cell out for each link it may hold only where
+    /// this says so. A constant of the type, read where no stack is at hand, as
+    /// [`Self::LINK_CELL_BYTES`] is.
+    const LINKS_TAKE_CELLS: bool = true;
+
+    /// [`Self::LINKS_TAKE_CELLS`], and for a stack that chooses one of two at run time
+    /// (`crate::either_links::EitherLinks`) the chosen one's.
+    fn links_take_cells(&self) -> bool {
+        Self::LINKS_TAKE_CELLS
+    }
+
+    /// Where every link a holder of these links places in a cell of its own from now on is placed
+    /// ([`Self::link_cells`]), and every port the stack opens that takes a cell, for the session the
+    /// links serve
     /// ([`CountKind::Cells`](crate::link_cells::CountKind::Cells)): in a cell of a table the
     /// session lent, where a link that finds none free is [`LinkOpenError::Exhausted`] and none is
     /// placed on the heap; on the heap where it lent none, or where the kind's cells are the
@@ -2489,32 +3192,41 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = waker;
     }
 
-    /// [`Self::open_initiator`], begun without waiting for the link's connection to be made: the
-    /// dial is asked again ([`PendingDial::poll`]) until its link is made or refused, so a dial that
-    /// is slow to be answered or refused (a stream's connect) does not hold whoever holds the
-    /// session meanwhile. The default makes the link here, as [`Self::open_initiator`] does, which
-    /// is the answer of a stack whose dials do not wait.
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.open_initiator(to).map(Into::into)
+    /// [`Self::open_initiator_in`], begun without waiting for the link's connection to be made: a
+    /// link made at once is written in `place` ([`DialBegun::Made`]), and a dial left under way
+    /// ([`DialBegun::Pending`]) is asked again ([`PendingDial::poll_in`]) until its link is made
+    /// or refused, so a dial that is slow to be answered or refused (a stream's connect) does not
+    /// hold whoever holds the session meanwhile. The default makes the link here, as
+    /// [`Self::open_initiator_in`] does, which is the answer of a stack whose dials do not wait.
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.open_initiator_in(to, place).map(|()| DialBegun::Made)
     }
 
-    /// [`Self::begin_initiator`] of `to` as one address of `peer`, the endpoint a dial of the
+    /// [`Self::begin_initiator_in`] of `to` as one address of `peer`, the endpoint a dial of the
     /// session reaches (`crate::dial`): what every dial of an endpoint begins its link with. A
     /// stack whose links name no peer of their own (a datagram, a plain stream) opens at the
     /// address alone, the provided form; a stack that carries a secure channel hands `peer` to it,
     /// which checks the server by the host the endpoint names and takes that endpoint's material,
-    /// and a stack that wraps another hands `peer` on.
+    /// and a stack that wraps another hands `peer` on. The provided form refuses an endpoint
+    /// that names the NIC its socket is bound to (`crate::udp_link::endpoint_interface`), as a stack
+    /// that hands no text on binds no socket by it.
     fn begin_initiator_for(
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         // A stack that does not hand the endpoint on sizes no stream by it.
         #[cfg(feature = "stream-socket-buffers")]
         crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
-        #[cfg(not(feature = "stream-socket-buffers"))]
-        let _ = peer;
-        self.begin_initiator(to)
+        if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
+            return Err(LinkOpenError::Unsupported);
+        }
+        self.begin_initiator_in(to, place)
     }
 
     /// A listener on `at`, which yields one link for each connection a peer opens to it. A stack
@@ -2572,9 +3284,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         earlier: &Self::Dial,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         let _ = earlier;
-        self.begin_initiator_for(to, peer)
+        self.begin_initiator_for(to, peer, place)
     }
 
     /// The dial of `peer`'s endpoint (`crate::dial`) over the stack a link stated to ride
@@ -2590,12 +3303,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<crate::dial::Begun<Self::Dial>, wz_session_core::transport_refusal::Refusal>
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<
+        crate::dial::Begun<DialBegun<Self::Dial>>,
+        wz_session_core::transport_refusal::Refusal,
+    >
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(peer, self)
+        crate::dial::begin::<N, Self>(peer, self, place)
     }
 
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
@@ -2642,20 +3359,40 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 ///
 /// Absent under `session-slot`, with [`OpenedLink`] (see there).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub trait LinkListener<
-    P: SharedPump<N>,
-    N: crate::link_cells::CountKind = crate::link_cells::OneTask,
->
+pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
 {
     /// The locator the listener is bound to, with the port the stack chose when the one asked
     /// for was 0.
     fn local(&self) -> Locator;
 
-    /// The link of the connection waiting on the port, taken without blocking: `Ok(None)` when
-    /// none waits. [`LinkOpenError::Exhausted`] when the stack had no socket or buffer for it
-    /// (the connection is closed or stays queued, as the stack's listener says, and a later call
-    /// tries again); [`LinkOpenError::Unsupported`] when the listener is broken for good.
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError>;
+    /// Take the link of the connection waiting on the port without blocking, written in `place`
+    /// when one is taken ([`Taken::Link`], and only then). [`Taken::Nothing`] when none waits,
+    /// [`Taken::NoRoom`] when the stack had no socket or buffer for it (the connection is closed
+    /// or stays queued, as the stack's listener says, and a later call tries again),
+    /// [`Taken::Gone`] when the listener is broken for good.
+    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Taken;
+
+    /// The cells a link the port takes is placed in by a holder that keeps it in a cell of its
+    /// own ([`Self::accepted`]): those the session lent the stack that opened the port, the heap
+    /// while it lent none. A port that wraps another's hands that one's.
+    fn link_cells(&self) -> N::Cells {
+        N::Cells::default()
+    }
+
+    /// [`Self::accept_in`] read as one value, for a caller that holds no place of its own: the
+    /// link taken, held in a cell of [`Self::link_cells`] ([`LinkBody::held`]), `Ok(None)` when
+    /// none waited, and the refusal otherwise ([`Taken::refused`]); no cell left is
+    /// [`LinkOpenError::Exhausted`], the port not asked.
+    fn accepted(&self) -> Result<Option<OpenedLink<B::Pump, N>>, LinkOpenError> {
+        let (made, taken) = B::held(&self.link_cells(), |place| {
+            let taken = self.accept_in(place);
+            Ok((taken == Taken::Link, taken))
+        })?;
+        match taken.refused() {
+            None => Ok(made),
+            Some(refused) => Err(refused),
+        }
+    }
 
     /// What a thread other than the one that accepts waits on for a connection
     /// ([`LinkWaits::wait`]); `None` when the stack gives none, and then the node looks for one
@@ -2749,18 +3486,18 @@ pub enum PortOpen {
 /// port. It names the stack's pump, so a listener that holds it beside another (`EitherLinks`')
 /// answers for one pump alone.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct NoListener<P, N = crate::link_cells::OneTask>(
+pub struct NoListener<B, N = crate::link_cells::OneTask>(
     core::convert::Infallible,
-    core::marker::PhantomData<fn() -> (P, N)>,
+    core::marker::PhantomData<fn() -> (B, N)>,
 );
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> LinkListener<P, N> for NoListener<P, N> {
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> LinkListener<B, N> for NoListener<B, N> {
     fn local(&self) -> Locator {
         match self.0 {}
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+    fn accept_in(&self, _: &mut dyn BodyPlace<B>) -> Taken {
         match self.0 {}
     }
 }
@@ -2776,12 +3513,12 @@ pub enum ListenerBeside<A, B> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P, N, A, B> LinkListener<P, N> for ListenerBeside<A, B>
+impl<L, N, A, B> LinkListener<L, N> for ListenerBeside<A, B>
 where
-    P: SharedPump<N>,
+    L: LinkBody<N>,
     N: crate::link_cells::CountKind,
-    A: LinkListener<P, N>,
-    B: LinkListener<P, N>,
+    A: LinkListener<L, N>,
+    B: LinkListener<L, N>,
 {
     fn local(&self) -> Locator {
         match self {
@@ -2790,10 +3527,17 @@ where
         }
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<L>) -> Taken {
         match self {
-            Self::Stack(port) => port.accept(),
-            Self::Own(port) => port.accept(),
+            Self::Stack(port) => port.accept_in(place),
+            Self::Own(port) => port.accept_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Stack(port) => port.link_cells(),
+            Self::Own(port) => port.link_cells(),
         }
     }
 
@@ -2856,15 +3600,19 @@ where
 /// whose listeners are a program's (`crate::app_link`), or of one that wraps another and adds a
 /// protocol of its own, whose set of links is open. Each call is the boxed listener's own.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + ?Sized>
-    LinkListener<P, N> for Box<T>
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?Sized>
+    LinkListener<B, N> for Box<T>
 {
     fn local(&self) -> Locator {
         (**self).local()
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
-        (**self).accept()
+    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Taken {
+        (**self).accept_in(place)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        (**self).link_cells()
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -2901,17 +3649,36 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
     }
 }
 
-/// A dial begun and not yet answered ([`SessionLinks::begin_initiator`]), asked without waiting
+/// A dial begun and not yet answered ([`SessionLinks::begin_initiator_in`]), asked without waiting
 /// whether its link has been made.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub trait PendingDial<
-    P: SharedPump<N>,
-    N: crate::link_cells::CountKind = crate::link_cells::OneTask,
->
+pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
 {
-    /// The link, once its connection is made; the refusal, once the other end or the stack has
-    /// refused it; `None` while it is still being made, and after it has answered.
-    fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+    /// The link written in `place` once its connection is made, `Some(Ok(()))`; the refusal,
+    /// once the other end or the stack has refused it; `None` while it is still being made, and
+    /// after it has answered. `place` is written exactly when the answer is `Some(Ok(()))`.
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<B>) -> Option<Result<(), LinkOpenError>>;
+
+    /// The cells the dial's link is placed in by a holder that keeps it in a cell of its own
+    /// ([`Self::poll`]): those the session lent the stack that began it, the heap while it lent
+    /// none. A dial that wraps another's hands that one's.
+    fn link_cells(&self) -> N::Cells {
+        N::Cells::default()
+    }
+
+    /// [`Self::poll_in`] for a holder that keeps the link in a cell of [`Self::link_cells`]
+    /// ([`LinkBody::held`]): [`LinkOpenError::Exhausted`] when none is left, the dial not asked.
+    fn poll(&mut self) -> Option<Result<OpenedLink<B::Pump, N>, LinkOpenError>> {
+        let cells = self.link_cells();
+        let answer = B::held(&cells, |place| match self.poll_in(place) {
+            None => Ok((false, ())),
+            Some(answer) => answer.map(|()| (true, ())),
+        });
+        match answer {
+            Ok((made, ())) => made.map(Ok),
+            Err(why) => Some(Err(why)),
+        }
+    }
 
     /// Whether the dial's answer is handed in between the session's steps, on the thread that
     /// steps it (a program's transport bound to its drive thread): the step after the answer is
@@ -2931,66 +3698,24 @@ pub trait PendingDial<
         None
     }
 
-    /// The input a dial whose handshake runs over its own socket reads (a DTLS dial's), waited
-    /// on for that input: a dial that names one wakes its owner itself, by that input and by its
-    /// timer ([`Self::step_due_ms`]), so its face's life looks at it then and at its deadline
-    /// alone, not at the pace of a dial under way. A dial that names one names its timer too.
-    /// `None`, the default, for a dial the stack gives no such word of.
-    #[cfg(all(
-        feature = "dtls",
-        feature = "udp-listen",
-        not(feature = "session-slot")
-    ))]
-    fn input_wait(&self) -> Option<WaitOn> {
-        None
-    }
-
-    /// Milliseconds until the dial's own timer falls due (a lost flight of its handshake sent
-    /// again, its handshake given up), `Some(0)` once it has: the longest its owner waits before
-    /// asking it again with no input on [`Self::input_wait`]. `None`, the default, for a dial
-    /// with no timer of its own.
-    #[cfg(all(
-        feature = "dtls",
-        feature = "udp-listen",
-        not(feature = "session-slot")
-    ))]
-    fn step_due_ms(&self) -> Option<u64> {
-        None
-    }
-
-    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]), or the
-    /// input and the timer its handshake wakes its owner by (`Self::input_wait`): a stack whose
-    /// dials never do leaves the gathering of such an entry, and the look a read owes the face of
-    /// one it found, out of its build.
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
+    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
+    /// face of one it found, out of its build.
     const NAMES_ANSWER: bool = false;
 }
 
-/// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
-/// answers [`SessionLinks::begin_initiator`] with.
+/// The dial of a stack whose dials do not wait: every link it begins is made in the call
+/// ([`DialBegun::Made`]), so no dial of it is ever left under way, and none is made.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct Dialled<P: SharedPump<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>(
-    Option<OpenedLink<P, N>>,
+pub struct Dialled<B, N = crate::link_cells::OneTask>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> (B, N)>,
 );
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> Dialled<P, N> {
-    /// The dial whose link is `opened`.
-    pub fn new(opened: OpenedLink<P, N>) -> Self {
-        Self(Some(opened))
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> PendingDial<P, N> for Dialled<P, N> {
-    fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>> {
-        self.0.take().map(Ok)
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P: SharedPump<N>, N: crate::link_cells::CountKind> From<OpenedLink<P, N>> for Dialled<P, N> {
-    fn from(opened: OpenedLink<P, N>) -> Self {
-        Self::new(opened)
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> PendingDial<B, N> for Dialled<B, N> {
+    fn poll_in(&mut self, _: &mut dyn BodyPlace<B>) -> Option<Result<(), LinkOpenError>> {
+        match self.0 {}
     }
 }
 
@@ -3014,7 +3739,9 @@ impl SessionRole {
     /// the time a pump exists (the driver's socket is already bound), so
     /// both are raised at once. Raising only the first left an MCU initiator
     /// in LinkOpening forever, silent on the wire; nothing drove one until
-    /// the dialer did.
+    /// the dialer did. A build with `dtls` raises the second when the link
+    /// says it carries the session (`leave_link_opening`): at once for a
+    /// link made from the start, once its handshake is done for a DTLS dial.
     fn activation(self) -> &'static [SessionFsmUnicastEvent] {
         match self {
             // The core states which events start an acceptor in this build: none in one without
@@ -3022,10 +3749,34 @@ impl SessionRole {
             SessionRole::Acceptor => wz_session_core::drive::acceptor_activation(),
             SessionRole::Initiator => &[
                 SessionFsmUnicastEvent::OutboundStart,
+                #[cfg(not(feature = "dtls"))]
                 SessionFsmUnicastEvent::LinkOpened,
             ],
         }
     }
+}
+
+/// An initiator's machine leaves its link's opening once the link carries the session's
+/// messages (`SessionDatagramLink::sealed`): `link.opened`, whose step sends the InitSyn, or
+/// `link.lost` once the link failed to be made. Asked at every step of the session while it waits
+/// there, which steps the link's making; the opening's own deadline
+/// (`SessionTimeouts::link_open_ms`) gives up a link that is never made.
+#[cfg(feature = "dtls")]
+fn leave_link_opening<R, T, L>(engine: &mut SessionEngine<R, T>, link: &L)
+where
+    R: wz_session_core::link::SessionRuntime,
+    T: TimeSource,
+    L: SessionDatagramLink + ?Sized,
+{
+    if engine.get_current_state() != SessionFsmUnicastState::LinkOpening {
+        return;
+    }
+    let event = match link.sealed() {
+        Ok(false) => return,
+        Ok(true) => SessionFsmUnicastEvent::LinkOpened,
+        Err(_) => SessionFsmUnicastEvent::LinkLost,
+    };
+    wz_session_core::drive::step_session(engine, event);
 }
 
 /// R311lw — the static parameterization of one `run_session` drive: the
@@ -3166,15 +3917,58 @@ pub struct SessionPump<
     R = DefaultRouter,
     K: LockKind = crate::sync::Shared,
 > {
-    /// The session of the pump's one link: the runtime, the link and the machine with the link's
-    /// actions, which the pump's transport is handed at each step.
+    /// The record of the pump's one link: its session and the transport it is stepped with.
+    record: LinkRecord<C, L, D, R, K>,
+    /// The runtime the pump's loop runs on: its driver takes the executor's pass of it between
+    /// steps ([`Self::runtime`]), and a step bounds the link's wait by its next timer.
+    runtime: CoopRuntime<C, D, K>,
+    /// The loop's iteration cap (`SessionDriveConfig::max_iters`).
+    cap: IterCap,
+}
+
+/// The record of one link a driver steps: the link's session ([`LinkSession`]: the link, its
+/// machine and through it the link's actions) and the session's transport over the link (its
+/// receive: the reassembly Router its fragments are staged in and the record buffer each inbound
+/// record is decoded into; and its timers, which the driver asks how long the link may wait and
+/// hands the time, keeping no deadline of its own). A [`SessionPump`] holds one with the loop it
+/// runs; a driver that keeps its links in rows of its own holds the record in the row and steps it
+/// itself, with no loop and no runtime. Under `session-slot` it lies in the pump, and the pump in a
+/// cell of a `PumpSlots` table, so a datagram costs the heap nothing.
+pub struct LinkRecord<
+    C: ClockSource,
+    L: SessionDatagramLink,
+    D: BoxedLinkDriver + ?Sized + 'static = dyn BoxedLinkDriver,
+    R = DefaultRouter,
+    K: LockKind = crate::sync::Shared,
+> {
     session: LinkSession<C, L, D, K>,
-    /// The session's transport over the link it was handed made: its receive (the reassembly
-    /// Router its fragments are staged in and the record buffer each inbound record is decoded
-    /// into) and its timers, which the pump asks how long its link may wait and hands the time,
-    /// keeping no deadline of its own. Under `session-slot` it lives in the pump, and the pump in a cell of a `PumpSlots`
-    /// table, so a datagram costs the heap nothing.
     transport: UnicastTransport<R>,
+}
+
+/// The iteration cap of a pump's loop (`SessionDriveConfig::max_iters`): how many iterations it
+/// made, and how many it may.
+struct IterCap {
+    iter: usize,
+    max_iters: Option<usize>,
+}
+
+impl IterCap {
+    /// A cap of `max_iters` iterations, none made; `None` caps nothing.
+    const fn new(max_iters: Option<usize>) -> Self {
+        Self { iter: 0, max_iters }
+    }
+
+    /// Whether the cap is reached; below it, one more iteration is counted.
+    fn spent(&mut self) -> bool {
+        let Some(limit) = self.max_iters else {
+            return false;
+        };
+        if self.iter >= limit {
+            return true;
+        }
+        self.iter = self.iter.saturating_add(1);
+        false
+    }
 }
 
 /// The longest the session of a link that ends at its peer's expiry goes between two asks of how
@@ -3185,19 +3979,16 @@ pub struct SessionPump<
 #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
 pub const EXPIRY_LOOK_MAX_MS: u64 = 600_000;
 
-/// The session of one link a pump steps, apart from the transport it is stepped with: the
-/// runtime it was built against, the link it reads and its machine, whose binding holds its
-/// actions and, in them, the session's clock. A [`SessionPump`] holds one beside a transport of
-/// its own; an owner that keeps the transport of a face for longer than one link holds the
-/// transport itself and hands it to each step
-/// ([`Self::step`], [`Self::service_due`], [`Self::take_input_now`]).
+/// The session of one link, apart from the transport it is stepped with: the link it reads and its
+/// machine, whose binding holds its actions and, in them, the session's clock. A [`LinkRecord`]
+/// holds one beside its transport, and hands the transport to each step
+/// ([`Self::service_due`], [`Self::take_input_now`]).
 pub struct LinkSession<
     C: ClockSource,
     L: SessionDatagramLink,
     D: BoxedLinkDriver + ?Sized + 'static = dyn BoxedLinkDriver,
     K: LockKind = crate::sync::Shared,
 > {
-    runtime: CoopRuntime<C, D, K>,
     link: L,
     /// The machine, and through its binding the link's actions ([`Self::actions`]): the one
     /// handle on them the session keeps.
@@ -3216,8 +4007,6 @@ pub struct LinkSession<
     /// link that ends at no date, which is asked nothing and adds nothing to a deadline.
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_look_ms: Option<u64>,
-    iter: usize,
-    max_iters: Option<usize>,
 }
 
 impl<
@@ -3307,7 +4096,7 @@ impl<
     /// witness of a delivered payload).
     #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     pub fn reassembly(&self) -> &InPlaceReassembly {
-        self.transport.rx().router()
+        self.record.transport.rx().router()
     }
 }
 
@@ -3354,17 +4143,19 @@ impl<
         make_router: impl FnOnce(&mut MaybeUninit<R>) -> &mut R,
     ) -> Option<&mut Self> {
         let at = place.as_mut_ptr();
-        // SAFETY: `at` is `place`, valid for writes of a `Self`, and the transport's field is lent
-        // as the uninitialised place `MaybeUninit<UnicastTransport<R>>` lays out as a
-        // `UnicastTransport<R>`.
-        let transport = unsafe {
-            &mut *core::ptr::addr_of_mut!((*at).transport)
-                .cast::<MaybeUninit<UnicastTransport<R>>>()
+        let max_iters = fields.config.max_iters;
+        // SAFETY: `at` is `place`, valid for writes of a `Self`, and the record's field is lent as
+        // the uninitialised place `MaybeUninit<LinkRecord<..>>` lays out as a `LinkRecord<..>`.
+        let record = unsafe {
+            &mut *core::ptr::addr_of_mut!((*at).record)
+                .cast::<MaybeUninit<LinkRecord<C, L, D, R, K>>>()
         };
-        UnicastTransport::init_in(transport, fields.config.timeouts, make_router)?;
-        // SAFETY: the transport is written, and the session is written by `build_in`.
+        LinkRecord::with_router_in(record, fields, make_router)?;
+        // SAFETY: the record is written; the runtime and the cap are written here, each once
+        // through its own address, so every field is.
         unsafe {
-            Self::build_in(place, runtime, fields, |_, _| {});
+            core::ptr::addr_of_mut!((*at).runtime).write(runtime);
+            core::ptr::addr_of_mut!((*at).cap).write(IterCap::new(max_iters));
             Some(place.assume_init_mut())
         }
     }
@@ -3403,11 +4194,9 @@ impl<
         }
     }
 
-    /// Build the pump IN `place`: the transport by `write_transport` in its field, handed the
-    /// handshake bounds of `fields` (one already written, which [`Self::with_router_in`]
-    /// checked, is left as it is), so a transport whose Router could not be made is refused
-    /// before any other part is taken; then the session in its own
-    /// ([`LinkSession::init_in`]). No copy of the pump or of its machine is ever on the stack.
+    /// Build the pump IN `place`: its record ([`LinkRecord::build_in`], the transport by
+    /// `write_transport`), then the runtime its loop runs on and the loop's iteration cap. No copy
+    /// of the pump or of its machine is ever on the stack.
     ///
     /// # Safety
     /// `write_transport` leaves the transport written in the place it is handed, or finds it
@@ -3416,6 +4205,151 @@ impl<
     unsafe fn build_in(
         place: &mut MaybeUninit<Self>,
         runtime: CoopRuntime<C, D, K>,
+        fields: PumpFields<C, L, D, K>,
+        write_transport: impl FnOnce(&mut MaybeUninit<UnicastTransport<R>>, SessionTimeouts),
+    ) {
+        let at = place.as_mut_ptr();
+        let max_iters = fields.config.max_iters;
+        // SAFETY: `at` is valid for writes of a `Self` (it is `place`), and each of its fields is
+        // written once through its own address: the record by `LinkRecord::build_in`, under the
+        // caller's word for `write_transport`.
+        unsafe {
+            LinkRecord::build_in(
+                &mut *core::ptr::addr_of_mut!((*at).record)
+                    .cast::<MaybeUninit<LinkRecord<C, L, D, R, K>>>(),
+                fields,
+                write_transport,
+            );
+            core::ptr::addr_of_mut!((*at).runtime).write(runtime);
+            core::ptr::addr_of_mut!((*at).cap).write(IterCap::new(max_iters));
+        }
+    }
+
+    /// Borrow the runtime the pump's loop runs on. The synchronous driver uses it to take the
+    /// executor pass that [`Self::step`] does not.
+    pub fn runtime(&self) -> &CoopRuntime<C, D, K> {
+        &self.runtime
+    }
+
+    /// The link the pump reads ([`LinkSession::link`]).
+    pub fn link(&self) -> &L {
+        self.record.link()
+    }
+
+    /// The session's receive ([`LinkRecord::receive`]).
+    pub fn receive(&self) -> &UnicastRx<R> {
+        self.record.receive()
+    }
+
+    /// Whether the last datagram's dispatch stopped at a reliable fragment that waits for a chain
+    /// buffer ([`LinkRecord::waits_for_chain_buffer`]).
+    pub fn waits_for_chain_buffer(&self) -> bool {
+        self.record.waits_for_chain_buffer()
+    }
+
+    /// Advance the session by one iteration of the pump's loop (`LinkSession::step` with the
+    /// record's transport, the loop's runtime and its cap). `Some(outcome)` means the session is
+    /// finished (terminal FSM state, or the test iteration cap); `None` means call again.
+    pub fn step<F>(&mut self, on_event: &mut F) -> Option<DriverOutcome>
+    where
+        F: EventSink,
+    {
+        let LinkRecord { session, transport } = &mut self.record;
+        session.step(&self.runtime, &mut self.cap, transport, on_event)
+    }
+
+    /// The session's bookkeeping at `now_ms`, with no input taken ([`LinkSession::service_due`]),
+    /// counted against the loop's iteration cap.
+    pub fn service_due<F: EventSink>(
+        &mut self,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> Option<DriverOutcome> {
+        let LinkRecord { session, transport } = &mut self.record;
+        session.serve_due(Some(&mut self.cap), transport, now_ms, on_event)
+    }
+
+    /// One unit of the link's input handed to the session at `now_ms`
+    /// ([`LinkRecord::take_input_now`]): whether a unit was taken.
+    pub fn take_input_now<F: EventSink>(&mut self, now_ms: u64, on_event: &mut F) -> bool {
+        self.record.take_input_now(now_ms, on_event)
+    }
+
+    /// The first instant at which this session's bookkeeping falls due ([`LinkRecord::due_ms`]).
+    pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
+        self.record.due_ms(now_ms)
+    }
+
+    /// The session's clock now, in the milliseconds its timers count ([`LinkSession::now_ms`]).
+    pub fn now_ms(&self) -> u64 {
+        self.record.now_ms()
+    }
+
+    /// Whether something was asked of the session from outside its loop
+    /// ([`LinkSession::owes_out_of_band`]).
+    pub fn owes_out_of_band(&self) -> bool {
+        self.record.owes_out_of_band()
+    }
+
+    /// Whether the session is established ([`LinkSession::is_established`]).
+    pub fn is_established(&self) -> bool {
+        self.record.is_established()
+    }
+
+    /// Whether the session's handshake completed ([`LinkSession::handshake_completed`]).
+    pub fn handshake_completed(&self) -> bool {
+        self.record.handshake_completed()
+    }
+}
+
+impl<
+        C: ClockSource,
+        L: SessionDatagramLink,
+        D: BoxedLinkDriver + ?Sized + 'static,
+        R: RxReassembly,
+        K: LockKind,
+    > LinkRecord<C, L, D, R, K>
+{
+    /// The record of the link `fields` names, built in `place` and lent back: the transport with
+    /// its Router made in its own field by `make_router`, then the session, so neither the record
+    /// nor the Router is a value on any stack on the way. `make_router` writes the Router in the
+    /// place it is handed and lends it back, which safe code does only by writing it there
+    /// ([`MaybeUninit::write`]); one that lends back anything else has written no Router, and no
+    /// record is made: `None`, with what it was to be made of dropped. `place` is overwritten
+    /// without dropping what it held. The iteration cap of `fields` is a loop's, and not read.
+    #[cfg(feature = "reassembly")]
+    pub fn with_router_in(
+        place: &mut MaybeUninit<Self>,
+        fields: PumpFields<C, L, D, K>,
+        make_router: impl FnOnce(&mut MaybeUninit<R>) -> &mut R,
+    ) -> Option<&mut Self> {
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is `place`, valid for writes of a `Self`, and the transport's field is lent
+        // as the uninitialised place `MaybeUninit<UnicastTransport<R>>` lays out as a
+        // `UnicastTransport<R>`.
+        let transport = unsafe {
+            &mut *core::ptr::addr_of_mut!((*at).transport)
+                .cast::<MaybeUninit<UnicastTransport<R>>>()
+        };
+        UnicastTransport::init_in(transport, fields.config.timeouts, make_router)?;
+        // SAFETY: the transport is written, and the session is written by `build_in`.
+        unsafe {
+            Self::build_in(place, fields, |_, _| {});
+            Some(place.assume_init_mut())
+        }
+    }
+
+    /// Build the record IN `place`: the transport by `write_transport` in its field, handed the
+    /// handshake bounds of `fields` (one already written, which [`Self::with_router_in`] checked,
+    /// is left as it is), so a transport whose Router could not be made is refused before any
+    /// other part is taken; then the session in its own ([`LinkSession::init_in`]).
+    ///
+    /// # Safety
+    /// `write_transport` leaves the transport written in the place it is handed, or finds it
+    /// written.
+    #[inline(always)]
+    unsafe fn build_in(
+        place: &mut MaybeUninit<Self>,
         fields: PumpFields<C, L, D, K>,
         write_transport: impl FnOnce(&mut MaybeUninit<UnicastTransport<R>>, SessionTimeouts),
     ) {
@@ -3432,20 +4366,12 @@ impl<
             LinkSession::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).session)
                     .cast::<MaybeUninit<LinkSession<C, L, D, K>>>(),
-                runtime,
                 fields,
             );
         }
     }
 
-    /// Borrow the runtime this session was built against. The synchronous
-    /// driver uses it to take the executor pass that [`Self::step`] does
-    /// not.
-    pub fn runtime(&self) -> &CoopRuntime<C, D, K> {
-        self.session.runtime()
-    }
-
-    /// The link the pump reads ([`LinkSession::link`]).
+    /// The link the record reads ([`LinkSession::link`]).
     pub fn link(&self) -> &L {
         self.session.link()
     }
@@ -3463,17 +4389,8 @@ impl<
         self.transport.rx().waits_for_chain_buffer()
     }
 
-    /// Advance the session by one iteration ([`LinkSession::step`] with the pump's own
-    /// transport). `Some(outcome)` means the session is finished (terminal FSM state, or the
-    /// test iteration cap); `None` means call again.
-    pub fn step<F>(&mut self, on_event: &mut F) -> Option<DriverOutcome>
-    where
-        F: EventSink,
-    {
-        self.session.step(&mut self.transport, on_event)
-    }
-
-    /// The session's bookkeeping at `now_ms`, with no input taken ([`LinkSession::service_due`]).
+    /// The session's bookkeeping at `now_ms`, with no input taken ([`LinkSession::service_due`]
+    /// with the record's transport).
     pub fn service_due<F: EventSink>(
         &mut self,
         now_ms: u64,
@@ -3528,18 +4445,14 @@ impl<
     /// initialised there, and every other field is written where it lies, so no copy of the
     /// session or of its machine is ever on the stack. `place` is overwritten without dropping
     /// what it held. The handshake bounds of `fields` are the transport's, which its owner built
-    /// with them, and are not read here.
+    /// with them, and its iteration cap a loop's: neither is read here.
     ///
     /// Never inlined, for the stack: the engine's initial transition runs in here, and what
     /// the machine calls beneath (the transition sets, the actions, the hash of the initial
     /// sequence number) is on the stack for as long as it runs. Inlined into the caller of a
     /// slot, that caller's frame would be under all of it.
     #[inline(never)]
-    pub fn init_in(
-        place: &mut MaybeUninit<Self>,
-        runtime: CoopRuntime<C, D, K>,
-        fields: PumpFields<C, L, D, K>,
-    ) -> &mut Self {
+    pub fn init_in(place: &mut MaybeUninit<Self>, fields: PumpFields<C, L, D, K>) -> &mut Self {
         let PumpFields {
             link,
             actions,
@@ -3549,7 +4462,7 @@ impl<
         let SessionDriveConfig {
             timeouts: _,
             role,
-            max_iters,
+            max_iters: _,
         } = config;
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a `Self` (it is `place`), each field is written
@@ -3576,24 +4489,18 @@ impl<
             for event in role.activation() {
                 wz_session_core::drive::step_session(engine, *event);
             }
+            #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+            leave_link_opening(engine, &link);
 
             // Read while the link is still here to ask: a link is made once its stream's
             // handshake is done, so one that ends at a date knows it by now.
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             core::ptr::addr_of_mut!((*at).expiry_look_ms).write(link.expiry_left_ms().map(|_| 0));
-            core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).link).write(link);
             #[cfg(feature = "session-slot")]
             core::ptr::addr_of_mut!((*at).pending_role).write(Some(role));
-            core::ptr::addr_of_mut!((*at).iter).write(0);
-            core::ptr::addr_of_mut!((*at).max_iters).write(max_iters);
             place.assume_init_mut()
         }
-    }
-
-    /// Borrow the runtime this session was built against.
-    pub fn runtime(&self) -> &CoopRuntime<C, D, K> {
-        &self.runtime
     }
 
     /// The link the session reads: what its owner reads the link's own facts off (its held
@@ -3608,7 +4515,8 @@ impl<
         self.engine.actions().actions_handle()
     }
 
-    /// Advance the session by one iteration over `transport`. `Some(outcome)` means the
+    /// Advance the session by one iteration of a pump's loop over `transport`, on `runtime`, whose
+    /// next timer bounds the link's wait, and counted against `cap`. `Some(outcome)` means the
     /// session is finished (terminal FSM state, or the test iteration cap); `None` means call
     /// again.
     ///
@@ -3629,17 +4537,19 @@ impl<
     /// so they come after the first unit and not before it: one order for every walk of a face's
     /// read, which judges the lease after what the peer sent last. A session that ends in the
     /// walk is found final by the next step.
-    pub fn step<R: RxReassembly, F: EventSink>(
+    fn step<R: RxReassembly, F: EventSink>(
         &mut self,
+        runtime: &CoopRuntime<C, D, K>,
+        cap: &mut IterCap,
         transport: &mut UnicastTransport<R>,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step() {
+        match self.open_step(Some(cap)) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
-        self.wait_in_link(transport);
+        self.wait_in_link(runtime, transport);
         self.actions().offer_kept();
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
@@ -3669,7 +4579,19 @@ impl<
         now_ms: u64,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step() {
+        self.serve_due(None, transport, now_ms, on_event)
+    }
+
+    /// [`Self::service_due`], counted against a pump's iteration cap where `cap` is one.
+    #[inline(always)]
+    fn serve_due<R: RxReassembly, F: EventSink>(
+        &mut self,
+        cap: Option<&mut IterCap>,
+        transport: &mut UnicastTransport<R>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> Option<DriverOutcome> {
+        match self.open_step(cap) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
@@ -3718,12 +4640,29 @@ impl<
         }
         let actions = self.actions().clone();
         let due_ms = transport.due_ms(&mut self.engine, &actions, now_ms);
+        #[cfg(feature = "dtls")]
+        let due_ms = self.opening_due_ms(now_ms, due_ms);
         // The link's expiry is the session's deadline too, though no timer of its transport's.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         if let Some(expiry_ms) = self.expiry_due_ms(now_ms) {
             return Some(due_ms.map_or(expiry_ms, |due_ms| due_ms.min(expiry_ms)));
         }
         due_ms
+    }
+
+    /// `due_ms`, or sooner while the session waits for its link to be made and the link's own
+    /// layer keeps a timer (a DTLS dial sends its flight again when it falls due), which no input
+    /// wakes the session for.
+    #[cfg(feature = "dtls")]
+    fn opening_due_ms(&self, now_ms: u64, due_ms: Option<u64>) -> Option<u64> {
+        if self.engine.get_current_state() != SessionFsmUnicastState::LinkOpening {
+            return due_ms;
+        }
+        let Some(left_ms) = self.link.step_due_ms() else {
+            return due_ms;
+        };
+        let at_ms = now_ms.saturating_add(left_ms);
+        Some(due_ms.map_or(at_ms, |due_ms| due_ms.min(at_ms)))
     }
 
     /// When, on the session's clock, the link is next to be asked how long is left before its
@@ -3796,12 +4735,12 @@ impl<
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
-    /// of a finished session or of the test iteration cap, and a request from outside the loop,
-    /// which ends the iteration once raised. The link's own service is the caller's after it
+    /// of a finished session or of a pump's iteration cap `cap`, and a request from outside the
+    /// loop, which ends the iteration once raised. The link's own service is the caller's after it
     /// ([`Self::step`], [`Self::service_due`]), which knows whether the link is what waits, and so
     /// is the offer of a kept batch: the service may have written the frame that stood in front of
     /// a batch a conduit keeps for want of the link's room to begin it.
-    fn open_step(&mut self) -> Opened {
+    fn open_step(&mut self, cap: Option<&mut IterCap>) -> Opened {
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
@@ -3809,15 +4748,13 @@ impl<
                 wz_session_core::drive::step_session(&mut self.engine, *event);
             }
         }
+        #[cfg(feature = "dtls")]
+        leave_link_opening(&mut self.engine, &self.link);
         if self.engine.is_in_final_state() {
             return Opened::Ended(DriverOutcome::Terminated);
         }
-        if let Some(limit) = self.max_iters {
-            if self.iter >= limit {
-                return Opened::Ended(DriverOutcome::IterationLimit);
-            }
-            // Below the limit, so one more is still a count.
-            self.iter = self.iter.saturating_add(1);
+        if cap.is_some_and(IterCap::spent) {
+            return Opened::Ended(DriverOutcome::IterationLimit);
         }
 
         // R2922 — raise what the session was asked from OUTSIDE the loop (a
@@ -3834,7 +4771,11 @@ impl<
     /// makes use of it, bounded by how long nothing is due, the session's due and the next timer
     /// of the runtime, whose pass waits for this one, to the microsecond; `u64::MAX` where
     /// neither stands.
-    fn wait_in_link<R>(&mut self, transport: &mut UnicastTransport<R>) {
+    fn wait_in_link<R>(
+        &mut self,
+        runtime: &CoopRuntime<C, D, K>,
+        transport: &mut UnicastTransport<R>,
+    ) {
         if !self.link.uses_wake_budget() {
             self.link.service();
             return;
@@ -3845,7 +4786,7 @@ impl<
             .map_or(u64::MAX, |due_ms| {
                 due_ms.saturating_mul(1000).saturating_sub(now_us)
             });
-        let runtime_us = self.runtime.time_to_next_timer_us().unwrap_or(u64::MAX);
+        let runtime_us = runtime.time_to_next_timer_us().unwrap_or(u64::MAX);
         self.link.service_within(session_us.min(runtime_us));
     }
 
@@ -4146,22 +5087,22 @@ where
     }
 }
 
-/// [`spawn_session_with_router`] with no task: the session's pump built in `place`, its Router
-/// written by `make_router` in the pump's own field, for a driver that holds the pump and steps
-/// it itself ([`SessionPump::service_due`], [`SessionPump::take_input_now`]). The place is the
-/// caller's (a field of the session's region, or a span of its arena), and the caller drops the
-/// pump in it once no step of it is under way. `None` when the maker did not build the Router in
-/// its place, with what the pump was to be made of dropped.
-/// Out of line, as the task's future is: the pump is built in its place, apart from the caller's
-/// frame.
+/// [`spawn_session_with_router`] with no task and no loop: the record of the session's link
+/// built in `place`, its Router written by `make_router` in the transport's own field, for a
+/// driver that holds the record in a row of its own and steps it itself
+/// ([`LinkRecord::service_due`], [`LinkRecord::take_input_now`]), so it holds no runtime. The
+/// place is the caller's (a field of the session's region, or a span of its arena), and the caller
+/// drops the record in it once no step of it is under way. `None` when the maker did not build
+/// the Router in its place, with what the record was to be made of dropped.
+/// Out of line, as the task's future is: the record is built in its place, apart from the
+/// caller's frame.
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
 #[inline(never)]
-pub fn place_session_with_router<C, L, R, M, K, D>(
-    place: &mut MaybeUninit<SessionPump<C, L, D, R, K>>,
-    runtime: CoopRuntime<C, D, K>,
+pub fn place_record_with_router<C, L, R, M, K, D>(
+    place: &mut MaybeUninit<LinkRecord<C, L, D, R, K>>,
     fields: PumpFields<C, L, D, K>,
     make_router: M,
-) -> Option<&mut SessionPump<C, L, D, R, K>>
+) -> Option<&mut LinkRecord<C, L, D, R, K>>
 where
     C: ClockSource + 'static,
     L: SessionDatagramLink + 'static,
@@ -4170,7 +5111,7 @@ where
     K: LockKind,
     D: BoxedLinkDriver + ?Sized + 'static,
 {
-    SessionPump::with_router_in(place, runtime, fields, |router| make_router.make_in(router))
+    LinkRecord::with_router_in(place, fields, |router| make_router.make_in(router))
 }
 
 /// The task a session runs as on the heap profile ([`spawn_session_with_router`]): a future of a
@@ -4482,14 +5423,18 @@ pub trait Bind<D> {
     /// [`Self::bind_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a stack whose
     /// links know their peer by more than an address hands the endpoint on as the heap profile's
     /// dial does (`StreamDial::dial_for`), so a secure channel reads the host name the endpoint
-    /// writes by the one reading. The default dials `to` as no endpoint's.
+    /// writes by the one reading. The default dials `to` as no endpoint's, and refuses an endpoint
+    /// that names the NIC its socket is bound to (`crate::udp_link::endpoint_interface`), as a stack
+    /// that hands no text on binds no socket by it.
     fn bind_in_for(
         &mut self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
         out: &mut MaybeUninit<D>,
     ) -> Result<(), LinkOpenError> {
-        let _ = peer;
+        if crate::udp_link::endpoint_interface(peer.endpoint()).is_some() {
+            return Err(LinkOpenError::Unsupported);
+        }
         self.bind_in(to, out)
     }
 
@@ -4564,6 +5509,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.lost()
     }
 
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        self.0.sealed()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }
@@ -4585,7 +5535,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }
 
@@ -4989,6 +5939,12 @@ mod wake_budget_tests {
         /// How many times the link was asked how long is left.
         #[cfg(feature = "link-expiry")]
         expiry_asks: core::cell::Cell<u32>,
+        /// What the link says of its making: `None` made from the start.
+        #[cfg(feature = "dtls")]
+        sealed: core::cell::Cell<Option<Result<bool, LostCause>>>,
+        /// What the link says is left until its own layer's timer falls due.
+        #[cfg(feature = "dtls")]
+        step_due_ms: core::cell::Cell<Option<u64>>,
     }
 
     impl SessionDatagramLink for Recording {
@@ -5010,6 +5966,14 @@ mod wake_budget_tests {
         fn expiry_left_ms(&self) -> Option<u64> {
             self.expiry_asks.set(self.expiry_asks.get() + 1);
             self.expiry_left_ms.get()
+        }
+        #[cfg(feature = "dtls")]
+        fn sealed(&self) -> Result<bool, LostCause> {
+            self.sealed.get().unwrap_or(Ok(true))
+        }
+        #[cfg(feature = "dtls")]
+        fn step_due_ms(&self) -> Option<u64> {
+            self.step_due_ms.get()
         }
     }
 
@@ -5116,6 +6080,51 @@ mod wake_budget_tests {
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let outcome = run_session(&runtime, link.clone(), &actions, entropy, config(), |_| {});
         assert_eq!(outcome, DriverOutcome::IterationLimit);
+    }
+
+    /// The iteration cap is the pump's loop's and not its link's record's: a pump capped at no
+    /// iteration answers its step and its service with the cap, and the record it holds, served by
+    /// a driver that runs no loop, is served all the same. Turned red by a cap kept in the record,
+    /// or by a pump whose service is not counted against its cap.
+    #[test]
+    fn the_iteration_cap_is_the_pumps_and_not_its_records() {
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let now_ms = clock.now_monotonic_ms();
+        let link = Rc::new(Recording::default());
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Acceptor,
+            max_iters: Some(0),
+        };
+        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, config)
+            .expect("the heap has room");
+        let mut none = |_event: IterationEvent<'_, '_>| {};
+        assert_eq!(
+            pump.step(&mut none),
+            Some(DriverOutcome::IterationLimit),
+            "a pump capped at no iteration takes none"
+        );
+        assert_eq!(
+            pump.service_due(now_ms, &mut none),
+            Some(DriverOutcome::IterationLimit),
+            "a pump's service is counted against its cap"
+        );
+        assert!(
+            link.budgets.borrow().is_empty(),
+            "CONTROL: the capped pump serviced no link"
+        );
+        assert_eq!(
+            pump.record.service_due(now_ms, &mut none),
+            None,
+            "the record is served with no cap"
+        );
+        assert!(
+            !link.budgets.borrow().is_empty(),
+            "the record's service stepped the link"
+        );
     }
 
     /// What the second step of an acceptor pump tells its link it may wait, the application layer
@@ -5256,9 +6265,9 @@ mod wake_budget_tests {
     /// Hand `pump`'s transport the time `now_ms` with no input, as a step's walk does: its timers
     /// read the link's due and hold it, which a reader of the due is told from then on.
     fn hand_time(pump: &mut SessionPump<Stopped, Rc<Recording>>, now_ms: u64) {
-        let actions = pump.session.actions().clone();
-        pump.transport.on_time(
-            &mut pump.session.engine,
+        let actions = pump.record.session.actions().clone();
+        pump.record.transport.on_time(
+            &mut pump.record.session.engine,
             &actions,
             now_ms,
             &mut |_event: IterationEvent<'_, '_>| {},
@@ -5403,10 +6412,10 @@ mod wake_budget_tests {
         );
     }
 
-    /// A session placed with no task builds its Router once, as it is placed, and is stepped by
-    /// its holder through the parts of a step; the holder drops it in its place, and the handle to
-    /// the session it held goes with it. Turned red by a placed pump that builds no Router, or
-    /// whose drop keeps the handle.
+    /// A link's record placed with no task builds its Router once, as it is placed, and is stepped
+    /// by its holder through the parts of a step, with no runtime of its own; the holder drops it
+    /// in its place, and the handle to the session it held goes with it. Turned red by a placed
+    /// record that builds no Router, or whose drop keeps the handle.
     #[cfg(feature = "reassembly")]
     #[test]
     fn a_session_placed_with_no_task_is_stepped_by_its_holder_and_dropped_in_its_place() {
@@ -5419,9 +6428,8 @@ mod wake_budget_tests {
         let before = Rc::strong_count(&link);
         let now_ms = clock.now_monotonic_ms();
         let mut place = alloc::boxed::Box::new(MaybeUninit::uninit());
-        let pump = place_session_with_router(
+        let pump = place_record_with_router(
             &mut *place,
-            runtime,
             PumpFields {
                 link: Rc::clone(&link),
                 actions: actions.clone(),
@@ -5454,7 +6462,7 @@ mod wake_budget_tests {
         );
         let running = Rc::strong_count(&link);
         assert!(running > before, "the pump holds its link");
-        // SAFETY: the pump was written in the place by `place_session_with_router`, and the
+        // SAFETY: the record was written in the place by `place_record_with_router`, and the
         // borrow of it it handed back is not used again.
         unsafe { place.assume_init_drop() };
         assert!(
@@ -5838,7 +6846,7 @@ mod wake_budget_tests {
         let link = Rc::new(Recording::default());
         let mut pump = SessionPump::try_new(runtime, link, actions, entropy, config)
             .expect("the heap has room");
-        let engine = &mut pump.session.engine;
+        let engine = &mut pump.record.session.engine;
         engine.process_event(E::InitAckReceived);
         engine.process_event(E::OpenAckReceived);
         assert!(
@@ -5857,11 +6865,11 @@ mod wake_budget_tests {
                 "a failing link owed a Close closes the session"
             );
             assert_eq!(
-                pump.session.actions().close_reason(),
+                pump.record.session.actions().close_reason(),
                 Some(CloseReason::Expired),
                 "the transition's content ran: the close carries the lease's reason"
             );
-            let engine = &mut pump.session.engine;
+            let engine = &mut pump.record.session.engine;
             engine.process_event(E::LinkLost);
             assert!(
                 engine.is_in_final_state(),
@@ -5873,12 +6881,12 @@ mod wake_budget_tests {
                 "a failing link ends the session as a lost link does"
             );
             assert_eq!(
-                pump.session.actions().close_reason(),
+                pump.record.session.actions().close_reason(),
                 None,
                 "with no reason staged"
             );
         }
-        let engine = &mut pump.session.engine;
+        let engine = &mut pump.record.session.engine;
         engine.process_event(E::SessionClose);
         assert!(
             engine.is_in_final_state(),
@@ -5908,7 +6916,7 @@ mod wake_budget_tests {
         let link = Rc::new(Recording::default());
         let mut pump = SessionPump::try_new(runtime, link, actions, entropy, config)
             .expect("the heap has room");
-        let engine = &mut pump.session.engine;
+        let engine = &mut pump.record.session.engine;
         engine.process_event(E::InitAckReceived);
         engine.process_event(E::OpenAckReceived);
         hand_time(&mut pump, now_ms);
@@ -5917,7 +6925,7 @@ mod wake_budget_tests {
             Some(now_ms),
             "CONTROL: the established session, its due read, is not due at once"
         );
-        let engine = &mut pump.session.engine;
+        let engine = &mut pump.record.session.engine;
         engine.process_event(E::LinkLost);
         assert!(engine.is_in_final_state(), "CONTROL: the machine finished");
         assert_eq!(
@@ -5935,6 +6943,14 @@ mod wake_budget_tests {
 
     /// [`acceptor`] over `link`, as the test made it.
     fn acceptor_over(link: Rc<Recording>) -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
+        pump_over(link, SessionRole::Acceptor)
+    }
+
+    /// A pump of `role` over `link`, as the test made it.
+    fn pump_over(
+        link: Rc<Recording>,
+        role: SessionRole,
+    ) -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());
@@ -5942,7 +6958,7 @@ mod wake_budget_tests {
         let now_ms = clock.now_monotonic_ms();
         let config = SessionDriveConfig {
             timeouts: SessionTimeouts::from_build(),
-            role: SessionRole::Acceptor,
+            role,
             max_iters: None,
         };
         // The hold first, so a caller's bindings let the pump go before the actions it holds.
@@ -5954,22 +6970,118 @@ mod wake_budget_tests {
         )
     }
 
+    /// An initiator over a link not yet made waits in its link's opening and sends no InitSyn,
+    /// leaves it at the step after which the link says it is made, and one over a link made from
+    /// the start leaves it as its pump is made (the CONTROL). Turned red by an activation that
+    /// raises `link.opened` whatever the link says, or a step that never asks it
+    /// (`leave_link_opening`).
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn an_initiator_opens_once_its_link_says_it_is_made() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        let (_hold, pump, _now_ms) =
+            pump_over(Rc::new(Recording::default()), SessionRole::Initiator);
+        assert!(
+            pump.record.session.engine.get_current_state() == S::SentInitSyn,
+            "CONTROL"
+        );
+
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Ok(false)));
+        let (_hold, mut pump, now_ms) = pump_over(link.clone(), SessionRole::Initiator);
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        assert!(pump.record.session.engine.get_current_state() == S::LinkOpening);
+        assert!(pump.service_due(now_ms, &mut sink).is_none());
+        assert!(
+            pump.record.session.engine.get_current_state() == S::LinkOpening,
+            "a step while the link is being made"
+        );
+        link.sealed.set(Some(Ok(true)));
+        assert!(pump.service_due(now_ms, &mut sink).is_none());
+        assert!(pump.record.session.engine.get_current_state() == S::SentInitSyn);
+    }
+
+    /// An initiator whose link failed to be made ends, and one whose link is never made is given
+    /// up at its opening's deadline and not before. Turned red by a failure read as a link under
+    /// way, or an opening with no deadline.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn an_initiator_whose_link_is_not_made_ends() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Err(LostCause::OsError(0))));
+        let (_hold, mut pump, now_ms) = pump_over(link, SessionRole::Initiator);
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        assert!(matches!(
+            pump.service_due(now_ms, &mut sink),
+            Some(DriverOutcome::Terminated)
+        ));
+
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Ok(false)));
+        let (_hold, mut pump, now_ms) = pump_over(link, SessionRole::Initiator);
+        let window = wz_session_core::session_timeouts::handshake_deadline_for(
+            S::LinkOpening,
+            &SessionTimeouts::from_build(),
+        )
+        .expect("a link's opening has a bound")
+        .deadline_ms;
+        hand_time(&mut pump, now_ms);
+        hand_time(&mut pump, now_ms + window);
+        assert!(pump.record.session.engine.get_current_state() == S::LinkOpening);
+        hand_time(&mut pump, now_ms + 1 + window);
+        assert!(
+            pump.record.session.engine.get_current_state() != S::LinkOpening,
+            "given up at the deadline"
+        );
+    }
+
+    /// While an initiator waits for its link to be made, the link's own timer bounds when the
+    /// session is next due; once the link is made it bounds nothing. Turned red by a due that
+    /// leaves the link's timer out (`LinkSession::opening_due_ms`), or reads it after the opening.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_link_being_made_is_due_at_its_own_timer() {
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Ok(false)));
+        let (_hold, mut pump, now_ms) = pump_over(link.clone(), SessionRole::Initiator);
+        let session = pump.due_ms(now_ms);
+        assert!(
+            !matches!(session, Some(due) if due <= now_ms + 40),
+            "the session's own due is later"
+        );
+        link.step_due_ms.set(Some(40));
+        assert_eq!(pump.due_ms(now_ms), Some(now_ms + 40));
+        link.sealed.set(Some(Ok(true)));
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        assert!(pump.service_due(now_ms, &mut sink).is_none());
+        let timed = pump.due_ms(now_ms);
+        link.step_due_ms.set(None);
+        assert_eq!(
+            timed,
+            pump.due_ms(now_ms),
+            "a made link's timer is the link's own"
+        );
+    }
+
     /// The session's timers name the nearest of its deadlines: the application layer's when it is
     /// nearer than any of the transport's, and with none stated nothing that near.
     #[test]
     fn the_session_timers_name_the_nearest_deadline() {
         let (_hold, mut pump, now_ms) = acceptor();
         hand_time(&mut pump, now_ms);
-        let unprompted = wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms);
+        let unprompted =
+            wz_session_core::transport_timers::due_ms(pump.record.session.actions(), now_ms);
         assert!(
             !unprompted.is_some_and(|due| due <= now_ms + 3),
             "an idle session has nothing due within 3 ms, and named {unprompted:?}"
         );
-        pump.session
+        pump.record
+            .session
             .actions()
             .set_app_wake_deadline_ms(Some(now_ms + 3));
         assert_eq!(
-            wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms),
+            wz_session_core::transport_timers::due_ms(pump.record.session.actions(), now_ms),
             Some(now_ms + 3)
         );
     }
@@ -5984,7 +7096,7 @@ mod wake_budget_tests {
         let link = Rc::new(Recording::default());
         let (_hold, mut pump, _now_ms) = acceptor_over(link.clone());
         let window = wz_session_core::session_timeouts::handshake_deadline_for(
-            pump.session.engine.get_current_state(),
+            pump.record.session.engine.get_current_state(),
             &SessionTimeouts::from_build(),
         )
         .expect("an activated acceptor waits on its handshake's bound")
@@ -6075,7 +7187,7 @@ mod wake_budget_tests {
             },
         };
         let mut session_place = MaybeUninit::<LinkSession<Stopped, Rc<Recording>>>::uninit();
-        let session = LinkSession::init_in(&mut session_place, runtime, fields);
+        let session = LinkSession::init_in(&mut session_place, fields);
         let mut transport_place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport = UnicastTransport::init_in(
             &mut transport_place,
@@ -6156,7 +7268,7 @@ mod wake_budget_tests {
         );
         assert_eq!(link.expiry_asks.get(), asks, "not asked before the look");
         assert_eq!(
-            pump.session.expiry_due_ms(now_ms + 5),
+            pump.record.session.expiry_due_ms(now_ms + 5),
             Some(now_ms + 5 + EXPIRY_LOOK_MAX_MS),
             "asked at the look, and trusted no longer than the bound"
         );
@@ -6164,10 +7276,10 @@ mod wake_budget_tests {
 
         link.expiry_left_ms.set(None);
         let later_ms = now_ms + 5 + EXPIRY_LOOK_MAX_MS;
-        assert_eq!(pump.session.expiry_due_ms(later_ms), None);
+        assert_eq!(pump.record.session.expiry_due_ms(later_ms), None);
         link.expiry_left_ms.set(Some(0));
         assert_eq!(
-            pump.session.expiry_due_ms(later_ms + 1),
+            pump.record.session.expiry_due_ms(later_ms + 1),
             None,
             "a link that stopped saying is asked no more"
         );
@@ -6194,7 +7306,7 @@ mod wake_budget_tests {
         };
         assert_eq!(pump.service_due(now_ms + 4, &mut record), None);
         assert!(
-            !pump.session.engine.is_in_final_state(),
+            !pump.record.session.engine.is_in_final_state(),
             "CONTROL: the session stands a millisecond before the expiry"
         );
         link.expiry_left_ms.set(Some(0));
@@ -6203,8 +7315,8 @@ mod wake_budget_tests {
             None,
             "the service that tells the session"
         );
-        assert!(pump.session.engine.is_in_final_state());
-        assert_eq!(pump.session.expiry_due_ms(now_ms + 6), None);
+        assert!(pump.record.session.engine.is_in_final_state());
+        assert_eq!(pump.record.session.expiry_due_ms(now_ms + 6), None);
         assert_eq!(
             pump.service_due(now_ms + 6, &mut record),
             Some(DriverOutcome::Terminated)
@@ -6228,7 +7340,7 @@ mod wake_budget_tests {
         let (_hold, mut pump, _now_ms) = acceptor_over(link);
         // The session's clock stands still, so the look is moved by hand: out of reach first, as
         // a date ahead is, then to an instant that has come.
-        pump.session.expiry_look_ms = Some(u64::MAX);
+        pump.record.session.expiry_look_ms = Some(u64::MAX);
         let mut lost = Vec::new();
         let mut record = |event: IterationEvent<'_, '_>| {
             if let IterationEvent::Poll(DriverLoopOutcome::LinkLost(cause)) = event {
@@ -6237,10 +7349,10 @@ mod wake_budget_tests {
         };
         assert_eq!(pump.step(&mut record), None);
         assert!(
-            !pump.session.engine.is_in_final_state(),
+            !pump.record.session.engine.is_in_final_state(),
             "CONTROL: a step before the look ends nothing"
         );
-        pump.session.expiry_look_ms = Some(0);
+        pump.record.session.expiry_look_ms = Some(0);
         assert_eq!(pump.step(&mut record), None, "the step that tells it");
         assert_eq!(pump.step(&mut record), Some(DriverOutcome::Terminated));
         assert_eq!(
@@ -6258,7 +7370,7 @@ mod wake_budget_tests {
     #[test]
     fn the_session_timers_raise_the_handshake_timeout_at_its_deadline_and_not_before() {
         let (_hold, mut pump, now_ms) = acceptor();
-        let state = pump.session.engine.get_current_state();
+        let state = pump.record.session.engine.get_current_state();
         let window = wz_session_core::session_timeouts::handshake_deadline_for(
             state,
             &SessionTimeouts::from_build(),
@@ -6267,30 +7379,30 @@ mod wake_budget_tests {
         .deadline_ms;
         hand_time(&mut pump, now_ms);
         assert_eq!(
-            wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms),
+            wz_session_core::transport_timers::due_ms(pump.record.session.actions(), now_ms),
             Some(now_ms + 1 + window)
         );
-        let actions = pump.session.actions().clone();
+        let actions = pump.record.session.actions().clone();
         let mut events = 0;
         let mut count = |_event: IterationEvent<'_, '_>| events += 1;
-        pump.transport.on_time(
-            &mut pump.session.engine,
+        pump.record.transport.on_time(
+            &mut pump.record.session.engine,
             &actions,
             now_ms + window,
             &mut count,
         );
         assert!(
-            pump.session.engine.get_current_state() == state,
+            pump.record.session.engine.get_current_state() == state,
             "not yet due: the machine is where it was"
         );
-        pump.transport.on_time(
-            &mut pump.session.engine,
+        pump.record.transport.on_time(
+            &mut pump.record.session.engine,
             &actions,
             now_ms + 1 + window,
             &mut count,
         );
         assert!(
-            pump.session.engine.get_current_state() != state,
+            pump.record.session.engine.get_current_state() != state,
             "due: the timeout moved the machine on"
         );
         assert_eq!(events, 0, "the handshake's timeout is the machine's event");
@@ -6413,10 +7525,10 @@ mod wake_budget_tests {
                 config,
             )
             .expect("the heap has room");
-            pump.session.engine.process_event(E::InitAckReceived);
-            pump.session.engine.process_event(E::OpenAckReceived);
+            pump.record.session.engine.process_event(E::InitAckReceived);
+            pump.record.session.engine.process_event(E::OpenAckReceived);
             assert!(
-                pump.session.engine.get_current_state() == S::Established,
+                pump.record.session.engine.get_current_state() == S::Established,
                 "the handshake's answers establish the dialled session"
             );
             let mut at = Vec::new();
@@ -6433,7 +7545,7 @@ mod wake_budget_tests {
                 ms += TICK_MS;
             }
             assert!(
-                pump.session.engine.get_current_state() == S::Established,
+                pump.record.session.engine.get_current_state() == S::Established,
                 "the session is still up at the end of the span"
             );
             let taken = link.taken.get();
@@ -6845,6 +7957,38 @@ mod locator_kind_tests {
         let text = Locator::dtls(widest).text();
         assert_eq!(text.demanded(), LONGEST_DTLS_LOCATOR_LEN);
         assert!(text.finish().is_ok());
+    }
+
+    /// Each kind of handle comes back from its word as it went in, a word is never clear, and a
+    /// value the word has no room for packs to none; the clear word and a kind no handle has
+    /// unpack to none. Turned red by two kinds sharing their bits, a value cut to the word's room
+    /// (`WAIT_VALUE` narrower), or a clear word read as a descriptor 0.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_wait_handle_packs_into_one_word_and_back() {
+        use super::WaitOn;
+        let top = u64::MAX >> 3;
+        let wide = usize::try_from(top).map_or(WaitOn::Socket(usize::MAX), WaitOn::Socket);
+        for on in [
+            WaitOn::Socket(0),
+            WaitOn::Socket(7),
+            WaitOn::AppLink(0),
+            WaitOn::AppLink(top),
+            WaitOn::Wake(3),
+            WaitOn::Event(0x7fff_0000),
+            wide,
+        ] {
+            let word = on.packed().expect("room for the value");
+            assert_ne!(word, 0, "{on:?}: a word is never clear");
+            assert_eq!(WaitOn::unpacked(word), Some(on));
+        }
+        assert_eq!(WaitOn::AppLink(1 << 61).packed(), None);
+        assert_eq!(
+            WaitOn::unpacked(0),
+            None,
+            "CONTROL: the clear word is no handle"
+        );
+        assert_eq!(WaitOn::unpacked(7 << 61), None);
     }
 
     #[cfg(feature = "ws")]

@@ -720,6 +720,92 @@ before). Each step is a commit of its own:
   `keyexpr_ext_walked` is gone. The other consumers the table names take no key from an
   undeclaration: `RemoteDeclTable` and the liveliness registry read its id alone.
 
+### 11.6 C9-fin: one table, one judgement and no admission in the hook
+
+C6, C8 and C9 landed as one line, measured at `431b154d12` against `449d101b33`: nostd +5,521 B,
+pdef +4,688 B, api +4,149 B. The admission judged as document data deleted the hand judgement
+(`judge_entry`, `show`'s rule, `show_declaration`, `note`, `read_folded`, the walk of
+`AdmitsEvery`: 3,328 B on api) and put back more than it deleted, in the three shapes below. C9 is
+complete when they are gone, and the replacement is judged then, not at the line's tip.
+
+**What a participant's read of the extension chains costs** (symbol bytes of the line's tip, tree
+`dab3e5e5e22e`; pdef reads as api):
+
+| body | api | nostd | what it is |
+|---|---:|---:|---|
+| `*_EXTENSIONS_SCAN`, `CHAIN_SCAN_*` (20 and 16 statics of 56 B) | 1,120 | 896 | every one holds the same rule (`ChainEnd::Flag`, no depth, the follow bit 7, no carry: a `ChainTable` of 40 B) and a reference to its chain's admission, so each chain that states an admission of its own prints the rule again |
+| `*_EXTENSIONS_ADMIT`, `CHAIN_ADMIT_*` (16 and 13 of 56 B) | 896 | 728 | the chain's admission, ADR 0229 D8's dense form |
+| `ChainAdmit::admit` and its closure | 1,114 | 766 | the one judge |
+| `walk_chain_with<ExtEntryWalk, ChainAdmission, &ChainAdmit>` | 607 | 550 | the one scan |
+| the Put's `Noted::judge` | 448 | 448 | reads the entry's identity a second time, to note the marker the payload binds |
+| `KeepByIdentity::judge` | 404 | 404 | reads it a third time, to find the slot it is kept in |
+| `read_chain_admit_*_body_*`, `*_extensions_body_*` | 314 | 238 | the known bodies a codec reads |
+| `ChainAdmission::show`, `admitted`, `refuse`, `show_query` | 537 | 512 | the hook's part of the admission |
+| `walk_chain<QueryExtensionsWalk, ...>`, `Judging<AfterKey<...>>` | 477 | 477 | the Query's chain, which states no admission and is judged by `show_query` |
+| `QueryExtEntryView::keep_in` | 459 | 459 | keeps the Query's entries by hand, since its view keeps none |
+| total | 6,376 | 5,478 | |
+
+Not in the table: `QueryExtEntryView::read_into` (1,047 B on both), the read of the Query's value
+entry, which zenoh-pico's `_z_query_decode_extensions` does too; and each reader's own glue around
+its chain. No reader is instantiated once per hook type in the ledger's cases: every
+`read_with` and `read_into_with` of a view is linked once, for `ChainAdmission`. The ship image
+alone links a second scan, `walk_chain_with<ExtEntryWalk, Observer, &ChainAdmit>` (179 B), the
+observer's read.
+
+**zenoh-pico's same work** (explain report; the API and the client case alike): 2,803 B. A generic
+reader of 710 B (`_z_msg_ext_decode_iter` 120, `_z_msg_ext_vec_push_callback` 115,
+`_z_msg_ext_decode` 76, `_z_msg_ext_make_zbuf` 72, `_z_msg_ext_decode_zbuf` 85,
+`_z_msg_ext_unknown_body_decode` 51, `_z_msg_ext_vec_decode` 48, `_z_msg_ext_skip_non_mandatories`
+and `_z_msg_ext_skip_non_mandatory` 55, `_z_extensions_decode` 37, the rest 51) and a callback per
+message of 2,093 B (`_z_query_decode_extensions` 314, `_z_response_decode_extension` 257,
+`_z_push_body_decode_extensions` 242, `_z_request_decode_extensions` 234,
+`_z_undecl_decode_extensions` 231, `_z_join_decode_ext` 186, `_z_push_decode_ext_cb` 159,
+`_z_declare_decode_extensions` 144, `_z_oam_decode_extensions` 144, `_z_fragment_decode_ext` 60,
+`_z_decl_queryable_decode_extensions` 50, `_z_init_decode_ext` 46,
+`_z_decl_subscriber_decode_extensions` 26). A callback switches on the identity once and in that
+one arm refuses, keeps or notes the entry: one read of the identity an entry, no table, no hook.
+
+**The steps**, each a row of the register, each measured on its tip:
+
+| step | change | deletes | api | nostd | waits on |
+|---|---|---|---:|---:|---|
+| **C9-fin-a** | the Query's chain states its admission, as every other zenoh chain does (`sources/codecs/query.scxml`, the sets `pico` and `strict`, the value entry's flag bound as it is): ADR 0229 D1, in the pin, admits a chain that carries one entry flag. Its view keeps its entries (C6's keep), and the Request's dispatch reads them there | `ChainAdmission::show_query`, `query_refuses`, `RequestExts::keep_query_entry`, `QueryExtEntryView::keep_in`, the typed walk and `Judging<AfterKey>`: 1,214 B api, 1,189 B nostd; adds the Query's scan, one more `walk_chain_with` (its entry walk carries one input), about 550 B | -664 | -639 | the regeneration |
+| **C9-fin-b** | one table per chain: the scan is handed the chain's rule and its admission apart, the rule printed once for the chains of a set that state it alike, so a chain holds its admission alone | the scan statics but one: 1,120 to 40 B on api, 896 to 40 B on nostd; the scan's calls hand one more argument (about 20 sites, 2 to 4 B each) | -1,000 | -780 | SR25 |
+| **C9-fin-c** | the admission in the cursor and one judgement of an entry: the reader holds the participant's set and the entry it refused (ADR 0229 D2, built on the other backends), so `ChainHook` keeps `entry` alone; `ChainAdmit::admit` answers the known identity's rank, the scan keeps the entry in the slot of that rank and notes the identities a flag binds from the bits it already holds (`seen`), so no judge of a view reads the identity again | `ChainAdmission::refuse` (43), `ChainAdmission::set` and its `admission` and `refused`, `admitted`'s naming (read off the reader), `Noted::judge` (448), `KeepByIdentity::judge` (404); adds the keep by rank in the scan, about 100 B | -830 | -830 | SR26, SR27 |
+
+C9-fin-a is wz's alone and goes first. What stays in the hook's `entry` after all three: the rule
+of a value no set states, a Request's target past 2 (SR16); the Reply's whole chain refused under
+`ChainRules::PICO`, which asks a set that refuses every entry its chain does not know, mandatory or
+not (asked with SR26); and what the session takes of a handshake chain.
+
+**Requests to SCE** (to send):
+
+- **SR25. A chain's scan is handed its rule and its admission apart.** Amends ADR 0225 D1: the
+  rule of a scan (`ChainTable` and the carrier's place) is printed once for every chain of a set
+  that states it alike, whatever each admits, and `walk_chain_with` is handed the admission
+  beside it; `ChainScanTable::admitting` goes. No verdict moves.
+- **SR26. ADR 0229 D2 on the Rust backend.** `SceReader` holds a participant's `AdmissionSet` and
+  the `RefusedEntry` it refused, a part's reader inherits them, the scan reads the set from the
+  reader and records the refusal there; `ChainHook::ADMITS`, `admission` and `refused` go. With it,
+  a set's flag that refuses every entry its chain does not know.
+- **SR27. One judgement of an entry keeps and notes it.** `ChainAdmit::admit` answers the rank of a
+  known identity; the view's kept places are a row by rank (ADR 0229 D8 already makes them the
+  table's), and the identities a flag binds are noted from the scan's `seen` in every build, the
+  marker of a feature the build leaves out among them, since the payload's shape follows the flag
+  and not the build. The per-view `Noted` type and `KeepByIdentity::judge` go.
+
+**Targets, at the replacement's end**: the bodies of the table above at or under 3,900 B on api and
+3,000 B on nostd (pico 2,803 B on both); RAM unchanged, since every table stays read-only data; no
+verdict of `ext_admit`'s tests and no wire byte moves (section 7). What stays above pico is the 16
+admissions of 56 B, which pico holds as code in its callbacks, and the generic scan.
+
+**Tests, red before each step**: C9-fin-a, `ext_admit::chain::tests::every_documented_admission_judges_as_the_hand_rule`
+over the Query's chain (today it reads the Query by the hand rule, so a Query of a refused entry
+is judged by `show_query`, not by its document) and a Request whose Query carries the shared-memory
+marker before its value; C9-fin-b, the corpus of section 7; C9-fin-c,
+`the_first_entry_refused_names_the_refusal` with the refusal read off the reader, and the Put's
+payload read after a marker in a build without `shm`.
+
 ## 12. An encoding's schema: one grammar, the bound the preset chooses
 
 **The departure.** Every encoding wz reads or writes holds its schema to 255 bytes
@@ -769,3 +855,52 @@ reads zenoh's answer for 255 and 256 (`conformance/differential/tests/zenoh_code
 `encoding_rows`). Red today on the first case. A program of the pico C ABI building an encoding
 whose schema is 256 bytes: accepted under the zenoh-pico preset, red today
 (`_Z_ERR_SYSTEM_OUT_OF_MEMORY` at the 255 room).
+
+## 13. The send side: a message's extensions written from its fields (codec-tx)
+
+**The cause.** Read at main 40e52bfc6e (explain reports of the api, client and peer cases, line by
+line). The four send groups of the api image, request, response, push and declare, are 14,066 B in
+wz against 6,624 B of zenoh-pico's bodies doing the same work. zenoh-pico's `_z_request_encode`
+and `_z_query_encode` write each extension from the typed field of the message that states it,
+the `Z` bit set while another is left (`exts.n`): no list of entries, no second bounds check.
+wz's send writers move the description's typed extensions into a list of entry enums
+(`EntrySlots`, an unused slot as `UNUSED_ENTRY`), which the generated writer walks and takes
+apart again into its arms; the receive side already keeps the known extensions as typed fields
+(`<sce:known keep>`). One chain is read and written by two tables. The bounds the description
+checks once (`carried()`) are checked again as the parts are filled and once more by the
+chain's law.
+
+| group (api)  | zenoh-pico bodies                                                        | pico B | wz B  |
+|--------------|--------------------------------------------------------------------------|--------|-------|
+| request      | `_z_n_msg_make_query` 469, `_z_request_encode` 626, `_z_query_encode` 692 | 1,743  | 3,589 |
+| response     | `make_reply_ok_put` 504, `_del` 289, `_err` 347, `_z_response_encode` 662, `_z_err_encode` 173 | 1,975 | 3,294 |
+| push         | `make_push_put` 426, `_del` 181, `_z_push_encode` 256, `_z_push_body_encode` 640, `_z_put_encode` 138 | 1,641 | 3,569 |
+| declare      | `_z_declare_encode` 260, `_z_declaration_encode` 167, the declaration and interest encoders | 1,265 | 3,614 |
+
+The wz bodies: request `RequestWriter::write_layout` 2,913, `QueryWire::write_printed` 780,
+`RequestWire::write_envelope` 234; response `ResponseWriter::write_layout` 1,813,
+`with_envelope` 791, `new` 392, the Response and Reply envelope and printed writers 529; push
+`lay_push` 1,966, `write_publication` 317, `MsgPutWire` 842, `PushWire` 212, `MsgDelWire`
+171; declare `LentDeclaration::lay` 2,088 and its wires. Shared: `EntrySlots` 1,414 / 309 /
+309 (api / client / peer), `ExtEntryWire::write_printed_in<ExtEntryParts>` 231 / 178 / 231.
+
+**The structure.** A message's known extensions are the typed fields of its codec parts in both
+directions: the generated writer writes the fields present, in the document's order, the `Z` bit
+by those left, and keeps a tail list only where an unknown extension is carried on. Bounds are
+checked once, by the description. This needs the write side of `<sce:known keep>` (SCE request
+SR30). Until it is in the pin, each group's writer lays the bytes out by hand in that shape, held to
+the generated codec's bytes by the module's tests, and the codec's writer replaces that body in
+the same seam when it comes.
+
+**Target.** The four send groups of the api image at or under 11,500 B; `EntrySlots`,
+`UNUSED_ENTRY` and `ExtEntryWire::write_printed_in<ExtEntryParts>` in no image; RAM 0; the wire
+bytes unchanged. The receive side's gap is codec-C8's and C9-fin's.
+
+**Steps.** codec-tx-S2 request (measured on its experiment: -2,128 in api and pdef, 0 in nostd,
+RAM 0; it deletes `RequestWire::write_envelope`, `QueryWire::write_printed` and the get's entry
+helpers from the image); codec-tx-S3 response (measured: -1,112 in api, 0 in nostd, RAM 0; it
+deletes `ResponseWriter::with_envelope`, `ResponseWire::write_envelope`, `ReplyWire::write_envelope`
+and `ReplyWire::write_printed` from the image, and leaves `DeclareWire::write_envelope` +175 alone, the
+body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push, after the put's
+open steps; codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
+hand bodies, once SR30 is in the pin.

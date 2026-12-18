@@ -352,8 +352,13 @@ pub(super) struct Replay {
 /// pace, whose replays wait on no time.
 pub(super) struct ReplaysUnderWay([u16; ReplayPacing::REACHABLE as usize]);
 
+// No replay under way at any pace, `Self::NONE`.
+wz_session_core::zero_empty!(ReplaysUnderWay(counts));
+
 impl ReplaysUnderWay {
-    /// No replay under way: a session's at its open.
+    /// No replay under way: a session's at its open, which leaves it zero (`ZeroEmpty`), and a
+    /// router's once it quiets every replay.
+    #[cfg(any(test, feature = "router"))]
     pub(super) const NONE: Self = Self([0; ReplayPacing::REACHABLE as usize]);
 
     fn begun(&mut self) {
@@ -1825,12 +1830,9 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// asks the groups beside it: `None` for a row that names none, and for a write filter that asks
 /// neither the links nor the groups. A row is read as the faces are told it, by the tables' one
 /// reader of a declaration (`SessionTables::declared_as`); only a write filter's ask of the groups
-/// is read here, which no face is told. Read by the groups' tells and an Interest's answer.
-#[cfg(any(
-    feature = "group",
-    feature = "interest-answer",
-    all(test, not(wz_on_use))
-))]
+/// is read here, which no face is told. Read by the groups' tells; an Interest's answer reads the
+/// tables' walk itself (`SessionTables::next_declared`).
+#[cfg(any(feature = "group", all(test, not(wz_on_use))))]
 pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
     tables: &'t super::CoopTables<Abi>,
     declared: DeclaredRow,
@@ -1952,96 +1954,75 @@ trait InterestAnswer {
     }
 }
 
-/// The tables an Interest is answered from, in the order it is: the key expressions first, since
-/// an entity's answer may name one, then the entities. The session's own Interests answer none.
-#[cfg(any(feature = "interest-answer", feature = "group"))]
-const ORDER: &[DeclaredTable] = &[DeclaredTable::Keyexprs, DeclaredTable::Subscribers];
-
-/// Where an Interest's answer stands in the session's tables: the table of [`ORDER`] and the
-/// place of a slot in it ([`wz_session_core::slot_map::Slots::live_at`]). A slot keeps its place while rows before it go
-/// and come, so an answer that stopped goes on from the row it stopped at, where a rank among the
-/// live rows would pass a row over for each that went before it and tell one twice for each that
-/// came.
-#[cfg(any(feature = "interest-answer", feature = "group"))]
-#[derive(Clone, Copy)]
-struct AnswerAt {
-    table: u8,
-    slot: usize,
-}
-
-#[cfg(any(feature = "interest-answer", feature = "group"))]
-impl AnswerAt {
-    /// The first slot of the first table.
-    const FIRST: Self = Self { table: 0, slot: 0 };
-}
-
-/// Answer an Interest from the session's tables through `to`: one walk of the tables in [`ORDER`],
-/// slot by slot from `from`, each live row `to` reaches handed to it in that order, then its
-/// end. An entity numbered `made_from` or later was declared after the Interest was read and is
-/// passed over: the answer tells what the session held when it read the Interest, as a whole
-/// answer written there does, and the FUTURE half of the Interest tells the rest; `None` where
-/// the session had no id left to number a later one by. The one body of a linked peer's answer and
-/// a group member's. Where `to` stopped (`InterestAnswer::stopped`): the row it stopped at, to
-/// be handed again, or past the last table, where only the end is left; `None` once it ended.
+/// Answer an Interest from the session's tables through `to`: the one walk of what a peer is told
+/// of the rows that stand (`SessionTables::next_declared`), from the place `from`, the key
+/// expressions first, since an entity's answer may name one, then the entities one kind after
+/// another, each row `to` reaches handed to it in that order, then its end; the write filters'
+/// Interests answer none. So an answer and a face's replay reach the wire in one order, as
+/// zenoh-pico's answer and its push to a new peer do. An entity numbered `made_from` or later was
+/// declared after the Interest was read and is passed over: the answer tells what the session held
+/// when it read the Interest, as a whole answer written there does, and the FUTURE half of the
+/// Interest tells the rest; `None` where the session had no id left to number a later one by. The
+/// one body of a linked peer's answer and a group member's. Where `to` stopped
+/// (`InterestAnswer::stopped`): the place the walk found the row it stopped at from, to be handed
+/// again, or past the last row, where only the end is left; `None` once it ended. A place keeps
+/// its row while rows before it go and come, so an answer that stopped goes on from that row.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 fn answer_interest<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     to: &mut dyn InterestAnswer,
-    from: AnswerAt,
+    from: usize,
     made_from: Option<EntityId>,
-) -> Option<AnswerAt> {
+) -> Option<usize> {
+    use wz_session_core::session_tables::told::{Telling, ToldTable};
     let mut at = from;
-    while let Some(&table) = ORDER.get(usize::from(at.table)) {
-        let slots = tables.slots_of(table);
-        while at.slot < slots.places() {
-            let here = at;
-            at.slot = at.slot.saturating_add(1);
-            let Some(declared) = slots
-                .live_at(here.slot)
-                .map(|row| DeclaredRow { table, row })
-                .filter(|declared| to.reaches(tables.links_of(*declared)))
-            else {
-                continue;
-            };
-            match declared_value(tables, declared, None) {
-                Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
-                Some(Delta::Entity {
+    loop {
+        let here = at;
+        let mut said: Option<Delta<'_>> = None;
+        let found = tables.next_declared(
+            &mut at,
+            |links| to.reaches(links),
+            Telling::AsMade,
+            |table, _| table != ToldTable::Filters,
+            &mut said,
+        );
+        if found.is_none() {
+            break;
+        }
+        match said {
+            Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
+            Some(Delta::Entity {
+                kind,
+                id,
+                key,
+                #[cfg(any(feature = "queryable", feature = "group"))]
+                complete,
+                #[cfg(feature = "group")]
+                origin,
+                ..
+            }) if made_from.is_none_or(|made_from| id < made_from) && to.meets(key.text()) => {
+                to.entity(Met {
                     kind,
                     id,
-                    key,
+                    key: key.text(),
                     #[cfg(any(feature = "queryable", feature = "group"))]
                     complete,
                     #[cfg(feature = "group")]
                     origin,
-                    ..
-                }) if made_from.is_none_or(|made_from| id < made_from) && to.meets(key.text()) => {
-                    to.entity(Met {
-                        kind,
-                        id,
-                        key: key.text(),
-                        #[cfg(any(feature = "queryable", feature = "group"))]
-                        complete,
-                        #[cfg(feature = "group")]
-                        origin,
-                    });
-                }
-                _ => {}
+                });
             }
-            if to.stopped() {
-                return Some(here);
-            }
+            _ => {}
         }
-        at = AnswerAt {
-            table: at.table.saturating_add(1),
-            slot: 0,
-        };
+        if to.stopped() {
+            return Some(here);
+        }
     }
     to.end();
     to.stopped().then_some(at)
 }
 
 /// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
-/// one walk of the tables in [`ORDER`] ([`answer_interest`]), each row the group's links
+/// the one walk of the tables ([`answer_interest`]), each row the group's links
 /// reach that the Interest asks for, in the group's dialect, then the Interest's `DeclareFinal`,
 /// as zenoh-pico answers a CURRENT Interest on its multicast transport
 /// (`vendor/zenoh-pico/src/session/interest.c` @
@@ -2222,7 +2203,7 @@ fn entity_reply(
 }
 
 /// Answer a linked peer's CURRENT Interest, `asked`, through `sink`, its face's actions, whose link
-/// is `link`, from where `progress` says it stopped: one walk of the tables in [`ORDER`]
+/// is `link`, from where `progress` says it stopped: the one walk of the tables
 /// ([`answer_interest`]), each subscriber, queryable and token the session held when it read the
 /// Interest that the Interest asks for, `link` admits and its key meets, declared stamped with the Interest's id, then the Interest's
 /// `DeclareFinal`. An AGGREGATE Interest is answered, for each kind it asks, by one declaration
@@ -2301,7 +2282,7 @@ pub(super) fn answer_link_from<
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 #[derive(Clone, Copy)]
 pub(super) struct AnswerProgress {
-    from: AnswerAt,
+    from: usize,
     made_from: Option<EntityId>,
     #[cfg(feature = "interest-answer")]
     met: AnswerMet,
@@ -2337,7 +2318,7 @@ impl AnswerProgress {
     /// an earlier Interest of the same link was under way begins from what it was read under.
     pub(super) fn made_from(made_from: Option<EntityId>) -> Self {
         Self {
-            from: AnswerAt::FIRST,
+            from: 0,
             made_from,
             #[cfg(feature = "interest-answer")]
             met: AnswerMet {
@@ -3250,6 +3231,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 mod tests {
     use super::*;
 
+    /// The count an open leaves as its zeroed image holds it is the count of no replay under way.
+    /// Turned red by a count whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_count_holds_no_replay_under_way() {
+        // SAFETY: the count is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: ReplaysUnderWay = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.0, ReplaysUnderWay::NONE.0);
+    }
+
     /// A replay counts itself under way once as it begins, however often it is begun again, and
     /// no longer as it finishes or its link goes; one that is not under way takes nothing off the
     /// count as it ends. A build that reaches no pace counts nothing and reads none. CONTROL: the
@@ -3308,7 +3298,7 @@ mod tests {
     #[test]
     fn an_owed_answer_gives_back_the_key_it_was_asked_under() {
         let progress = AnswerProgress {
-            from: AnswerAt::FIRST,
+            from: 0,
             made_from: None,
             met: AnswerMet {
                 subscribers: false,
@@ -4384,7 +4374,7 @@ mod tests {
     #[test]
     fn an_ask_is_kept_with_its_key_or_not_at_all() {
         let progress = AnswerProgress {
-            from: AnswerAt::FIRST,
+            from: 0,
             made_from: None,
             #[cfg(feature = "interest-answer")]
             met: AnswerMet {

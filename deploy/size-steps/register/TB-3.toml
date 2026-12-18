@@ -1,0 +1,8 @@
+title = "the writer and the serializer write through one chain writer"
+design = "docs/size/steps/t-bytes.md"
+section = "5.3"
+status = "folded"
+into = ["TB-3a", "TB-3b"]
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"

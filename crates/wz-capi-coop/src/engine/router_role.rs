@@ -459,7 +459,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
     }
 
     /// `f` on the actions of the face's link, the place waited for; `None` while it holds none.
-    fn read<U: Send>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U + Send) -> Option<U> {
+    fn read<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         self.face().lend_actions(f)
     }
 }
