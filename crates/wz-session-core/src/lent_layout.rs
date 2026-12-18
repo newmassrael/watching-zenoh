@@ -191,12 +191,6 @@ impl<'w> Layout<'w> {
 /// A message's or an extension's header, marked as followed by an extension where `more` of them
 /// are left: the `Z` bit a writer sets from the count of the extensions it has still to write, as
 /// zenoh-pico sets it from the extensions left of its list.
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    feature = "codec-declare",
-    all(feature = "codec-push", feature = "alloc")
-))]
 pub(crate) const fn chained(header: u8, more: usize) -> u8 {
     if more == 0 {
         header
@@ -206,12 +200,6 @@ pub(crate) const fn chained(header: u8, more: usize) -> u8 {
 }
 
 /// The `Z` bit of a header: an extension follows.
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    feature = "codec-declare",
-    all(feature = "codec-push", feature = "alloc")
-))]
 const EXT_FLAG_Z: u8 = 0x80;
 
 /// One extension entry as [`Layout::entry`] writes it: the header the entry is held with, whose
@@ -298,15 +286,6 @@ impl<'e> Entry<'e> {
 }
 
 /// A length as the VLE that writes it.
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    feature = "codec-declare",
-    all(feature = "codec-push", feature = "alloc"),
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-join"
-))]
 pub(crate) fn len_of(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
