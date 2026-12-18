@@ -255,21 +255,23 @@ come from; the core body that takes the op is new and is counted against it.
 
 ## 6. The proof and the steps
 
-**The proof is one monomorphic experiment, DT-1** (`one-declaration-table.md` section 5). The
-declaration is moved whole into the core:
+**The proof is one monomorphic experiment per step**, measured by the size verdict on nostd and
+api. It holds when `new - deleted <= 0` on every image and RAM does not grow; when either fails, the
+later steps do not start and this note is read again.
 
-- one body declares and one undeclares;
-- one sink is implemented once by the engine's legs, with no seam trait for it;
-- the engine's copy is deleted in the same commit.
+**The first experiment failed, and what it measured redraws section 5.** DT-1
+(`one-declaration-table.md` sections 3 and 5) moved the declaration's telling whole into one core
+body over a trait the engine implements once, and deleted the engine's copy and the records
+between the layers. nostd grew by 480 B (RAM +0). The engine's half moved about byte for byte, and
+the telling the records had let both callers share was inlined at each caller once they were gone.
 
-It is measured by the size verdict on nostd, pdef and api. It proves the structure when
-`new - deleted <= 0` on every image and RAM does not grow. It disproves it when either fails; the
-later steps then do not start, and this note is read again.
-
-The declaration is the first experiment because it is the one op read line by line on both sides
-and the one whose two halves both live in the area. Every later op repeats its shape: the op whole
-in the core, the engine's half and its seam trait deleted in the same commit, the same
-measurement. Each step's measured delta goes to its row.
+- **Moving an op's engine half into the core deletes nothing by itself.** A step deletes bytes only
+  where a body does the same work twice, in one layer or across two.
+- **The engine side's 85 % of the gap (section 1) is where the bytes are, not why.** Each op's step
+  first reads its bodies by line, inlined callees counted, and names the lines it deletes before
+  its experiment.
+- **The order stands: the declaration first.** Its next experiment is the one the line reading
+  names (`one-declaration-table.md` section 5).
 
 | order | step | rows (owner) | the bodies it deletes (section 5) |
 |---:|---|---|---|

@@ -142,7 +142,27 @@ as records (`DeclareOrder`, `Step`, `KeyTold`, `Made`, `NotDeclared`, `RowGone`)
   the engine tells it (`tell_gone`, `engine.rs:13208-13233`) and hands it back to be settled
   (`settle`, `session_tables.rs:6158-6168`): three passes over one going.
 
+
+**Measured: the records are not the cost (DT-1, 2026-12-18).** The premise of the structure first
+drawn in section 4, that carrying the declaration between the layers as records (D3) costs bytes,
+was measured false. A spike moved the telling into one core body over a trait the engine implements
+once (`own_key::declare` over `DeclareHost`, called through its generic parameter) and deleted
+`KeyTold`'s rows, `Made::told`, `NotDeclared`, `untell`, `key_step`, `TakeSide` and
+`Declarations::tell_keys`. Its size verdict against `f9dd43f833`, nostd: flash +480, RAM +0.
+By symbol: the new body +5,307 against the old `SessionTables::declare` -4,656 and
+`Session::declare_row` -660 (its telling moved, about byte for byte); `tell_keys` -383, but the
+telling it shared was inlined at each caller once it was gone (`acquire_keyexpr_on_links` +253);
+the row's key form, read in two branches, was laid out apart (+611). The record form was the one
+that shared the telling's body. The spike was abandoned on the record
+(`refs/bx-wt/abandoned/dt1-host-1218`); pdef and api were not measured, nostd already above 0.
+
 ## 4. The structure
+
+Sections 4.1 and 4.2 were drawn before DT-1 and stand as the record of what it tested: their sink,
+the telling inside the tables' body and the deletion of the records (D3) are withdrawn by its
+measurement (section 3). What stands is the duplication inside the procedure: the key held twice
+(D1), the refusal taken back three ways (D2), closed read three times (D4) and the two numberings
+(D5), which section 5 reads before any code.
 
 ### 4.1 One table, one row, one body each
 
@@ -207,20 +227,27 @@ liveliness subscriber's, each a match arm where zenoh-pico links one copy per ki
 the experiment of section 5 reads by line; a kind's facts as data (`docs/size/win-design/sessions-one-layer.md`
 S1) is the next step of this replacement if it does.
 
-## 5. The completion proof: one monomorphic experiment
+## 5. The completion proof: one monomorphic experiment per duplication
 
-Before DT-2, DT-1 routes the subscriber's declaration and undeclaration alone through the new
-bodies: `SessionTables::declare` and `undeclare` with the sink, instantiated once, with the engine's
-legs as the one sink type, every other kind on the old path. Its receipts are read by symbol on
-the images: the new bodies' bytes against the bytes of the old bodies section 4.2 deletes
-whole and of the parts section 4.2 shrinks, as each is in the base. It passes when, on each of
-nostd, pdef and api (and ship once its build is repaired), new minus deleted is at or below 0 for the whole path (declaration,
-undeclaration, the engine's door). It fails when any image reads above 0; then the structure is
-read by line and drawn again before DT-2, as L3-1's (b) was on 2026-12-16 when its bodies took the
-engine's branches in and deleted none of the same size.
+The rule stands: each step is first one experiment, measured on nostd and api by the size verdict
+of its commit, and it passes when new minus deleted is at or below 0 with RAM not grown; one that
+reads above 0 stops the steps after it and this note is read again. DT-1 (the records) failed it
+(section 3).
 
-DT-1 lands as a step of this replacement whatever its image deltas (they are recorded in its row);
-its pass or fail decides DT-2.
+**The next experiment, D1, read before its code.** `admit_key` (`session_tables.rs:4491-4548`)
+finds the prefix by handle and checks its text, finds the entity's own declaration by handle or
+the named one by id, and `take_holds` takes the holds the caller did not hand. That body is shared
+by the two ways a key is named: by the entity's own declaration (`KeyStated::Own`), whose key step
+found and held it already, and by the caller's (`KeyStated::Given`), which needs every find. So
+D1 is a duplication at run time in one body, not two bodies: deleting the finds for the own key
+alone writes a second path, and moving them into the key step for both moves them. By this
+reading the experiment deletes at most the own path's lookups, about 100 to 200 B on nostd.
+
+**Before it: the declaration's bodies by line.** The explain attributes bytes to files, not to the
+lines of one body. The five bodies that make the declaration (nostd: `SessionTables::declare`
+4,656, `Session::declare_row` 2,357, `declare_keyexpr_on` 1,154, `admit_listener` 884,
+`admit_key` 703) are read by the source lines each compiles from, inlined callees counted; the
+steps are then drawn where those lines are, each with its experiment.
 
 ## 6. Steps
 
@@ -229,9 +256,9 @@ that holds it, named below.
 
 | step | structure | deletes | held by |
 |---|---|---|---|
-| DT-1 | the sink, and the subscriber's declaration and undeclaration through it (section 5) | nothing yet: measured | `session_tables::tests` `the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back`, `a_refused_declaration_spends_no_id_and_keeps_no_key`; `engine::replay` `a_refusal_fails_a_declaration_whole_in_a_clients_session_alone` |
-| DT-2 | every kind's declaration through the sink; a refused tell undeclares the row inside the tables | `name_key`, `tell_keys`, `tell_keyexpr`, `untell`, `untell_keyexpr`, `give_back`, `Step`, `KeyTold`, `NotDeclared`, the engine's refusal under the lock | `a_key_step_evicts_a_retired_declaration_only_on_a_full_table`, `a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared`, `a_refused_entitys_last_hold_is_kept_for_the_table_to_let_go` |
-| DT-3 | every undeclaration through the sink | `tell_gone`, `tell_key_gone`, `RowGone`'s telling fields, `settle` | the undeclaration tests of `session_tables::tests` and `engine` |
+| DT-1 | withdrawn: the telling in one core body over one host (section 3, measured nostd +480) | nothing | `session_tables::tests` `the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back`, `a_refused_declaration_spends_no_id_and_keeps_no_key`; `engine::replay` `a_refusal_fails_a_declaration_whole_in_a_clients_session_alone` |
+| DT-2 | withdrawn with DT-1: every kind's declaration through the sink | `name_key`, `tell_keys`, `tell_keyexpr`, `untell`, `untell_keyexpr`, `give_back`, `Step`, `KeyTold`, `NotDeclared`, the engine's refusal under the lock | `a_key_step_evicts_a_retired_declaration_only_on_a_full_table`, `a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared`, `a_refused_entitys_last_hold_is_kept_for_the_table_to_let_go` |
+| DT-3 | withdrawn with DT-1: every undeclaration through the sink | `tell_gone`, `tell_key_gone`, `RowGone`'s telling fields, `settle` | the undeclaration tests of `session_tables::tests` and `engine` |
 | DT-4 | the key held once, the row numbered once | `number_and_hold`, `take_holds`, `admit_key`'s second finds, `KeyForm::handed`, `own_at`, `owning`, the key step's `take_entity_id`; `declare_own` and `declare_keyexpr_on` one key step | `spent_entity_ids_refuse_a_declaration_rather_than_wrap`, `an_entity_whose_declaration_has_no_room_for_a_holder_is_refused`, `a_refused_id_retires_a_revived_declaration_again` |
 | DT-5 | the engine one door each; closed read once | `Session::declare_entity` and `declare_filtered` as bodies apart, `order_of`, the prologue's closed refusal, the after-lock take-back of `declare_row` | the doors' declaration tests of `wz-capi-pico` |
 
