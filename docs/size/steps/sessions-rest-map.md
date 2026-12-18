@@ -84,9 +84,9 @@ none.
 | family | wz from the cell | rows naming a body (owner, status) | named (B) | lane in this clone |
 |---|---:|---|---:|---|
 | `connectivity` and the 2,302 of section 3 | 5,339 / 0 / 0 | OL-8f `tell_faces` (`ws-conn-1216`, not-started) | 2,706 | `ws-conn-1216`: no branch, no worktree |
-| `publish-tx` | 2,765 / 666 / 666 | WP-4 `send_by_passes`, `wait_links_room` (`perf-tx-struct-1215`); OL-8d `send_by_passes` (`perf-tx`); GQ-2 `on_no_link` (`perf-tx`) | 809 | `perf-tx-struct-1215` last 2026-12-16 |
+| `publish-tx` | 2,765 / 666 / 666 | WP-4 `send_by_passes`, `wait_links_room` (`perf-tx-struct-1215`); GQ-2 `on_no_link` (`perf-tx`) | 809 | `perf-tx-struct-1215` last 2026-12-16 |
 | `scouting` | 2,257 / 0 / 2,257 | OL-8i `Scouting::step`, `begin` (`preset-scout` on main; taken over by `rx-deliver-1218`, `scout-one-look.md`); WW-S `scout_port::open`, `drain` (`unowned`); WS-3 `Taker::take` (`ws-text-scout-1216`) | 1,949 | `rx-deliver-1218` alive |
-| `open-close` | 1,350 / 470 / 1,027 | OL-8j `end_with_links` (`ws-conn-1216`); S1R-8 and PR-2 `let_go_links` | 79 / 8 / 31 | `ws-conn-1216`: none |
+| `open-close` | 1,350 / 470 / 1,027 | OL-8j `end_with_links` (`ws-conn-1216`); PR-2 `let_go_links` | 79 / 8 / 31 | `ws-conn-1216`: none |
 | `read-turn` | 1,177 / 593 / 614 | none | 0 | - |
 | `query` | 1,094 / 0 / 0 (1,742 with the request legs) | OL-8j `write_layout`, `end_held` (`ws-conn-1216`) | 294 | `ws-conn-1216`: none |
 | `rest` left | 657 / 493 / 517 | OI-Z `Placer::vacant` (`session-open-s1c-1216`, branch); DT-7 `order_of` (`decl-table-1218`); l3-W1, l3-W2 `look_input` (`l3-readturn`) | 182 / 131 / 131 | - |
@@ -97,9 +97,11 @@ The steps that name `rest` in their `families` with no body of it named are `ws-
 OK-4b (0 to 326 together). OL-4b and OL-5 cut across every family; their bytes are counted inside
 the families, not added to this cell.
 
-One body, one row, is broken twice: `send_by_passes` is named by WP-4 and OL-8d, `let_go_links` by
-S1R-8 and PR-2. A third comes with the scout's branch (`scout-rx-1218`), whose OL-8i names
-`Taker::take` as WS-3 does.
+One body, one row, was broken once: `send_by_passes` was named by WP-4 and OL-8d; OL-8d names it no
+more, as WP-4's design names the structure that replaces it (`win-peer.md` section 5.4) and OL-8d
+is a budget. S1R-8's `let_go_link` is `DirectFace::let_go_link`, not `Session::let_go_links`,
+which `s1-link-life-owner.md` keeps as the read's let-go and PR-2 alone names. A second comes with
+the scout's branch (`scout-rx-1218`), whose OL-8i names `Taker::take` as WS-3 does.
 
 ## 5. The largest works no live step names
 
