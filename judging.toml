@@ -1,5 +1,10 @@
 value = "a1bca3395fb5e4f2ebc7ac6132f2d2b10c9418df"
-at = 1797583586
+at = 1797583901
+
+[[prefixes]]
+items = [2873, 2874, 2875]
+verdict = "fail"
+said = "[gate N] reason before it was recorded."
 
 [[prefixes]]
 items = [2873, 2874, 2875, 2876, 2877, 2878]
