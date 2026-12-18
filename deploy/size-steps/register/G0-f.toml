@@ -6,8 +6,8 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
 # Restated by section 0.7: the choreography goes whole (7,027 B of the job at f007cdd60b, 240
-# lost by the landed steps), the lends' part G0-lt's; the bodies G0-d, G0-e and G0-f1 left
-# standing go with their last callers here.
+# lost by the landed steps), the lends' part G0-lt's; the look's group arms G0-e's row names
+# (Session::group_after, Session::group_last) are this row's.
 estimate = [6000, 6500]
 deletes = ["Session::group_step", "Session::step_group", "perform_link_duties", "GroupFace::due_us"]
 after = ["G0-e", "G0-f1"]
