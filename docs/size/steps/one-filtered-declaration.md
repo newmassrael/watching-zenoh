@@ -183,3 +183,44 @@ answer one word; no row, table or arena grows. The finished replacement is judge
 publisher's declaration bodies (section 1's rows) are then 2,750 to 3,150 B nostd against
 zenoh-pico's 1,442, the rest being the door's own declaration body (`z_declare_publisher` 753 B,
 `door::declare_entity` 861 B), which is D5's next reading, not this replacement's.
+
+### 7.4 FD-2 measured, and what is left to delete (2026-12-18)
+
+The coordinator's reading of `3580ffe4d6` against `7f65f0d6148f`: nostd +88, pdef +648, api
++552, RAM 0. The bodies that moved, read off the receipts' per-symbol difference
+(`size-receipts/diff/7f65f0d6148f-5ff45eacb40e-*`):
+
+| body | nostd | pdef | api |
+|---|---:|---:|---:|
+| `SessionTables::declare` (4,483 to 5,393 nostd, 5,165 to 6,063 api) | +910 | +1,086 | +898 |
+| `canonized_then` of `declare_querier_into` (251 to 529) | - | +278 | +278 |
+| `Session::declare_filtered`, `declare_row`, `write_listener`, `declare_querier_into`, `PlainPublisher::declare` | +128 | +174 | +191 |
+| `Session::keep_write_filter_plain` | -536 | -553 | -572 |
+| `Session::filter_key_loan`, `filter_facts` | -202 | -232 | -129 |
+| `PlainPublisher::declare` (nostd), door `write_filter::declare_filtered` (pdef, api) | -122 | -125 | -125 |
+| `undeclare`, `admit_key`, `release_keyexpr`, `wire_form`, `find_row` | -93 | - | - |
+
+FD-2 deleted what section 7.3 said it would (the second take, the row's lookups, the engine's
+`keep_write_filter_plain`). But the tables' declaration grew by 910 to 1,086 against the 50 to 150
+drawn there. The way's making (`PlainWay::of` with `PutHead::new`, the static key table's
+lookup) is inlined into the one monomorph of `SessionTables::declare`. The way also rides in
+`FilterAsk` by value through `put_entity_filter` and `put_filter`, which inline there too. So
+the body that left the engine (536 to 572) came back about 1.7 times as large. That excess (374
+nostd, 533 pdef, 326 api) is what keeps nostd above its base.
+
+What is left, the largest first. Each estimate is a range until the coordinator's reading; the
+column "after" adds it to FD-2's measured cumulative.
+
+| step | deletes | estimate nostd / pdef / api | after nostd / pdef / api |
+|---|---|---|---|
+| DS-6 (`c8fcc2f912`, measured in line) | `PublisherQos::plain_way`'s put-options round, `PublisherQos::apply` | -100 to -200 each | -12 to -112 / +448 to +548 / +352 to +452 |
+| D1-a (`dc0165561f`, measured in line) | `canonized_then` of the publisher's (227) and the querier's (529) declarations; adds `KeySpace`/`BudgetKeys::canon_key`, `canon_len`, `is_form_of`, the door's `declared_form` (250 to 450) | +23 to +223 / -306 to -506 / -306 to -506 | -89 to +211 / -58 to +242 / -154 to +146 |
+| FD-3 (next) | the way's making carried by value through the put: the row is put with no way, and `PlainWay::of` is written once into the row the put answers, out of line, the one body `keep_write_filter_plain` makes too | -250 to -450 each | -539 to -39 / -508 to -8 / -604 to -104 |
+| D5-door (after FD-3) | the publisher's three door bodies made one: `PlainPublisher::declare` (1,167 nostd, 944 api), `write_filter::declare_filtered` (507 api), the filtered half of `door::declare_entity` (861) | -600 to -1,000 | all images under their base |
+
+So D1-a alone does not take nostd below its base: that image keeps the publisher's
+`canonized_then` only (227), and the canon path D1-a adds is about as large. FD-3 is the step
+that brings every image to 0 or under at the same structure: the excess of `SessionTables::declare`
+over the body it replaced. The door's merge is D5's next reading (section 7.3's last paragraph).
+It is what brings the publisher's declaration toward zenoh-pico's 1,442. RAM stays 0 in every
+step: the way is written in the row the put makes, which keeps it today.
