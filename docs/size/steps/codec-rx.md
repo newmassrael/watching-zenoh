@@ -124,8 +124,10 @@ codec-C8; the generated record pull changes what calls `lend_view`, not this bod
 kind alone, its hand one `dyn FnMut(&mut dyn LentView)`, read the pair `declare-recv` at 3,314.0
 Ir an operation against 3,157.5 (x1.05, about +78 a declaration) and `get` at +38: the consumer's
 `take_record` is handed a record whose kind it no longer knows, and asks it again for every record.
-A copy of the read for each consumer is a cost only where an image has two consumers, which the
-walk's questions (`K`: `KnowsNone`, `KnowsRepeats`) make and the hand does not use: AX-12 folds them.
+A copy of the read for each consumer would cost only where an image walks two consumer types,
+which the walk's questions (`K`: `KnowsNone`, `KnowsRepeats`) could make; none does, for a sink
+walks with one `K` only (every `lend_view` copy of the three cases is `LentRecords<DirectSink,
+KnowsNone>`), so the step that would have folded them (AX-12) is withdrawn.
 
 **(a) The bodies it deletes or shrinks**, by the line table of main `40e52bfc6e`:
 

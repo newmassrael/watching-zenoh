@@ -1,10 +1,8 @@
 title = "one consumer type a walk's hand: the walk's questions out of the record's read"
 design = "docs/size/steps/codec-rx.md"
 section = "4"
-status = "not-started"
+status = "withdrawn"
 families = ["codec", "inbound"]
 cases = ["pico-client-coop-nostd", "pico-peer-coop"]
 owner = "codec-rx-sr31"
-estimate = [0, 3000]
-deletes = ["pull::lend_view's copy of each kind's read for a second consumer type (KnowsNone, KnowsRepeats)"]
-after = ["AX-6"]
+reason = "no image holds a kind's read for a second consumer type: in the explain of main dcb224cea9 every lend_view copy of the three cases is LentRecords<DirectSink, KnowsNone>, for a sink walks with one K only (DirectSink's walk_lent asks KnowsRepeats where wz_push_runs replaces the default walk, and then only it)"

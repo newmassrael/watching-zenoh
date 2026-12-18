@@ -316,7 +316,7 @@ reason = "the driver area's share of a family wz wins: interest-replay is wz 693
 function = "wz_session_core::network_message::pull::lend_view"
 cases = ["*"]
 owner = "codec-tx"
-steps = ["AX-6", "AX-12"]
+steps = ["AX-6"]
 reason = "a copy is a kind's read and the consumer's hand of that kind, each in one copy only (docs/size/steps/codec-rx.md section 4); the read bodies are the codec-tx lane's RXH-1 to RXH-4, rows on its branches"
 
 [[generic]]
