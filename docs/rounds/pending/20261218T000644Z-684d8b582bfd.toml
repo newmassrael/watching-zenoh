@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Size register: T-BYTES steps TB-1 to TB-4 and ADV-B filed late, with what they did to the bytes and serde pair.
+'''
+changes = '''
+- Pending late filings for TB-1, TB-2a, TB-2b, TB-3a, TB-3b, TB-4 and ADV-B with their commits.
+- Each unmeasured reason records the pair growing from 7,541 to 16,090 api and BW-1 paying 2,128 back.
+'''
+verification = '''
+- Static gates rc0; register only.
+- Kind: size register record.
+'''
+carry = '''
+- BW-2 to BW-4.
+'''
