@@ -5293,8 +5293,8 @@ pub(crate) struct SessionArena {
     /// The count of the block the arena lies in, which every value placed in it that may outlive
     /// the session takes one of its own of (`Self::runtime_place`).
     hold: KeptHold,
-    /// Where the arena starts, which the tests read its bytes from.
-    #[cfg(all(test, feature = "std"))]
+    /// Where the arena starts, which the tests read its bytes and its tables' offsets from.
+    #[cfg(test)]
     start: NonNull<u8>,
 }
 
@@ -5302,13 +5302,13 @@ pub(crate) struct SessionArena {
 impl SessionArena {
     /// The arena over the tail of a session's image.
     pub(crate) fn over(tail: ImageTail) -> Self {
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(test)]
         let start = tail.at();
         let (arena, hold) = tail.into_arena();
         Self {
             arena,
             hold,
-            #[cfg(all(test, feature = "std"))]
+            #[cfg(test)]
             start,
         }
     }
