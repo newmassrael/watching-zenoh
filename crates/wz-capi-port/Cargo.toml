@@ -56,7 +56,7 @@ test-groups = ["std", "wz-session-core/app-link"]
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.
 transport-shm = ["wz-session-core/transport-shm"]
-# How each link names its keys (`wire_on_link`, `SessionApi::names_keys_by_link`): the key-wire
+# How each link names its keys (`names_on_link`, `SessionApi::names_keys_by_link`): the key-wire
 # form of a link, which may name a key otherwise than the ABI hands it. The forms and the rule are
 # session-core's; an engine that names every key as the ABI hands it answers nothing.
 key-wire-forms = ["wz-session-core/key-wire-forms"]

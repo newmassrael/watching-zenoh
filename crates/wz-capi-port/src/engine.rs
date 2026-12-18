@@ -1237,7 +1237,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether a link of the session may name a key otherwise than the [`WireKey`] an ABI hands
     /// over: the session holds key ids every node of the deployment shares, or a key-wire form
     /// other than `declared` is the session's or a link's. Each link then names the key as its
-    /// own form says ([`wire_on_link`](crate::wire_on_link)), so an ABI that would send a
+    /// own form says ([`names_on_link`](crate::names_on_link)), so an ABI that would send a
     /// declared id straight to every link (a declared publisher's plain put) goes the general
     /// way instead. The provided answer is no, an engine with none of it.
     #[cfg(feature = "key-wire-forms")]

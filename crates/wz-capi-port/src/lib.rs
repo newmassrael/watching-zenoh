@@ -2232,26 +2232,6 @@ impl Drop for WireKey {
     }
 }
 
-/// A key as one link names it: the ABI's own, lent, or one the link's own form made, which holds
-/// nothing of the session's.
-pub enum LinkKey<'w> {
-    /// The key as the ABI made it.
-    Lent(&'w WireKey),
-    /// The key as the link's form names it.
-    Made(WireKey),
-}
-
-impl core::ops::Deref for LinkKey<'_> {
-    type Target = WireKey;
-
-    fn deref(&self) -> &WireKey {
-        match *self {
-            Self::Lent(wire) => wire,
-            Self::Made(ref wire) => wire,
-        }
-    }
-}
-
 impl WireKey {
     /// The literal itself — no declaration.
     pub fn literal() -> Self {
@@ -2487,27 +2467,28 @@ impl WireKey {
     }
 }
 
-/// `wire` as one link names its key, by what the link's key-wire form answered for it
-/// (`SessionLinkActions::key_wire_on_link`): `None` for the declared form, which keeps `wire` as
-/// the ABI made it; the literal; or an id of the dictionary every node of the deployment shares,
-/// with the rest of the key, which no declaration precedes and which therefore keeps nothing.
-///
-/// The rest is the end of the key the link was asked about, so the key made names it by its
-/// length and is read against that key ([`WireKey::names_in`]): naming it copies nothing.
+/// The id and the rest `keyexpr` goes by on one link, by what the link's key-wire form answered
+/// for it (`SessionLinkActions::key_wire_on_link`): `own`, as the session names the key, for the
+/// declared form; the whole key under id 0 for the literal; an id of the dictionary every node of
+/// the deployment shares and the rest of the key after its entry otherwise, which no declaration
+/// precedes. The rest is read where the key lies: naming it copies nothing.
 #[cfg(feature = "key-wire-forms")]
-pub fn wire_on_link(link: wz_session_core::shared_key_ids::KeyWire<'_>) -> Option<WireKey> {
+pub fn names_on_link<'k>(
+    link: wz_session_core::shared_key_ids::KeyWire<'k>,
+    keyexpr: &'k str,
+    own: (wz_session_core::wire_id::ExprId, Option<&'k str>),
+) -> (wz_session_core::wire_id::ExprId, Option<&'k str>) {
     use wz_session_core::shared_key_ids::KeyWire;
     match link {
-        KeyWire::Declared => None,
-        KeyWire::Literal => Some(WireKey::literal()),
-        KeyWire::Shared { id, suffix } => {
-            Some(WireKey::aliased_tail(id, suffix.map_or(0, str::len)))
-        }
+        KeyWire::Declared => own,
+        KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
+        // A rest of none is the entry that names the whole key.
+        KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
     }
 }
 
 /// `form`, an Interest that asks about `keyexpr`, as one link names that key, by what the link's
-/// key-wire form answered for it ([`wire_on_link`]): `None` for the declared form, which keeps
+/// key-wire form answered for it ([`names_on_link`]): `None` for the declared form, which keeps
 /// `form` as the ABI made it; the whole key under id 0 for the literal; an id of the dictionary
 /// every node of the deployment shares, with the rest of the key, otherwise. What the Interest
 /// asks (`aggregate`) is the ABI's either way.
@@ -2521,13 +2502,14 @@ pub fn interest_on_link(
     keyexpr: &str,
     form: &wz_session_core::declare_form::InterestForm,
 ) -> Option<wz_session_core::declare_form::InterestForm> {
-    wire_on_link(link).map(|wire| {
-        let (mapping_id, suffix) = wire.names_in(keyexpr);
-        wz_session_core::declare_form::InterestForm {
-            mapping_id,
-            suffix: suffix.map(alloc::string::String::from),
-            aggregate: form.aggregate,
-        }
+    if matches!(link, wz_session_core::shared_key_ids::KeyWire::Declared) {
+        return None;
+    }
+    let (mapping_id, suffix) = names_on_link(link, keyexpr, (0, Some(keyexpr)));
+    Some(wz_session_core::declare_form::InterestForm {
+        mapping_id,
+        suffix: suffix.map(alloc::string::String::from),
+        aggregate: form.aggregate,
     })
 }
 
@@ -2597,33 +2579,49 @@ mod link_form_tests {
     }
 
     /// A key on a link of the shared form names the dictionary's id and the rest of the key, read
-    /// where the key lies rather than copied into the wire key.
+    /// where the key lies; the declared form names it as the session does, and the literal form
+    /// and an id of none name it whole.
     ///
-    /// # Control
-    ///
-    /// A wire key that copies the rest (`WireKey::aliased` over `String::from`) reds the pointer
-    /// assertion; one whose length is not the rest's reds the first.
+    /// Turned red by a rest copied out of the key (the pointer assertion), an empty rest named as
+    /// one, or a declared form that does not keep the session's own naming.
     #[test]
-    fn a_key_on_a_shared_link_names_the_end_of_the_key_where_it_lies() {
+    fn a_key_on_each_link_form_is_named_where_it_lies() {
         let rest = KEY.get("lab/rig".len()..).expect("the rest of the key");
-        let wire = wire_on_link(KeyWire::Shared {
-            id: 40,
-            suffix: Some(rest),
-        })
-        .expect("the shared form names the key its own way");
-        assert_eq!(wire.names_in(KEY), (40, Some("/alpha")));
+        let own = (7, Some("/alpha"));
+        let named = names_on_link(
+            KeyWire::Shared {
+                id: 40,
+                suffix: Some(rest),
+            },
+            KEY,
+            own,
+        );
+        assert_eq!(named, (40, Some("/alpha")));
         assert_eq!(
-            wire.names_in(KEY).1.map(str::as_ptr),
+            named.1.map(str::as_ptr),
             Some(rest.as_ptr()),
             "the rest is read where the key lies"
         );
-        let whole = wire_on_link(KeyWire::Shared {
-            id: 41,
-            suffix: None,
-        })
-        .expect("the shared form names the key its own way");
-        assert_eq!(whole.names_in(KEY), (41, None));
-        assert!(wire_on_link(KeyWire::Declared).is_none());
+        for suffix in [None, Some("")] {
+            assert_eq!(
+                names_on_link(KeyWire::Shared { id: 41, suffix }, KEY, own),
+                (41, None),
+                "an entry that names the whole key"
+            );
+        }
+        assert_eq!(
+            names_on_link(
+                KeyWire::Shared {
+                    id: 0,
+                    suffix: Some(rest)
+                },
+                KEY,
+                own
+            ),
+            (0, Some(KEY))
+        );
+        assert_eq!(names_on_link(KeyWire::Literal, KEY, own), (0, Some(KEY)));
+        assert_eq!(names_on_link(KeyWire::Declared, KEY, own), own);
     }
 
     #[test]

@@ -9564,13 +9564,7 @@ fn names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     keyexpr: &'k str,
     own: (ExprId, Option<&'k str>),
 ) -> (ExprId, Option<&'k str>) {
-    use wz_session_core::shared_key_ids::KeyWire;
-    match actions.key_wire_on_link(keyexpr) {
-        KeyWire::Declared => own,
-        KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
-        // A rest of none is the entry that names the whole key.
-        KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
-    }
+    wz_capi_port::names_on_link(actions.key_wire_on_link(keyexpr), keyexpr, own)
 }
 
 /// A build without the shared key ids names a key on every link as the session names it.
