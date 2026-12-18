@@ -102,7 +102,7 @@ Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 | 2 (gate) | none: the gate and its table | this commit's branch | 0: no Rust |
 | ib-3 | links, handshake, group (5.3) | branch ib3-1218 | measured |
 | ib-4 | declarations, keys, interests (5.4) | branch ib4-1218 | measured |
-| ib-5 | delivery, replies, queries, replay (5.5) | not started | measured |
+| ib-5 | delivery, replies, queries, replay (5.5) | branch ib5-1218 | measured |
 | 6 | crates outside the pico images | not started | none in a case |
 
 The target, per case, is that a build whose domain is one value links no body of any other value.
@@ -182,3 +182,19 @@ one value (those the zenoh session rules carry), so a fold inside it turns the t
   `engine/filter_scope.rs::under` (WriteFilterScope).
 - `wz-capi-pico/src/get.rs::lend_parts` (HeldPayloadPieces), and `replay_publisher.rs` (4) and
   `replay_subscriber.rs` (2) (ReplayReplyShape, ReplayLiveBeforeAnswer).
+
+Where each value comes from, and what the step did (branch `ib5-1218`):
+
+| row | value from | read |
+| --- | --- | --- |
+| `policy.rs::fails_unsent`, `::refuses_unlinked` | `send_without_link()` off the snapshot (capi-coop engine, capi-core faces) | `in_build(self)` |
+| `reply_stage.rs::with_err_form` (ReplyErrKey) | `ErrForm::of` off the snapshot | `in_build(form.key)` |
+| `arena.rs::keeps_handed` | `held_publish_drop()`, and each value of the domain for the layouts | `in_build(value)` |
+| `filter_scope.rs::under` | `write_filter_scope()` | `in_build(scope)` |
+| `copied.rs::admit_with`, `link_settings.rs::states_dispatch_lane` | a path's own `dispatch_overload` (`zext_path_tasks_t`), which no door holds to the domain | kept |
+| `replay_publisher.rs` (4), `replay_subscriber.rs` (2) | `zext_session_facts_t`, the core's report of its own build | kept: the domain is the core's |
+| `query_mode.rs::byte`, `::mode_of` | the session's numbering, and zenoh's own column (`wire_byte`, `from_wire_byte`) | kept |
+| `policy.rs::zenoh_name` | any width a configuration states | kept: it names each value |
+| `policy.rs::drops`, `::lost_at`, `reply_sink.rs::on_timeout`, `session_tables.rs::hands_held`, `reply_stage.rs::with_err_form` (ReplyErrQos), `get.rs::lend_parts` | the snapshot's value | kept: a rule its test reads for every value in a test build of one |
+
+What is left in `sites` (15 rows) is in crates the pico images do not link (step 6).
