@@ -115,6 +115,9 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "link-settings")]
         config.batch_size,
     )?;
+    // The room of the looks of a session that looks its node up, judged the same way.
+    #[cfg(feature = "lookup-walk")]
+    crate::look_up::admit(config.look_ask(), plan.lookup_room_bytes())?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
@@ -275,9 +278,9 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
-    // Each look takes a cell of the table the plan has room for it in.
+    // Each look takes a cell of the table the plan has room for it in, admitted before the take.
     #[cfg(feature = "lookup-walk")]
-    let lookup = look_up(config, lookup)?;
+    let lookup = admitted_lookup(config, lookup);
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"

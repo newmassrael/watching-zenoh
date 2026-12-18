@@ -330,11 +330,23 @@ impl<'h> OpenFrom<'h> {
     }
 }
 
+/// The lookup of a session that looks its node up over `room`, the room the open admitted
+/// (`crate::look_up::admit`); none for a session that does not.
+#[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+fn admitted_lookup(
+    config: &CoopConfig<Counted>,
+    room: Option<crate::look_up::LookupRoom>,
+) -> Option<crate::look_up::Lookup> {
+    let ask = config.look_ask()?;
+    let made = room.and_then(|room| crate::look_up::Lookup::new(ask.port, room));
+    debug_assert!(made.is_some(), "an admitted lookup has its room");
+    made
+}
+
 /// The lookup of a session that looks its node up (`CoopConfig::look_ask`), each look's place
-/// taken of `room`, as the form of the session's tables gives it; none for a session that does
-/// not. No room, or too short a one, is no memory for a look, and the open is refused before
-/// anything is written.
-#[cfg(feature = "lookup-walk")]
+/// taken of `room`, the allocator's; none for a session that does not. No room, or too short a
+/// one, is no memory for a look, and the open is refused before anything is written.
+#[cfg(all(feature = "lookup-walk", wz_on_use))]
 fn look_up(
     config: &CoopConfig<Counted>,
     room: Option<crate::look_up::LookupRoom>,

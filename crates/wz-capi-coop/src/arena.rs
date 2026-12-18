@@ -3588,6 +3588,20 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
     }
 
+    /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
+    /// them, or else, where the links' buffers lie in the arena, a transmit slot of the links'
+    /// (`PlaceRows::lookup_from`, the lend's `transport.links.tables.tx()`); `0` where neither.
+    #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+    pub(crate) const fn lookup_room_bytes(&self) -> usize {
+        if self.places.lookup_bytes != 0 {
+            self.places.lookup_bytes
+        } else if cfg!(wz_links_lent) {
+            self.transport.slot_bytes
+        } else {
+            0
+        }
+    }
+
     /// The bytes of the looks' place, which the open takes of the allocator, `0` for none.
     #[cfg(all(feature = "lookup-walk", wz_on_use))]
     pub(crate) fn lookup_bytes(&self) -> usize {
