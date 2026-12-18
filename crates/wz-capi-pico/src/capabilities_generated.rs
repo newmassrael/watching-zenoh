@@ -186,6 +186,9 @@ capabilities! {
     181 "group-own-source-filter"
     182 "group-port-kept"
     183 "multicast-loopback"
+    184 "declaration-repeats-once"
+    185 "sourced-tokens"
+    186 "unknown-retraction-count"
 }
 
 retired_capabilities! {

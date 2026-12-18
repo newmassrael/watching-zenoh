@@ -1159,18 +1159,19 @@ impl Pools {
         at >= kinds && at < kinds + payloads
     }
 
-    /// Give `place` back to the pool it lies in; `false` when it lies in none of them.
+    /// Give `place` back to the pool it lies in; `false` when it lies in none of them. A place
+    /// the pools refuse (a slot given back already, as a handle copied and dropped twice gives it,
+    /// or no slot's start) is theirs all the same, so it is never handed to the heap, and changes
+    /// nothing.
     fn give_back(&mut self, place: NonNull<u8>) -> bool {
         let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
         if at >= self.table.bytes() {
             return false;
         }
-        // A place in the pools is a slot's start, handed out: the table takes nothing else back.
+        // A refusal changes nothing; only a build that counts the slots in use reads the kind.
         let given = self.table.give_place(place);
-        debug_assert!(
-            given.is_some(),
-            "a place given back is the start of a slot handed out"
-        );
+        #[cfg(not(any(test, feature = "object-pool")))]
+        let _ = given;
         #[cfg(any(test, feature = "object-pool"))]
         if let Some(kind) = given {
             let size = self.table.size(kind);
@@ -3025,6 +3026,28 @@ mod tests {
         assert_eq!(pools.take(Kind::Sample, 16), Some(sample));
         assert!(pools.give_back(sample));
         assert_eq!(pools.held(), 0);
+    }
+
+    /// A slot given back twice, as a handle copied and dropped twice gives it, stays the pools' and
+    /// is refused the second time: the pool's free list and its count are as the first give left
+    /// them, so the slot is handed out once and the pool is full after it. Turned red by a give
+    /// that links a free slot again (the slot is handed out twice), or by a refusal handed to the
+    /// heap.
+    #[test]
+    fn a_slot_given_back_twice_is_refused_and_handed_out_once() {
+        let mut memory = Memory([0; 512]);
+        let plan = plan_of(&[(Kind::Sample, 2, 16)]);
+        let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
+        // SAFETY: the memory is aligned, long enough and used by nothing else.
+        let mut pools = unsafe { Pools::over(base, &plan, false) };
+        let first = pools.take(Kind::Sample, 16).expect("a free slot");
+        let _second = pools.take(Kind::Sample, 16).expect("a free slot");
+        assert!(pools.give_back(first));
+        assert!(pools.give_back(first), "the pools' place, never the heap's");
+        assert_eq!(pools.held(), 1, "the refusal counts nothing");
+        assert_eq!(pools.report(0).in_use, 1);
+        assert_eq!(pools.take(Kind::Sample, 16), Some(first));
+        assert_eq!(pools.take(Kind::Sample, 16), None, "both slots held");
     }
 
     /// A place goes back to the pool it lies in, found by where the pools end: past a pool of no

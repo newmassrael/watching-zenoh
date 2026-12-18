@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 13ef4bcde6d4531f4cfeccabd15cbd32268179d24b22c4db8084d624161d4120
+// source-hash: 5d1a605130a1f1f0d3e0902ffff878e0e525749a0793d4862dae220f1b39a2cf
 // source: clock_quality.scxml
 
 
@@ -1189,6 +1189,8 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-repeats-once", not(feature = "alloc")))]
+compile_error!("feature `declaration-repeats-once` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-lose-link", not(feature = "alloc")))]
 compile_error!("feature `declaration-sync-lose-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
@@ -1457,6 +1459,8 @@ compile_error!("feature `shared-application-half` requires `alloc`, which this b
 compile_error!("feature `shared-application-half` requires `link-sets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "key-wire-forms")))]
 compile_error!("feature `shared-key-ids` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "sourced-tokens", not(feature = "alloc")))]
+compile_error!("feature `sourced-tokens` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]
 compile_error!("feature `south-subregions` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "handshake-regions")))]

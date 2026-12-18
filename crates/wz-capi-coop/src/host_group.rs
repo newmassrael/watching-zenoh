@@ -32,7 +32,7 @@ use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-locator-keys")]
 use wz_runtime_posix::multicast::mark_traffic_class;
 use wz_runtime_posix::multicast::{
-    bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
+    bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 #[cfg(feature = "multicast-loopback")]
@@ -180,6 +180,8 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         bind: group.bind(),
         loopback,
         link_requires_iface: groups.link_requires_iface || !UNPINNED_LINKS,
+        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
+        iface_rule: IfaceRule::NONE,
     };
     let link =
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
@@ -266,7 +268,11 @@ mod tests {
 
     /// The group `endpoint` names, read as the transport reads it before it asks the joiner.
     fn read(endpoint: &str) -> GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// A buffer the session sized holds a burst of the group's batch, as the arena lays one out,

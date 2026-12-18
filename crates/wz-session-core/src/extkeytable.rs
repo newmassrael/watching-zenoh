@@ -50,18 +50,6 @@ pub fn encode_key_table_ext(digest: u64) -> ExtEntryOwned {
     }
 }
 
-/// The entry this build's Init carries as the parts the encoder writes, `None` where it announces
-/// nothing ([`OWN_DIGEST`]).
-#[cfg(feature = "codec-init-body")]
-pub fn own_entry_parts() -> Option<wz_codecs::ext_entry::ExtEntryParts<'static>> {
-    OWN_DIGEST.map(|digest| wz_codecs::ext_entry::ExtEntryParts {
-        header: KEY_TABLE_EXT_HEADER,
-        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(
-            wz_codecs::ext_zint::ExtZintParts { value: digest },
-        ),
-    })
-}
-
 /// The digest `ext` announces when it is this extension with its z64 body, `None` otherwise.
 /// Matched on the identity, the id with the encoding, so an entry of another encoding parked on
 /// the id is another extension.
@@ -111,11 +99,6 @@ mod tests {
         assert_eq!(
             peer_digest_in(&[encode_key_table_ext(own ^ 1), patch, entry]),
             Some(own)
-        );
-        #[cfg(feature = "codec-init-body")]
-        assert_eq!(
-            own_entry_parts().map(|parts| parts.header),
-            Some(KEY_TABLE_EXT_HEADER)
         );
     }
 

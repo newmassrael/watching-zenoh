@@ -935,12 +935,18 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
     let timestamp_stack = reply.ts_stack.and_then(|stack| {
         crate::api::timestamp_stack::TimestampStack::try_from(&protocol_stack_of(stack)).ok()
     });
+    let reply_encoding = reply.encoding.map(|(packed_id, schema)| {
+        (
+            packed_id,
+            schema.map(wz_session_core::byte_run::ReplyRun::as_put),
+        )
+    });
     let result = match reply.kind {
         ReplyKind::Err => {
             #[allow(unused_mut)] // only an instrumented reply sets the stack
             let mut error = ReplyError::new(
                 ZBytes::from(reply.payload.to_vec()),
-                encoding_of_parts(reply.encoding),
+                encoding_of_parts(reply_encoding),
             );
             #[cfg(feature = "unstable")]
             {
@@ -955,7 +961,7 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
                 ReplyKind::Del => SampleKind::Delete,
                 _ => SampleKind::Put,
             },
-            encoding: encoding_of_parts(reply.encoding),
+            encoding: encoding_of_parts(reply_encoding),
             timestamp: reply
                 .timestamp
                 .and_then(|stamp| timestamp_of_parts(stamp.time, stamp.zid)),

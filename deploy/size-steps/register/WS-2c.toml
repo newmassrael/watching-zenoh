@@ -1,0 +1,15 @@
+title = "the session's copies of an endpoint's text: the row the reading kept is the one text"
+design = "docs/size/win-design/win-sessions.md"
+section = "4.2"
+status = "branch"
+branch = "ws2c-1217"
+families = ["text"]
+cases = ["*"]
+owner = "ws-text-scout-1216"
+# No text is kept for a link (RAM 0): a link's ends stay its addresses and are written as a row is
+# read, LinkTexts::read writing both by one out-of-line body, and the admin space reads its
+# transport's endpoint (group, listen or the dialled link's) where its row is. Receipt 292541aff2: LinkTexts::read 1,575 api, dialled_text
+# 329 api.
+estimate = [2500, 4000]
+deletes = ["dialled_text", "transport_endpoint"]
+after = ["WS-2b"]

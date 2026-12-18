@@ -433,15 +433,20 @@ impl PushDeadline {
         self.wait_us()
     }
 
-    /// [`Self::left_us`] on a link that waits `total_us` in all in place of the session's whole
-    /// wait, of which `spent_us` went by: the window of the `tx-no-progress-deadline` policy is the
-    /// message's whatever its links state.
-    pub fn left_of(&self, total_us: u64, spent_us: u64) -> u64 {
-        Self {
-            left_us: total_us.saturating_sub(spent_us),
-            ..*self
+    /// [`Self::left_us`] on a link that states its own waits: `total`, the whole wait in place of
+    /// the session's with what of it went by, and `window`, the window with no progress in place
+    /// of the session's with what went by since something of the message last went out. Either
+    /// `None` is the session's. A droppable message has no window, whatever its link states.
+    pub fn left_on_link(&self, total: Option<(u64, u64)>, window: Option<(u64, u64)>) -> u64 {
+        let mut on = *self;
+        if let Some((total_us, spent_us)) = total {
+            on.left_us = total_us.saturating_sub(spent_us);
         }
-        .wait_us()
+        if let Some((window_us, still_us)) = window.filter(|_| !self.droppable) {
+            on.window_us = Some(window_us);
+            on.window_left_us = window_us.saturating_sub(still_us);
+        }
+        on.wait_us()
     }
 
     /// The ask for room this deadline makes now.
@@ -790,18 +795,49 @@ mod tests {
     }
 
     /// A link that waits its own total waits it and not the conf's, what went by taken off, within
-    /// the message's window all the same. Turned red by a total read off the conf, or by a link's
-    /// own that the window does not bound.
+    /// the message's window all the same; a link that states its own window waits within it in
+    /// place of the conf's, counted from the last progress, and a droppable message has none.
+    /// Turned red by a total read off the conf, a link's own that the window does not bound, or a
+    /// link's window read over the conf's on a droppable message.
     #[test]
     fn a_links_own_total_replaces_the_confs_within_the_window() {
         let mut block = PushDeadline::new(false, &blocking_conf(None));
         block.spend(300);
-        assert_eq!(block.left_of(400, 300), 100, "shorter than the conf's");
-        assert_eq!(block.left_of(3_000, 300), 2_700, "longer than the conf's");
-        assert_eq!(block.left_of(200, 300), 0, "spent");
+        assert_eq!(
+            block.left_on_link(Some((400, 300)), None),
+            100,
+            "shorter than the conf's"
+        );
+        assert_eq!(
+            block.left_on_link(Some((3_000, 300)), None),
+            2_700,
+            "longer than the conf's"
+        );
+        assert_eq!(block.left_on_link(Some((200, 300)), None), 0, "spent");
         assert_eq!(block.left_us(), 700, "CONTROL: the conf's own");
         let windowed = PushDeadline::new(false, &blocking_conf(Some(100)));
-        assert_eq!(windowed.left_of(3_000, 0), 100, "the window ends it first");
+        assert_eq!(
+            windowed.left_on_link(Some((3_000, 0)), None),
+            100,
+            "the window ends it first"
+        );
+        assert_eq!(
+            block.left_on_link(None, Some((250, 200))),
+            50,
+            "a link's own window where the session has none"
+        );
+        assert_eq!(
+            windowed.left_on_link(Some((3_000, 0)), Some((900, 100))),
+            800,
+            "the link's window in place of the session's"
+        );
+        assert_eq!(
+            windowed.left_on_link(None, None),
+            windowed.left_us(),
+            "CONTROL: the session's"
+        );
+        let drop = PushDeadline::new(true, &blocking_conf(Some(100)));
+        assert_eq!(drop.left_on_link(None, Some((10, 0))), drop.left_us());
     }
 
     /// With no progress the window runs out first and the message is given up on, with most of

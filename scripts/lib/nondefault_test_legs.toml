@@ -3656,6 +3656,7 @@
 "wz-capi-pico:*:24b1f6a5 connect-joins-group" = ""
 "wz-capi-pico:*:24b1f6a5 connectivity" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
+"wz-capi-pico:*:24b1f6a5 declaration-repeats-once" = ""
 "wz-capi-pico:*:24b1f6a5 device-requires" = ""
 "wz-capi-pico:*:24b1f6a5 dial-address-reader" = ""
 "wz-capi-pico:*:24b1f6a5 dial-in-flight" = ""
@@ -3693,6 +3694,7 @@
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
 "wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
 "wz-capi-pico:*:24b1f6a5 session-step" = ""
+"wz-capi-pico:*:24b1f6a5 sourced-tokens" = ""
 "wz-capi-pico:*:24b1f6a5 thread-names" = ""
 "wz-capi-pico:*:24b1f6a5 time-base" = ""
 "wz-capi-pico:*:24b1f6a5 tx-expiry-run" = ""
@@ -3700,6 +3702,7 @@
 "wz-capi-pico:*:24b1f6a5 tx-held-wait" = ""
 "wz-capi-pico:*:24b1f6a5 udp-listen" = ""
 "wz-capi-pico:*:24b1f6a5 unheld-token-retraction" = ""
+"wz-capi-pico:*:24b1f6a5 unknown-retraction-count" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
 "wz-capi-pico:*:24b1f6a5 window-joins" = ""
 
@@ -3848,6 +3851,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 connect-joins-group" = ""
 "wz-capi-pico:--test-target=it:80ccec16 connectivity" = ""
 "wz-capi-pico:--test-target=it:80ccec16 declaration-refusal-excludes" = ""
+"wz-capi-pico:--test-target=it:80ccec16 declaration-repeats-once" = ""
 "wz-capi-pico:--test-target=it:80ccec16 device-requires" = ""
 "wz-capi-pico:--test-target=it:80ccec16 dial-address-reader" = ""
 "wz-capi-pico:--test-target=it:80ccec16 dial-in-flight" = ""
@@ -3880,6 +3884,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
 "wz-capi-pico:--test-target=it:80ccec16 session-step" = ""
+"wz-capi-pico:--test-target=it:80ccec16 sourced-tokens" = ""
 "wz-capi-pico:--test-target=it:80ccec16 thread-names" = ""
 "wz-capi-pico:--test-target=it:80ccec16 time-base" = ""
 "wz-capi-pico:--test-target=it:80ccec16 tx-expiry-run" = ""
@@ -3887,6 +3892,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 tx-held-wait" = ""
 "wz-capi-pico:--test-target=it:80ccec16 udp-listen" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unheld-token-retraction" = ""
+"wz-capi-pico:--test-target=it:80ccec16 unknown-retraction-count" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
 "wz-capi-pico:--test-target=it:80ccec16 window-joins" = ""
 
@@ -6017,6 +6023,20 @@
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86" = "wz-ext-pubsub|hook|group::aggregate::tests::|"
 "wz-ext-pubsub:group::aggregate::tests:::0a118d86 group-membership" = ""
 
+# The tables of chunks and the late commits of a reserved block, moved here from the session core:
+# the commit of a table's chunks as a take first reaches them, and the account they commit by.
+"wz-heap:*:0e9d155a" = "wz-heap|hook||"
+"wz-heap:*:0e9d155a commit-rows" = ""
+
+# The build of no heap and no pool, which answers no block whatever is asked.
+"wz-heap:*:43253f51" = "wz-heap|hook||"
+"wz-heap:*:43253f51 -default" = ""
+
+# The build whose every block is the pool's (`block-pool`): a take answered from the pool the
+# program laid and from no heap, and a value's block given back to it.
+"wz-heap:*:96ae81df" = "wz-heap|hook||"
+"wz-heap:*:96ae81df block-pool" = ""
+
 # What a hosted OS tells a node about its network, and the multicast sockets built from it,
 # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and
 # v6 interface selectors and the tests that read them off the loopback) is compiled only with
@@ -6904,10 +6924,13 @@
 # A group's joined socket read in bursts (`group-rx-burst`), on the host's multicast sockets: one
 # `recvmmsg` of several rooms (`net::tests`), and a half that takes a burst in one call and lends
 # it one a receive, a waiting one keeping its datagrams one a wait (`multicast::tests`), which
-# only it compiles.
+# only it compiles. And a group link's `#iface=` word that names a rule of steps
+# (`interface-rule`): the steps read in order, and the rule's word resolved on this host
+# (`multicast::tests::by_rule`).
 "wz-runtime-posix:*:0d4e2cc3" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:0d4e2cc3 group-rx-burst" = ""
 "wz-runtime-posix:*:0d4e2cc3 host-multicast" = ""
+"wz-runtime-posix:*:0d4e2cc3 interface-rule" = ""
 
 # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
 # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
@@ -7771,9 +7794,11 @@
 "wz-session-core:declaration_sync::tests:::a6e2b0f8 session-unicast" = ""
 "wz-session-core:declaration_sync::tests:::a6e2b0f8 storage-profile" = ""
 
-# A build that drops a retraction of a token it does not hold, as zenoh-pico's session does: the
-# session core without `unheld-token-retraction`, which its defaults turn on.
-"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it|"
+# The zenoh-pico preset's forms of a peer's declarations: the session core without
+# `unheld-token-retraction`, `declaration-repeats-once`, `sourced-tokens` and
+# `unknown-retraction-count`, which its defaults turn on, so an unheld retraction tells nothing,
+# each id is an entity, a token is held by the id it came by and nothing is counted.
+"wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::preset_forms::|"
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 -default" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 alloc" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 codec-declare" = ""
@@ -8125,8 +8150,10 @@
 # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
 # ceiling, and a session that dials again waiting longer each round until a link is up, under
 # the pace past the mode's and a peer's Close taken as final (`carries-reconnect-pace`,
-# `carries-peer-close-final`), which only grow the rounds and end the dials where carried.
+# `carries-peer-close-final`), which only grow the rounds and end the dials where carried, and a
+# client's open held on the endpoint it retries (`carries-connect-holds-endpoint`).
 "wz-session-core:link_life:::2c0be1b9" = "wz-session-core|hook|link_life::|"
+"wz-session-core:link_life:::2c0be1b9 carries-connect-holds-endpoint" = ""
 "wz-session-core:link_life:::2c0be1b9 carries-peer-close-final" = ""
 "wz-session-core:link_life:::2c0be1b9 carries-reconnect-pace" = ""
 "wz-session-core:link_life:::2c0be1b9 retry-schedule" = ""
@@ -8186,6 +8213,18 @@
 # (`listener_set::tests::`).
 "wz-session-core:listener_set::tests:::4e02029c" = "wz-session-core|hook|listener_set::tests::|"
 "wz-session-core:listener_set::tests:::4e02029c listener-sets" = ""
+
+# The keys a link's span is read by where the build reads a stream socket's two buffers
+# (`stream-socket-buffers`) and the batch of its links (`link-settings`): one walk of a span
+# that takes all of them (`locator_grammar::tests::`).
+"wz-session-core:locator_grammar::tests:::08dba2e8" = "wz-session-core|hook|locator_grammar::tests::|"
+"wz-session-core:locator_grammar::tests:::08dba2e8 link-settings" = ""
+"wz-session-core:locator_grammar::tests:::08dba2e8 stream-socket-buffers" = ""
+
+# A link's pre-shared key read beside its material where the build has that link
+# (`carries-tls-psk-at-link`).
+"wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93" = "wz-session-core|hook|locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link|"
+"wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93 carries-tls-psk-at-link" = ""
 
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is
@@ -8306,6 +8345,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-close-tells-peers" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-congestion-control-check" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""

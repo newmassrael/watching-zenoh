@@ -1839,8 +1839,8 @@ pub mod response_final_build;
 
 // Fixed-memory step S9d -- the control messages written from the caller's own
 // text, ready to encode into the slot a link lends: every declaration by its one
-// writer (`LentDeclaration`), and an `Interest` and a `ResponseFinal` as the
-// codec's BORROWED views, where `interest_build` and `response_final_build` make
+// writer (`LentDeclaration`), and an `Interest` and a `ResponseFinal` by theirs
+// (`LentInterest`, `ResponseFinalOf`), where `interest_build` and `response_final_build` make
 // the owned mirror and encode that. The module's tests hold a declaration to a
 // peer's and to zenoh-pico's bytes, and the rest to their builders. The Declare
 // family is `codec-declare`-gated and the `ResponseFinal` writer

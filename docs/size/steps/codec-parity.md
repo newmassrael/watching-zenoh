@@ -901,6 +901,19 @@ RAM 0; it deletes `RequestWire::write_envelope`, `QueryWire::write_printed` and 
 helpers from the image); codec-tx-S3 response (measured: -1,112 in api, 0 in nostd, RAM 0; it
 deletes `ResponseWriter::with_envelope`, `ResponseWire::write_envelope`, `ReplyWire::write_envelope`
 and `ReplyWire::write_printed` from the image, and leaves `DeclareWire::write_envelope` +175 alone, the
-body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push, after the put's
-open steps; codec-tx-S5 declare and the handshake's chain; codec-tx-W the generated writers in place of the
+body it shared with the Reply's envelope, which codec-tx-S5 deletes); codec-tx-S4 push (it deletes
+`PushWire::encode_codec_zenoh_msg_put` and `_msg_del`, the Push's envelope writer, the Put's and the
+Del's printed writers on the send, and `EntrySlots`, `UNUSED_ENTRY` and `frame_run` with their last
+user); codec-tx-S5 declare (it deletes `DeclareWire::write_envelope`, each
+`DeclareWire::encode_codec_zenoh_decl_*` and `_undecl_*` entry and the bodies' printed writers on the
+send, and `KeyexprExt`'s parts entry); codec-tx-S6 the Interest and the `ResponseFinal`, whose QoS
+chain is the last parts chain of a session's control messages (it deletes the parts forms of
+`InterestWire::write_printed`, the Interest body's, the wireexpr's and `ResponseFinalWire::write_printed`
+on the send, and `local_parts`, `qos_entry_parts` and `DECLARE_QOS_CHAIN`); codec-tx-S7 the transport
+messages' chains in three steps: S7a the Init, the Open and the Close (it deletes the transport
+writers of the three and their bodies' on the send, and the holders a chain was copied into to be
+written, with the refusal of a chain longer than they held), S7b the Join and the OAM, S7c the
+Frame's QoS entry and the Fragment's head, after which no image holds
+`ExtEntryWire::write_printed_in<ExtEntryParts>`;
+codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.

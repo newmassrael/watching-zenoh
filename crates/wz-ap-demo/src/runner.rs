@@ -2775,14 +2775,15 @@ async fn open_initiator_in_connect_phase(
     }
     let dial_cfg = build_dial_config(tls_ca, tls_connect, quic_ca, tuning)?;
     // R2948 — each candidate on its own schedule: `connect/retry` with the
-    // endpoint's `#retry_period_*` tail on top, raced by the runtime's
-    // `drive_connect_phase` as upstream's single-link connect races them.
+    // endpoint's `#retry_period_*` tail on top, walked by the runtime's
+    // `drive_connect_phase` under the session's `client-connect-holds-endpoint`.
     let scheduled: Vec<(String, RetryPolicy)> = connect
         .iter()
         .map(|e| (e.clone(), endpoint_schedule(schedule, e)))
         .collect();
     let dial_cfg = &dial_cfg;
-    let outcome = drive_connect_phase(phase.budget, &scheduled, |endpoint, attempt| {
+    let holds = params.policy.client_connect_holds_endpoint();
+    let outcome = drive_connect_phase(phase.budget, &scheduled, holds, |endpoint, attempt| {
         let params = params.clone();
         // Every attempt is a new session, and each one carries the partition and is made in the
         // namespace.
@@ -3259,6 +3260,7 @@ pub(crate) async fn run_demo(
             let mut recon = drive_connect_phase(
                 first_open_phase.budget,
                 &first_open_schedule,
+                params.policy.client_connect_holds_endpoint(),
                 |endpoint, attempt| {
                     let params = params.clone();
                     async move {
@@ -7021,7 +7023,7 @@ async fn run_router_hat_until(
     // literal in a test.
     let (mcast_group, mcast_port, mcast_opts) = {
         use std::net::{IpAddr, Ipv4Addr};
-        use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator};
+        use wz::runtime_tokio::group_locator::{parse_group_locator, GroupLocator, PairRule};
         use wz::runtime_tokio::McastGroupOptions;
         // The demo's default data-plane router multicast group. Distinct port from
         // scouting (7446/7447) + the loopback e2e tests (7449/7450/7451).
@@ -7039,7 +7041,7 @@ async fn run_router_hat_until(
             // Same posture as R311y452's `--downsample-link-protocol`.
             // R2584 — either family. The group carries every socket key the
             // endpoint named, `bind` and `dscp` among them.
-            Some(l) => match parse_group_locator(l) {
+            Some(l) => match parse_group_locator(l, PairRule::OF_THE_BUILD) {
                 Ok(GroupLocator::Udp(group)) => (
                     group.group().ip(),
                     group.group().port(),

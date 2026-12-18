@@ -923,6 +923,17 @@ pub enum KeyUnkept {
     NoRoom,
 }
 
+/// Why a key's canonical form was not kept as a key: its text has none, refused by the canonizer
+/// for this cause, or the form is not kept for a reason a key is not ([`KeyUnkept`]). Nothing was
+/// taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CanonUnkept {
+    /// The canonizer's refusal of the text.
+    Refused(crate::keyexpr_canon::KeyexprCanonError),
+    /// The form, refused as a key of its length is.
+    Unkept(KeyUnkept),
+}
+
 /// What a policy finds of a text before any key of it is made ([`KeyMaker::lookup`]): what a find
 /// of the text's row compares each row's key with, and what a new row's key of the text is made
 /// of ([`KeyMaker::key_found`]).

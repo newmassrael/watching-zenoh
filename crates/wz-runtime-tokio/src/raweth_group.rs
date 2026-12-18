@@ -231,7 +231,18 @@ impl<C: RawEthCarrier> MulticastDatagramSender for RawEthGroupSender<C> {
 mod tests {
     use super::*;
     use tokio::net::UnixDatagram;
-    use wz_session_core::raweth_link::{deframe, parse_reth_locator, RawEthHeader};
+    use wz_session_core::raweth_link::{deframe, RawEthHeader};
+
+    /// `endpoint` read as zenoh-pico's raweth link reads it.
+    fn parse_reth_locator(
+        endpoint: &str,
+    ) -> Result<wz_session_core::raweth_link::RethLocator, wz_session_core::raweth_link::RawEthError>
+    {
+        wz_session_core::raweth_link::parse_reth_locator(
+            endpoint,
+            wz_session_core::locator_grammar::PairRule::PICO,
+        )
+    }
 
     /// Two ends of a datagram pair stand in for the medium: one send, one receive.
     struct PairCarrier(UnixDatagram);

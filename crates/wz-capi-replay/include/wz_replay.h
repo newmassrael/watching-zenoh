@@ -19,7 +19,7 @@
  * WHAT THIS LIBRARY IS FOR. The replay engine decides how fast a capture plays back
  * and what a fuzzing run does to a payload. Both are pure functions of values
  * you already hold, and until this ABI existed a product linking C could call
- * neither — so one wrote the pacing judgement a second time. Two
+ * neither -- so one wrote the pacing judgement a second time. Two
  * implementations of one judgement drift. Everything below is wz's own
  * answer; nothing here decides anything the replay command line would
  * decide differently.
@@ -73,7 +73,7 @@ extern "C" {
  * THE DELAYS AND THE TOTAL ARE STILL WRITTEN. That is the library's own rule
  * rather than leniency: the refusal is asked of the finished plan precisely so
  * an operator who hits it can SEE what was too long. Narrow the selection,
- * raise the speed, or raise the ceiling — the plan is REFUSED, never silently
+ * raise the speed, or raise the ceiling -- the plan is REFUSED, never silently
  * cut to fit, because a prefix of the traffic under a name that promised all
  * of it reads as a whole replay. */
 #define WZ_REPLAY_ERR_PLAN_TOO_LONG (-6)
@@ -106,7 +106,7 @@ extern "C" {
  * the sentinel as zero: a sample with no reading is not a sample captured at the
  * epoch. */
 #define WZ_REPLAY_NO_TIMESTAMP UINT64_MAX
-/* No ceiling — the spelling of "unbounded" for max_gap_millis and
+/* No ceiling -- the spelling of "unbounded" for max_gap_millis and
  * max_total_millis alike. A ceiling of UINT64_MAX ms is one nothing reaches,
  * so the sentinel costs no value you could have meant. */
 #define WZ_REPLAY_NO_CEILING UINT64_MAX
@@ -118,7 +118,7 @@ extern "C" {
  * DERIVES the values of that kind from the engine and fails if this file does
  * not name a constant for each. A header naming five of six values compiles,
  * links, passes every ABI test, and tells you that a value you will receive
- * does not exist — which is what the check is for, and what wz_dissect.h
+ * does not exist -- which is what the check is for, and what wz_dissect.h
  * paid for first.
  */
 
@@ -146,7 +146,7 @@ extern "C" {
  *
  * `operand` and `seed` are wz_replay_mutate's two parameters; which one an arm
  * reads is stated per arm. An arm that reads neither ignores both. Every
- * mutation is a pure function of the payload and these numbers — a fuzzing run
+ * mutation is a pure function of the payload and these numbers -- a fuzzing run
  * that cannot be repeated is a bug report nobody can act on. */
 /* Send it as captured. Reads neither operand nor seed. */
 #define WZ_REPLAY_MUTATION_NONE 0
@@ -156,7 +156,7 @@ extern "C" {
 /* Keep the first `operand` bytes. Longer payloads are cut; shorter ones are
  * left alone. */
 #define WZ_REPLAY_MUTATION_TRUNCATE 2
-/* Append `operand` bytes derived from `seed` — the arm that finds a length
+/* Append `operand` bytes derived from `seed` -- the arm that finds a length
  * field nobody checks, and the ONLY arm whose output is longer than its
  * input. */
 #define WZ_REPLAY_MUTATION_EXTEND 3
@@ -248,7 +248,7 @@ int32_t wz_replay_schedule_check(int32_t timing,
  * reading.
  *
  * `out` receives `count` records. It may be NULL with `out_cap` zero, which
- * asks only for the total and the verdict — the check to make before you
+ * asks only for the total and the verdict -- the check to make before you
  * allocate. A NON-NULL `out` with `out_cap` below `count` is
  * WZ_REPLAY_ERR_INVALID_ARG and writes nothing: you supplied `count`, so the
  * size you need is a number you already have, and a partly filled buffer
@@ -289,7 +289,7 @@ int32_t wz_replay_plan_delays(int32_t timing,
  * whose target lies outside the payload leaves the bytes alone, and a run that
  * silently changed nothing looks exactly like one that found nothing.
  *
- * `out_len` is the one pointer with no NULL spelling — without it the call has
+ * `out_len` is the one pointer with no NULL spelling -- without it the call has
  * no answer to give. */
 int32_t wz_replay_mutate(int32_t mutation,
                          uint64_t operand,

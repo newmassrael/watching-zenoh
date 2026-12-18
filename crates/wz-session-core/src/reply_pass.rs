@@ -228,7 +228,7 @@ mod tests {
             None,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                body: PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
                 encoding: None,
                 timestamp: None,
                 attachment: None,

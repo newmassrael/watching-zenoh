@@ -54,7 +54,7 @@ use zenoh::sample::{Sample, SampleKind};
 use zenoh::time::{Timestamp, TimestampId, NTP64};
 use zenoh::{Session, Wait};
 
-use wz_session_core::byte_run::RunRef;
+use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut};
 use wz_session_core::sample::{EncodingHint, QosLevel, TimestampHint};
 use wz_session_core::session_zid::SessionZid;
@@ -241,7 +241,7 @@ impl ReplyOut for QueryReplies<'_> {
         let encoding = encoding_of_parts(parts.encoding.map(|(id, schema)| {
             (
                 (id << 1) | u32::from(schema.is_some()),
-                schema.map(RunRef::of),
+                schema.map(ReplyRun::of),
             )
         }));
         self.query
@@ -314,7 +314,7 @@ pub(crate) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
 
 /// The encoding its packed id and schema say; none, or an id wider than an encoding's, is the
 /// default one.
-fn encoding_of_parts(parts: Option<(u32, Option<RunRef<'_>>)>) -> Encoding {
+fn encoding_of_parts(parts: Option<(u32, Option<ReplyRun<'_>>)>) -> Encoding {
     parts
         .and_then(|(packed_id, schema)| {
             let id = u16::try_from(packed_id >> 1).ok()?;

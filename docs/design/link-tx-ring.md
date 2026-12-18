@@ -209,3 +209,168 @@ and wire 709, `send_batch` and its neighbours 430, the lend path 405, the links'
 - Batch compression builds a copy (`send_place.rs` 1407-1415); over the ring it is written into a second
   reservation, or stays a refusal on the no-heap profile as it is under `tx-lend-only` today.
 - The multicast group's send place (`wz-session-mcu`'s `group_drive::tx_state`) is not read here.
+
+## 6. The link's send against zenoh-pico's one write (2026-12-18)
+
+Status: design, lane `perf-tx`, taking over `ltx-S5r` from its stopped owner. Read from the
+explain reports of main `40e52bfc` (`pico-api-coop-nostd`, `pico-client-coop-nostd`,
+`pico-peer-coop`, zenoh-pico pin `6a881c21dad1`), bytes as api / client / peer, the symbol's own
+bytes. Nothing here is built or measured beyond that reading; the shape of section 6.4 is measured
+by the spike of section 6.6 before any step of it starts.
+
+### 6.1 The cell
+
+The links job's send (the TX work of the links job's map of 2026-12-18): what a link does from the
+session's ask for room to the socket's write. All three images build the form this section is
+about: `wz_ring_of_batches` with one batch a link (`LINK_TX_BATCHES` = 1, so `RING_RECORDS` = 1),
+the length-prefix framing, no QUIC carriage, no posted writes, no parked records and no room
+promises; every operation of the ring is inlined there (`cfg_attr(not(wz_ring_of_batches),
+inline(never))` in `tx_ring.rs`).
+
+| body | what it does | B |
+|---|---|---:|
+| `StreamFlow::wait_for_room_lent` | the room, asked and lent: `room_for` and `room_now` inlined | 112 / 582 / 600 |
+| `StreamFlow::room_for` | the room asked within a wait (out of line in the api image) | 814 / 0 / 0 |
+| `StreamFlow::wait_for_room` | the room asked with nothing lent | 45 / 0 / 0 |
+| `PosixTcpSocket::wait_writable` | the wait of a room ask (api) | 50 / 0 / 0 |
+| `StreamFlow::hand_over` | a frame published and written as far as the stream takes it | 634 / 586 / 586 |
+| `StreamFlow::tx_slot_send` | a frame no place keeps handed over; a datagram sent | 457 / 443 / 443 |
+| `LinkBody::send_blocking` | bytes copied into a lent slot and handed over | 142 / 142 / 142 |
+| `LinkBody::tx_last` | the Close lent and handed over | 128 / 128 / 128 |
+| `StreamFlow::write_owed` | what is published written, record by record | 549 / 512 / 512 |
+| `LinkBody::fact_write_owed_now` | a step that writes what is owed and reads the kept failure | 170 / 170 / 170 |
+| `LinkBody::fact_owes_write_if_free` | whether the link owes a write | 67 / 67 / 67 |
+| `StreamFlow::owes_held` | whether the ring owes, under the hold | 32 / 26 / 26 |
+| `TxRegion::discard` | what is published dropped at the end | 138 / 89 / 89 |
+| `net::poll_writable` | whether the stream takes bytes now | 179 / 179 / 179 |
+| `PosixTcpSocket::write` | the socket write | 118 / 118 / 118 |
+| `StreamFlow::lend_in` | a frame lent under the hold | 130 / 130 / 130 |
+| `LinkBody::tx_lend` | the lend entry | 67 / 67 / 67 |
+| `TxRegion::lend` | a record reserved | 142 / 130 / 130 |
+| `TxRegion::lend_clear` | a record reserved where nothing is owed | 152 / 140 / 140 |
+| `StreamFlow::tx_slot_abort` | a lent record given back | 115 / 83 / 83 |
+| `StreamFlow::end_for_failed_write` | the kept failure ends the link | 73 / 73 / 73 |
+| `FirstError::set` | the first failure kept | 47 / 47 / 47 |
+| `TxHalf::hold` | the send half held | 31 / 31 / 31 |
+| `TxHalf::try_hold` | the send half held if free | 19 / 19 / 19 |
+| `LinkBody::tx_slot_send` | entry | 9 / 9 / 9 |
+| `LinkBody::tx_slot_abort` | entry | 9 / 9 / 9 |
+| `LinkBody::wait_for_room_lent` | entry | 9 / 9 / 9 |
+| `LinkBody::wait_for_room` | entry | 14 / 0 / 0 |
+| `RingLend::lend` | the session's record reserved, recorded at its conduit | 682 / 663 / 667 |
+| `RingLend::count` | its counts | 30 / 30 / 30 |
+
+The link's bodies are 4,452 / 3,789 / 3,807 B, the session's record of the batch 712 / 693 /
+697 B: 5,164 / 4,482 / 4,504 B. zenoh-pico's are 381 B in each image.
+
+### 6.2 zenoh-pico, line by line
+
+`_z_link_send_wbuf` (230 B, `vendor/zenoh-pico/src/link/link.c` @
+`z_result_t _z_link_send_wbuf(`) is the whole send of a link: for each slice of the transport's
+one write buffer, `_write_f` in a loop until the slice is written; a write that fails, or a
+stream that took less than it was handed (`if (link_is_streamed && wb != n) {`), fails the
+transport. `_z_f_link_write_tcp` (27 B, `vendor/zenoh-pico/src/link/unicast/tcp.c` @
+`size_t _z_f_link_write_tcp(`) picks the socket and calls `_z_tcp_write`;
+`_z_f_link_write_udp_unicast` (52 B) sends the datagram; the multicast and `_all` writers and the multicast send are
+18, 18, 18, 15 and 11 B. The socket is blocking: the write returns once the stack took the buffer, so
+nothing is ever owed after the call, and there is no question of room. The buffer is written
+under the transmit mutex (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), which a
+droppable message does not wait for.
+
+### 6.3 What the bytes are
+
+What wz does that zenoh-pico does not, kept: the socket does not block, so a stream that takes
+part of a frame leaves the rest owed and the next step writes it (`write_owed`); a message waits
+for room within its deadline, never under a lock the reader waits on (section 2); the first
+failure of the socket is kept and reported as the link's cause (`FirstError`); the Close is
+written behind every frame and kept where the stream owes a tail (`keep_close`).
+
+What is form, not work, in the images' form:
+
+- **A ring of records for one record.** The book (`tx_ring/book.rs`), the reservation's name
+  (`TxSlot`, `Reservation`, `resume`), `Clear`, `Through`, the hold over the bounds
+  (`take_hold`) and the seal and write closures of `hand_through` and `take_record_part` are
+  inlined into every body that lends, publishes or writes: `hand_over`, `tx_slot_send`,
+  `write_owed`, `lend_clear`, `lend`, `discard`, `tx_slot_abort`, `wait_for_room_lent`. With
+  one record, a frame always leads (so a KeepAlive behind another frame, `hand_over`'s `spoken`,
+  never happens) and the ring owes at most one tail.
+- **Three ways in for one hand-over.** A batch committed (`tx_offer`, through the session's
+  `ring_commit`), a frame no place keeps (`tx_slot_send`), bytes copied into a slot
+  (`send_blocking`) and the Close (`tx_last`) each reach `hand_over` or inline it.
+- **Two ways to ask for room.** `room_now` inside `room_for`'s loop, inlined into
+  `wait_for_room_lent` (client, peer) or out of line with two callers (api), and `lend_held`'s own
+  write of what is owed before `lend_for` (`lend_in`, `tx_lend`).
+- **The owed tail asked of in four places.** `owes_held`, `fact_owes_write_if_free`,
+  `fact_write_owed_now`, and the start of `write_owed`, each under its own hold.
+
+### 6.4 The structure
+
+In the form of section 6.1 a link's send memory is **one record**: the batch's bytes behind its
+two bytes of length, and three words: whose the record is (free, lent to the session, owed to the
+stream), and the bounds `at .. end` of what the stream still owes. No book, no names, no closure.
+Four bodies, each out of line, each the one place its work is done:
+
+| body | does | replaces |
+|---|---|---|
+| `lend` | where owed, `write`; free: lent, its bytes behind the length's room | `tx_lend`, `lend_in`, `lend_held`, `TxRegion::lend`, `lend_clear`, `lend_for`, `TxRing::reserve`, `reserve_clear` |
+| `send` | the length sealed, owed `0 .. len + 2`, then `write`; the Close and a copied frame lent and sent by it | `hand_over`, `tx_offer`, `tx_slot_send`'s stream arm, `publish`, `hand_through`, `send_blocking`'s and `tx_last`'s hand-over |
+| `write` | while owed: the socket's write of `at .. end`; all taken: free; a failure kept, the link unwritable, the record free | `write_owed`, `take_record_part`, `write_first`, `owes_held`, `discard`, the walk of `fact_write_owed_now` |
+| `room` | `write`, then free or the wait for the stream within the deadline, again | `room_now`, `room_for`, `wait_for_room_lent`'s and `wait_for_room`'s stream arms |
+
+The give-back of a lent record (`tx_slot_abort`) is one store. A datagram link keeps its send as
+it is (`send_datagram_frame`: a datagram is taken whole or not at all, nothing is owed). The other
+forms (a ring of several batches, QUIC, posted writes, parked records, room promises, the
+pipeline's lanes) keep `TxRegion` and `TxRing`: the record is the form of one batch, not a
+second path beside the ring in any image.
+
+This goes back on the decision of 2026-12-16 (section 4.1: one book for any number of records, so
+the build of one batch keeps no book of its own) for the one-batch form, and only on a measurement:
+the spike of section 6.6 says whether the record and its four bodies are smaller than the book's
+inlined copies in every image. If they are not, the book stays and the steps below are the room's
+one body and the one hand-over alone.
+
+Rejected: **zenoh-pico's blocking write.** The api image (the twin of the release library, its
+reader a thread of its own) may not wait on a socket under the place its reader waits for, and a
+write that blocks while the peer also writes stalls both where neither reads; a second body for
+the one-thread images beside the record would be two sends.
+
+### 6.5 Completion
+
+The bodies the finished structure deletes, whole, and what it adds, B (api / client / peer). The
+new figures are estimates until the spike reads them; pdef and ship are not read here and are the
+verdict's.
+
+| | api | client | peer |
+|---|---:|---:|---:|
+| deleted: room (`wait_for_room_lent`, `room_for`, `wait_for_room`, the entries) | 994 | 591 | 609 |
+| deleted: hand-over (`hand_over`, `tx_slot_send`, `send_blocking`, `tx_last`, the entry) | 1,370 | 1,308 | 1,308 |
+| deleted: owed (`write_owed`, `fact_write_owed_now`, `fact_owes_write_if_free`, `owes_held`, `discard`) | 956 | 864 | 864 |
+| deleted: lend (`lend_in`, `tx_lend`, `TxRegion::lend`, `lend_clear`, `tx_slot_abort`, the entry) | 615 | 559 | 559 |
+| deleted, sum | 3,935 | 3,322 | 3,340 |
+| added: `lend`, `send`, `write`, `room`, and the datagram arm `tx_slot_send` keeps (estimate) | 850 to 1,150 | 850 to 1,150 | 850 to 1,150 |
+| net (estimate) | -2,800 to -3,100 | -2,200 to -2,500 | -2,200 to -2,500 |
+
+Kept and in no line: the socket's write and poll (`PosixTcpSocket::write`, `net::poll_writable`,
+`wait_writable`), the kept failure (`FirstError::set`, `end_for_failed_write`) and the send half's
+hold. `tx_slot_send` is counted whole in the hand-over line; the datagram arm it keeps is in the
+added line. The session's record of the batch (`RingLend::lend`, 682 / 663 / 667) is not in the
+table: it is the transport job's, and its record at the conduit (`batch_slots`) is what tells a
+batch held open that its link went; it is a step of its own once the link's record says so itself.
+RAM: the record's three words replace the book's one place and the ring's bounds; no byte more.
+
+### 6.6 The spike and the steps
+
+The spike is one commit, measured and not landed: the record and its four bodies written for the
+form of section 6.1 alone, monomorphic (no closure, no trait object, no helper split off a body),
+the link's entries in that form calling them, every other form untouched; the four images read
+against its base. It answers the one question of section 6.4: new minus deleted at or under 0 in
+every image.
+
+| step | change | red test first |
+|---|---|---|
+| T1 | the record: `lend`, `send`, `write` in the one-batch form, `TxRegion` and `TxRing` out of that form's image | a frame the stream takes part of is owed and written first by the next step (red if a frame is lent while a tail is owed); a lent record given back lends again; a failed write keeps its cause and lends nothing more |
+| T2 | `room`: the one body of every room ask in that form | a room ask within a wait answers room once the stream took the tail (red if it answers before) |
+| T3 | the session's record of the batch read from the link's record (`RingLend`'s `batch_slots` in that form) | a batch held open on a link that went is lost and counted (`bundle_tests::ring_lend`) |
+
+Each step lands on its own, its tests green, its measured deltas in its register row.

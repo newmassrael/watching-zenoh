@@ -6,6 +6,6 @@ families = ["declare"]
 cases = ["*"]
 owner = "decl-table-1218"
 estimate = [500, 1500]
-after = ["OL-2d", "OL-2a"]
+after = ["OL-2a"]
 # Moved 2026-12-18 to the declaration's replacement (docs/size/steps/one-declaration-table.md),
 # which owns the declaration job whole; its earlier owner's branch had stood since 2026-12-16.

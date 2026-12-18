@@ -3322,14 +3322,16 @@ where
     // The Close leaves as the JOIN does, through the stage's driver, which counts it, and the send
     // half the stage sends on goes with it, as the stop's last send. The stage's place sends what it
     // holds, a batch window's open frames among them, ahead of it (`SendPlace::send_unframed`).
-    fn write_close<R: MulticastStatsRecorder + ?Sized>(
+    fn end_link<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         _link: &mut L,
-        close: &[u8],
+        close: Option<&[u8]>,
         _stats: &R,
     ) {
         if let Some(tx) = self.tx() {
-            let _ = tx.stage().send_unframed(close);
+            if let Some(close) = close {
+                let _ = tx.stage().send_unframed(close);
+            }
             tx.close_link();
         }
     }
@@ -4464,14 +4466,13 @@ fn ask(
     future: bool,
     key: wz_session_core::declare_form::GroupKey<'_>,
 ) {
-    // The Interest's parts lend the suffix where it is held here.
-    let suffix = key.suffix.map(sce_forge_runtime::codec::FrameText::new);
+    // The Interest lends the suffix where it is held here.
     if let Ok(interest) = interest_exact(
         interest_id,
         kinds,
         current,
         future,
-        Some((key.mapping_id, suffix.as_ref())),
+        Some((key.mapping_id, key.suffix)),
     ) {
         multicast_tx_interest(&interest, |message| push.push(message));
     }

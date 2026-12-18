@@ -585,6 +585,11 @@ ROUTED_TESTS = ("z_api_alignment_test", "z_api_liveliness_test", "z_api_cancella
 # keys, subscribers, queryables and publishers, a hundred thousand puts, ten thousand fragmented puts
 # of 100,000 bytes and ten thousand gets, each phase waited on for up to 60 s.
 CLIENT_TEST_CORRECTIONS = "CLIENT_TEST_PUBLIC_API"
+# `z_open_test` counts a session's peers off zenoh-pico's private transport and states two listen
+# locators by a private call; the integration lane replaces the count with the public one and leaves out
+# the case no public call can state (`OPEN_TEST_PUBLIC_API` there), and the program carries the same
+# replacements here.
+OPEN_TEST_CORRECTIONS = "OPEN_TEST_PUBLIC_API"
 TEST_BOUND_OF = {"z_client_test": 900.0}
 PROXIED_TESTS = ("z_api_advanced_pubsub_test", "z_api_callback_drop_on_undeclare_test")
 # The loopback ports the test programs listen on by their own text (`Scenario.listens`), which another
@@ -598,6 +603,7 @@ FIXED_NETWORK = {
     "z_api_local_queryable_test": (10000,),
     "z_test_peer_unicast": (7447, 7448, 7449),
     "z_tls_config_test": (7447,),
+    "z_open_test": tuple(range(18101, 18106)) + tuple(range(18111, 18118)) + tuple(range(18121, 18124)),
 }
 
 # zenoh-pico's other test programs of `tests/` that call its public API, each played as upstream's own
@@ -609,9 +615,11 @@ FIXED_NETWORK = {
 # `z_test_peer_multicast` start their sessions with zenoh-pico's own task calls (`TASK_CALLS`).
 # `z_tls_config_test` is the tls/ link's: its two sessions meet over `tls/` with the root, the
 # certificate and the key it carries, each encoded with Mbed TLS's own base64 (`Program.crypto`).
+# `z_open_test` is upstream's test of its own open, its private reads replaced as the integration lane
+# replaces them (`OPEN_TEST_CORRECTIONS`), its sessions on the loopback ports its text fixes.
 PROGRAM_TESTS = ("z_wildcard_subscription_test", "z_multi_pubsub_test", "z_multi_queryable_test",
                  "z_condvar_wait_until_test", "z_test_fragment_tx", "z_test_fragment_rx", "z_perf_tx", "z_perf_rx",
-                 "z_test_peer_unicast", "z_test_peer_multicast", "z_tls_config_test")
+                 "z_test_peer_unicast", "z_test_peer_multicast", "z_tls_config_test", "z_open_test")
 # zenoh-pico's C++ test programs (`tests/cpp`, its own CMake project over the installed library):
 # each is the subject once, and the call its body imports is its stub check (it compiles to an
 # empty `main` without `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_QUERY`).
@@ -731,6 +739,7 @@ PROGRAM_LIST = (
     + [test("z_wildcard_subscription_test"),
        test("z_multi_pubsub_test"), test("z_multi_queryable_test"),
        test("z_condvar_wait_until_test", body="z_condvar_wait_until"),
+       test("z_open_test", lane_corrections=OPEN_TEST_CORRECTIONS),
        test("z_test_fragment_tx", iface_lo=1), test("z_test_fragment_rx", iface_lo=1), test("z_perf_tx", iface_lo=1),
        test("z_perf_rx", iface_lo=1),
        test("z_test_peer_unicast", task_calls=True, needs_off=NO_LOCAL_DELIVERY),
@@ -1067,7 +1076,8 @@ def program_test_scenarios() -> list[Scenario]:
     the ports it fixes (upstream's `unicast_peer_test` job); the multicast peer test alone, its four
     sessions in the group it fixes on `lo` (upstream's `multicast_peer_test` job), on a Windows
     host on the adapter it sends the group by (`PlayAddresses`); the TLS configuration test alone
-    (`add_test`), its two sessions on the port it fixes; and each C++ program alone (`add_test` of `tests/cpp`).
+    (`add_test`), its two sessions on the port it fixes; the open test alone (`add_test`), its sessions on the
+    ports it fixes; and each C++ program alone (`add_test` of `tests/cpp`).
     The peer arm of the fragment pair joins the same group on `lo`, and `fragment.py` plays it
     (`SCRIPT_CASES`); no script or CI job of zenoh-pico at the pin plays the perf pair in either
     arm, so it has no case there."""
@@ -1097,6 +1107,9 @@ def program_test_scenarios() -> list[Scenario]:
         # status is the verdict (`add_test`).
         Scenario(p(test, "z_tls_config_test"), router=False,
                  listens=FIXED_NETWORK["z_tls_config_test"], bound_s=60.0),
+        # Its cases open sessions on the loopback ports it fixes, each with its own connect or listen
+        # timeout of a second or two; its asserts and its exit status are the verdict (`add_test`).
+        Scenario(p(test, "z_open_test"), router=False, listens=FIXED_NETWORK["z_open_test"], bound_s=180.0),
     ] + [Scenario(Proc(f"tests/cpp/{n}.cpp"), router=False, bound_s=60.0) for n in CXX_TESTS]
 
 
@@ -8520,6 +8533,17 @@ def selftest() -> int:
                                              "z_client_test"))
            and re.search(r"\b_z_\w+|->_\w+", corrected(client_src.read_text(encoding="utf-8"),
                                                        corrections_of(client), "z_client_test")) is None)
+    opener = PROGRAMS["tests/z_open_test.c"]
+    opener_src = PICO / "tests" / "z_open_test.c"
+    expect("the open test carries the integration lane's replacements, each found once, and reads no private "
+           "name after them",
+           opener.lane_corrections == OPEN_TEST_CORRECTIONS and opener_src.is_file()
+           and not refused(lambda: corrections_of(opener))
+           and len(corrections_of(opener)) == len(lane_corrections(lane_text, OPEN_TEST_CORRECTIONS)) == 3
+           and not refused(lambda: corrected(opener_src.read_text(encoding="utf-8"), corrections_of(opener),
+                                             "z_open_test"))
+           and re.search(r"\b_z_\w+|->_\w+", corrected(opener_src.read_text(encoding="utf-8"),
+                                                       corrections_of(opener), "z_open_test")) is None)
     lane = ('const X: Build = Build {\n    extra_sources: &[],\n    corrections: &[\n        (\n'
             '            r#"a"#,\n            r#"b"#,\n        ),\n    ],\n};\n')
     expect("a Build of the integration lane is read as its pairs", lane_corrections(lane, "X") == (("a", "b"),))
