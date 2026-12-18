@@ -5501,6 +5501,8 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
         ImageForm("pico-api-coop-nostd", pico,
                   "The library of the Windows package's like-for-like profile.",
                   profile=pico_windows_package.LIKE_PROFILE, image=capi_library_build.WINDOWS_IMAGE),
+        ImageForm("pico-ship-dll", pico, "The DLL a release of the pico C ABI ships, of its package's profile.",
+                  profile=PACKAGE_PICO_PROFILE.stem, image=capi_library_build.WINDOWS_IMAGE),
         ImageForm("zenoh-default", "zenoh", "The family's zenoh of its default features."),
         ImageForm("zenoh-coop", "zenoh", "The family's zenoh on the cooperative engine with TCP and UDP.",
                   features=("engine-coop", "transport_tcp", "transport_udp")),

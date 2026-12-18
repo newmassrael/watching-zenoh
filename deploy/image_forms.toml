@@ -29,6 +29,15 @@ features = ["os-host", "link-udp", "link-tcp", "scout", "peer", "multicast-trans
 image = "host-windows"
 
 [[form]]
+name = "pico-ship-dll"
+package = "wz-capi-pico"
+about = "The DLL a release of the pico C ABI ships, of its package's profile."
+profile = "host-peer-ext-admin"
+default_features = false
+features = ["os-host", "link-udp", "link-tcp", "scout", "peer", "multicast-transport", "query", "queryable", "liveliness", "liveliness-get", "advanced", "advanced-lent-storage", "advanced-source-retention", "link-history-gate", "advanced-node-clock", "advanced-time-grammar", "scout-group-socket", "scout-rx-verdicts", "clock-source", "event-ring", "supervision", "resource-snapshot", "session-memory", "declarations-synced-event", "remote-declaration-watch", "unstable-api", "connectivity", "link-event-cause", "log-sink", "link-facts", "admin-space", "multi-thread", "session-step", "config-drive", "redeclare", "open-declared", "link-peer", "query-request-id", "get-to-peer", "get-options", "link-report", "callbacks-refused", "thread-names", "locality-check", "encoding-parts", "publication-options", "publication-targets", "publication-fallback", "publication-reached-targets", "publisher-settings", "publisher-metadata", "link-tls", "tls-mbedtls", "tls-material-at-link", "tls-empty-roots-refused", "e2e-sender", "e2e-receiver", "e2e-sender-demux", "e2e-cell-expect", "instance-key", "serialize-quota", "segment-sender", "transfer-receiver", "transfer-sender", "transfer-endpoint", "e2e-supervision", "replay-cache", "message-catalog", "message-payload", "proto-text", "app-transport", "time-base", "entropy-source", "object-pool", "object-pool-region", "placed-channels", "key-wire-forms", "shared-key-ids", "link-settings", "switch-doors", "publish-retry", "keyexpr-on-links", "matching-links", "link-set-reads", "entity-link-table", "peer-slots", "token-state", "key-set-closed", "config-policy", "conformance-digest", "capability-query", "config-document", "config-e2e", "device-requires", "tx-expiry-run", "tx-fragment-credit", "tx-held-wait", "dial-in-flight", "dial-address-reader", "listen-in-background", "accept-pending-close", "config-limits", "interest-future", "interest-answer", "multicast-locator-keys", "query-replies-with-final", "multicast-send-hold", "group-port-kept", "multicast-loopback", "multicast-beside-unicast", "session-groups", "udp-listen", "link-admission", "accept-cookie", "handshake-sieve", "interface-list-no-heap", "face-send-places", "reader-never-waits", "prepared-group-puts", "rx-key-plans", "push-runs", "concurrent-reads", "reassembly-router", "handshake-regions", "lease-expiry-close", "ext-body-rules", "outbound-key-canon", "scouting-ext-read-past"]
+image = "host-windows"
+
+[[form]]
 name = "zenoh-default"
 package = "zenoh"
 about = "The family's zenoh of its default features."
