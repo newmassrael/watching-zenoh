@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Docs: restates P6 put counts of the stream throughput note and S3-6 note §1, §7.2 with today's figures built by the pinned compiler (window 16); the old 2,548/1,968/1,820/1,183 were built with the machine compiler.
+'''
+changes = '''
+docs/design/stream-thr-cpu-1215.md §1; docs/size/steps/s3-6-put-lane.md §1 §7.2.
+'''
+verification = '''
+Lane: 17 static gates rc 0.
+'''
+carry = '''
+none
+'''
