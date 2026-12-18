@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement S3-5c (put-one), complete: a put, a rest put and a window put are written by one body, the Frame head is laid inline by its one caller, a put is written from its head by its one writer, and a window joins its frame in the push's one body; the separate rest-put step, the separate window join, DeadlineAsk and the second Put encoder are deleted. The ABI records rest-puts held in every build without multilink and window-joins (owner-approved 2026-12-17) as revision 122. Measured against the merge-base: api -512, pdef -544, nostd -40, RAM 0; release profile (host-peer-ext-admin, 144 puts a batch) instructions per op: put 2,713 to 2,675, window put 2,025 to 1,987.
+'''
+changes = '''
+crates/wz-session-core send_place, session_actions PushWire, tx_buf, put head; docs/abi records; docs/design one-message-paths, put-transport-one-send; register S3-5c with its pending record.
+'''
+verification = '''
+Coordinator: size-verdict at 560c374d6b (api -512, pdef -544, nostd -40, RAM 0); opcount in the release profile on the merge-base and on the tip; abi-file.sh rc 0 (revision 122, 42 baselines); size_register_gate --check rc 0 on the merged tree. Lane: send_place, ring_lend and head tests; clippy wz-session-core two forms; check wz-capi-pico; 17 static gates rc 0.
+'''
+carry = '''
+S3-6 1b and 1c: put at or under pico (2,227) and window put at or under 1,640 instructions; correct the 1,910 and 1,196 figures in ship_capabilities.toml.
+'''
