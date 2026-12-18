@@ -6,3 +6,9 @@ commit = "41a1a40d6c575feae9d0d20298855df44e5b71ab"
 base = "9b21e34e48b7b9492313b495cd7b23883806286f"
 machine = "mf977c53d872e"
 at = 1797599895
+
+[land]
+candidate = "cc769bff7eee87b7f8260015930a4a0fb57a606c"
+base = "4d6cb5ecbf11c34e8e4847d6ec97487d3be0840a"
+with = [2930]
+at = 1797600121
