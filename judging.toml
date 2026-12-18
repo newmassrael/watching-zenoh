@@ -1,7 +1,0 @@
-value = "66e056f33d828ca35487a1cc9919a29228187f0a"
-at = 1797623023
-
-[[prefixes]]
-items = [2973]
-verdict = "derive-failed"
-said = "the derive actions wz-config-write abi-file file-round size-view regen-codegen crossimpl-links: abi-file failed (exit 1)"
