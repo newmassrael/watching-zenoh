@@ -837,17 +837,23 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// No quiet wait in `arrival` was spent on a link's due word only to read it: a word to be read
 /// anew is read where it lies (`LinkRecord::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
-/// so no step after a wait finds one. The one quiet wait bounded at nothing is
-/// the second face's first, as its link came up: the step that brought it up leaves its row due
-/// at once and its link a deadline reached, which the pass after the wait serves. Turned red by a
-/// wait that leaves a word to be read anew to the pass after it, and by any other wait bounded at
-/// nothing, a spin.
+/// so a step after a wait finds one only where that reading found a deadline reached, which it
+/// leaves to be read anew for the turn that judges it (`TransportTimers::due_ms`) and the wait
+/// bounds at nothing. The one quiet wait bounded at nothing is the second face's first, as its link
+/// came up: the step that brought it up leaves its row due at once and its link a deadline reached,
+/// which the pass after the wait serves; the deadlines the establishment moved, the opening
+/// keep-alive tick ending at it, are served in the walk that took the establishing unit.
+/// Turned red by a wait that leaves an unread word to the pass after it, which bounds that wait at
+/// nothing too, by any other wait bounded at nothing, a spin, and by a step after a wait that finds
+/// a word to be read anew where no wait was bounded at nothing.
 #[cfg(not(wz_owners))]
 fn assert_polls_spent(arrival: &Arrival) {
-    assert_eq!(
-        arrival.rearms_read, 0,
-        "{} due words found to be read anew by a step after a wait",
-        arrival.rearms_read
+    assert!(
+        arrival.rearms_read <= arrival.polls,
+        "{} due words found to be read anew by a step after a wait, past the {} waits bounded at \
+         nothing that found a deadline reached",
+        arrival.rearms_read,
+        arrival.polls
     );
     assert_eq!(
         arrival.polls, 1,
@@ -1300,11 +1306,14 @@ impl Work {
 /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
 /// wake, the one read, the one write and the one try of the face's read slot; its two takes of the
 /// session's lock, the dispatch of the sample and the put's decision, stand for zenoh-pico's two
-/// takes of its session's mutexes. The read pass reads the session's own due off the word its last
-/// hold left, with no take (`SessionDue`), and neither hold reads that due anew:
-/// the dispatch and the put change nothing it is read off (`Timing::left_due_us`).
+/// takes of its session's mutexes. Where a key's Pushes are handed as a run (`wz_push_runs`), each
+/// sample of a steady trip repeats the Push kept on its key and is handed with nothing of the
+/// session held (`Session::begin_repeat`), so the put's decision is the trip's one take. The read
+/// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
+/// and neither hold reads that due anew: the dispatch and the put change nothing it is read off
+/// (`Timing::left_due_us`).
 const ONE_TRIP: Work = Work {
-    takes: 2,
+    takes: if cfg!(wz_push_runs) { 1 } else { 2 },
     waits: 1,
     kept: 1,
     wakes: 1,
@@ -1356,8 +1365,9 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// costs (`Session::pass_on_kept` answering `Gather`), a lock take more or less on either side
 /// (a pass that takes the lock for the session's entry where none came, `Session::end_pass`,
 /// as zenoh-pico's read task does not), a run's end that takes the lock after the callback
-/// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
-/// call, or a hold that reads the session's due whatever it changed (`Timing::left_due_us`).
+/// (`DirectSink::drain_pushes`), a repeat of a kept Push handed under a take of the session
+/// (`Session::begin_repeat`), a put held for another thread rather than written in its own call,
+/// or a hold that reads the session's due whatever it changed (`Timing::left_due_us`).
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(not(wz_owners))]
