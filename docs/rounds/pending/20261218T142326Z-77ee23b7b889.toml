@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+BW-2 to BW-4: the zenoh-pico ABI byte doors let a table, a chain and a payload, slice and string go through one body each; measured on the branch api -1,104, nostd -1,072, pdef -1,120, RAM 0.
+'''
+changes = '''
+wz-capi-pico byte doors; BW-2, BW-3, BW-4 rows and pending records; merge of main.
+'''
+verification = '''
+Merged tip: cargo check wz-capi-pico rc 0, clippy --all-targets -D warnings rc 0, four named tests ran=4 passed; size_register_gate rc 0.
+'''
+carry = '''
+The doors second form folds into the one-owner design.
+'''
