@@ -26,9 +26,11 @@ what a feature adds. Each case of the ledger is a feature bundle, every area of 
 ## What is read, and where it comes from
 
 Each case of capability_cost_gate.py the ledger names (`cases`): the client in its release form,
-the cooperative peer, and `pico-api-coop-nostd`, the Linux twin of the Windows release's
-like-for-like library, whose features that gate reads from the profile the Windows lane builds the
-library from. The cases are defined there and only named here. Each with its zenoh-pico reference,
+the cooperative peer, each with its on-use form, and `pico-api-coop-nostd`, the Linux twin of the
+Windows release's like-for-like library, whose features that gate reads from the profile the
+Windows lane builds the library from. The cases are defined there and only named here, and a case
+there says whether the ledger reads it (`Case.ledger`): the two lists are one, or the ledger is
+refused (`rule_findings`). Each with its zenoh-pico reference,
 built by that gate's own functions (`build`, `pico_reference_build`, `pico_reference_tree`) in
 its environment (`build_env`): the same commands, the same target directory and the same
 reference directory, so in Layer C1cs, after the cost gate built a case, neither is built a second
@@ -2892,6 +2894,11 @@ def pico_case_ids() -> list[str]:
     return [c.id for c in cost.CASES if c.package == "wz-capi-pico"]
 
 
+def ledger_case_ids() -> list[str]:
+    """The cases capability_cost_gate.py says this ledger reads (`Case.ledger`)."""
+    return [c.id for c in cost.CASES if c.ledger]
+
+
 def ledger_cases(table: object) -> dict:
     """The ledger's cases, each id -> its rows by area; empty when it has none that reads."""
     cases = table.get("cases") if isinstance(table, dict) else None
@@ -2903,9 +2910,12 @@ def measure_command(case_id: str) -> str:
     return f"{MEASURE} {case_id}"
 
 
-def rule_findings(table: object, case_ids: Iterable[str]) -> list[str]:
+def rule_findings(table: object, case_ids: Iterable[str],
+                  declared: Iterable[str] | None = None) -> list[str]:
     """What keeps the ledger from being read: its shape, its case, its areas and its rules. Static,
-    so every shard and the selftest run it."""
+    so every shard and the selftest run it. `declared` are the cases the cost gate says the ledger
+    reads (`ledger_case_ids` when None): the ledger's cases are those and no other, so a case
+    added to the cost gate to be read by area is refused until the ledger holds it."""
     where = LEDGER.relative_to(ROOT)
     if not isinstance(table, dict):
         return [f"{where} is missing or is no object: the release library's areas are held there"]
@@ -2919,6 +2929,13 @@ def rule_findings(table: object, case_ids: Iterable[str]) -> list[str]:
     else:
         out += [f"{where}: case {case_id!r} is no pico case of capability_cost_gate.py, whose "
                 f"builds this gate reads" for case_id in cases if case_id not in known]
+        said = set(ledger_case_ids() if declared is None else declared)
+        out += [f"{where}: case {case_id!r} is a pico case of capability_cost_gate.py that does "
+                f"not say ledger=True, the cases this ledger reads"
+                for case_id in cases if case_id in known and case_id not in said]
+        out += [f"{where}: no case {case_id!r}, which capability_cost_gate.py says this ledger "
+                f"reads (ledger=True): add it with every row unfilled, then set its rows from "
+                f"{measure_command(case_id)}" for case_id in sorted(said - set(cases))]
         base = table.get("base_case")
         if not isinstance(base, str) or base not in cases:
             out.append(f"{where}: base_case {base!r} is none of its cases: --per-feature steps "
@@ -3252,8 +3269,9 @@ def row_population_findings(table: object) -> list[str]:
     return out
 
 
-def ledger_findings(table: object, case_ids: Iterable[str]) -> list[str]:
-    return rule_findings(table, case_ids) + row_population_findings(table)
+def ledger_findings(table: object, case_ids: Iterable[str],
+                    declared: Iterable[str] | None = None) -> list[str]:
+    return rule_findings(table, case_ids, declared) + row_population_findings(table)
 
 
 def unclassified_findings(side: str, tallied: Tally, limit: int) -> list[str]:
@@ -7043,10 +7061,11 @@ def cmd_selftest() -> int:
     cases = pico_case_ids()
     expect("the committed ledger is well formed and names pico cases of the cost gate",
            isinstance(committed, dict) and ledger_findings(committed, cases) == [])
-    expect("the committed ledger holds the release client and its on-use form, the cooperative "
-           "peer and the twin of the Windows like-for-like library, and steps from the client",
+    expect("the committed ledger holds the release client and the cooperative peer, each with its "
+           "on-use form, and the twin of the Windows like-for-like library, and steps from the "
+           "client",
            {"pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop",
-            "pico-api-coop-nostd"}
+            "pico-peer-coop-on-use", "pico-api-coop-nostd"}
            <= set(ledger_cases(committed))
            and isinstance(committed, dict)
            and committed.get("base_case") == "pico-client-coop-nostd")
@@ -7097,6 +7116,17 @@ def cmd_selftest() -> int:
         expect("a case that is no pico case of the cost gate is refused",
                any("no pico case" in f
                    for f in broken(lambda t: t["cases"].update({"ghost": {}}))))
+        expect("a case the cost gate says the ledger reads and the ledger lacks is refused, "
+               "naming the command that prints its rows",
+               any(f"no case {held!r}" in f and measure_command(held) in f
+                   for f in broken(lambda t: t["cases"].pop(held))))
+        expect("a pico case of the cost gate the ledger holds and the cost gate does not say it "
+               "reads is refused",
+               any(f"case {held!r} is a pico case" in f and "ledger=True" in f
+                   for f in ledger_findings(committed, cases,
+                                            set(ledger_cases(committed)) - {held})))
+        expect("the cases the cost gate says the ledger reads are the committed ledger's",
+               set(ledger_case_ids()) == set(ledger_cases(committed)))
         expect("an area declared twice is refused",
                any("declared twice" in f
                    for f in broken(lambda t: t["areas"].append(dict(t["areas"][0])))))

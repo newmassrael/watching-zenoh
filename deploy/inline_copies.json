@@ -456,6 +456,7 @@
         "bytes": 604
       }
     },
+    "pico-peer-coop-on-use": null,
     "pico-api-coop-nostd": {
       "wz_host_sync::in_place::drop": {
         "copies": 262,
