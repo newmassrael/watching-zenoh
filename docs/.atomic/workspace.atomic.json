@@ -9786,6 +9786,21 @@
       "carry_forward_bullets": [
         "M1/M2 line readings of assemble and Session::close; OI-7..9 spikes."
       ]
+    },
+    "Round 6314": {
+      "decision_summary": "Reading: OL-4b and OL-5 six-part note (cells-and-checks.md). Neither is a large design: most of the owner bytes are the work itself. OL-4b 300-700, OL-5 500-1,500 on api, together at most 2.2 KB (was 9 KB). Also reads the generic instance excess: api 11,811 / client 3,860 / peer 4,133.",
+      "changes_bullets": [
+        "docs/size/steps/cells-and-checks.md; sessions-one-layer.md section 6 line; register OL-4b, OL-5 ranges and design."
+      ],
+      "verification_bullets": [
+        "Docs and register only; size_register_gate --check and five static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "generic instance excess as a cross-cutting structural lane; OL-8j."
+      ]
     }
   },
   "inventory_entries": {
