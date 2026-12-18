@@ -1422,7 +1422,12 @@ mod tests {
             !reads_in_place::<Listener<Tagged, core::convert::Infallible>, NoCalls>(),
             "a latch of no calls reads no row"
         );
-        let alone = if cfg!(feature = "declaration-aggregation") {
+        // A row the close keeps (`carries-zenoh-session-rules`) is a variant of no payload, as an
+        // aggregate's: it takes the niche or the tag an `Option` of the kind would.
+        let alone = if cfg!(any(
+            feature = "declaration-aggregation",
+            feature = "carries-zenoh-session-rules"
+        )) {
             core::mem::size_of::<Option<Tagged>>()
         } else {
             core::mem::size_of::<Tagged>()

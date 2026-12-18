@@ -6764,7 +6764,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         word: u64,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        self.kept_row(word).map(|(_, found)| found.loan.words())
+        let (_, found) = self.kept_row(word)?;
+        found.callback.closed().then(|| found.loan.words())
     }
 
     /// Let go of the row the session's close kept for its key ([`Going::Closed`]) whose entity's
@@ -6779,8 +6780,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The row the session's close kept ([`Going::Closed`]) whose entity's word is `word`, at the
-    /// word's whole generation, with what it keeps: retired, held in its slot, its callback taken
-    /// by the close, named by the table of a kind the close keeps.
+    /// word's whole generation, with what it keeps: retired, held in its slot, named by the table
+    /// of a kind the close keeps. Its callback is taken by the close, or by the last of its calls
+    /// that still ran at the close as that call ends.
     #[cfg(feature = "carries-zenoh-session-rules")]
     fn kept_row(&self, word: u64) -> Option<(DeclaredRow, &Subscriber<F, P>)> {
         let (row, generation) = DeclaredRow::in_word(word)?;
@@ -6790,8 +6792,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if entities.slots().retired_generation(handle.place()) != Some(generation) {
             return None;
         }
-        let found = entities.retired(handle)?;
-        found.callback.closed().then_some((row, found))
+        entities.retired(handle).map(|found| (row, found))
     }
 
     /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
