@@ -13511,14 +13511,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no row could keep owed is answered as it is read, by the step every session makes.
         let head = match read {
             Some(record) if super::replay::ANSWER_ONCE_ALLOWED && self.answers_current_once() => {
-                match held
-                    .0
-                    .hand()
-                    .owe_link_interest_once(records.face, record, owed.head, keeps)
+                let mut head = owed.head;
+                if let Some(put_off) =
+                    held.0
+                        .hand()
+                        .owe_link_interest_once(records.face, record, &mut head, keeps)
                 {
-                    Ok(put_off) => return put_off,
-                    Err(head) => head,
+                    return put_off;
                 }
+                head
             }
             _ => owed.head,
         };
