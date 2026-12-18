@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Draw the pico C ABI differential's inventory from the pinned zenoh-pico itself (owner, 12-18): the functions a program can bind against the release build of zenoh-pico, as the linker resolves them, not a name-prefix filter. A pico export wz lacks is a red «missing» cell; the not-compared list may grow only where the drawn list grew in the same range.
+'''
+changes = '''
+- scripts/lib/capi_pico_differential.py: --draw/--drawn, missing cells, --added generalised to the drawn list
+- deploy/capi-pico-differential/reference.json drawn from the release build (794 functions, 0 missing, 4 unlinkable)
+- not-compared.toml: 80 header-body lines out, 126 drawn lines in; Zpu lane leg pico-reference
+'''
+verification = '''
+- capi_pico_differential.py --check rc 0 and --selftest OK; module mutations 17/17 killed
+- elf_facts.py and land_preflight.py --selftest OK; lanes_gate.py --check rc 0
+- --draw ran through bx on the release profile build, rc 0
+'''
+carry = '''
+- 791 of 794 functions still have no compared cells; the cell rows grow lane by lane
+- the pico-reference leg has not yet run in a lane; its byte-identity with the committed file is unproven
+'''

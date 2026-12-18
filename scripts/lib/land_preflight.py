@@ -60,11 +60,11 @@ before submission: nothing of them has to wait for the integrator.
      those its crates' manifests give (`sce_feature_model`, gate `model`); and what
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
      `abi`), whose words the landing files into rows that never change; the lines it adds to the
-     list of pico functions not compared with zenoh-pico that no pin move of zenoh-pico brought
-     (`capi_pico_differential.py --added`, gate `pico-diff`); the size steps whose change
-     the item carries and files nowhere (`size_register_gate.py --unfiled`, gate `size`); and what the
-     item puts into the tree that the gates the commit hook asks refuse (`wz-verify change`, gate
-     `change`), where a binary of them is kept;
+     list of pico functions not compared with zenoh-pico for a function the item's drawing of
+     zenoh-pico did not gain (`capi_pico_differential.py --added`, gate `pico-diff`); the size
+     steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
+     `size`); and what the item puts into the tree that the gates the commit hook asks refuse
+     (`wz-verify change`, gate `change`), where a binary of them is kept;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -311,9 +311,10 @@ TIP_GATES = (
             ("python3", "-I", "-B", "scripts/lib/abi_register.py", "--added", "{range}"),
             judge="its filing and the lanes judge it"),
     # No gate of the hook: a line the item adds to the list of the pico functions not compared with
-    # zenoh-pico that no pin move of zenoh-pico brought (capi_pico_differential.py --added). Layer
-    # C0's --check reads one tree and cannot tell why a line is there, so nothing after the landing
-    # judges it, and an item that does not move the list cannot add one.
+    # zenoh-pico for a function the item's drawing of zenoh-pico did not gain
+    # (capi_pico_differential.py --added). Layer C0's --check reads one tree and cannot tell why a
+    # line is there, so nothing after the landing judges it, and an item that does not move the list
+    # cannot add one.
     TipGate("pico-diff", "scripts/lib/capi_pico_differential.py",
             ("python3", "-I", "-B", "scripts/lib/capi_pico_differential.py", "--added", "{range}"),
             reads=("deploy/capi-pico-differential/not-compared.toml",),

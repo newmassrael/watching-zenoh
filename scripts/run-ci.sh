@@ -14224,7 +14224,9 @@ layer_ird_opcount_declare() {
 # play. The library and the programs are built once and played in two parts side by side, every
 # scenario in one of them (`--part` of the runner), each play at ports and groups of its own; the
 # router is made first and handed to both, so neither part makes it while the other starts it. A part's lines are shown
-# whole when it ends. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
+# whole when it ends. The same tree is where the inventory of the pico differential is drawn from
+# (docs/capi-pico-differential.md, 2.1): its zenoh-pico is the release's build of it, so the
+# committed reference is held to what the tree draws, by the pinned compiler. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
 # The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
 layer_zpu_pico_upstream_linux() {
     if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
@@ -14243,6 +14245,9 @@ layer_zpu_pico_upstream_linux() {
     _runci_legs_at_once 2 || return 1
     _runci_leg router -- _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN
     _runci_leg build -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --build-into "$built"
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg pico-reference --after build,zig -- \
+        python3 -I -B scripts/lib/capi_pico_differential.py --drawn "$built"
     _runci_leg part-1 --after router,build -- env WZ_ZENOHD_BIN="$router" \
         bash scripts/pico-upstream-programs.sh --prebuilt "$built" -- --part 1/2 --until "$until" --keep-output "$RUNCI_FAILED_DIR/pico-upstream"
     _runci_leg part-2 --after router,build -- env WZ_ZENOHD_BIN="$router" \
