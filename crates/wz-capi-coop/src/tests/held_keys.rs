@@ -1608,6 +1608,52 @@ fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
     }
 }
 
+/// A filtered declaration leaves the filter's row keeping what the entity's handle reads, before it
+/// answers: the entity's id in the row's facts, the plain way the request states, and the words
+/// the key is lent in, which the answer names. A request stating no way leaves the row the general
+/// one, which is the CONTROL that the way kept is the request's. Turned red by a
+/// `Session::declare_filtered` that writes no id, keeps no way, or names other words.
+#[test]
+fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a put with no options of its own is plain");
+        let stated = engine
+            .declare_filtered(FilteredRequest {
+                plain: Some(params),
+                ..publisher_request("demo/plain/stated", None)
+            })
+            .expect("a filter with room");
+        let general = engine
+            .declare_filtered(publisher_request("demo/plain/general", None))
+            .expect("a filter with room");
+        assert_eq!(engine.filter_key_loan(stated.filter), Some(stated.loan));
+        let facts = engine
+            .filter_facts(stated.filter)
+            .expect("the filter's facts");
+        // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
+        let written = unsafe { *facts.as_ptr() };
+        assert_eq!(written, [stated.entity as usize], "the entity's id");
+        let kept = |filter: wz_capi_port::FilterId| {
+            engine.read_tables(|tables| {
+                core::num::NonZeroU32::new(filter)
+                    .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
+                    .and_then(|handle| tables.write_filter(handle))
+                    .and_then(|row| row.plain())
+                    .map(|way| way.params)
+            })
+        };
+        assert_eq!(kept(stated.filter), Some(params), "the stated way");
+        assert_eq!(kept(general.filter), None, "CONTROL: none stated");
+    });
+}
+
 /// A publisher's request on `keyexpr`, a client's: it always asks, for an aggregated answer.
 fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRequest<'_> {
     FilteredRequest {
@@ -1619,6 +1665,7 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         schema: None,
         links: wz_session_core::link_restriction::EntityLinks::ANY,
         node: None,
+        plain: None,
     }
 }
 

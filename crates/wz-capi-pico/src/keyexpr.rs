@@ -4124,6 +4124,7 @@ mod arena_key_tests {
             schema: None,
             links: wz_session_core::link_restriction::EntityLinks::ANY,
             node: None,
+            plain: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared

@@ -180,6 +180,7 @@ pub(crate) fn declare_filtered(
             schema,
             links,
             node,
+            plain: None,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
     let filter = WriteFilter {

@@ -23023,7 +23023,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its write filter under one take of the session (`Self::declare_row`), in zenoh-pico's order
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_publisher`): the filter's row takes
     /// over the hold of its key's declaration, and its Interest is asked as the request's rule says
-    /// on the session's peers as that take finds them.
+    /// on the session's peers as that take finds them. The row then keeps the entity's id and its
+    /// plain way under one more take, which lends the words of its key.
     #[inline(never)]
     pub fn declare_filtered(
         &self,
@@ -23038,6 +23039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             schema,
             links,
             node,
+            plain,
         } = request;
         let stated = KeyStated::Own {
             cut: wz_capi_port::OwnPrefix::Whole,
@@ -23078,13 +23080,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(DeclareRefusal::Entity(refused));
             }
         }
+        // Every write names the key as the filter's own declaration does, holding nothing: the
+        // filter's row holds the declaration, which covers the whole key.
+        let own = stepped.own.unwrap_or_default();
+        let entity = stepped.id;
+        let key = declared.key;
+        // What the filter's row keeps of the entity, under one take: its id, and its plain way
+        // where a declaration names the key; and the words the door lends the key in. A row gone
+        // since, or a key no record keeps, refuses the entity as a closed session's.
+        let loan = row_of(filter).zip(self.live()).and_then(|(handle, core)| {
+            let tables = tables(&core.0.app);
+            let row = tables.write_filter(handle).filter(|_| !key.is_absent())?;
+            // SAFETY: the words lie in the filter's row, which stands under this hold, and no
+            // one reads them before the entity's handle is handed out.
+            unsafe { row.facts().as_ptr().write([entity as usize]) };
+            if let Some(params) = plain.filter(|_| own.id != 0) {
+                tables.keep_write_filter_plain(handle, Some((params, own)));
+                core.0.engine.republish();
+            }
+            Some(row.key_loan())
+        });
+        let Some(loan) = loan else {
+            self.undeclare_write_filter(filter);
+            return Err(DeclareRefusal::Entity(Declined::Closed));
+        };
         Ok(wz_capi_port::DeclaredFiltered {
             filter,
-            entity: stepped.id,
-            key: declared.key,
-            // Every write names the key as the filter's own declaration does, holding nothing:
-            // the filter's row holds the declaration, which covers the whole key.
-            own: stepped.own.unwrap_or_default(),
+            entity,
+            key,
+            own,
+            loan,
         })
     }
 
