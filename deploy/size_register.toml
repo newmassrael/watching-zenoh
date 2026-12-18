@@ -21,7 +21,7 @@ about = "a handshake longer than the link's buffer read through, extensions pass
 id = "scouting"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::"]
+wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::", "::lookup_turn\\b"]
 pico = ["scout", "_z_hello", "copy_hello"]
 about = "scouting and the open's lookup of a node: the stepped scout's port, the windows, the Hello tables, the multicast sockets"
 
@@ -63,7 +63,7 @@ about = "a group (multicast) session: its join, its members, its step"
 id = "query"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer(?!_dial\\b|_on\\b)", "_gets", "get_call", "selector_params", "lent_request", "::end_hold\\b", "::end_held\\b", "::send_final\\b", "keep_final", "next_get_to_end", "column_row", "column_hold_of", "column::finisher", "hand_admitted", "lent_response::"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "begin_issue", "settle_issue", "owe_leg", "settle_get", "answer(?!_dial\\b|_on\\b)", "_gets", "get_call", "selector_params", "lent_request", "::end_hold\\b", "::end_held\\b", "::send_final\\b", "keep_final", "next_get_to_end", "column_row", "column_hold_of", "column::finisher", "hand_admitted", "lent_response::", "RequestLeg"]
 pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query", "pending_queries", "_z_err_encode", "_z_value_"]
 about = "gets, queries, queryables and their replies"
 
@@ -71,7 +71,7 @@ about = "gets, queries, queryables and their replies"
 id = "tasks"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["start_reader", "stop_reader", "start_ticker", "stop_ticker", "InCallback", "Cancellation", "cancel", "zp_start_read_task", "zp_stop_read_task", "zp_read_task_is_running", "handlers::", "_z_fifo_mt", "OpenClosures", "CountIn"]
+wz = ["start_reader", "stop_reader", "start_ticker", "stop_ticker", "InCallback", "Cancellation", "cancel", "zp_start_read_task", "zp_stop_read_task", "zp_read_task_is_running", "\\bzp_read\\b", "\\bzp_spin_once\\b", "handlers::", "_z_fifo_mt", "OpenClosures", "CountIn"]
 pico = ["zp_start_read_task", "zp_stop_read_task", "zp_start_lease_task", "zp_stop_lease_task", "_zp_read_task", "_zp_lease_task", "cancellation", "zp_spin_once", "zp_read", "zp_send_keep_alive", "zp_send_join"]
 about = "the reader and the ticker: their starts, stops and the callback hand-off"
 
@@ -111,7 +111,7 @@ about = "a received message dispatched to the plane that reads it"
 id = "declare"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row"]
+wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row", "EntityHandle>::key_loan\\b", "LentDeclaration>::lay\\b"]
 pico = ["declare", "_z_register_", "_z_unregister_", "resource", "_z_get_resource", "subscription", "_z_prune_declaration", "_z_subscriber", "z_subscriber_", "z_publisher_id", "z_internal_subscriber_check", "z_internal_publisher_check", "_z_keyexpr_wire_declaration", "_z_filter_target"]
 about = "own declarations, their tables and their keys"
 
@@ -119,7 +119,7 @@ about = "own declarations, their tables and their keys"
 id = "publish-tx"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["fan_out", "put_on", "TxRoute", "send_as", "hand_lent", "decide_put", "decide_alone", "send_on_links", "call_pinned", "put_leg", "leg_of", "chain_from", "send_place", "tx_ring", "LinkLeg", "publish", "send_push", "write_owed", "tx_slot", "tx_lend", "next_peer", "pin_walk", "chunks::", "batch_link", "batch_door", "session_write", "SendParts", "WaitingOnSet", "behind_waiting_sends", "RoomTable", "look_for_room", "SiteSend", "WaitRoom", "LegAfterTake", "::send_by_passes\\b", "wait_links_room", "faces_reached", "live_to_send", "TxBuf", "TxRegion", "lent_push::", "QosLevels", "PublisherQos", "PlainPublisher", "put_options", "pubsub::write_family", "SampleParts", "life_refusal", "count_held_back", "push_held", "ReachEngine", "reach::clear_row", "reach::let_go_unfilled", "handed::"]
+wz = ["fan_out", "put_on", "TxRoute", "send_as", "hand_lent", "decide_put", "decide_alone", "send_on_links", "call_pinned", "put_leg", "leg_of", "chain_from", "send_place", "tx_ring", "LinkLeg", "publish", "send_push", "write_owed", "tx_slot", "tx_lend", "next_peer", "pin_walk", "chunks::", "batch_link", "batch_door", "session_write", "SendParts", "WaitingOnSet", "behind_waiting_sends", "RoomTable", "look_for_room", "SiteSend", "WaitRoom", "LegAfterTake", "::send_by_passes\\b", "wait_links_room", "faces_reached", "live_to_send", "TxBuf", "TxRegion", "lent_push::", "QosLevels", "PublisherQos", "PlainPublisher", "put_options", "pubsub::write_family", "SampleParts", "life_refusal", "count_held_back", "push_held", "ReachEngine", "reach::clear_row", "reach::let_go_unfilled", "handed::", "put::leg_outcome\\b"]
 pico = ["_z_write", "_z_send_", "_z_transport_tx", "_z_link_send", "_z_publisher", "_z_wbuf", "prepare_wbuf", "finalize_wbuf", "_z_push_body_encode", "deliver_push_locally", "z_internal_sample_check"]
 about = "a put decided, placed and sent"
 
@@ -135,7 +135,7 @@ about = "the faces of a session: accept, the second link to a node, the face tab
 id = "open-close"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b"]
+wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b", "process_limits::snapshot::take\\b"]
 pico = ["^_z_open$", "_z_session_init", "_z_close", "_z_session_clear", "_z_session_close", "_z_open_locators", "^z_open$", "^z_close$", "_z_config", "_z_open_socket", "_z_info", "fetch_zid", "info_session", "z_session_drop", "_z_session_is_closed", "_z_session_generate_zid", "_z_session_weak_upgrade", "_z_init_logger"]
 about = "the session opened and closed, its arena and its plan"
 
@@ -248,7 +248,7 @@ id = "connectivity"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
 # After interest-replay, which takes the tells of the declarations named tell_faces_*.
-wz = ["::tell_faces\\b", "next_face_change", "z_info_links", "z_info_transports", "tell_hub", "connectivity::", "face_link_at"]
+wz = ["::tell_faces\\b", "next_face_change", "z_info_links", "z_info_transports", "tell_hub", "connectivity::", "face_link_at", "Telling>::read_row\\b", "face_listener_rows::", "StatePlaces>::faces\\b"]
 pico = ["connectivity", "z_info_links", "z_info_transports"]
 about = "the faces' watchers: a link or a transport that came up or went, told to its listeners"
 
