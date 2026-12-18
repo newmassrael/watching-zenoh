@@ -126,10 +126,14 @@ zenoh-pico's client opens its link before it creates the transport that holds it
    `LinkShape::buffers`, `LinkShape::datagram_buffers`, the buffers carried by `made_now` and
    let go on its refusals, `IpLinks::dial_buffers` outside `dial-in-flight`. Target:
    `begin_initiator_for` 1,500 / 2,200 / 2,250.
-3. **One datagram open** (`lo-3`, to read before a spike): `PosixUdpSocket::open` and
-   `bind_on_interface` as one body that walks the interfaces only when the endpoint names one, as
-   `_z_udp_unicast_open` does. `drv-K1` (`driver-links.md` § 7.4) closed binding from the entry
-   by reading; this step is the open and the interface walk in one body, not the bind.
+3. **One datagram open** (`lo-3`, withdrawn by reading): `PosixUdpSocket::open` and
+   `bind_on_interface` as one body, as `_z_udp_unicast_open` is. In the client `bind_on_interface`
+   is 659 B, of which its own lines (`net.rs` 960 to 977) and the interface's lookup
+   (`first_interface_in`, `interface_named`) are about 450, and `set_multicast_interface` 55: the
+   work zenoh-pico's open spends about 470 B of its 590 on (the `getifaddrs` walk, the bind,
+   `IP_MULTICAST_IF`). `open`'s 356 B carry what pico's does not: the port read back
+   (`getsockname`, lines 1016 to 1022, about 85 B), which the link's locator reads. One body
+   saves a call's frame, tens of bytes, as `drv-K1` (`driver-links.md` § 7.4) found for the bind.
 
 Target per case after 1 and 2: OPEN over by about 3,700 / 3,300 / 3,500 (api / client / peer), estimates until `lo-1` and `lo-2` are measured.
 What is left is work zenoh-pico's preset does not do in this cell (the dial under way, the
@@ -142,4 +146,4 @@ address walk of a host's names, the interface bound by device) or does in its se
 |---|---|---|---|---|
 | `lo-1` | `links-open-e2-1218` (`749b6d5d58`) | `I33ac245a45ed5092bb400a8ae44afbe20a11674c` | 150 to 300 | pending |
 | `lo-2` | `links-open-e1-1218` (`9ec6618452`) | `I0445286c04748a1bdb491ae6bcf626a490318ea9` | 250 to 450 | pending |
-| `lo-3` | none | none | 150 to 300 | not read |
+| `lo-3` | none | none | withdrawn | tens of bytes, by reading |
