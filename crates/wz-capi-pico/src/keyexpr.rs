@@ -316,7 +316,7 @@ pub(crate) unsafe fn write_row_owner(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     engine: &crate::session::EngineHold,
 ) {
-    // SAFETY: the caller's: the words are a key's six laid out as the session lends them (the
+    // SAFETY: the caller's: the words are a key's five laid out as the session lends them (the
     // assertion beside `DeclaredKeyexpr`), of which the engine's slot alone is written; the holder
     // copied there counts nothing and is never dropped, the words never being let go of as a key.
     unsafe {
@@ -336,7 +336,7 @@ pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
     if ke.is_null() || (*ke)._state.is_null() {
         return None;
     }
-    // SAFETY: a loan whose slot 3 names an engine is the first four words of a key's six, live
+    // SAFETY: a loan whose slot 3 names an engine is the first four words of a key's five, live
     // while the loan is (the caller's).
     Some(unsafe { &*ke.cast::<DeclaredKeyexpr>() })
 }
@@ -442,10 +442,10 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
     }
 }
 
-/// A key the program owns, laid out over the six words of its `z_owned_keyexpr_t`, and kept by an
-/// object that keeps a key of its own: the OWNED literal plus the declaration that covers a prefix
-/// of it, if any, as zenoh-pico's `_z_declared_keyexpr_t` is (`{ _declaration, _inner }`). An
-/// entity the session records keeps none: the record keeps its key.
+/// A key the program owns, laid out over the first five words of its `z_owned_keyexpr_t`, and kept
+/// by an object that keeps a key of its own: the OWNED literal plus the declaration that covers a
+/// prefix of it, if any, as zenoh-pico's `_z_declared_keyexpr_t` is (`{ _declaration, _inner }`).
+/// An entity the session records keeps none: the record keeps its key.
 ///
 /// Owned, not borrowed, and that is the difference between this and the view type. pico's
 /// `z_declare_keyexpr` produces a value that outlives the string the caller built it from —
@@ -453,18 +453,23 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
 /// so a borrow here would be a dangling read waiting for a caller that frees first.
 ///
 /// It is its words, as pico's key is its own 48 bytes, and holds no pointer to itself, so a program
-/// that copies the struct moves the key whole:
+/// that copies the struct moves the key whole. The struct's sixth word is no part of the key: it is
+/// written zero with every key put in a program's struct ([`owned_keyexpr_at`]), and an entity's row
+/// lends its key in five words alone
+/// ([`KEY_LOAN_WORDS`](wz_session_core::session_tables::KEY_LOAN_WORDS)):
 ///
 /// | word | holds |
 /// |------|-------|
 /// | 0, 1 | the text, start and length ([`HeldKey`]): the declaration's row's key for a key it covers whole, else a block of the session's key arena or a copy of its own |
 /// | 2    | the address of the declaration's count, `0` for none, the proof marks in its low bits ([`PROVEN`]) once the key lies where a program holds it |
 /// | 3    | the engine the text lies in, null for a copy of its own |
-/// | 4    | unread: the bytes the declaration covers are its row's key's length, read at its count ([`covers_at`]) |
-/// | 5    | the row of the declaration, none for a hold that holds nothing |
+/// | 4    | the row of the declaration, none for a hold that holds nothing |
+///
+/// How many bytes of the key the declaration covers is its row's key's length, read at its count
+/// ([`covers_at`]), and no word of the key's.
 ///
 /// A loan of it is the key itself ([`declared_of`]): slots 0 to 3 are the loan's, and slot 3, the
-/// engine, is what tells it from a view (null). An entity's key is lent in the same six words, in
+/// engine, is what tells it from a view (null). An entity's key is lent in the same five words, in
 /// its row, which the session writes but for the engine ([`write_row_owner`]), so every loan that
 /// names an engine is read as one form.
 #[repr(C)]
@@ -472,13 +477,24 @@ pub(crate) struct DeclaredKeyexpr {
     text: HeldKey,
     marks: usize,
     engine: Option<crate::session::EngineHold>,
-    unread: usize,
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
 }
 
+/// A key as a program's owned struct holds it: the key's words and the struct's one word past them,
+/// which holds nothing of the key and is written zero with it, so every word of a struct a key was
+/// put in is written, and a program that copies or compares the struct whole reads no word left
+/// unwritten. Written by [`owned_keyexpr_at`] alone.
+#[repr(C)]
+struct OwnedWords {
+    key: DeclaredKeyexpr,
+    spare: usize,
+}
+
 const _: () = assert!(
-    core::mem::size_of::<DeclaredKeyexpr>() == core::mem::size_of::<z_owned_keyexpr_t>()
-        && core::mem::align_of::<DeclaredKeyexpr>() == core::mem::align_of::<z_owned_keyexpr_t>()
+    core::mem::size_of::<OwnedWords>() == core::mem::size_of::<z_owned_keyexpr_t>()
+        && core::mem::align_of::<OwnedWords>() == core::mem::align_of::<z_owned_keyexpr_t>()
+        && core::mem::offset_of!(OwnedWords, spare) == core::mem::size_of::<[usize; 5]>()
+        && core::mem::size_of::<DeclaredKeyexpr>() == core::mem::size_of::<[usize; 5]>()
         && core::mem::offset_of!(DeclaredKeyexpr, text)
             == core::mem::offset_of!(z_owned_keyexpr_t, _start)
         && core::mem::size_of::<HeldKey>() == core::mem::size_of::<[usize; 2]>()
@@ -490,14 +506,13 @@ const _: () = assert!(
             == core::mem::size_of::<usize>()
         && core::mem::size_of::<z_loaned_keyexpr_t>() == core::mem::size_of::<[usize; 4]>()
         && core::mem::size_of::<DeclaredKeyexpr>()
-            <= core::mem::size_of::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>()
+            == core::mem::size_of::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>()
         && core::mem::align_of::<DeclaredKeyexpr>() <= core::mem::align_of::<usize>()
         // Each slot where the session's loan of an entity's key puts it
         // (`wz_session_core::session_tables::KeyLoan`).
         && core::mem::offset_of!(DeclaredKeyexpr, marks) == core::mem::size_of::<[usize; 2]>()
         && core::mem::offset_of!(DeclaredKeyexpr, engine) == core::mem::size_of::<[usize; 3]>()
-        && core::mem::offset_of!(DeclaredKeyexpr, unread) == core::mem::size_of::<[usize; 4]>()
-        && core::mem::offset_of!(DeclaredKeyexpr, row) == core::mem::size_of::<[usize; 5]>()
+        && core::mem::offset_of!(DeclaredKeyexpr, row) == core::mem::size_of::<[usize; 4]>()
 );
 
 impl DeclaredKeyexpr {
@@ -560,7 +575,6 @@ impl DeclaredKeyexpr {
             text,
             marks,
             engine,
-            unread: 0,
             row,
         })
     }
@@ -948,8 +962,8 @@ impl Drop for PlacedHold {
     }
 }
 
-/// The key a program's owned struct `key` is, read where it lies: the six words of a key are the
-/// key whatever it holds, which a loan names only for a key that holds an engine ([`declared_of`]).
+/// The key a program's owned struct `key` is, read where it lies: the first five words of the struct
+/// are the key whatever it holds, which a loan names only for a key that holds an engine ([`declared_of`]).
 #[cfg(test)]
 pub(crate) fn owned_key(key: &z_owned_keyexpr_t) -> &DeclaredKeyexpr {
     // SAFETY: an owned struct is laid out as a key (the assertion beside `DeclaredKeyexpr`), and
@@ -1417,7 +1431,7 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
 /// # Safety
 /// `block` is a live owned key's block (its first word, the text, not null), let go of once.
 unsafe fn release_key(block: *mut u8) -> ZResult {
-    // SAFETY: the caller's: the block is a live key's six words, dropped once, here.
+    // SAFETY: the caller's: the block is a live key's words, dropped once, here.
     unsafe { core::ptr::drop_in_place(block.cast::<DeclaredKeyexpr>()) };
     Z_OK
 }
@@ -1461,8 +1475,9 @@ pub const Z_KEYEXPR_INTERSECTION_LEVEL_INCLUDES: z_keyexpr_intersection_level_t 
 /// They are equal.
 pub const Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS: z_keyexpr_intersection_level_t = 3;
 
-/// Write `key` where the program holds it, `dst`, replacing whatever `dst` held: its six words
-/// are the key ([`DeclaredKeyexpr`]), which the program owns from here on, with `proof`, what its
+/// Write `key` where the program holds it, `dst`, replacing whatever `dst` held: its first five
+/// words are the key ([`DeclaredKeyexpr`]), which the program owns from here on, and its sixth is
+/// written zero ([`OwnedWords`]); with `proof`, what its
 /// constructor proved of the text ([`proof_of_canon`]), `0` for nothing, in the low bits of slot 2.
 /// A key's wire form is asked of the key ([`wire_key_of`]), which is the only place that can tell
 /// a whole-key declaration from a prefix one.
@@ -1470,12 +1485,12 @@ pub const Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS: z_keyexpr_intersection_level_t = 
 /// # Safety
 /// `dst` is valid and writable, and holds no live key (null, or one let go of).
 unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr, proof: usize) {
-    let at = dst.cast::<DeclaredKeyexpr>();
-    // SAFETY: the caller's: the struct is the key's six words, laid out as the key is (the
-    // assertion beside `DeclaredKeyexpr`), and holds nothing to let go of.
+    let at = dst.cast::<OwnedWords>();
+    // SAFETY: the caller's: the struct is laid out as a key and its one word past it (the
+    // assertion beside `OwnedWords`), and holds nothing to let go of.
     unsafe {
-        at.write(key);
-        (*at).marks |= proof;
+        at.write(OwnedWords { key, spare: 0 });
+        (*at).key.marks |= proof;
     }
 }
 
@@ -3606,6 +3621,80 @@ mod arena_key_tests {
             );
             drop(engine);
         }
+    }
+
+    /// The one word of a program's owned struct past the key's five is written zero wherever a key
+    /// is put in the struct ([`owned_keyexpr_at`], the one writer of it): over a struct whose every
+    /// word held something else, by the writer itself, and by each door that makes a key (of a
+    /// text, of a text canonized, a copy, a concatenation, a join, a declaration), and a door
+    /// refused leaves the null key, whose words are all written. So a program that copies or
+    /// compares the struct whole reads no word left unwritten. Turned red by the writer putting the
+    /// key alone (`at.write(key)` in place of `OwnedWords`), which leaves the word the struct held.
+    #[test]
+    fn every_owned_key_writes_the_word_past_the_key() {
+        const SPARE: usize = 5;
+        const HELD: usize = 0xA5A5;
+        // A struct whose every word holds something a door must write over.
+        let held = || {
+            // SAFETY: the struct is six words of plain data, any value of which is a struct a door
+            // writes over without reading.
+            unsafe { core::mem::transmute::<[usize; 6], z_owned_keyexpr_t>([HELD; 6]) }
+        };
+        let spare = |key: &z_owned_keyexpr_t| {
+            // SAFETY: the struct is six words, each written by the door that made it.
+            unsafe { core::mem::transmute_copy::<z_owned_keyexpr_t, [usize; 6]>(key)[SPARE] }
+        };
+        let (session, engine) = listening();
+        // SAFETY: every pointer is to a live value of this frame; each key a door made is dropped
+        // once, and the session outlives every key declared on it.
+        unsafe {
+            let mut own = held();
+            let made = DeclaredKeyexpr::made_of(None, "demo/spare/own").expect("the test's heap");
+            owned_keyexpr_at(&mut own, made, 0);
+            assert_eq!(spare(&own), 0, "the writer itself");
+            assert_eq!(
+                owned_key(&own).literal(),
+                "demo/spare/own",
+                "CONTROL: the key"
+            );
+            let mut view: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, c"demo/spare".as_ptr()),
+                Z_OK
+            );
+            let mut keys = [(); 7].map(|()| held());
+            let codes = [
+                z_keyexpr_from_str(&mut keys[0], c"demo/spare/a".as_ptr()),
+                z_keyexpr_from_str_autocanonize(&mut keys[1], c"demo/**/**".as_ptr()),
+                z_keyexpr_clone(&mut keys[2], z_keyexpr_loan(&own)),
+                z_keyexpr_concat(&mut keys[3], z_keyexpr_loan(&own), c"/b".as_ptr(), 2),
+                z_keyexpr_join(
+                    &mut keys[4],
+                    z_keyexpr_loan(&own),
+                    z_view_keyexpr_loan(&view),
+                ),
+                z_declare_keyexpr(
+                    z_session_loan(&session),
+                    &mut keys[5],
+                    z_view_keyexpr_loan(&view),
+                ),
+                z_keyexpr_from_str(&mut keys[6], core::ptr::null()),
+            ];
+            assert_eq!(
+                codes,
+                [Z_OK, Z_OK, Z_OK, Z_OK, Z_OK, Z_OK, Z_ERR_NULL],
+                "CONTROL: six keys made and one refused"
+            );
+            for (at, key) in keys.iter().enumerate() {
+                assert_eq!(spare(key), 0, "door {at}");
+            }
+            for key in &mut keys {
+                z_keyexpr_drop(z_keyexpr_move(key));
+            }
+            z_keyexpr_drop(z_keyexpr_move(&mut own));
+        }
+        drop(engine);
+        close(session);
     }
 
     /// Close and let go of a session [`listening`] opened.

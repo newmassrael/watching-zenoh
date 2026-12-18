@@ -5307,8 +5307,8 @@ fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
         .handle;
     let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
     assert_eq!(
-        KEY_LOAN_WORDS, 6,
-        "a key's six words: the loan's four, the declaration's cover and its row"
+        KEY_LOAN_WORDS, 5,
+        "a loan's five words: the four a key is lent in and the declaration's row"
     );
     // The text the words lend, read where they say it lies.
     let lent = |words: NonNull<[usize; KEY_LOAN_WORDS]>| {
@@ -5323,16 +5323,12 @@ fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
     // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
     unsafe {
         let words = *at.as_ptr();
-        assert_eq!(
-            words[2..],
-            [0; 4],
-            "no declaration, no owner, nothing covered"
-        );
+        assert_eq!(words[2..], [0; 3], "no declaration, no owner, no row");
         (*at.as_ptr())[3] = 0xA9;
         assert_eq!((*at.as_ptr())[3], 0xA9, "the owner, where it is written");
         assert_eq!(
-            [(*at.as_ptr())[2], (*at.as_ptr())[4], (*at.as_ptr())[5]],
-            [0; 3],
+            [(*at.as_ptr())[2], (*at.as_ptr())[4]],
+            [0; 2],
             "the owner's write touches no other word"
         );
     }
@@ -5425,8 +5421,7 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     assert_eq!(words[1], "demo/x".len(), "text");
     assert_eq!(words[2], count_of(&tables, prefix.handle), "count");
     assert_eq!(words[3], 0, "owner");
-    assert_eq!(words[4], 0, "unread");
-    assert_eq!(words[5], held_word(prefix.handle), "row");
+    assert_eq!(words[4], held_word(prefix.handle), "row");
 
     let owning = KeyForm {
         own: Some(OwnDeclaration::held(own.handle)),
@@ -5435,13 +5430,13 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     let token = tables.declare_token("demo/own", owning).unwrap();
     let words = words_of(&tables, DeclaredRow::of(token.handle));
     assert_eq!(words[2], count_of(&tables, own.handle), "own");
-    assert_eq!(words[5], held_word(own.handle), "own");
+    assert_eq!(words[4], held_word(own.handle), "own");
 
     let bare = tables
         .declare_subscriber("demo/y", Locality::Any, KeyForm::default(), 2)
         .unwrap();
     let words = words_of(&tables, DeclaredRow::of(bare.handle));
-    assert_eq!(words[2..], [0; 4], "CONTROL: lent with no declaration");
+    assert_eq!(words[2..], [0; 3], "CONTROL: lent with no declaration");
 }
 
 /// A key named by a declaration on a set is lent as its text alone (`link-sets`): the program
@@ -5476,8 +5471,8 @@ fn a_key_named_by_a_declaration_on_a_set_is_lent_as_its_text_alone() {
     let words = words_of(&tables, DeclaredRow::of(set.handle));
     assert_eq!(words[1], "demo/x".len(), "text");
     assert_eq!(
-        [words[2], words[4], words[5]],
-        [0; 3],
+        [words[2], words[4]],
+        [0; 2],
         "a set's declaration lends nothing"
     );
     let every = tables

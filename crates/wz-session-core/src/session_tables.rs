@@ -1567,12 +1567,13 @@ impl KeyexprCount {
     }
 }
 
-/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the six of a
-/// key as that ABI keeps one, the four of the loan of the entity's key it hands out a pointer to
-/// and the two that name the rest of the declaration the key is lent with, so a loan is read where
-/// it lies, as any key of that ABI is, with no lookup of the row. The key's text and the
-/// declaration stay the row's own ([`EntityKey`]'s): the words name them and hold neither.
-pub const KEY_LOAN_WORDS: usize = 6;
+/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of
+/// the loan of the entity's key it hands out a pointer to and the one that names the row of the
+/// declaration the key is lent with, so a loan is read where it lies, as any key of that ABI is,
+/// with no lookup of the row. The key's text and the declaration stay the row's own
+/// ([`EntityKey`]'s): the words name them and hold neither. A key the program owns may take more
+/// words than these; what lies past them is no part of a key.
+pub const KEY_LOAN_WORDS: usize = 5;
 
 /// The loan of an entity's key, kept in the entity's row and read by the ABI that declared it where
 /// it lies while the row stands: the key a door hands out a pointer to, laid out as [`LentKey`]
@@ -1585,22 +1586,27 @@ pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
 
 /// The words of a key loan ([`KeyLoan`]), in the order a C ABI's key keeps them: the key's text,
 /// the address of the count of the declaration it is lent with (`0` for none, its low bits left
-/// clear for the ABI's marks), the owner, a word the ABI's key keeps that the loan leaves alone,
-/// as the owner's (how many bytes of the key the declaration covers is read at its count,
-/// [`KeyexprCount::covers`]), and the declaration's row.
+/// clear for the ABI's marks; how many bytes of the key the declaration covers is read at that
+/// count, [`KeyexprCount::covers`]), the owner, and the declaration's row.
 #[repr(C)]
 struct LentKey {
     text: *const u8,
     len: usize,
     count: usize,
     owner: usize,
-    unread: usize,
     held: Option<KeyexprHandle>,
 }
 
 const _: () = assert!(
     core::mem::size_of::<LentKey>() == core::mem::size_of::<[usize; KEY_LOAN_WORDS]>()
         && core::mem::align_of::<LentKey>() <= core::mem::align_of::<[usize; KEY_LOAN_WORDS]>()
+);
+
+// Each entity's row keeps its loan in five words, of the alignment of a word: one word fewer than
+// a key the program owns, 8 bytes a row on a 64-bit target and 4 on a 32-bit one.
+const _: () = assert!(
+    core::mem::size_of::<KeyLoan>() == 5 * core::mem::size_of::<usize>()
+        && core::mem::align_of::<KeyLoan>() == core::mem::align_of::<usize>()
 );
 
 /// What a hold on a key expression declaration asks of its session ([`KeyHold`]): the session's
@@ -1769,8 +1775,8 @@ impl KeyLoan {
     }
 
     /// Write the loan of `text`, lent with `held` (the declaration's row and the count of its
-    /// holders where the row keeps it), the text alone for none: every word but the owner's and the
-    /// one the ABI reads no more, which stay as they were.
+    /// holders where the row keeps it), the text alone for none: every word but the owner's, which
+    /// stays as it was.
     ///
     /// # Safety
     /// No loan of the words was handed out yet and nothing else reaches them meanwhile; `text`
