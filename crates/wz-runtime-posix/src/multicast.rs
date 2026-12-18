@@ -310,7 +310,7 @@ impl<E: CallFailure> fmt::Display for MulticastError<E> {
 /// applied (upstream warns that it cannot), and the membership is installed on the pinned
 /// interface (upstream joins an IPv6 group on interface 0 whatever `iface` names), so `#iface=`
 /// means the same thing for either family. A link's is laid once before either of its sockets exists
-/// (`Plan::of_link`), so the host's interfaces are read for it once and every refusal a key can
+/// (`Plan::link_into`), so the host's interfaces are read for it once and every refusal a key can
 /// give comes before a membership; a scouting window's sockets are made by a plan of no key or of
 /// one address. Each socket's one body reads the part it needs: the joined socket the interface,
 /// the groups and the hop limit ([`joined_on`]), the send socket the address, the egress and the
@@ -421,8 +421,11 @@ impl<'a> Plan<'a> {
     /// locator with no key is, with a warning. Every `#join=` group is shown to be of the family
     /// before any membership is installed: a receiver joined to some of what it was told looks
     /// configured and is not.
-    fn resolve(group: IpAddr, cfg: &SocketConfig<'a>) -> Result<Self, PlanError> {
-        let v6 = group.is_ipv6();
+    ///
+    /// Read into the plan where its caller holds it, an unpinned plan of the group
+    /// ([`Self::unpinned`]): a plan returned by value was a copy at each step of the open.
+    fn resolve_into(&mut self, cfg: &SocketConfig<'a>) -> Result<(), PlanError> {
+        let v6 = self.group.is_ipv6();
         #[cfg(feature = "interface-rule")]
         if let Some(steps) = cfg
             .iface
@@ -437,11 +440,9 @@ impl<'a> Plan<'a> {
             if cfg.extra_joins.iter().any(|join| join.is_ipv6() != v6) {
                 return Err(PlanError::Join);
             }
-            return Ok(Self {
-                group,
-                iface: Some(chosen),
-                joins: cfg.extra_joins,
-            });
+            self.iface = Some(chosen);
+            self.joins = cfg.extra_joins;
+            return Ok(());
         }
         let iface = match cfg.iface.map(|iface| (iface, iface_selector(iface, v6))) {
             None => None,
@@ -457,11 +458,17 @@ impl<'a> Plan<'a> {
         if cfg.extra_joins.iter().any(|join| join.is_ipv6() != v6) {
             return Err(PlanError::Join);
         }
-        Ok(Self {
-            iface,
-            joins: cfg.extra_joins,
-            ..Self::unpinned(group)
-        })
+        self.iface = iface;
+        self.joins = cfg.extra_joins;
+        Ok(())
+    }
+
+    /// [`Self::resolve_into`] of an unpinned plan of `group`, as a value.
+    #[cfg(all(test, unix, feature = "host-multicast"))]
+    fn resolve(group: IpAddr, cfg: &SocketConfig<'a>) -> Result<Self, PlanError> {
+        let mut plan = Self::unpinned(group);
+        plan.resolve_into(cfg)?;
+        Ok(plan)
     }
 
     /// A plan of `group` that pins no interface, joins no other group, sets no hop limit and sends
@@ -615,8 +622,16 @@ pub struct Bound<S> {
 
 impl<'a> Plan<'a> {
     /// The plan of a link of `group` as `cfg` states it, laid on the host's interfaces now.
+    #[cfg(all(test, unix, feature = "host-multicast"))]
     fn of_link(group: IpAddr, cfg: &SocketConfig<'a>) -> Result<Self, PlanError> {
-        let plan = Self::resolve(group, cfg)?;
+        let mut plan = Self::unpinned(group);
+        plan.link_into(cfg)?;
+        Ok(plan)
+    }
+
+    /// Read `cfg` into this unpinned plan as a link's ([`Self::of_link`]), where its caller holds it.
+    fn link_into(&mut self, cfg: &SocketConfig<'a>) -> Result<(), PlanError> {
+        self.resolve_into(cfg)?;
         // A build without `multicast-locator-keys` states no hop limit and no send address, so the
         // plan is laid on the interface alone, as zenoh-pico's open binds the interface's address.
         #[cfg(feature = "multicast-locator-keys")]
@@ -625,8 +640,21 @@ impl<'a> Plan<'a> {
         let (hops, bind) = (None, None);
         // Read on the plan the keys made, before the host's interface is taken: the default is
         // the choice nobody made.
-        plan.require_chosen_interface(cfg)?;
-        plan.laid(hops, bind, interfaces::link_interface, holders_of)
+        self.require_chosen_interface(cfg)?;
+        self.lay(hops, bind, interfaces::link_interface, holders_of)
+    }
+
+    /// [`Self::lay`] of `self`, as a value.
+    #[cfg(all(test, unix, feature = "host-multicast"))]
+    fn laid(
+        mut self,
+        hops: Option<u8>,
+        bind: Option<SocketAddr>,
+        host: impl FnOnce(bool) -> Result<Option<MulticastInterface>, IfaceResolveError>,
+        holders: impl FnOnce(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError>,
+    ) -> Result<Self, PlanError> {
+        self.lay(hops, bind, host, holders)?;
+        Ok(self)
     }
 
     /// The plan laid as a link's: an unpinned IPv4 plan joins and sends on the interface `host`
@@ -639,13 +667,13 @@ impl<'a> Plan<'a> {
     /// bound as it is and the sender leaves by its interface (`holders` names an IPv6 one's); of
     /// the unspecified address it states the port alone. Each of `host` and `holders` is asked at
     /// most once, and only where the keys leave the answer open.
-    fn laid(
-        mut self,
+    fn lay(
+        &mut self,
         hops: Option<u8>,
         bind: Option<SocketAddr>,
         host: impl FnOnce(bool) -> Result<Option<MulticastInterface>, IfaceResolveError>,
         holders: impl FnOnce(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError>,
-    ) -> Result<Self, PlanError> {
+    ) -> Result<(), PlanError> {
         let v6 = self.group.is_ipv6();
         if bind.is_some_and(|bind| bind.is_ipv6() != v6) {
             return Err(PlanError::Bind);
@@ -701,7 +729,7 @@ impl<'a> Plan<'a> {
             // No interface, or the IPv4 wildcard: the family's wildcard on the port, by routing.
             (None, _) => {}
         }
-        Ok(self)
+        Ok(())
     }
 }
 
@@ -985,7 +1013,7 @@ fn destinations_of(plan: &Plan<'_>, pinned: bool) -> Destinations {
     )
 }
 
-/// Make a multicast LINK's two sockets from one plan (`Plan::of_link`): the socket joined to the
+/// Make a multicast LINK's two sockets from one plan (`Plan::link_into`): the socket joined to the
 /// group, bound on the family's wildcard, then the sender, aimed at the joined socket's port when
 /// `port` is 0. The keys, the link's interface and the sender's address are laid once, before
 /// either socket exists, so both sockets stand on the same interface whatever the host's table
@@ -1013,7 +1041,8 @@ fn lay_link_told<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
     told: Told,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    let plan = Plan::of_link(group, cfg)?;
+    let mut plan = Plan::unpinned(group);
+    plan.link_into(cfg)?;
     // A link's membership is the link, so a refused one ends it.
     let read = joined_on::<S>(&plan, plan.wildcard(port), false, cfg.loopback, told)
         .map_err(MulticastError::Socket)?;
