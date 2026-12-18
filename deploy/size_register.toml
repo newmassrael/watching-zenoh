@@ -603,6 +603,10 @@ path = "docs/size/steps/one-declaration-table.md"
 about = "One declaration table: a declaration made once, in the tables, on one row (replacement DT)"
 
 [[document]]
+path = "docs/size/steps/one-get-method.md"
+about = "One get method: the get's issue, its replies and its end once each, in the core (replacement GQ)"
+
+[[document]]
 path = "docs/size/steps/one-session-layer.md"
 about = "The sessions area as one layer, measured: each op's engine half, its bars and its steps"
 
