@@ -7705,6 +7705,58 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A publisher's global id is its session's id and the entity id its filter's row keeps, which
+    /// no other publisher of the session shares; once its session is gone it reads as the null id,
+    /// as every entity's id does. Turned red by an id read with its session's half or its entity's
+    /// half from anywhere else (`PublisherOn::global_id`, `PlainPublisher::entity_id`), two
+    /// publishers that share one, or a publisher past its session that still reports its id.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "unstable-api"))]
+    #[test]
+    fn a_publishers_id_is_its_rows_and_null_once_its_session_is_gone() {
+        use crate::session::{
+            listening_on_loopback, z_publisher_id, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let zid = unsafe { crate::zid::z_info_zid(loaned_session) };
+        let declare = |key: &str| {
+            let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+            let mut owned = z_owned_publisher_t::null_value();
+            // SAFETY: every pointer is live; null options are pico's defaults.
+            let code = unsafe {
+                z_declare_publisher(loaned_session, &mut owned, &caller, core::ptr::null())
+            };
+            assert_eq!(code, Z_OK);
+            owned
+        };
+        let mut first = declare("demo/id/first");
+        let mut second = declare("demo/id/second");
+        // SAFETY: each publisher stands until it is let go of below.
+        let id_of =
+            |owned: &z_owned_publisher_t| unsafe { z_publisher_id(z_publisher_loan(owned)) };
+        let (one, other) = (id_of(&first), id_of(&second));
+        assert_eq!(one.zid.id, zid.id, "the session's id");
+        assert_eq!(other.zid.id, zid.id, "the session's id");
+        assert_ne!(one.eid, 0, "an entity's id, not the null id's");
+        assert_ne!(one.eid, other.eid, "each publisher its own");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        let gone = id_of(&first);
+        assert_eq!(
+            (gone.zid.id, gone.eid),
+            ([0; crate::zid::Z_ID_SIZE], 0),
+            "the null id once the session is gone"
+        );
+        // SAFETY: the publishers declared above, each let go of once here.
+        unsafe {
+            z_publisher_drop(z_publisher_move(&mut first));
+            z_publisher_drop(z_publisher_move(&mut second));
+        }
+    }
+
     /// The bytes a loaned bytes view reads, none for a null view.
     ///
     /// # Safety

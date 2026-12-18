@@ -730,6 +730,88 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
     });
 }
 
+/// A hold that moves what the write filters' words are read off but nothing a plan stands on
+/// (another filter declared and undeclared, which moves the session's own declarations alone)
+/// keeps every plan: the next bare put is written from it, its key named no more. CONTROL: a
+/// peer's declaration, which a plan stands on (`PlanInputs`), forgets it, and the put after it
+/// names its key and plans again. Turned red by a walk of the words that forgets the plans when
+/// any of its inputs moved (`Declarations::publish_verdicts_at`), not only those a plan stands on.
+#[test]
+fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            engine.plan_state(filter),
+            (true, true, Some(true)),
+            "CONTROL: the first put planned its way"
+        );
+        let before = engine.epoch_parts();
+        let other = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/other",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        engine.undeclare_write_filter(other);
+        assert_eq!(
+            engine.epoch_parts(),
+            before,
+            "(links' changes, peers' declarations written, subscribers' epoch)"
+        );
+        assert_eq!(
+            engine.plan_state(filter),
+            (true, true, Some(true)),
+            "the plan stands past another filter's declaration and undeclaration"
+        );
+        let named = namings(&engine);
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            namings(&engine),
+            named,
+            "written from the plan, its key named no more"
+        );
+
+        let written = before.1;
+        router.send(Command::DeclareSubscriber(2, "demo/x"));
+        sim.reads_until(&engine, "the peer's declaration to be written", || {
+            engine.epoch_parts().1 != written
+        });
+        assert!(
+            !engine.plan_state(filter).1,
+            "CONTROL: a peer's declaration forgets the plan"
+        );
+        let named = namings(&engine);
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            namings(&engine) - named,
+            1,
+            "CONTROL: the put after it names its key, and plans again"
+        );
+        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 3
+        });
+    });
+}
+
 /// The bare puts of a publisher while nothing its plan stands on moves: the first is sent by its
 /// filter's answer and its key's naming, and plans its way; each after it is written from the
 /// plan, its key named no more, and every one from the head. CONTROL: a way the caller gives (`put_plain_filtered`) names
@@ -1911,6 +1993,85 @@ fn a_put_its_write_filter_holds_back_is_counted() {
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
+    });
+}
+
+/// A put through a write filter the session undeclared sends nothing: its row is gone, so no
+/// entity names its key (`Session::decide_put`), and it is held back and counted, whether it
+/// states its plain way, brings nothing of its own or carries options. CONTROL: the puts made while
+/// the filter stood are sent, and a put of another filter the same subscriber opened, made after
+/// the held ones, is the next the router receives. Turned red by a put of an undeclared filter
+/// that reaches a link or is answered as sent.
+#[test]
+fn a_put_of_an_undeclared_write_filter_sends_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let gone = filter_on(&engine, "demo/x");
+        let stays = filter_on(&engine, "demo/y");
+        sim.reads_until(&engine, "the router to see the Interests", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filters to open", || {
+            !engine.write_filter_active(gone) && !engine.write_filter_active(stays)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let options = PublishOptions::put().with_attachment(b"a");
+        assert!(
+            matches!(
+                engine.put_plain_filtered(gone, b"v", &params),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: a plain put is sent while the filter stands"
+        );
+        assert!(
+            matches!(
+                engine.publish_filtered(gone, b"v", wz_capi_port::FilteredWrite::Options(&options)),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: so is one with options"
+        );
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.pushes) == 2
+        });
+
+        engine.undeclare_write_filter(gone);
+        let held = engine.held_back_puts();
+        assert_eq!(
+            engine.put_plain_filtered(gone, b"v", &params),
+            FilteredPut::Suppressed
+        );
+        assert_eq!(
+            engine.publish_filtered(gone, b"v", super::bare()),
+            FilteredPut::Suppressed
+        );
+        assert_eq!(
+            engine.publish_filtered(gone, b"v", wz_capi_port::FilteredWrite::Options(&options)),
+            FilteredPut::Suppressed
+        );
+        assert_eq!(
+            engine.held_back_puts() - held,
+            3,
+            "each is held back and counted"
+        );
+        assert!(matches!(
+            engine.put_plain_filtered(stays, b"v", &params),
+            FilteredPut::Sent(Ok(_))
+        ));
+        sim.reads_until(
+            &engine,
+            "the router to receive the other filter's put",
+            || router.seen(|s| s.pushes) > 2,
+        );
+        assert_eq!(
+            router.seen(|s| s.pushes),
+            3,
+            "nothing of the undeclared filter reached the router"
+        );
     });
 }
 
