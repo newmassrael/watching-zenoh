@@ -352,6 +352,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."cc_manifest.py"]
+mem_mb = 512
+where = "local"
+
+[tool."cc_manifest.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."cdylib_soname_gate.py"]
 mem_mb = 512
 where = "local"
