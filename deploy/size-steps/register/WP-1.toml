@@ -1,10 +1,13 @@
-title = "the peer's read one read over the face table, its second table and walks gone"
-design = "docs/size/win-design/win-peer.md"
-section = "5.1"
+title = "the peer's faces in one table, its dials made where its first face comes up"
+design = "docs/size/steps/wp1-one-face-table.md"
+section = "3"
 status = "not-started"
 families = ["read-turn", "peers", "lease", "rest"]
 cases = ["pico-peer-coop"]
 owner = "l3-readturn-1215"
 # session_turn and walk_dues (3,340 and 456 B, peer) went to RD-1, which owns the session's own turn.
-estimate = [5200, 11200]
-deletes = ["PumpRows::hold_face", "PumpRows::any_awake", "AddedFaces::dial_besides", "Session::walk", "DirectFace::step_look", "DirectFace::begin_look"]
+# The look, the wait, the accept and the close's drain are l3-W1's, l3-W2's, PF-4's and close-P1's
+# (the design's section 1); Session::walk stays as the face row's step, inlined into row_turn.
+# lease and rest stay named until a row of the session's dues names this case; this step reaches neither.
+estimate = [750, 1500]
+deletes = ["PumpRows::hold_face", "PumpRows::set_rests", "PumpRows::any_awake", "AddedFaces::push_face", "Session::dial_besides"]
