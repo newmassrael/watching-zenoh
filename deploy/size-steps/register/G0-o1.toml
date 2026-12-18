@@ -5,8 +5,7 @@ status = "withdrawn"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
-# Measured against bbd871b1d9 with its two commits, nostd not read. Main's reader of the join list
-# (db5b4a3947) does the walk's work as both presets do, an empty piece of the list refused, where
-# the walk passed over it; the walks after it are laid on main's list of addresses.
-measured = ["api=+128", "pdef=+240"]
+# Main's reader of the join list (db5b4a3947) does the walk's work as both presets do, an empty
+# piece of the list refused, where the walk passed over it; the walks after it are laid on main's
+# list of addresses.
 reason = "superseded by main's reader of the join list, db5b4a3947"

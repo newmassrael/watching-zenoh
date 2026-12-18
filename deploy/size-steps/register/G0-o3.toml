@@ -8,5 +8,5 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
 # The open looked the plan up in the table it had just put it in; read off the plan it holds, the
-# look and its refusal go. Measured at this tip. RAM 0.
+# look and its refusal go.
 after = ["G0-o2"]
