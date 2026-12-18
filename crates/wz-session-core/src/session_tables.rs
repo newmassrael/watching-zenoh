@@ -1596,6 +1596,11 @@ pub struct FilterFacts {
     word: AtomicU32,
 }
 
+// SAFETY: the id word is written once, as the entity is declared and before any handle to the
+// facts is answered, and only read after; the other word is atomic. The facts are read by every
+// thread that writes through the entity, as its row is.
+unsafe impl Sync for FilterFacts {}
+
 impl FilterFacts {
     /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
     /// [`Self::ENCODING_AT`].
@@ -1647,6 +1652,36 @@ impl FilterFacts {
         let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
         (word & Self::HAS_ENCODING != 0)
             .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
+    }
+
+    /// The options a write of kind `kind` of the entity is sent the general way with, as the word
+    /// keeps them: its QoS and destination ([`QosLevels::apply`]) and, for a put, the encoding it
+    /// was declared with and that encoding's schema, which `schema` reads only for a packed id that
+    /// says it has one. What an engine sends a write that brings nothing of its own by where it is
+    /// not plain on the node, and what a door's own options start from. A build that carries no
+    /// encoding in a publish (`pubsub-encoding`) sends none.
+    // Out of line: every door and every engine that sends a write of the facts reads them by it.
+    #[inline(never)]
+    pub fn options<'s>(
+        &self,
+        kind: crate::sample::SampleKind,
+        schema: impl FnOnce() -> Option<&'s [u8]>,
+    ) -> crate::publish_options::PublishOptions<'s> {
+        let mut opts = crate::publish_options::PublishOptions::put().with_kind(kind);
+        self.levels().apply(&mut opts);
+        #[cfg(feature = "pubsub-encoding")]
+        if let Some(packed_id) = self
+            .encoding()
+            .filter(|_| kind == crate::sample::SampleKind::Put)
+        {
+            // The packed id's low bit says the encoding has a schema
+            // (`crate::sample::EncodingHint::packed_id`).
+            let schema = if packed_id & 1 == 1 { schema() } else { None };
+            opts.set_encoding_ref(crate::sample::EncodingRef { packed_id, schema });
+        }
+        #[cfg(not(feature = "pubsub-encoding"))]
+        let _ = schema;
+        opts
     }
 
     /// Keep `levels` in the word, its other bits as they are.

@@ -1574,8 +1574,9 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
 }
 
 /// A bare put of a publisher whose filter's row keeps no plain way is not plain on this session,
-/// and its filter's word says so with nothing taken; a plain put that brings its own facts on the
-/// same row is sent under one take. CONTROL: held back first, by a filter nothing opened, it is
+/// and its filter's word says so with nothing taken: it is sent the general way by its facts,
+/// under the takes a put by options makes; a plain put that brings its own facts on the same row is
+/// sent under one take. CONTROL: held back first, by a filter nothing opened, it is
 /// answered so before its way is read. Turned red by a bare put that takes the session to learn
 /// its row keeps no way (`Session::decide_put`), or a word that answers a put that brings its
 /// facts by the row's way (`FilterVerdicts::way`).
@@ -1599,12 +1600,32 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
             !engine.write_filter_active(filter)
         });
         let before = takes(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::NotPlain,
-            "its row keeps no way"
+        assert!(
+            matches!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "its row keeps no way: sent the general way by its facts"
         );
-        assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
+        let bare = takes(&engine) - before;
+        let options = PublishOptions::put();
+        let before = takes(&engine);
+        assert!(
+            matches!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Options(&options)
+                ),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: a put by options"
+        );
+        assert_eq!(
+            bare,
+            takes(&engine) - before,
+            "its filter's word answers that it is not plain, with nothing taken"
+        );
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
@@ -1618,8 +1639,8 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
             1,
             "CONTROL: a put that brings its facts is sent under one take"
         );
-        sim.reads_until(&engine, "the router to receive the put", || {
-            router.seen(|s| s.pushes) == 1
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 3
         });
     });
 }

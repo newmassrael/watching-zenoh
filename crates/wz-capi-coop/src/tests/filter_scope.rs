@@ -260,8 +260,9 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
                     WireKey::literal().declared(),
                 )),
             );
-            let bare =
-                wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
+            let bare = wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+            ));
             assert_eq!(
                 engine.publish_filtered(filter, b"x", bare),
                 FilteredPut::Suppressed,

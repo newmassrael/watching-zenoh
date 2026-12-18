@@ -43,7 +43,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishEncoding, PublishOptions, QosLevels};
 use wz_session_core::qos::{CongestionControl, Priority};
-use wz_session_core::sample::{EncodingRef, SampleKind};
+use wz_session_core::sample::SampleKind;
 use wz_session_core::session_tables::{FilterFacts, KEY_LOAN_WORDS};
 
 use crate::abi::{
@@ -457,18 +457,13 @@ impl PublisherState {
     /// its QoS, its reliability and its destination, the encoding a put is declared with and its
     /// schema where the row keeps one, and what its declaration stated.
     fn options(&self, facts: &FilterFacts, kind: SampleKind) -> PublishOptions<'_> {
-        let mut opts = PublishOptions::put().with_kind(kind);
-        facts.levels().apply(&mut opts);
-        if let Some(packed_id) = facts.encoding().filter(|_| kind == SampleKind::Put) {
-            // The packed id's low bit says the encoding has a schema (`EncodingHint::packed_id`).
+        let opts = facts.options(kind, || {
             // SAFETY: the row keeps the schema while the filter stands, which it does while the
             // publisher does, whose borrow the options hold.
-            let schema = (packed_id & 1 == 1)
-                .then(|| self.engine.filter_schema(self.filter))
-                .flatten()
-                .map(|view| unsafe { view.bytes() });
-            opts.set_encoding_ref(EncodingRef { packed_id, schema });
-        }
+            self.engine
+                .filter_schema(self.filter)
+                .map(|view| unsafe { view.bytes() })
+        });
         #[cfg(feature = "switch-doors")]
         if facts.word().load(Ordering::Relaxed) & STATED != 0 {
             return self.stated(opts);
@@ -524,23 +519,56 @@ impl PublisherState {
         }
     }
 
+    /// Whether a put of the publisher that brings nothing of its own carries nothing beyond what
+    /// its row's facts (`facts`) keep, so its session sends it as the row keeps it
+    /// ([`Self::put_bare`]): its declaration stated nothing past its options, and its session
+    /// stamps nothing it publishes, which only options of the put's own carry.
+    fn rides_bare(&self, facts: &FilterFacts) -> bool {
+        #[cfg(feature = "switch-doors")]
+        if facts.word().load(Ordering::Relaxed) & STATED != 0 {
+            return false;
+        }
+        #[cfg(not(feature = "switch-doors"))]
+        let _ = facts;
+        !crate::session::stamps_publications(&self.engine)
+    }
+
     /// Put `payload` with nothing of its own the plain way the publisher's filter's row keeps,
     /// riding as the levels its row keeps say. `None`, nothing sent, for a put that is not plain on
-    /// this session: the general publish sends it.
+    /// this session, which a test tells from one the plain way took.
+    #[cfg(test)]
     pub(crate) fn put_plain(
         &self,
         payload: &[u8],
     ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
-        use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+        use wz_capi_port::FilteredPut;
         let (_, facts) = self.row()?;
-        let rides = BareWrite::of_plain(&facts.levels().plain_params()?);
+        let params = facts.levels().plain_params()?;
         match self
             .engine
-            .publish_filtered(self.filter, payload, FilteredWrite::Bare(rides))
+            .put_plain_filtered(self.filter, payload, &params)
         {
             FilteredPut::Sent(sent) => Some(sent),
-            // A lifted filter holds nothing back: one that answers so went with its session.
             FilteredPut::Suppressed | FilteredPut::NotPlain => None,
+        }
+    }
+
+    /// Put `payload` with nothing of its own as the publisher's filter's row keeps it, `facts`
+    /// the row's: the plain way the row keeps, or the general way by those facts where the put is
+    /// not plain on this session, which its session sends itself.
+    pub(crate) fn put_bare(
+        &self,
+        payload: &[u8],
+        facts: &FilterFacts,
+    ) -> Result<usize, wz_capi_port::FanoutError> {
+        use wz_capi_port::{FilteredPut, FilteredWrite};
+        match self
+            .engine
+            .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts))
+        {
+            FilteredPut::Sent(sent) => sent,
+            // A lifted filter holds nothing back: one that answers so went with its session.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
     }
 
@@ -1071,15 +1099,21 @@ pub unsafe extern "C" fn z_publisher_put(
                 Err(why) => publish_refusal(why),
             };
         }
-        // A put that brings nothing of its own goes the plain way its filter's row keeps. A put
-        // this node's own subscriber wants, and one of a publisher whose row keeps no plain way,
-        // is answered `None` and takes the general publish below.
-        let plain = match &payload {
-            crate::bytes::Outbound::Bytes(bytes) if overrides.is_empty() => state.put_plain(bytes),
-            _ => None,
+        // A put that brings nothing of its own goes as its filter's row keeps it: the plain way,
+        // or the general way by the row's facts where it is not plain on this session, which the
+        // session sends itself.
+        let bare = match &payload {
+            crate::bytes::Outbound::Bytes(bytes) => {
+                (overrides.is_empty() && state.rides_bare(facts)).then_some(bytes)
+            }
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            crate::bytes::Outbound::Chunk(_) => None,
         };
-        if let Some(sent) = plain {
-            return match sent {
+        if let Some(bytes) = bare {
+            return match state.put_bare(bytes, facts) {
                 Ok(_) => Z_OK,
                 Err(why) => publish_refusal(why),
             };

@@ -12224,6 +12224,50 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
     assert_eq!(FilterFacts::word_of(levels, Some(widest + 1)), None);
 }
 
+/// The options a write of the facts is sent the general way with are read off the word: its
+/// reliability and destination, its kind, and for a put the encoding with the schema `schema`
+/// reads, asked only for a packed id that says it has one; a delete carries no encoding and asks
+/// for no schema. Turned red by a `FilterFacts::options` that leaves the levels off, lays the
+/// encoding on a delete, or reads the schema of an encoding that has none.
+#[cfg(feature = "pubsub-encoding")]
+#[test]
+fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
+    use crate::publish_options::QosLevels;
+    use crate::sample::SampleKind;
+    let levels = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(6),
+        is_express: true,
+        reliability: crate::sample::Reliability::BestEffort,
+        destination: crate::locality::Locality::Remote,
+    };
+    let schema: &[u8] = b"utf8";
+    for (packed_id, with_schema) in [(4, false), (5, true)] {
+        let facts = FilterFacts::of(0, FilterFacts::word_of(levels, Some(packed_id)).unwrap());
+        let asked = Cell::new(0);
+        let read = || {
+            asked.set(asked.get() + 1);
+            Some(schema)
+        };
+        let put = facts.options(SampleKind::Put, read);
+        assert_eq!(put.kind, SampleKind::Put);
+        assert_eq!(put.reliability, levels.reliability, "{packed_id}");
+        assert_eq!(put.allowed_destination, levels.destination, "{packed_id}");
+        let encoding = put
+            .encoding
+            .as_ref()
+            .map(crate::publish_options::PublishEncoding::view)
+            .expect("a put carries its encoding");
+        assert_eq!(encoding.packed_id, packed_id);
+        assert_eq!(encoding.schema, with_schema.then_some(schema));
+        assert_eq!(asked.get(), usize::from(with_schema), "{packed_id}");
+        let del = facts.options(SampleKind::Del, || panic!("a delete reads no schema"));
+        assert_eq!(del.kind, SampleKind::Del);
+        assert!(del.encoding.is_none(), "{packed_id}: a delete carries none");
+        assert_eq!(del.reliability, levels.reliability, "{packed_id}");
+    }
+}
+
 /// A write filter's plain way is read off the levels its facts word keeps: the levels stated are
 /// kept in the word's low bits, the bits above them as the entity's ABI left them, and the facts a
 /// bare put is sent from are those the levels make; a general way keeps none. Turned red by a

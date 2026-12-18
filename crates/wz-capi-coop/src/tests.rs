@@ -2477,12 +2477,43 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
     SessionDrive::close(session);
 }
 
+/// A test's bare write, of an entity declared with a put's default options.
 #[cfg(feature = "push")]
 fn bare() -> wz_capi_port::FilteredWrite<'static> {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params))
+    wz_capi_port::FilteredWrite::Bare(facts_of(
+        wz_session_core::publish_options::QosLevels::of_plain(&params),
+    ))
+}
+
+/// The facts of a test's entity that writes with `levels`, its word as a door's declaration
+/// writes it in its filter's row: what a test's bare write is made with. One for each levels on
+/// each thread, kept for the test's run.
+#[cfg(feature = "push")]
+pub(crate) fn facts_of(
+    levels: wz_session_core::publish_options::QosLevels,
+) -> &'static wz_session_core::session_tables::FilterFacts {
+    use wz_session_core::session_tables::FilterFacts;
+    std::thread_local! {
+        static MADE: core::cell::RefCell<Vec<&'static FilterFacts>> =
+            const { core::cell::RefCell::new(Vec::new()) };
+    }
+    let word = FilterFacts::word_of(levels, None).expect("levels and no encoding make a word");
+    MADE.with(|made| {
+        let mut made = made.borrow_mut();
+        if let Some(facts) = made
+            .iter()
+            .find(|facts| facts.word().load(Ordering::Relaxed) == word)
+        {
+            return *facts;
+        }
+        let facts: &'static FilterFacts = Box::leak(Box::new(FilterFacts::zero()));
+        facts.word().store(word, Ordering::Relaxed);
+        made.push(facts);
+        facts
+    })
 }
 
 /// A batch under which the longest message a session rejoins (`PICO_FRAG_MAX_BYTES`) leaves in a
@@ -5001,8 +5032,9 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 
 /// The one entry a declared entity's write goes through (`publish_filtered`) holds a write back
 /// while its filter says nothing matches, and once a subscriber opens the filter sends one with
-/// options the general way and one with none the plain way its row keeps, or answers `NotPlain`
-/// with nothing sent when the row keeps none.
+/// options the general way and one with none the plain way its row keeps, or the general way by
+/// its facts when the row keeps none. Turned red by a bare write answered `NotPlain` for its
+/// caller to send again (`Session::publish_as_kept` not taken).
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
@@ -5057,11 +5089,16 @@ fn a_filtered_publish_is_held_back_then_sent() {
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", bare()),
-        FilteredPut::NotPlain,
-        "a row that keeps no plain form sends nothing itself"
+    assert!(
+        matches!(
+            engine.publish_filtered(filter, b"v", bare()),
+            FilteredPut::Sent(Ok(_))
+        ),
+        "a row that keeps no plain form is sent the general way by its facts"
     );
+    until(&engine, "the router to receive the general put", || {
+        router.seen(|s| s.pushes) == 2
+    });
     let params = opts.plain_put_params().expect("a plain put");
     engine.keep_write_filter_plain(
         filter,
@@ -5075,7 +5112,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {
-        router.seen(|s| s.pushes) == 2
+        router.seen(|s| s.pushes) == 3
     });
     SessionDrive::close(&*engine);
 }
