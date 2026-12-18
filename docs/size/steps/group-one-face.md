@@ -768,6 +768,47 @@ Goes: the eight group arms of `LinkRx`'s `FaceRx` (`begin`, `take_held`, `serve`
 `end_lend`, and `GroupPump::session_step`. Test: `a_steps_walk_lets_its_hold_go_before_it_hands_out_what_it_read`
 (`engine::group`), red where the walk hands a member's arrival out while the hold stands.
 
+### 2.7 G0-f's other half: the group's turn, look and leave as a link row's
+
+Read at `d3a5045ba3` (the code) and the size ledger's `--explain` of `pico-api-coop-nostd` at
+`7fa31a59d7` (the bytes, each body whole with what is inlined into it; its share of the job is
+section 0.7's line read). A group's row keeps three paths of its own beside a link row's. All
+three are in `wz-capi-coop/src/engine/direct.rs`:
+
+| the group's body | B | what it does | the link row's same work | becomes |
+|---|---:|---|---|---|
+| `group_turn` | 267 | the row's turn: given to an owner, a look, the step, a look again | `row_turn` (1,418), whose first line sends a group's row here | `row_turn`'s one turn: the step its walk, the look its look |
+| `group_step` | 483 | the step's guard (a session held), the receive's wait, the answer owed, the pump armed | `walk` (371) | the walk's arm for a group's column |
+| `group_life`, with `group_look`, `group_first`, `group_locked`, `group_input`, `group_after`, `group_last` inlined | 3,202 | the session's hold, the life's input (`look_input`), the life told (`core.look` over `DirectIo`), the life armed or ended, the gets ended; and the group's own facts: its end read and judged, its rest, its join's session seated and its send part placed, the asks it owes, its pump armed | `look` (1,787, and 5,275 of its closures): the same hold, input, tell, arm and end | `look` itself, the group's facts read at the points a link's are: the end and the judgement where a link's end is read, the seat and the send part as a link's placing (`face.left`, already shared) |
+| `GroupPump::seat` | 1,042 | a join's session moved into the row's column, its records beside it | a link's placing of its halves | the look's placing |
+| `leave_group_rows`, `leave_group_row`, `let_group_go` | 731 | a stop step, then the pump let go | a link's close in the look (`end_with_links`, the end read off the slot) | the close of a link row |
+| | 5,725 | | | |
+
+zenoh-pico has no body for any of these. Its group is a transport, and the three task functions
+are the transport's own (`src/transport/multicast/read.c`, `lease.c`). In wz the link's life
+machine (`core.look`) already drives a group: its dial is the join (`look_input`'s group arm).
+What is the group's own is the frame around it, written a second time.
+
+**Target.** The frame goes: the session's hold, the input read, the tell, the arm and the end, as
+the link row writes them once. The group's facts stay as arms of the one look and walk: the end
+read and judged, the rest, the seat as a placing, the asks, the pump's arm. Estimate: of the 5,725
+B, 1,500 to 2,000 stay as arms, so 3,700 to 4,200 go. That is about the half of the choreography
+G0-f's first estimate did not count (section 0.7).
+
+**The proof before the steps (probes, measured before any step).**
+
+1. **The group's look through `look`.** `group_life` and its inlined parts are deleted. `look`
+   takes a group row, with the group's facts at the points named above. Measured in `api`,
+   `pdef` and `nostd`. Held by the group tests of `wz-capi-coop` (`tests::group`,
+   `host_group`).
+2. **The group's turn through `row_turn`.** `group_turn` and `group_step` are deleted, and the
+   step is `walk`'s arm. Measured the same way.
+3. **The leave as a link's close.** `leave_group_row` and `let_group_go` are deleted. The close
+   walk (`leave_group_rows`) reads the row's end as the look does.
+
+Each probe that measures a loss is a step of G0-f in that order. One that does not names what it
+added.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
