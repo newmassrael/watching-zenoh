@@ -17690,8 +17690,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a read of the session waits on its wake now (`direct::RowWake::reader_waits`):
     /// what a test that has a put meet a waiting read waits for, rather than a time it guesses
-    /// the read takes to reach its wait.
-    #[cfg(all(test, wz_tx_coalesce))]
+    /// the read takes to reach its wait. Built where that test is (`tests::group`).
+    #[cfg(all(
+        test,
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads",
+        wz_tx_coalesce
+    ))]
     pub(crate) fn a_read_waits_on_the_wake(&self) -> bool {
         self.readers_waiting.load(Ordering::Acquire) > 0
     }

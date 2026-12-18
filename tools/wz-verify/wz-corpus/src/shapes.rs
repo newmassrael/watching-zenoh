@@ -87,6 +87,52 @@ pub enum SiteKind {
     Static,
 }
 
+/// A `cfg` predicate as far as a build's features decide it: `feature = ".."`, `test` (never a
+/// shipped build), and `all`, `any`, `not` of those; every other predicate (a target's) is
+/// left to the build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cfg {
+    Feature(String),
+    Test,
+    Other,
+    Not(Box<Cfg>),
+    All(Vec<Cfg>),
+    Any(Vec<Cfg>),
+}
+
+impl Cfg {
+    /// Whether it holds in a build of a crate with `features` on: none where the build's target
+    /// decides.
+    pub fn holds(&self, features: &std::collections::BTreeSet<String>) -> Option<bool> {
+        match self {
+            Cfg::Feature(name) => Some(features.contains(name)),
+            Cfg::Test => Some(false),
+            Cfg::Other => None,
+            Cfg::Not(inner) => inner.holds(features).map(|held| !held),
+            Cfg::All(args) => {
+                let held: Vec<Option<bool>> = args.iter().map(|a| a.holds(features)).collect();
+                if held.contains(&Some(false)) {
+                    Some(false)
+                } else if held.iter().all(|h| *h == Some(true)) {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Cfg::Any(args) => {
+                let held: Vec<Option<bool>> = args.iter().map(|a| a.holds(features)).collect();
+                if held.contains(&Some(true)) {
+                    Some(true)
+                } else if held.iter().all(|h| *h == Some(false)) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// A place a value of a type is kept: a field, or a static.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
@@ -103,6 +149,8 @@ pub struct Site {
     /// The offset of the field's (or the static's) first token.
     pub at: usize,
     pub shape: Shape,
+    /// The predicates of its own `#[cfg(..)]` attributes.
+    pub cfg: Vec<Cfg>,
 }
 
 /// A `type` alias outside an `impl` or a trait.
@@ -158,6 +206,10 @@ pub struct TypeDef {
     pub end: usize,
     /// Whether some build that is not a test build derives `Copy` for it.
     pub derives_copy: bool,
+    /// Whether some build that is not a test build derives `Clone` for it.
+    pub derives_clone: bool,
+    /// The predicates of its own `#[cfg(..)]` attributes.
+    pub cfg: Vec<Cfg>,
     /// Whether it is `#[repr(transparent)]`: its one field under another name.
     pub transparent: bool,
     /// What an alias stands for.
@@ -209,8 +261,8 @@ pub struct InlineMod {
     pub name: String,
 }
 
-/// An `impl Copy for <Type>` of the file: the type's last segment, in the inline modules the
-/// `impl` is inside.
+/// An `impl Copy for <Type>` (or, among [`Shapes::clone_impls`], an `impl Clone`) of the file:
+/// the type's last segment, in the inline modules the `impl` is inside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopyImpl {
     pub inline: Vec<String>,
@@ -285,6 +337,179 @@ pub struct Constant {
     pub end: usize,
 }
 
+/// What a body reads, as far as a value is followed from where it is read to a call: a name
+/// (a parameter, a local) or a field of `self`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Read {
+    Name(String),
+    SelfField(String),
+}
+
+/// Where a body passes what it reads: each binding (the names a pattern binds and what the
+/// value bound is read from: `let`, `for`, `if let`, `while let`, a `match` arm) and each
+/// call (the function's or the method's last name, and what its arguments and its receiver are
+/// read from). The items the body declares are left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flow {
+    pub binds: Vec<(Vec<String>, Vec<Read>)>,
+    pub calls: Vec<(String, Vec<Read>)>,
+}
+
+impl Flow {
+    /// What `source` names among the reads that reach a call `calls` takes: each read is a
+    /// source itself, or a name bound from reads, followed through the bindings to a fixpoint.
+    pub fn reaching<S: Ord + Clone>(
+        &self,
+        source: impl Fn(&Read) -> Option<S>,
+        calls: impl Fn(&str) -> bool,
+    ) -> std::collections::BTreeSet<S> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut names: BTreeMap<&str, BTreeSet<S>> = BTreeMap::new();
+        let of = |read: &Read, names: &BTreeMap<&str, BTreeSet<S>>| -> BTreeSet<S> {
+            let mut out: BTreeSet<S> = source(read).into_iter().collect();
+            if let Read::Name(name) = read {
+                out.extend(names.get(name.as_str()).into_iter().flatten().cloned());
+            }
+            out
+        };
+        loop {
+            let mut changed = false;
+            for (bound, reads) in &self.binds {
+                let from: BTreeSet<S> = reads.iter().flat_map(|r| of(r, &names)).collect();
+                if from.is_empty() {
+                    continue;
+                }
+                for name in bound {
+                    let known = names.entry(name.as_str()).or_default();
+                    let before = known.len();
+                    known.extend(from.iter().cloned());
+                    changed |= known.len() != before;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.calls
+            .iter()
+            .filter(|(callee, _)| calls(callee))
+            .flat_map(|(_, reads)| reads.iter().flat_map(|r| of(r, &names)))
+            .collect()
+    }
+}
+
+/// Reads a body's [`Flow`].
+#[derive(Default)]
+struct Flows(Flow);
+
+/// What `expr` reads: each single name it names and each field of `self` it names.
+fn reads_of(expr: &syn::Expr) -> Vec<Read> {
+    #[derive(Default)]
+    struct Reads(Vec<Read>);
+    impl<'ast> Visit<'ast> for Reads {
+        fn visit_item(&mut self, _item: &'ast syn::Item) {}
+        fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+            if expr.qself.is_none() {
+                if let Some(ident) = expr.path.get_ident() {
+                    self.0.push(Read::Name(ident.unraw().to_string()));
+                }
+            }
+        }
+        fn visit_expr_field(&mut self, expr: &'ast syn::ExprField) {
+            let of_self = matches!(&*expr.base, syn::Expr::Path(p) if p.path.is_ident("self"));
+            if of_self {
+                let name = match &expr.member {
+                    syn::Member::Named(ident) => ident.unraw().to_string(),
+                    syn::Member::Unnamed(index) => index.index.to_string(),
+                };
+                self.0.push(Read::SelfField(name));
+            } else {
+                visit::visit_expr_field(self, expr);
+            }
+        }
+    }
+    let mut reads = Reads::default();
+    reads.visit_expr(expr);
+    reads.0
+}
+
+/// The names `pat` binds.
+fn bound_by(pat: &syn::Pat) -> Vec<String> {
+    #[derive(Default)]
+    struct Bound(Vec<String>);
+    impl<'ast> Visit<'ast> for Bound {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.0.push(pat.ident.unraw().to_string());
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+    let mut bound = Bound::default();
+    bound.visit_pat(pat);
+    bound.0
+}
+
+impl<'ast> Visit<'ast> for Flows {
+    fn visit_item(&mut self, _item: &'ast syn::Item) {}
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init {
+            self.0
+                .binds
+                .push((bound_by(&local.pat), reads_of(&init.expr)));
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.0
+            .binds
+            .push((bound_by(&expr.pat), reads_of(&expr.expr)));
+        visit::visit_expr_for_loop(self, expr);
+    }
+
+    fn visit_expr_let(&mut self, expr: &'ast syn::ExprLet) {
+        self.0
+            .binds
+            .push((bound_by(&expr.pat), reads_of(&expr.expr)));
+        visit::visit_expr_let(self, expr);
+    }
+
+    fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        let reads = reads_of(&expr.expr);
+        for arm in &expr.arms {
+            self.0.binds.push((bound_by(&arm.pat), reads.clone()));
+        }
+        visit::visit_expr_match(self, expr);
+    }
+
+    fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*expr.func {
+            if let Some(last) = path.path.segments.last() {
+                let reads = expr.args.iter().flat_map(reads_of).collect();
+                self.0.calls.push((last.ident.unraw().to_string(), reads));
+            }
+        }
+        visit::visit_expr_call(self, expr);
+    }
+
+    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
+        let reads: Vec<Read> = std::iter::once(&*expr.receiver)
+            .chain(expr.args.iter())
+            .flat_map(reads_of)
+            .collect();
+        // A closure given to a method (`pages.iter().for_each(|page| ..)`) is handed what the
+        // receiver reads.
+        for arg in &expr.args {
+            if let syn::Expr::Closure(closure) = arg {
+                let names = closure.inputs.iter().flat_map(bound_by).collect();
+                self.0.binds.push((names, reads_of(&expr.receiver)));
+            }
+        }
+        self.0.calls.push((expr.method.unraw().to_string(), reads));
+        visit::visit_expr_method_call(self, expr);
+    }
+}
+
 /// A function or a method, outside a test build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
@@ -302,6 +527,10 @@ pub struct Function {
     /// `Self { .. }` as `Self`), in the order of the text; the items its body declares are
     /// left out.
     pub builds: Vec<String>,
+    /// The name each other parameter's pattern binds, in order; empty for a pattern of more.
+    pub param_names: Vec<String>,
+    /// Where its body passes what it reads.
+    pub flow: Flow,
     /// Whether it is inside the body of another function.
     pub in_fn: bool,
     /// The offset of its name.
@@ -317,10 +546,13 @@ pub struct Shapes {
     pub uses: Vec<UseDecl>,
     pub mods: Vec<InlineMod>,
     pub copy_impls: Vec<CopyImpl>,
+    pub clone_impls: Vec<CopyImpl>,
     pub assoc_types: Vec<AssocType>,
     pub variants: Vec<Variant>,
     pub constants: Vec<Constant>,
     pub functions: Vec<Function>,
+    /// The predicates of the file's own `#![cfg(..)]` attributes.
+    pub file_cfg: Vec<Cfg>,
 }
 
 impl Shapes {
@@ -334,6 +566,7 @@ impl Shapes {
         let read = match syn::parse_file(text) {
             Ok(file) => {
                 if !cfg::requires_test(&file.attrs) {
+                    reader.shapes.file_cfg = cfg::predicates(&file.attrs);
                     reader.visit_file(&file);
                 }
                 Ok(())
@@ -433,6 +666,8 @@ struct Reader<'t> {
     in_fn: usize,
     /// What each item the visit is inside declares into, innermost last.
     containers: Vec<Container>,
+    /// The `cfg` predicates of the inline modules, the type and the variant the visit is inside.
+    cfgs: Vec<Cfg>,
 }
 
 /// The generic parameters of `generics` that an argument names: its types and its values.
@@ -603,8 +838,10 @@ impl Reader<'_> {
         walk: impl FnOnce(&mut Self),
     ) {
         let mut builds = Builds::default();
+        let mut flows = Flows::default();
         if let Some(block) = block {
             builds.visit_block(block);
+            flows.visit_block(block);
         }
         self.shapes.functions.push(Function {
             inline: self.inline.clone(),
@@ -624,6 +861,18 @@ impl Reader<'_> {
                 ReturnType::Default => None,
             },
             builds: builds.0,
+            param_names: sig
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    syn::FnArg::Typed(typed) => Some(match &*typed.pat {
+                        syn::Pat::Ident(ident) => ident.ident.unraw().to_string(),
+                        _ => String::new(),
+                    }),
+                    syn::FnArg::Receiver(_) => None,
+                })
+                .collect(),
+            flow: flows.0,
             in_fn: self.in_fn > 0,
             at: sig.ident.span().byte_range().start,
         });
@@ -653,12 +902,31 @@ impl Reader<'_> {
             item_start: span.start,
             end: span.end,
             derives_copy: cfg::derives(attrs, "Copy"),
+            derives_clone: cfg::derives(attrs, "Clone"),
+            cfg: self
+                .cfgs
+                .iter()
+                .cloned()
+                .chain(cfg::predicates(attrs))
+                .collect(),
             transparent: cfg::repr_transparent(attrs),
             alias,
         });
     }
 
     fn site(&mut self, kind: SiteKind, item: String, field: String, at: usize, ty: &Type) {
+        self.site_under(kind, item, field, at, ty, &[]);
+    }
+
+    fn site_under(
+        &mut self,
+        kind: SiteKind,
+        item: String,
+        field: String,
+        at: usize,
+        ty: &Type,
+        attrs: &[Attribute],
+    ) {
         self.shapes.sites.push(Site {
             kind,
             inline: self.inline.clone(),
@@ -667,6 +935,12 @@ impl Reader<'_> {
             field,
             at,
             shape: shape_of(ty),
+            cfg: self
+                .cfgs
+                .iter()
+                .cloned()
+                .chain(cfg::predicates(attrs))
+                .collect(),
         });
     }
 
@@ -693,7 +967,7 @@ impl Reader<'_> {
                 continue;
             }
             let at = syn::spanned::Spanned::span(field).byte_range().start;
-            self.site(kind, item.to_string(), name, at, &field.ty);
+            self.site_under(kind, item.to_string(), name, at, &field.ty, &field.attrs);
         }
     }
 
@@ -848,18 +1122,21 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 });
             }
         }
-        let copy = item
+        let implemented = item
             .trait_
             .as_ref()
             .and_then(|(_, path, _)| path.segments.last())
-            .is_some_and(|segment| segment.ident == "Copy");
-        if copy {
-            if let Type::Path(ty) = &*item.self_ty {
-                if let Some(last) = ty.path.segments.last() {
-                    self.shapes.copy_impls.push(CopyImpl {
-                        inline: self.inline.clone(),
-                        name: last.ident.unraw().to_string(),
-                    });
+            .map(|segment| segment.ident.unraw().to_string());
+        if let (Some(implemented), Type::Path(ty)) = (implemented, &*item.self_ty) {
+            if let Some(last) = ty.path.segments.last() {
+                let found = CopyImpl {
+                    inline: self.inline.clone(),
+                    name: last.ident.unraw().to_string(),
+                };
+                match implemented.as_str() {
+                    "Copy" => self.shapes.copy_impls.push(found),
+                    "Clone" => self.shapes.clone_impls.push(found),
+                    _ => {}
                 }
             }
         }
@@ -934,7 +1211,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         });
         self.inline.push(item.ident.unraw().to_string());
         self.containers.push(Container::Module);
+        let outer = self.cfgs.len();
+        self.cfgs.extend(cfg::predicates(&item.attrs));
         visit::visit_item_mod(self, item);
+        self.cfgs.truncate(outer);
         self.containers.pop();
         self.inline.pop();
     }
@@ -998,7 +1278,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 end: syn::spanned::Spanned::span(variant).byte_range().end,
             });
             let item = format!("{name}::{}", variant.ident.unraw());
+            let outer = self.cfgs.len();
+            self.cfgs.extend(cfg::predicates(&variant.attrs));
             self.fields(SiteKind::Variant, &item, &variant.fields);
+            self.cfgs.truncate(outer);
         }
         visit::visit_item_enum(self, item);
     }
@@ -1045,7 +1328,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Container, DefKind, ParamKind, Shape, Shapes, SiteKind, Value};
+    use super::{Cfg, Container, DefKind, ParamKind, Shape, Shapes, SiteKind, Value};
 
     #[test]
     fn every_type_use_and_inline_module_is_read_with_where_it_is() {
@@ -1212,6 +1495,42 @@ mod tests {
         assert_eq!(
             parse("#![cfg(test)]\nstruct A { a: u8 }\n").sites,
             Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_cfg_predicate_is_read_for_what_a_build_s_features_decide() {
+        let shapes = parse(
+            "#[cfg(all(feature = \"a\", not(feature = \"b\")))]\nstruct A;\n\
+             #[cfg(any(feature = \"a\", unix))]\nstruct B;\n\
+             #[cfg(any(test, feature = \"b\"))]\nstruct C;\n\
+             #[cfg(feature = \"m\")]\nmod m { struct D { #[cfg(feature = \"a\")] d: u8 } }\n",
+        );
+        let holds = |name: &str, on: &[&str]| -> Vec<Option<bool>> {
+            let on: std::collections::BTreeSet<String> = on.iter().map(|f| f.to_string()).collect();
+            let def = shapes
+                .defs
+                .iter()
+                .find(|d| d.name == name)
+                .expect("defined");
+            def.cfg.iter().map(|c| c.holds(&on)).collect()
+        };
+        assert_eq!(holds("A", &["a"]), [Some(true)]);
+        assert_eq!(holds("A", &["a", "b"]), [Some(false)]);
+        // A predicate the target decides is left to the build, unless a feature decides it.
+        assert_eq!(holds("B", &[]), [None]);
+        assert_eq!(holds("B", &["a"]), [Some(true)]);
+        // No shipped build is a test build.
+        assert_eq!(holds("C", &[]), [Some(false)]);
+        assert_eq!(holds("D", &["m"]), [Some(true)]);
+        let d = shapes
+            .sites
+            .iter()
+            .find(|s| s.item == "D")
+            .expect("a field");
+        assert_eq!(
+            d.cfg,
+            [Cfg::Feature("m".to_string()), Cfg::Feature("a".to_string())]
         );
     }
 
