@@ -438,7 +438,7 @@ impl ReplyBody<'_> {
                 (encoding.packed_id & !1) | u32::from(encoding.schema.is_some()),
             ));
             if let Some(schema) = &encoding.schema {
-                out.zbuf_run(schema);
+                out.zbuf_run(&schema.as_put());
             }
         }
         if let Some(info) = self.source_info {
