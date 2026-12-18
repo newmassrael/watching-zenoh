@@ -189,19 +189,24 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         self.entries.iter().any(|entry| entry.id == id)
     }
 
-    /// Close the table with its session: no job starts or comes due from here on, and every row
-    /// is marked stopped, moving nothing out. A job waiting for its run is taken from its row by
-    /// the close's walk one at a time ([`Self::take_closed`]), or by a stop made meanwhile; a job
-    /// that runs now keeps its row until its runner has let it go ([`Self::let_go`]), so a stop
-    /// of it waits for that whether or not the session closed, and returns only once the job no
-    /// longer runs.
+    /// Close the table with its session: its count of rows goes to none, the one mark of the close
+    /// (`is_closed`), so no job starts, comes due or is put back after its run from here
+    /// on, and no row is written. A job waiting for its run is taken from its row by the close's
+    /// walk one at a time ([`Self::take_closed`]), or by a stop made meanwhile; a job that runs now
+    /// keeps its row until its runner has let it go ([`Self::let_go`]), so a stop of it waits for
+    /// that whether or not the session closed, and returns only once the job no longer runs.
     pub fn close(&mut self) {
         self.moves.moved();
-        for entry in self.entries.iter_mut() {
-            entry.stopped = true;
-            entry.due_ms = u64::MAX;
-        }
         self.rows = 0;
+    }
+
+    /// Whether the table is closed ([`Self::close`]): it admits no row. A table reserved with
+    /// none reads so too, and answers as a closed one, as it never holds a job to answer for.
+    // One mark for the table rather than one in each row: the close writes a word, where a mark of
+    // every row was a store into each, laid out row by row.
+    #[inline(always)]
+    fn is_closed(&self) -> bool {
+        self.rows == 0
     }
 
     /// The next job of a closed table ([`Self::close`]) that waits for no run, with its row's
@@ -221,6 +226,9 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     // word and only its answer tells it from a due.
     #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
+        if self.is_closed() {
+            return None;
+        }
         let earliest = self
             .entries
             .iter()
@@ -232,6 +240,9 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// as running. One at a time and not all that are due: a job that stops another must find it
     /// not yet started.
     pub fn take_next_due(&mut self, now_ms: u64) -> Option<(JobId, J)> {
+        if self.is_closed() {
+            return None;
+        }
         let entry = self
             .entries
             .iter_mut()
@@ -253,10 +264,11 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     #[must_use]
     pub fn rearm(&mut self, id: JobId, tick: J, goes_on: bool, now_ms: u64) -> Option<J> {
         self.moves.moved();
+        let closed = self.is_closed();
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return Some(tick);
         };
-        if goes_on && !entry.stopped {
+        if goes_on && !entry.stopped && !closed {
             entry.due_ms = now_ms.saturating_add(entry.period_ms);
             entry.tick = Some(tick);
             entry.running = false;
@@ -612,6 +624,45 @@ mod tests {
         let _ = tickers.let_go(id);
         assert!(!tickers.holds(id), "let go of, its row is free");
         drop(taken);
+    }
+
+    /// A job that runs as the session closes, and that no stop named, is handed back to its runner
+    /// when its run ends wanting to go on, its row standing until the runner lets it go, and the
+    /// closed table is due nothing meanwhile. Turned red by a run's end that puts the job back
+    /// into a closed table's row (`rearm` reading no close), or by a due read past the close.
+    #[test]
+    fn a_job_running_at_the_close_is_not_put_back_when_its_run_ends() {
+        let mut tickers = Tickers::reserved(2);
+        let held = alloc::sync::Arc::new(());
+        assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
+        let (id, tick) = tickers.take_next_due(10).expect("due");
+        tickers.close();
+        assert_eq!(
+            tickers.next_due_ms(),
+            None,
+            "the closed table is due no job"
+        );
+        assert!(
+            tickers.take_next_due(u64::MAX - 1).is_none(),
+            "and starts none"
+        );
+        let back = tickers.rearm(id, tick, true, 12);
+        assert!(back.is_some(), "the run's end hands the job back");
+        assert_eq!(tickers.next_due_ms(), None, "and puts nothing back");
+        assert!(
+            tickers.holds(id),
+            "its row stands until the runner lets it go"
+        );
+        drop(back);
+        assert_eq!(alloc::sync::Arc::strong_count(&held), 1);
+        let _ = tickers.let_go(id);
+        assert!(!tickers.holds(id), "let go of, its row is free");
+        assert!(
+            tickers.take_closed().is_some(),
+            "the waiting job is handed out"
+        );
+        assert!(tickers.take_closed().is_none());
     }
 
     /// A job whose run answers `false` frees its row and is handed back to its runner. Turned red

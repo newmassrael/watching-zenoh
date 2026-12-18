@@ -385,6 +385,17 @@ the group's replies (`StageReplies`, `MulticastReplySink`, about 1,400) are its 
 push: neither goes. The step is taken for its structure, one policy read and one encoder path for
 every face, more than for its bytes.
 
+G0-lt goes with it, the lends of a group's row's send part. Five sites lend the part through the
+row's send place, each with a closure of its own behind the thin callback `LendTx`, so the image
+holds one copy of `LendTx::new::call` for each (`api` at `3123ff3d5f`: five, 1,680 B, 729 over
+one body): `GroupNotes::tell_now` (an operation told), `answer_member` (a member's Interest
+answered), `group_locked` (the group's link closed), `group_last` (the group asked of its
+members) and `answer_owed` (the owed answers). Three of them read the session the same way
+(`session.live()`, then one call with the part). The lend is one body over an enum of what it
+lends the part for, each arm the call its closure makes today, so the image holds one `call` and
+the three reads of the session one; the close's arm stays under the build that closes from the
+place. It is G0-L's shape on the side of the place's lends, and lands with it or before it.
+
 ### 2.2 The steps
 
 Bytes are `api` / `pdef` / `ship` whole symbols at `80538a862c`. "Goes" is what the step
@@ -503,6 +514,77 @@ commit that lands as it is ready and whose image change goes on the register row
 The MCU images open their group in `wz-session-mcu` over their own stacks and parse its endpoint
 with `parse_group_locator`: walk 1 is read on them and must not grow them; walks 2 and 3 do not
 reach them.
+
+### 2.4.1 G0-o4, the halves written where they are held: the six parts
+
+Read 2026-12-18 from the size ledger's `--explain` of `pico-api-coop-nostd` at `7fa31a59d7` (walks
+1 to 3 of section 2.4 on their first base) and its line table for `open_group`. Every figure with a
+file and line is that table's; the open's other bodies are read by their symbols alone, since the
+line table names no body but `open_group`.
+
+**1. Scope.** The group's halves from the host's sockets to the places the session holds them in:
+`HostGroups::join` and `join` (`host_group.rs`), `HostGroupTransport::halves` and
+`HostGroupReceive::of` (`multicast.rs`), the stack's answer (`IpLinks::open_group`,
+`TransportState::open_group`), and `GroupFaces::join_group`, which takes the halves apart: the
+transport into the group's row (`GroupRow::place`), the receive into the row's place
+(`GroupPlace::join`).
+
+**2. The wz bodies.** The open in the api image, by symbol: `TransportState::open_group` 4,309
+(driver 3,926, sessions 301, heap 82), `Session::settle_groups` 3,256 (transport 1,748, sessions
+1,095, driver 413), `GroupFaces::join_group` 2,540 (2,258, 177, 105), `parse_group_locator` 1,343
+(1,090 and 253 of `heapless`): 11,448 B against the 12,582 of section 1.2, the steps G0-e and G0-f
+having moved bodies into `settle_groups` and `join_group` as section 2.4 foresaw. Of
+`open_group`'s 4,320 B in the line table, the halves' own making and handing:
+
+| line (at `7fa31a59d7`) | what | B |
+|---|---|---:|
+| `multicast.rs:1534` | `HostGroupReceive`'s fields written (`Self { read: ManuallyDrop::new(read), own, group, keeping, .. }`) | 352 |
+| `multicast.rs:2113` | `HostGroupTransport`'s fields written (`transport: Self { write, group, carrier, receive: None }`) | 143 |
+| `host_group.rs:204` | the halves made into the joiner's result (`Ok(HostGroupTransport::halves(..))`) | 163 |
+| `group_transport.rs:738` and `:-` | the stack's buffer and the halves passed on | 58 |
+| `transport/state.rs:-`, `:943`, `:964`, `ip_stack.rs:1181` and `:-` | the answer handed up the two layers | 131 |
+| `multicast.rs:-`, `host_group.rs:-` | no source line: frames' entries, exits and spills, the copies among them | 366 + 214 |
+
+**3. zenoh-pico's same work.** zenoh-pico writes each socket where its link holds it
+(`vendor/zenoh-pico/src/link/multicast/udp.c` @
+`ret = _z_udp_multicast_listen(&self->_socket._udp._sock`) and the transport into the session's
+(`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+`z_result_t _z_multicast_transport_create(_z_transport_t *zt, _z_link_t *zl,`): no value of a link
+or a transport is returned and moved.
+
+**4. Causes.** The halves are made as a value at the bottom (`host_group.rs:204`), answered up
+three layers as a `Result`, and taken apart at the top, each half then moved into a place of its
+own; the fields are written once either way. What the copies cost is the result's moves, which the
+table bounds: the 163 and 58 and 131 B of the handing, and at most the 580 B no line holds.
+
+**5. Target structure.** The two places handed down instead of the value handed up:
+`GroupJoiner::join` and `SessionLinks::open_group` given the row's place of the transport and
+the place of the receive (as a link's open is given its body's place, `BodyPlace`,
+`session_drive.rs`), each half written there by its constructor. The transport is not held in the
+row as itself but inside the row's link and its driver (`GroupRow::place` builds
+`ReadyDriver::over(link, ..)` around it), so its place exists only once the row's link is laid
+out around an unwritten transport: `GroupRow::place` and `SessionLink` change shape, and every
+stack's `open_group` (eight link kinds, the either links' two arms by `GroupHalves::left` and
+`right`) takes the places.
+
+**6. Steps and the completion proof.** What the structure deletes, upper bounds from the table,
+less what it writes:
+
+| | api |
+|---|---:|
+| the result made and handed (`host_group.rs:204`, the stack's and the transport state's handing) | -352 |
+| the copies among the bytes no line holds, at most all of them | -580 |
+| the fields' writes (`multicast.rs:1534`, `:2113`): written in place, the same writes | 0 |
+| `join_group`'s taking apart (`let transport = halves.transport`), not in the line table | not read |
+| the places passed down four layers, and the row's link laid out around an unwritten transport | not read; a spike's |
+| **new minus deleted, at most** | **-932** |
+
+At most 932 B of the open's 11,448, and at least the 352 B the handing's lines hold: the size of a
+diet, and the only way to it changes the row's link and every stack's group open. G0-o4 is
+therefore not built as its own step. The halves' handing goes with walk 3's rest, the transport
+made once, where `join_group` is rewritten and takes them apart; the larger cell of the open is
+`settle_groups` and `join_group` (5,796 B against zenoh-pico's `_z_multicast_transport_create`
+and `_z_multicast_open_peer`, 1,031 B), which needs their own line tables, read next.
 
 ### 2.5 G0-f, the group read as a mode of the row's one receive
 

@@ -63,6 +63,7 @@
 "pico_windows_fuzz.py" = "5323"
 "pinned_cc.py" = "6040"
 "pinning_layout.py" = "5489"
+"policy_fold_gate.py" = "6323"
 "profile_input.py" = "5751"
 "push-verdict.sh" = "5200"
 "push_verdict_gate.py" = "5200"

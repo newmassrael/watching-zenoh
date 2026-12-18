@@ -37,7 +37,7 @@ about = "the walk of the host's network interfaces"
 id = "matching"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["matching", "unwatch", "filter_verdicts", "publish_verdicts", "write_filter", "declare_filtered", "filter_schema", "filter_facts", "filter_key_loan"]
+wz = ["matching", "unwatch", "filter_verdicts", "publish_verdicts", "write_filter", "declare_filtered", "filter_schema", "filter_facts", "filter_key_loan", "engine::router_among\\b"]
 pico = ["_z_write_filter", "matching_listener", "^z_publisher_get_matching_status$"]
 about = "write filters and matching listeners"
 
@@ -111,7 +111,7 @@ about = "a received message dispatched to the plane that reads it"
 id = "declare"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row", "EntityHandle>::key_loan\\b", "LentDeclaration>::lay\\b"]
+wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id", "declarations_of_record", "bounded::drop_row", "EntityHandle>::key_loan\\b", "LentDeclaration>::lay\\b", "engine::Session>::order_of\\b", "engine::Session>::standing\\b"]
 pico = ["declare", "_z_register_", "_z_unregister_", "resource", "_z_get_resource", "subscription", "_z_prune_declaration", "_z_subscriber", "z_subscriber_", "z_publisher_id", "z_internal_subscriber_check", "z_internal_publisher_check", "_z_keyexpr_wire_declaration", "_z_filter_target"]
 about = "own declarations, their tables and their keys"
 
@@ -135,7 +135,7 @@ about = "the faces of a session: accept, the second link to a node, the face tab
 id = "open-close"
 kind = "PM"
 areas = ["sessions", "driver", "transport"]
-wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b", "process_limits::snapshot::take\\b"]
+wz = ["assemble", "lend_session", "open_links", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid", "OpenError", "OpenPersistence", "place_session", "session::open_of\\b", "open_session_handle", "declaration_prologue", "end_with_links", "let_go_links", "let_go_when_joined", "dial_face", "close_listeners", "zid::", "z_info_zid", "z_session_id", "z_session_is_closed", "open_besides", "credential_identity::", "FaceLinks>::(?:take_row|link_tables)\\b", "process_limits::snapshot::take\\b", "engine::Session>::with_places\\b", "region::StateRegion>::place\\b", "RuntimeTables>::laid_runtime\\b", "kept::Shared>::last_placed_retiring\\b"]
 pico = ["^_z_open$", "_z_session_init", "_z_close", "_z_session_clear", "_z_session_close", "_z_open_locators", "^z_open$", "^z_close$", "_z_config", "_z_open_socket", "_z_info", "fetch_zid", "info_session", "z_session_drop", "_z_session_is_closed", "_z_session_generate_zid", "_z_session_weak_upgrade", "_z_init_logger"]
 about = "the session opened and closed, its arena and its plan"
 
@@ -143,7 +143,7 @@ about = "the session opened and closed, its arena and its plan"
 id = "read-turn"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent", "OnUnit", "DirectFace>::(?:step_look|begin_look|read_word|init_at)\\b", "\\bdrive::(?:unit_out_of_step|end_unread|control_unit)\\b", "LentRecords", "OwnerTurn", "seat::", "SeatMonitor", "Session>::(?:live|join|lock_called)\\b", "join_owed", "SessionState>::keep\\b", "drop_receive", "keep_refusal", "engine::lend_on\\b", "RowRecord", "engine::unnamed", "KeptWaits"]
+wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent", "OnUnit", "DirectFace>::(?:step_look|begin_look|read_word|init_at)\\b", "\\bdrive::(?:unit_out_of_step|end_unread|control_unit)\\b", "LentRecords", "OwnerTurn", "seat::", "SeatMonitor", "Session>::(?:live|join|lock_called)\\b", "join_owed", "SessionState>::keep\\b", "drop_receive", "keep_refusal", "engine::lend_on\\b", "RowRecord", "engine::unnamed", "KeptWaits", "::walk_read\\b", "::look_input\\b"]
 pico = ["_zp_unicast_read", "_z_socket_wait_readable", "_z_link_recv", "_z_unicast_process_messages", "read_exact", "_z_read\\b", "read_stream_size"]
 about = "the read: the session's turn, the waits and a link's receive"
 
@@ -159,7 +159,7 @@ about = "a link: its sockets, its dial, its regions"
 id = "text"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["locator_text", "kept_text", "address_text", "endpoint", "EndpointText", "locator_grammar", "LinkTexts", "EndTexts", "dialled_text", "integer_text::", "time_range", "string_array"]
+wz = ["locator_text", "kept_text", "address_text", "endpoint", "EndpointText", "locator_grammar", "LinkTexts", "EndTexts", "dialled_text", "integer_text::", "time_range", "string_array", "::read_dialled\\b", "::read_listen\\b", "wz_session_core::face::write_end\\b"]
 pico = ["_z_endpoint", "_z_locator", "config_from", "config_onto", "config_strlen", "_z_ip_port", "address", "time_range"]
 about = "locators, endpoints and addresses as text"
 
@@ -248,7 +248,7 @@ id = "connectivity"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
 # After interest-replay, which takes the tells of the declarations named tell_faces_*.
-wz = ["::tell_faces\\b", "next_face_change", "z_info_links", "z_info_transports", "tell_hub", "connectivity::", "face_link_at", "Telling>::read_row\\b", "face_listener_rows::", "StatePlaces>::faces\\b"]
+wz = ["::tell_faces\\b", "next_face_change", "z_info_links", "z_info_transports", "tell_hub", "connectivity::", "face_link_at", "Telling>::read_row\\b", "face_listener_rows::", "StatePlaces>::faces\\b", "face_plane::Order>::hold\\b"]
 pico = ["connectivity", "z_info_links", "z_info_transports"]
 about = "the faces' watchers: a link or a transport that came up or went, told to its listeners"
 
@@ -359,7 +359,7 @@ steps = ["codec-rx-C2"]
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
 cases = ["*"]
 owner = "group-one"
-reason = "G0-lt, the group-one lane's step, a row it writes after its capability declaration branch"
+steps = ["G0-lt"]
 
 [[generic]]
 function = "wz_capi_pico::keyexpr::canonized_then"
@@ -663,6 +663,10 @@ about = "the sessions area's rest cell by body: the families its bodies are read
 [[document]]
 path = "docs/size/steps/links-map.md"
 about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
+
+[[document]]
+path = "docs/size/steps/in-build.md"
+about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table"
 
 [[document]]
 path = "docs/size/steps/links-open.md"

@@ -132,12 +132,15 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         #[cfg(not(feature = "group-port-kept"))]
         let port = group.group().port();
         let loopback = self.loopback_for(options);
-        let joined = join::<S, L>(group, port, self, loopback, (rx, slots))?;
-        #[cfg(feature = "group-port-kept")]
-        if given.is_none() {
-            self.ports.keep(group, joined.transport.group().port());
-        }
-        Ok(joined)
+        join::<S, L>(
+            group,
+            port,
+            self,
+            loopback,
+            (rx, slots),
+            #[cfg(feature = "group-port-kept")]
+            given.is_none(),
+        )
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -163,13 +166,15 @@ const UNPINNED_LINKS: bool = <MulticastLinkRequiresIface as PolicyValue>::DOMAIN
 /// socket, which the send socket addresses the group by, as upstream's multicast link reads the
 /// port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
-/// `We may have bind to port 0, so we need to retrieve the actual port`).
+/// `We may have bind to port 0, so we need to retrieve the actual port`). Where `keeps_port`, the
+/// group's port is kept in `groups`' table of ports once the join cannot be refused any more.
 fn join<S: MulticastSocket + 'static, L: RxBytes>(
     group: &UdpGroup,
     port: u16,
     groups: &HostGroups<S>,
     loopback: Loopback,
     (rx, slots): (GroupRx<Vec<u8>, L>, usize),
+    #[cfg(feature = "group-port-kept")] keeps_port: bool,
 ) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let config = SocketConfig {
         iface: group.iface(),
@@ -191,6 +196,12 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     if let Some(dscp) = group.dscp() {
         mark_traffic_class(&link.write, dscp)
             .map_err(|e| refused::<S>(group, MulticastError::Socket(e)))?;
+    }
+    // Kept here, before the halves are made, so they are made in the result the joiner answers
+    // and not moved out of one and into another.
+    #[cfg(feature = "group-port-kept")]
+    if keeps_port {
+        groups.ports.keep(group, link.group.port());
     }
     Ok(HostGroupTransport::halves(
         link.read,

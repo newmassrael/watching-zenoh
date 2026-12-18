@@ -216,7 +216,7 @@ lane. OL-4b and OL-5 cut across the jobs and are counted inside them, not added.
 | OL-8g | TEXT | 3,991 | 0 | 3,991 | 2,500 | 1,491 to 1,491 | ws-text-scout |
 | OL-8h | ADV | 4,076 | 1,947 | 1,876 | 1,000 | 876 to 1,324 | preset-api-b |
 | OL-8i | SCOUT | 4,212 | 2,597 | 1,277 | 1,200 | 77 to 675 | preset-scout |
-| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 1,758 to 1,790 | rx-deliver-1218 (was ws-conn-1216) |
+| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 0: withdrawn, its bodies other families' work (`sessions-rest-map.md` 7) | rx-deliver-1218 (was ws-conn-1216) |
 | | OPEN, REMOTE, DELIVER | | | | | 0 (covered) | |
 | **sum** | | | | **100,029** | **55,200** | **46,683 to 52,834** | |
 

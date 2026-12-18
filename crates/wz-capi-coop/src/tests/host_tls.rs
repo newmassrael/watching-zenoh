@@ -160,26 +160,26 @@ fn gathers_over(listener: &Engine, for_ms: u64) -> usize {
     listener.takes.pass_gathers.load(Ordering::SeqCst) - from
 }
 
-/// A `tls/` listener's read waits on the set it kept between the puts of a client, and gathers
+/// A `tls/` listener's read waits on its seat between the puts of a client, and gathers
 /// almost no pass while nothing comes: its port, with no handshake under way, is asked once a
 /// wait finds a connection on it, and waited on by its socket. Turned red by a secure port that
 /// is asked at every step (`TlsListener::asked_when_ready` false, or not passed through
 /// `StreamPort` or the ABI's timed listener), which owes the session a look at each step and
-/// keeps every read off its kept set, or one that gives no wait (`TlsListener::input_wait`
+/// keeps every read off its seat, or one that gives no wait (`TlsListener::input_wait`
 /// none), which has the read look again each millisecond.
 #[test]
-fn a_tls_listener_s_read_waits_on_its_kept_set_between_puts() {
+fn a_tls_listener_s_read_waits_on_its_seat_between_puts() {
     let material = tls_material();
     let (listener, _endpoint, client, at_lab) = listener_and_client(&material);
     let idle = gathers_over(&listener, 500);
-    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    let kept_before = listener.takes.seat_waits.load(Ordering::SeqCst);
     for n in 0u32..20 {
         put_until_heard(&client, "lab/n", &n.to_le_bytes(), &at_lab);
     }
-    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    let kept = listener.takes.seat_waits.load(Ordering::SeqCst) - kept_before;
     assert!(
         kept > 0,
-        "the listener's read waited on its kept set between puts"
+        "the listener's read waited on its seat between puts"
     );
     assert!(
         idle < 50,

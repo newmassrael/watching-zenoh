@@ -950,3 +950,19 @@ change = "I1e054ab803a8f7490865af970de073fe7d9a78d0"
 [[landed]]
 step = "RXU-2"
 change = "Ic4c1c394dd3efe57191c3e2c54fcec348ee42768"
+
+[[landed]]
+step = "G0-o2"
+change = "Idab8c4555dfa011515182a75edb51def3f4ceffa"
+
+[[landed]]
+step = "G0-o3"
+change = "Ic13d55a5040868d43c133af6d1659521dae6e4a3"
+
+[[landed]]
+step = "OI-9"
+change = "I6395a7f6175a22bf0507e92bea06bfcf52d489f1"
+
+[[landed]]
+step = "lopen-4"
+change = "I9c3673e1bbaced2b426c61752091aceaeee085c4"
