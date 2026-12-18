@@ -4,6 +4,6 @@ section = "4.2"
 status = "not-started"
 families = ["query", "codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "ax-form-1216"
+owner = "adv2-file-1218"
 estimate = [2000, 4000]
 after = ["codec-C6"]
