@@ -214,14 +214,15 @@ def _clean(path: str, what: str) -> str:
 def resolve_prefixes(env: Mapping[str, str] | None = None, *, repo_root: str | None = None,
                      artifacts: str | None = None, cargo_home: str | None = None) -> Prefixes:
     """The three prefixes: each argument given wins, and an absent one is resolved the way the
-    build resolves it (the checkout of this file, the artifact root's one rule, cargo's home)."""
-    env = os.environ if env is None else env
+    build resolves it (the checkout of this file, the artifact root's one rule, cargo's home). The
+    variables are read of `env`, else of this process's environment, each by its name: a program's
+    key holds the variables it reads by name, and a whole environment read is none it can hold."""
     workspace = _clean(str(CHECKOUT) if repo_root is None else repo_root, "checkout")
     if artifacts is None:
-        artifacts = str(artifact_root(dict(env), pathlib.Path(workspace)))
+        artifacts = str(artifact_root(None if env is None else dict(env), pathlib.Path(workspace)))
     if cargo_home is None:
-        cargo_home = env.get("CARGO_HOME") or os.path.join(
-            env.get("HOME") or os.path.expanduser("~"), ".cargo")
+        cargo_home = (os.environ if env is None else env).get("CARGO_HOME") or os.path.join(
+            (os.environ if env is None else env).get("HOME") or os.path.expanduser("~"), ".cargo")
     return Prefixes(workspace, _clean(artifacts, "artifact root"), _clean(cargo_home, "cargo home"))
 
 
@@ -648,7 +649,7 @@ def ship_role_token(role: str, nth: int = 0) -> str:
     return SHIP_TO + role + ("" if nth == 0 else str(nth + 1))
 
 
-def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None,
+def ship_prefixes(metadata: Mapping, env: Mapping[str, str] | None, sysroot: str | None,
                   rustc_commit: str | None, target_dir: str | None = None,
                   std_source: bool = False) -> list[tuple[str, str]]:
     """The broad prefixes of the ship rule, for what no file entry names, each with its role
@@ -660,13 +661,17 @@ def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None
     those sources (`STD_SOURCE`) is the first of the toolchain's role: they keep the public names a
     prebuilt library's have. Such a build links no prebuilt library, so no path is under the virtual
     root; it is the role's second directory and takes a token of its own, one token standing for one
-    directory. A toolchain that states no sysroot then names no such directory, and is refused."""
+    directory. A toolchain that states no sysroot then names no such directory, and is refused. The
+    variables are read of `env`, else of this process's environment, each by its name
+    (`resolve_prefixes`)."""
     if std_source and not sysroot:
         raise NormalizationError("the build compiles the standard library from its source, and the compiler "
                                  "stated no sysroot to find that source in")
-    cargo_home = env.get("CARGO_HOME") or os.path.join(
-        env.get("HOME") or env.get("USERPROFILE") or os.path.expanduser("~"), ".cargo")
-    found = (("checkout", str(CHECKOUT)), ("artifacts", str(artifact_root(dict(env), CHECKOUT))),
+    cargo_home = (os.environ if env is None else env).get("CARGO_HOME") or os.path.join(
+        (os.environ if env is None else env).get("HOME") or (os.environ if env is None else env).get("USERPROFILE")
+        or os.path.expanduser("~"), ".cargo")
+    found = (("checkout", str(CHECKOUT)),
+             ("artifacts", str(artifact_root(None if env is None else dict(env), CHECKOUT))),
              ("workspace", str(metadata["workspace_root"])),
              ("target", str(metadata["target_directory"]) if target_dir is None else target_dir),
              ("cargo-home", cargo_home), ("sysroot", sysroot or ""),
@@ -858,12 +863,14 @@ def metadata_command(manifest: pathlib.Path, target: str) -> list[str]:
             "--filter-platform", target, "--manifest-path", str(manifest)]
 
 
-def ship_config_dir(metadata: Mapping, env: Mapping[str, str], checkout: pathlib.Path = CHECKOUT) -> pathlib.Path:
+def ship_config_dir(metadata: Mapping, env: Mapping[str, str] | None,
+                    checkout: pathlib.Path = CHECKOUT) -> pathlib.Path:
     """Where `ship_remap` writes the rule's files when its caller names no directory: `wz-ship` in
     the workspace's target directory at that directory's product location (`artifact_root`), so
     under `WZ_ARTIFACT_ROOT` nothing is written into the checkout, which a consumer may mount
-    read-only."""
-    return artifact_dir(pathlib.Path(metadata["target_directory"]), dict(env), checkout) / "wz-ship"
+    read-only. `env` None reads this process's environment (`artifact_root`)."""
+    return artifact_dir(pathlib.Path(metadata["target_directory"]), None if env is None else dict(env),
+                        checkout) / "wz-ship"
 
 
 def ship_remap(manifest: pathlib.Path, package: str, target: str,
@@ -874,8 +881,8 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
     `target` in `target_dir` (the workspace's target directory at its product location when not
     given, where a build under an artifact root writes): the configuration file a build names with
     `--config` (written into `directory`, `ship_config_dir` when not given), the mappings it
-    gives, and the metadata they were read from. `std_source` is `ship_prefixes`'."""
-    env = os.environ if env is None else env
+    gives, and the metadata they were read from. `std_source` is `ship_prefixes`'. `env` None reads
+    this process's environment, each variable by its name where it is read (`ship_prefixes`)."""
     proc = subprocess.run(metadata_command(manifest, target),
                           cwd=manifest.parent, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
@@ -883,8 +890,8 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
                                  f"{proc.stderr.strip()[-400:]}")
     metadata = json.loads(proc.stdout)
     sysroot, commit = rustc_facts(manifest.parent)
-    built_in = artifact_dir(pathlib.Path(metadata["target_directory"]), dict(env), CHECKOUT) \
-        if target_dir is None else target_dir
+    built_in = artifact_dir(pathlib.Path(metadata["target_directory"]), None if env is None else dict(env),
+                            CHECKOUT) if target_dir is None else target_dir
     maps = ship_mappings(ship_sources(metadata, package),
                          ship_prefixes(metadata, env, sysroot, commit, str(built_in), std_source))
     where = ship_config_dir(metadata, env) if directory is None else directory

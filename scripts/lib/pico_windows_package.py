@@ -5349,7 +5349,7 @@ def build_prefixes(crates: tuple[tuple[str, dict], ...]) -> list[tuple[str, str]
     ship rule maps and the input digest names its reads by (`build_inputs.Roots`)."""
     sysroot, commit = build_normalization.rustc_facts(CRATES)
     return list(dict.fromkeys(prefix for _, metadata in crates
-                              for prefix in build_normalization.ship_prefixes(metadata, os.environ, sysroot, commit)))
+                              for prefix in build_normalization.ship_prefixes(metadata, None, sysroot, commit)))
 
 
 def input_roots(crates: tuple[tuple[str, dict], ...], products: tuple[pathlib.Path, ...] = ()) -> build_inputs.Roots:
