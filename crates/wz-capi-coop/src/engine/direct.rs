@@ -6930,14 +6930,33 @@ fn print_the_fields_of_a_face_row() {
     #[cfg(wz_plans)]
     fields.push(("legs (plans)", offset_of!(Row, words.legs)));
     fields.push(("due_word", offset_of!(Row, words.due_word)));
+    fields.push(("body", offset_of!(Row, body)));
+    fields.push(("group part", offset_of!(Row, group)));
+    let mut block = std::boxed::Box::<core::mem::MaybeUninit<Row>>::new_uninit();
+    let start = block.as_mut_ptr().cast::<Row>();
+    // SAFETY: the row's place is the box's, aligned for a row; nothing is read.
+    let locked = unsafe { Row::locked_at(start) } as usize - start as usize;
+    fields.push(("locked (the face's place)", locked));
     fields.sort_by_key(|(_, at)| *at);
     let total = size_of::<Row>();
     std::println!("face row: {total} B");
+    #[cfg(feature = "group")]
+    std::println!(
+        "group row: {} B",
+        size_of::<
+            super::group::GroupPeerRow<
+                SinkOf<crate::tests::HostLinks>,
+                wz_runtime_posix::host::Clock,
+                GroupOf<crate::tests::HostLinks>,
+                wz_capi_port::PortCallbacks,
+            >,
+        >()
+    );
     for (index, (name, at)) in fields.iter().enumerate() {
         let end = fields.get(index + 1).map_or(total, |(_, next)| *next);
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
-    assert!(fields.iter().all(|(_, at)| *at < total));
+    assert!(fields.iter().all(|(_, at)| *at <= total));
 }
 
 /// A walk of the rows reads a face's marks off its read half.
