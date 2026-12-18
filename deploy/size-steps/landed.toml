@@ -1050,3 +1050,15 @@ change = "I449ecc8424def9ce50dab780a64060964a1e9b4f"
 [[landed]]
 step = "ib-7"
 change = "Id02fb47b5bf6a0670cb296a57e3acbd8b8bfa3d9"
+
+[[landed]]
+step = "S3-5c"
+change = "Ib7edd44f482e516e9cda021b60d09933dffc758a"
+
+[[landed]]
+step = "S3-6-1c"
+change = "I49502263a122b5287e9ad9f609f38b0de002709d"
+
+[[landed]]
+step = "S3-6-2"
+change = "Ica4ae54922cae764c2754622c3a81e7724ad00c5"

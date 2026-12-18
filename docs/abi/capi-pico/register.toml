@@ -2123,6 +2123,35 @@ A token a peer declares by its keyexpr (id 0) held for each keyexpr and found ag
 A peer's retraction of a subscriber or queryable id the session does not hold counted for a reader of the session's tables, in a build with unknown-retraction-count (off by default, as in the zenoh-pico preset); without it nothing is counted.
 '''
 
+[[revision]]
+revision = 122
+major = 1
+records = ["rest-puts-in-every-build", "window-joins-in-every-build"]
+summary = '''
+A publisher's plain put on a link at rest is sent by the one send every put makes, which lays it
+into the record its link lends wherever the link lends one, in every build. The capability
+`rest-puts` that named this behaviour is retired: `ZEXT_CAP_REST_PUTS` and
+`ZEXT_FEATURE_REST_PUTS` are gone, its id is never given again, and `zext_capability_present`
+answers false for it. What reaches the peer is what it was.
+A break, approved by the owner, 2026-12-18: Every put of a link is sent by one body, the send place's, which writes the frame's header and
+lays the put behind it into what the link lends; where that is a record of the link's ring it is
+handed over in the same call. The capability chose a second way of sending such a put, which is
+gone, and what a build does there is a fact of its links, not a choice a program makes: no switch,
+no crate feature and no policy are left for it. A name that chooses nothing would be a false
+surface, so the capability goes.
+
+A put of the program's batch window is appended to the frame its peer's link holds open in every
+build, by the one send every put makes, asking the link for no room and taking no number. The
+capability `window-joins` that named this behaviour is retired: `ZEXT_CAP_WINDOW_JOINS` and
+`ZEXT_FEATURE_WINDOW_JOINS` are gone, its id is never given again, and `zext_capability_present`
+answers false for it. What reaches the peer is what it was.
+A break, approved by the owner, 2026-12-17: Every build of the library compiles the batch window, and the one send of a put joins the frame its
+link holds open with no room asked and no number taken, whatever form the faces' send places take.
+The capability chose a second body for such a put, which is gone with it: a name that chooses
+nothing would be a false surface, so the capability goes. Its header value of 0 in the zenoh-pico
+arm said that arm had no such body, which now no arm has.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3636,6 +3665,7 @@ since = 86
 id = 155
 name = "window-joins"
 since = 87
+retired = 122
 
 [[capability]]
 id = 156
@@ -3656,6 +3686,7 @@ since = 95
 id = 159
 name = "rest-puts"
 since = 96
+retired = 122
 
 [[capability]]
 id = 160
