@@ -1070,3 +1070,7 @@ change = "I647046c10f073bbd8f7e414db0b0c2306a6f674c"
 [[landed]]
 step = "AX-6"
 change = "Ifac0ed8f8c404ed2adf9238b0f665943fae250eb"
+
+[[landed]]
+step = "l3-W2-PW3"
+change = "I6347bc3429fa1206d4e72ef33b580e4571acb211"
