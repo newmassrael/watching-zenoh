@@ -57,8 +57,12 @@ use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::PublishStatement;
-// The engine is its own type and answers the port's calls by the traits.
-#[cfg(feature = "os-host")]
+// The engine is its own type and answers the port's calls by the traits: the session's id
+// `z_publisher_id` reads, and what the tests ask of it.
+#[cfg(all(
+    feature = "os-host",
+    any(test, not(feature = "zenoh-c-no-unstable-api"))
+))]
 use wz_capi_port::SessionApi;
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
