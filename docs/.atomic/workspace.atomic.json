@@ -11470,6 +11470,41 @@
       "carry_forward_bullets": [
         "The coop lib tests do not compile in the image forms without std (client and peer dead_code, api E0599); the new legs add std."
       ]
+    },
+    "Round 6426": {
+      "decision_summary": "Defect fix in the gate tools: fact_owner_gate missed the holders of an entity's state because it counted row collections only, did not follow field types, left session-core and layers L2/L3 out and judged ownership by module prefix. It now reads holders from the type graph (one reader in wz-corpus) and lists, per entity, every type that holds its record by value; --check refuses a new holder, --entities reports each entity RED until its holders are its owner set.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs (new) and shapes.rs; tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs (Entities section); deploy/fact_owners.json entities and duplicates keys."
+      ],
+      "verification_bullets": [
+        "On the tip: wz-verify fact_owner_gate --check rc 0; --entities rc 1 (RED, 0 of 10 entities in one place; holders link 33, decl 31, session 21, interest 15, publisher 9, scout 7, query 6, group 5, sub 4; value 12 forms; 38 duplicate groups); wz-corpus tests 12 passed; fact_owner_gate tests 8 passed 3 ignored with 42 selftest cases; clippy -D warnings rc 0 on both crates; 14 static gates rc 0. The pico citations it adds are written path @ needle."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Owners of link and group (a placeholder type), scout and value are set by their structural replacement rows as they land."
+      ]
+    },
+    "Round 6427": {
+      "decision_summary": "Draw the pico C ABI differential's inventory from the pinned zenoh-pico itself (owner, 12-18): the functions a program can bind against the release build of zenoh-pico, as the linker resolves them, not a name-prefix filter. A pico export wz lacks is a red «missing» cell; the not-compared list may grow only where the drawn list grew in the same range.",
+      "changes_bullets": [
+        "scripts/lib/capi_pico_differential.py: --draw/--drawn, missing cells, --added generalised to the drawn list",
+        "deploy/capi-pico-differential/reference.json drawn from the release build (794 functions, 0 missing, 4 unlinkable)",
+        "not-compared.toml: 80 header-body lines out, 126 drawn lines in; Zpu lane leg pico-reference"
+      ],
+      "verification_bullets": [
+        "capi_pico_differential.py --check rc 0 and --selftest OK; module mutations 17/17 killed",
+        "elf_facts.py and land_preflight.py --selftest OK; lanes_gate.py --check rc 0",
+        "--draw ran through bx on the release profile build, rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "791 of 794 functions still have no compared cells; the cell rows grow lane by lane",
+        "the pico-reference leg has not yet run in a lane; its byte-identity with the committed file is unproven"
+      ]
     }
   },
   "inventory_entries": {
