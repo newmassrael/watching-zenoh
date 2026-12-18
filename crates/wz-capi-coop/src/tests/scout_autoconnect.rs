@@ -118,7 +118,7 @@ fn a_peer_that_answers_and_autoconnects_passes_over_its_own_scouts() {
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: ChainRules::Pico,
+        chain_rules: ChainRules::PICO,
         wildcard: false,
         multicast_interfaces: false,
     };
