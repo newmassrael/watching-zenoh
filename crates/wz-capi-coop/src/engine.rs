@@ -3440,7 +3440,7 @@ pub struct Session<
     /// the `repeated-current-interest` policy it opened under says (`answer-once`): read with no
     /// take of its lock. In no byte where the build's domain leaves `answer-once` out, whose
     /// answer is then no ([`Self::answers_current_once`]).
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
@@ -16416,7 +16416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let local_queryables = core.engine.policy.local_queryable();
         #[cfg(feature = "interest-answer")]
         let answers_link_interests = core.engine.policy.interest_answer();
-        #[cfg(feature = "interest-answer")]
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
         let answers_current_once = [core.engine.policy.repeated_current_interest()
             == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
             replay::ANSWER_ONCE_ALLOWED as usize];
@@ -16538,7 +16538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(feature = "interest-answer")]
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", feature = "group"))]
             addr_of_mut!((*at).answers_current_once).write(answers_current_once);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
@@ -16721,7 +16721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     local_queryables: _,
                 #[cfg(feature = "interest-answer")]
                     answers_link_interests: _,
-                #[cfg(feature = "interest-answer")]
+                #[cfg(any(feature = "interest-answer", feature = "group"))]
                     answers_current_once: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
@@ -18097,7 +18097,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// CURRENT answers put off to the end of their frame, as the session's
     /// `repeated-current-interest` says (`answer-once`): always no where the build's domain leaves
     /// that value out.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
     #[inline]
     fn answers_current_once(&self) -> bool {
         self.answers_current_once.contains(&true)
@@ -24004,7 +24004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "answers_link_interests",
             self.answers_link_interests == state.policy.interest_answer(),
         )]);
-        #[cfg(feature = "interest-answer")]
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
         let copies = copies.chain([(
             "answers_current_once",
             self.answers_current_once()

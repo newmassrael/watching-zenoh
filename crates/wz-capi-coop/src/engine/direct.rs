@@ -812,14 +812,6 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     moved: bool,
 }
 
-/// `f`, called out of line: the part of a path only a session of one policy value takes, held as
-/// a call in the body every session runs rather than as its own code there.
-#[cfg(feature = "group")]
-#[inline(never)]
-fn out_of_line<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
-
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DirectSink<'a, L, C, Abi>
 {
@@ -1845,8 +1837,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the answer is written under that place whole or up to the reply its socket refused, and
     /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
     /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
-    /// its frame instead (`group::GroupNotes::put_off_member`), out of line, and an Interest that
-    /// asks no CURRENT half lets go of the one of its member's id. A closed session answers nothing.
+    /// its frame instead (`group::GroupNotes::put_off_member`), by a closure of its own, and an
+    /// Interest that asks no CURRENT half lets go of the one of its member's id. A closed session
+    /// answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         let Some(group) = &self.group else {
@@ -1862,8 +1855,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let notes = &group.notes;
         let face = self.records.face;
+        // Chosen before either closure is made: neither carries the other's code, and a build
+        // without `answer-once` makes the second alone.
+        let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
+        if once {
+            notes.hold_row(
+                key,
+                super::group::LendTx::new(&mut |tx| {
+                    if record
+                        .interest()
+                        .is_some_and(|asked| asked.c() || asked.f())
+                    {
+                        tx.join_ahead();
+                    }
+                    if let Some(mut held) = session.live() {
+                        if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
+                            notes.let_go_member_ask(record.sender(), asked.interest_id);
+                        }
+                        held.0.hand().member_ask(face, record, |tables, ask| {
+                            notes.put_off_member(tx, tables, ask, record.sender());
+                        });
+                    }
+                }),
+            );
+            return AfterRecord::NOTHING;
+        }
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
@@ -1875,25 +1893,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     tx.join_ahead();
                 }
                 if let Some(mut held) = session.live() {
-                    // Read here, under the lock, and not captured from before: a capture is a
-                    // field of the closure, which a build without `answer-once` would carry.
-                    if super::replay::ANSWER_ONCE_ALLOWED
-                        && held.0.engine.policy.repeated_current_interest()
-                            == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce
-                    {
-                        out_of_line(|| {
-                            if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
-                                notes.let_go_member_ask(record.sender(), asked.interest_id);
-                            }
-                            held.0.hand().member_ask(face, record, |tables, ask| {
-                                notes.put_off_member(tx, tables, ask, record.sender());
-                            });
-                        });
-                    } else {
-                        held.0.hand().member_ask(face, record, |tables, ask| {
-                            notes.answer_member(tx, tables, ask);
-                        });
-                    }
+                    held.0.hand().member_ask(face, record, |tables, ask| {
+                        notes.answer_member(tx, tables, ask);
+                    });
                 }
             }),
         );

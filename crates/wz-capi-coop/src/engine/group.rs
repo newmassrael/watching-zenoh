@@ -3759,18 +3759,35 @@ impl<
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
-        if !self.answer_owed(tx, tables) {
+        if self.keep_member_ask(tx, tables, ask, true) {
+            let _ = self.answer_owed(tx, tables);
+        }
+    }
+
+    /// Keep `ask` owed whole in the row's cells (`RowCells::owed`), the answer owed before gone
+    /// on with first where `go_on` says so: whether it was kept, one that was not counted as a
+    /// dropped reply. The one body of [`Self::answer_member`] and [`Self::put_off_member`],
+    /// inline in each.
+    #[inline(always)]
+    fn keep_member_ask(
+        &self,
+        tx: &GroupTx<K, C, G>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+        go_on: bool,
+    ) -> bool {
+        if go_on && !self.answer_owed(tx, tables) {
             tx.count_reply_drop();
-            return;
+            return false;
         }
         // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended, and this
         // one ends before the next.
         let owed = unsafe { self.owed() };
         if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
             tx.count_reply_drop();
-            return;
+            return false;
         }
-        let _ = self.answer_owed(tx, tables);
+        true
     }
 
     /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end
@@ -3793,23 +3810,11 @@ impl<
             .as_ref()
             .filter(|kept| kept.answers_member(member, ask.id))
             .map(|kept| kept.asks_as_member(ask));
-        match same {
-            Some(true) => return,
-            Some(false) => {}
-            None => {
-                if !self.answer_owed(tx, tables) {
-                    tx.count_reply_drop();
-                    return;
-                }
-            }
-        }
-        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended.
-        let owed = unsafe { self.owed() };
-        if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
-            tx.count_reply_drop();
+        if same == Some(true) || !self.keep_member_ask(tx, tables, ask, same.is_none()) {
             return;
         }
-        if let Some(kept) = owed.as_mut() {
+        // SAFETY: as `Self::owed`'s; the reach `Self::keep_member_ask` made of it has ended.
+        if let Some(kept) = unsafe { self.owed() }.as_mut() {
             kept.asked_by(member);
         }
         let cells = self.cells();
