@@ -9186,6 +9186,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6274": {
+      "decision_summary": "Defect fix: register docs/size/steps/link-set-life.md as a [[document]] of the size register; size_register_gate --check failed on main.",
+      "changes_bullets": [
+        "deploy/size_register.toml gains the document row; docs/size/README.md written again by size_register_gate --write-view."
+      ],
+      "verification_bullets": [
+        "size_register_gate.py --check: FAIL on origin/main a99f0d82b9, ok on this commit. Docs only, no build."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
