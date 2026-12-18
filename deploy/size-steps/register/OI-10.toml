@@ -1,0 +1,12 @@
+title = "the open judges, then makes: no refusal while it holds a value that drops"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.8"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate; the client's and the peer's are section 10.8's. Read from M1, the
+# open's body by source line; its completion proof (section 10.6) is read before it starts.
+estimate = [300, 700]
+deletes = ["assemble's drops on a refusal's path", "the lend's drops on a refusal's path", "write_into's refusal at the open"]
+after = ["OI-7"]
