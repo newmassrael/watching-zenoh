@@ -3356,6 +3356,36 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
 }
 
 #[test]
+fn a_begun_get_hands_the_row_where_it_lies() {
+    let mut tables = of_build::<Calls>();
+    let (begun, row) = tables
+        .begin_get_row(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("k"),
+                mode: ConsolidationMode::Latest,
+                deadline: 100,
+                told: DeadlineTold::Reply,
+            },
+            7,
+        )
+        .unwrap();
+    let handed: *const _ = row;
+    let (found, kept) = tables.pending_get(begun.request()).unwrap();
+    assert_eq!(found, begun.handle);
+    assert!(
+        core::ptr::eq(handed, kept),
+        "the row handed at the begin is the one its request finds, not a copy"
+    );
+    assert_eq!(**kept.callback(), 7);
+    assert_eq!(
+        tables.next_get_deadline(),
+        Some(100),
+        "the begin lowers the gets' due time while the row is still handed"
+    );
+}
+
+#[test]
 fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     use crate::get_legs::LegOwes;
     let mut tables = of_build::<Calls>();
