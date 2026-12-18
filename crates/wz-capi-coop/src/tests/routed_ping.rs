@@ -117,7 +117,13 @@ fn declare(engine: &Engine) -> Ping {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    engine.keep_write_filter_plain(declared.filter, Some((params, declared.own)));
+    engine.keep_write_filter_plain(
+        declared.filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            declared.own,
+        )),
+    );
     let heard = Arc::new(AtomicUsize::new(0));
     let counted = heard.clone();
     engine
@@ -376,7 +382,13 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    engine.keep_write_filter_plain(declared.filter, Some((params, declared.own)));
+    engine.keep_write_filter_plain(
+        declared.filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            declared.own,
+        )),
+    );
     let filter = declared.filter;
     let heard = Arc::new(AtomicUsize::new(0));
     let answered = Arc::new(AtomicUsize::new(0));

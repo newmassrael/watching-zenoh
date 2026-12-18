@@ -518,7 +518,7 @@ mod tests {
         use crate::query_mode::ConsolidationMode;
         use crate::reply_acceptance::ReplyAcceptance;
         use crate::reply_sink::DeadlineTold;
-        use crate::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle};
+        use crate::session_tables::{GetFate, GetKind, PendingGetAsk, PendingGetHandle};
         let ask = |deadline| PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
@@ -527,7 +527,7 @@ mod tests {
             told: DeadlineTold::Reply,
         };
         let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
-            state.tables().kept_pending_get(get).map(|row| row.end())
+            state.tables().kept_pending_get(get).map(|row| row.fate())
         };
         let mut state = new_state::<WithGets>();
         let early = state.tables_mut().begin_get(ask(50), ()).unwrap().handle;
@@ -535,14 +535,14 @@ mod tests {
         state.time_out_gets(40);
         assert_eq!(
             (end(&state, early), end(&state, late)),
-            (Some(GetEnd::Standing), Some(GetEnd::Standing)),
+            (Some(GetFate::Standing), Some(GetFate::Standing)),
             "no deadline passed"
         );
         state.time_out_gets(60);
-        assert_eq!(end(&state, early), Some(GetEnd::TimedOut));
+        assert_eq!(end(&state, early), Some(GetFate::TimedOut));
         assert_eq!(
             end(&state, late),
-            Some(GetEnd::Standing),
+            Some(GetFate::Standing),
             "a get due later stands"
         );
         assert_eq!(
@@ -562,7 +562,7 @@ mod tests {
         use crate::query_mode::ConsolidationMode;
         use crate::reply_acceptance::ReplyAcceptance;
         use crate::reply_sink::DeadlineTold;
-        use crate::session_tables::{GetEnd, GetKind, LegEnded, PendingGetAsk, PendingGetHandle};
+        use crate::session_tables::{GetFate, GetKind, LegEnded, PendingGetAsk, PendingGetHandle};
         let ask = |deadline| PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
@@ -571,7 +571,7 @@ mod tests {
             told: DeadlineTold::Reply,
         };
         let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
-            state.tables().kept_pending_get(get).map(|row| row.end())
+            state.tables().kept_pending_get(get).map(|row| row.fate())
         };
         let mut state = new_state::<WithGets>();
         let answered = state.tables_mut().begin_get(ask(30), ()).unwrap().handle;
@@ -597,10 +597,10 @@ mod tests {
                 end(&state, late)
             ),
             (
-                Some(GetEnd::Answered),
-                Some(GetEnd::TimedOut),
-                Some(GetEnd::TimedOut),
-                Some(GetEnd::Standing)
+                Some(GetFate::Answered),
+                Some(GetFate::TimedOut),
+                Some(GetFate::TimedOut),
+                Some(GetFate::Standing)
             )
         );
         assert_eq!(
@@ -609,9 +609,9 @@ mod tests {
             "the due time is the deadline of the one get that stands"
         );
         state.time_out_gets(100);
-        assert_eq!(end(&state, late), Some(GetEnd::Standing), "not due yet");
+        assert_eq!(end(&state, late), Some(GetFate::Standing), "not due yet");
         state.time_out_gets(120);
-        assert_eq!(end(&state, late), Some(GetEnd::TimedOut));
+        assert_eq!(end(&state, late), Some(GetFate::TimedOut));
         assert_eq!(state.next_get_deadline(), None, "no get stands");
     }
 

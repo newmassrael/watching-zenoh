@@ -60,27 +60,30 @@ pub(in crate::engine) enum PutBy<'a> {
     Options(&'a PublishOptions<'a>),
     /// A plain Put, which brings nothing of its own: sent from the facts its caller gave
     /// (`given`), or, for `None`, from the way its write filter's row keeps, which is read under
-    /// the session's lock. How it rides (`rides`) is its caller's statement of those facts, read
-    /// before anything is taken: whether it may be dropped decides how its leg takes what it sends
-    /// through, as a put by options is judged by its options.
+    /// the session's lock. It rides as `levels` say, the given facts' or those the row's facts
+    /// word keeps, read before anything is taken: whether it may be dropped decides how its leg
+    /// takes what it sends through, as a put by options is judged by its options.
     Plain {
         given: Option<PlainPutParams>,
-        rides: wz_capi_port::BareWrite,
+        levels: wz_session_core::publish_options::QosLevels,
     },
 }
 
 impl PutBy<'_> {
     /// How the put rides, which decides whether it may be dropped on a link with no room
     /// (`Session::drops`): its reliability and its congestion control, judged before anything is
-    /// taken, by its options or by how its caller says a plain one rides. A message with no QoS of
-    /// its own is sent with the default's, as the send reads it.
+    /// taken, by its options or by the levels a plain one rides with. A message with no QoS of its
+    /// own is sent with the default's, as the send reads it.
     pub(in crate::engine) fn rides(&self) -> (bool, wz_session_core::qos::CongestionControl) {
         match *self {
             Self::Options(opts) => (
                 opts.reliable_bool(),
                 opts.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
-            Self::Plain { rides, .. } => (rides.reliable, rides.congestion),
+            Self::Plain { levels, .. } => (
+                levels.reliability == wz_session_core::sample::Reliability::Reliable,
+                levels.congestion_control,
+            ),
         }
     }
 
@@ -5207,7 +5210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             payload,
             by: PutBy::Plain {
                 given: Some(*params),
-                rides: wz_capi_port::BareWrite::of_plain(params),
+                levels: wz_session_core::publish_options::QosLevels::of_plain(params),
             },
             shm: InShm::default(),
             #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
@@ -5225,17 +5228,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> FilteredPut {
         // A write with options goes the general way, written from its publisher's plain way where
         // the options leave it a plain put; one that brings nothing of its own goes the plain way
-        // its filter's row keeps, riding as its caller says. Either asks its filter under the take
-        // its first leg makes.
-        let by = match write {
-            FilteredWrite::Options(opts) => PutBy::Options(opts),
-            FilteredWrite::Bare(rides) => PutBy::Plain { given: None, rides },
+        // its filter's row keeps, riding as the row's facts say, and where it is not plain on this
+        // session the general way with the options those facts keep (`Self::publish_as_kept`).
+        // Either asks its filter under the take its first leg makes.
+        let (by, facts) = match write {
+            FilteredWrite::Options(opts) => (PutBy::Options(opts), None),
+            FilteredWrite::Bare(facts) => (
+                PutBy::Plain {
+                    given: None,
+                    levels: facts.levels(),
+                },
+                Some(facts),
+            ),
         };
         // Named by the filter's row, which keeps the entity's key and its wire form.
+        match (
+            self.put_on_links(&PutOn {
+                named: PutNamed::Row(filter),
+                payload,
+                by,
+                shm: InShm::default(),
+                #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+                own: None,
+            }),
+            facts,
+        ) {
+            (FilteredPut::NotPlain, Some(facts)) => self.publish_as_kept(filter, payload, facts),
+            (put, _) => put,
+        }
+    }
+
+    /// A put of write filter `filter`'s entity that brings nothing of its own and is not plain on
+    /// the session, sent the general way with the options `facts`, its row's, keep
+    /// (`FilterFacts::options`): its QoS and destination, and the encoding it was declared with
+    /// and that encoding's schema, which the row keeps while the filter stands. A put is not plain
+    /// where a subscriber of the session wants it, where a group or the router sends it, and where
+    /// the row keeps no plain way, as every row of a build with no heap.
+    // Out of line: a put the plain way takes none of it.
+    #[inline(never)]
+    fn publish_as_kept(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> FilteredPut {
+        #[cfg(test)]
+        self.takes.kept.fetch_add(1, Ordering::Relaxed);
+        let opts = facts.options(SampleKind::Put, || {
+            // SAFETY: the row keeps the schema while the filter stands, which it does while its
+            // entity writes through it, as this put does.
+            self.filter_schema(filter)
+                .map(|view| unsafe { view.bytes() })
+        });
         self.put_on_links(&PutOn {
             named: PutNamed::Row(filter),
             payload,
-            by,
+            by: PutBy::Options(&opts),
             shm: InShm::default(),
             #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
             own: None,
@@ -5726,7 +5774,7 @@ mod put_record_tests {
             &wire,
             PutBy::Plain {
                 given: Some(params),
-                rides: wz_capi_port::BareWrite::of_plain(&params),
+                levels: wz_session_core::publish_options::QosLevels::of_plain(&params),
             },
         );
         let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);

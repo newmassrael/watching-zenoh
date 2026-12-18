@@ -104,9 +104,9 @@ pub(crate) fn make_subscriber_callback(
 /// `drop(context)`).
 struct SubscriberState {
     holder: SubscriberHolder,
-    /// R311y568 — the keyexpr this subscription was declared under, so
-    /// [`z_subscriber_keyexpr`] can answer.
-    keyexpr: crate::keyexpr::DeclaredKeyexpr,
+    /// The key this subscription was declared under, lent where the engine's record of it keeps
+    /// it ([`crate::keyexpr::lent_key`]), so [`z_subscriber_keyexpr`] can answer.
+    keyexpr: z_loaned_keyexpr_t,
     /// The lane the callback runs behind, for a subscription declared offloaded. A field after the
     /// holder, so it is dropped after `Drop` has retracted the subscription: no face feeds a lane
     /// that is stopping.
@@ -161,25 +161,28 @@ pub(crate) struct SubscriberHolder {
     pub(crate) zid: [u8; 16],
 }
 
-/// Leak a `SubscriberState` for a subscription `holder` retracts, declared on `keyexpr`, and
-/// hand back the handle a `z_owned_subscriber_t` carries.
+/// Leak a `SubscriberState` for a subscription `holder` retracts, whose key the engine's record
+/// of it lends, and hand back the handle a `z_owned_subscriber_t` carries.
 ///
 /// Shared with the LIVELINESS plane rather than duplicated there, and that is not
 /// tidiness: `z_liveliness_declare_subscriber` hands the C side back the SAME
 /// `z_owned_subscriber_t`, so both kinds must be undeclarable through the one
 /// `z_undeclare_subscriber` below. One state type is what makes that true by
 /// construction; the engines number both kinds from one count for the same reason.
-pub(crate) fn state_handle(holder: SubscriberHolder, keyexpr: String) -> Handle {
-    let mut boxed = Box::new(SubscriberState {
+pub(crate) fn state_handle(holder: SubscriberHolder) -> Handle {
+    // SAFETY: the record stands while the subscription does, which the state retracts as it goes.
+    let keyexpr = unsafe {
+        crate::keyexpr::lent_key(wz_capi_port::SessionApi::entity_key_loan(
+            &*holder.engine,
+            holder.row,
+        ))
+    };
+    Box::into_raw(Box::new(SubscriberState {
         holder,
-        keyexpr: crate::keyexpr::DeclaredKeyexpr::new(keyexpr),
+        keyexpr,
         #[cfg(feature = "rx-callback-offload")]
         offload: None,
-    });
-    // Bind AFTER boxing — the state is at its final address only here. See
-    // `DeclaredKeyexpr::bind`.
-    boxed.keyexpr.bind();
-    Box::into_raw(boxed) as Handle
+    })) as Handle
 }
 
 impl Drop for SubscriberState {
@@ -398,14 +401,13 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
         // Reject a non-canonical keyexpr UP FRONT rather than recording a dead
         // SSOT entry that never matches yet reported success. This is the same
         // outbound gate wz's own `Session::declare_subscriber` applies per face,
         // hoisted so the verdict is uniform whether or not a peer is connected
         // yet — the registry declares best-effort per face, so a per-face reject
         // would otherwise be swallowed.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
             return Z_EINVAL;
         }
 
@@ -440,7 +442,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         // refused as zenoh-c refuses one (`Z_EGENERIC`).
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
-            &ke,
+            ke,
             WireKey::literal(),
             links,
             None,
@@ -450,15 +452,12 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = state_handle(
-            SubscriberHolder {
-                engine,
-                row,
-                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-                zid: held.zid(),
-            },
-            ke,
-        );
+        let handle = state_handle(SubscriberHolder {
+            engine,
+            row,
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            zid: held.zid(),
+        });
         #[cfg(feature = "rx-callback-offload")]
         if let Some(lane) = offload {
             // SAFETY: `handle` is the `Box<SubscriberState>` leaked just above, not yet handed out.
@@ -567,9 +566,12 @@ pub unsafe extern "C" fn z_subscriber_keyexpr(
             return std::ptr::null();
         }
         // SAFETY: as above.
-        unsafe { &*(handle as *const SubscriberState) }
-            .keyexpr
-            .as_loaned()
+        let state = unsafe { &*(handle as *const SubscriberState) };
+        crate::keyexpr::lent_key_at(
+            &state.keyexpr,
+            wz_capi_port::SessionApi::entity_key_loan(&*state.holder.engine, state.holder.row)
+                .is_some(),
+        )
     })
 }
 
@@ -833,6 +835,92 @@ mod tests {
                 "the closure was let go of by the time the undeclare returned"
             );
             close(session);
+        }
+    }
+
+    /// A subscriber's key is lent where the engine's record of the subscription keeps it: the
+    /// accessor answers the record's text, not the caller's nor a copy of the subscriber's own.
+    /// Past the session's close it answers that text still where the close keeps the record
+    /// (`closed-entity-key` = `keep`, zenoh-c's, which the build's zenoh-session-rules carry),
+    /// and null where the close let the record go; the undeclaration lets the record go.
+    ///
+    /// Turned red by a state that keeps a copy of the key (another address than the record's), an
+    /// accessor that answers the key past its record, a close that lets go of a record it keeps,
+    /// or an undeclaration that leaves the kept record.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_subscribers_key_is_lent_from_the_engines_record() {
+        use std::ffi::CString;
+
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{keyexpr_str, z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::open;
+        use crate::session::{z_close, z_session_loan, z_session_loan_mut};
+
+        // SAFETY: a session, a key view, a closure and a subscriber this test makes, each a local
+        // moved once.
+        unsafe {
+            let mut session = open();
+            let key = CString::new("wz/sub/lent").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            z_closure_sample(&mut closure, None, None, std::ptr::null_mut());
+            let mut owned: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&session),
+                    &mut owned,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let state = &*(owned.handle as *const SubscriberState);
+            let words =
+                wz_capi_port::SessionApi::entity_key_loan(&*state.holder.engine, state.holder.row)
+                    .expect("the record lends the key");
+            let lent = keyexpr_str(z_subscriber_keyexpr(z_subscriber_loan(&owned)));
+            assert_eq!(lent, Some("wz/sub/lent"));
+            assert_eq!(
+                lent.map(str::as_ptr),
+                Some(wz_session_core::session_tables::KeyLoan::lent_text(words).as_ptr()),
+                "the key lies in the record"
+            );
+            let (engine, row) = (
+                session_handle(z_session_loan(&session))
+                    .expect("an open session")
+                    .engine(),
+                state.holder.row,
+            );
+            let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+            let after = z_subscriber_keyexpr(z_subscriber_loan(&owned));
+            if cfg!(feature = "zenoh-session-rules") {
+                assert_eq!(
+                    keyexpr_str(after).map(str::as_ptr),
+                    Some(wz_session_core::session_tables::KeyLoan::lent_text(words).as_ptr()),
+                    "the close keeps the key in the record, as zenoh-c's handle keeps it"
+                );
+            } else {
+                assert!(after.is_null(), "no key past the record the close let go");
+            }
+            assert_eq!(
+                z_undeclare_subscriber(
+                    (&mut owned as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert!(
+                wz_capi_port::SessionApi::entity_key_loan(&*engine, row).is_none(),
+                "the record goes with the subscriber"
+            );
+            drop(engine);
+            crate::session::z_session_drop(
+                (&mut session as *mut crate::abi::z_owned_session_t)
+                    .cast::<crate::abi::z_moved_session_t>(),
+            );
         }
     }
 }

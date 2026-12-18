@@ -937,9 +937,9 @@ struct QueryableState {
     /// of it names; 0, the null entity id, for one whose session closed as it was declared.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     eid: u32,
-    /// R311y568 — the keyexpr this queryable was declared under, so
-    /// [`z_queryable_keyexpr`] can answer.
-    keyexpr: crate::keyexpr::DeclaredKeyexpr,
+    /// The key this queryable was declared under, lent where the engine's record of it keeps it
+    /// ([`crate::keyexpr::lent_key`]), so [`z_queryable_keyexpr`] can answer.
+    keyexpr: z_loaned_keyexpr_t,
 }
 
 impl Drop for QueryableState {
@@ -1016,10 +1016,9 @@ pub(crate) unsafe fn declare_queryable_on(
         }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
         // The same outbound gate the subscriber path applies, hoisted so the
         // verdict is uniform whether or not a peer is connected yet.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
             return Z_EINVAL;
         }
         // SAFETY: the caller's contract for the options struct.
@@ -1037,7 +1036,7 @@ pub(crate) unsafe fn declare_queryable_on(
             reply_promotion(held),
         );
         let declared = match engine.declare_entity_on_link_set(
-            &ke,
+            ke,
             WireKey::literal(),
             links,
             None,
@@ -1049,18 +1048,21 @@ pub(crate) unsafe fn declare_queryable_on(
         };
         #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         let eid = wz_capi_port::SessionApi::entity_id_of(&*engine, declared).unwrap_or(0);
-        let mut boxed = Box::new(QueryableState {
+        // SAFETY: the record stands while the queryable does, which the state retracts as it goes.
+        let keyexpr = unsafe {
+            crate::keyexpr::lent_key(wz_capi_port::SessionApi::entity_key_loan(
+                &*engine, declared,
+            ))
+        };
+        let handle = Box::into_raw(Box::new(QueryableState {
             engine,
             row: declared,
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             zid: held.zid(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             eid,
-            keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
-        });
-        // Bind AFTER boxing — the state is at its final address only here.
-        boxed.keyexpr.bind();
-        let handle = Box::into_raw(boxed) as Handle;
+            keyexpr,
+        })) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *queryable = z_owned_queryable_t::from_handle(handle) };
         Z_OK
@@ -1156,9 +1158,11 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
             return std::ptr::null();
         }
         // SAFETY: as above.
-        unsafe { &*(handle as *const QueryableState) }
-            .keyexpr
-            .as_loaned()
+        let state = unsafe { &*(handle as *const QueryableState) };
+        crate::keyexpr::lent_key_at(
+            &state.keyexpr,
+            wz_capi_port::SessionApi::entity_key_loan(&*state.engine, state.row).is_some(),
+        )
     })
 }
 

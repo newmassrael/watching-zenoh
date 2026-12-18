@@ -157,14 +157,17 @@ impl Route {
 /// priority from it and its express bit from its own options, which replaces the query's, as
 /// zenoh-pico builds every reply's QoS (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
-fn door_answer<'a>(
+/// The stamps are read once, where the options hold them, for as long as `answered` reads the
+/// answer.
+fn door_answer<R>(
     kind: ReplyKind,
-    keyexpr: &'a str,
-    payload: &'a [u8],
-    attachment: Option<&'a [u8]>,
-    parts: &'a SendParts,
+    keyexpr: &str,
+    payload: &[u8],
+    attachment: Option<&[u8]>,
+    parts: &SendParts,
     query_qos: wz_session_core::sample::QosLevel,
-) -> QueryAnswer<'a> {
+    answered: impl FnOnce(&QueryAnswer<'_>) -> R,
+) -> R {
     let encoding = parts.encoding();
     if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
@@ -175,20 +178,21 @@ fn door_answer<'a>(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        return ErrParts::new(id, schema, payload).into();
+        return answered(&ErrParts::new(id, schema, payload).into());
     }
+    let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
     // in one place with the kind beside it.
     let meta = ReplyMeta::new()
         .with_encoding(encoding)
-        .with_timestamp(parts.timestamp.as_ref())
-        .with_source_info(parts.source_info.as_ref())
+        .with_timestamp(timestamp.as_ref())
+        .with_source_info(source_info.as_ref())
         .with_attachment(attachment)
-        .with_qos(Some(query_qos.with_express(parts.is_express)));
+        .with_qos(Some(query_qos.with_express(parts.is_express())));
     if kind == ReplyKind::Put {
-        AnswerParts::keyed_meta(keyexpr, payload, meta).into()
+        answered(&AnswerParts::keyed_meta(keyexpr, payload, meta).into())
     } else {
-        AnswerParts::keyed_del_meta(keyexpr, meta).into()
+        answered(&AnswerParts::keyed_del_meta(keyexpr, meta).into())
     }
 }
 
@@ -658,7 +662,7 @@ impl QueryMarshal {
     /// Sibling shapes in this crate, for orientation: `SampleMarshal`
     /// (`pubsub.rs`) is built in the callback frame and never moved; a
     /// queryable's loan is written once in its row, which does not move
-    /// (`crate::keyexpr::write_row_loan`). Both reach the same invariant:
+    /// (`crate::keyexpr::write_row_owner`). Both reach the same invariant:
     /// bind at the final address.
     fn bind(&mut self) {
         let key = self.key_text();
@@ -1770,14 +1774,15 @@ unsafe fn send_reply(
                 Err(code) => return code,
             }
         };
-        marshal.reply(&door_answer(
+        door_answer(
             kind,
             key.map_or("", CanonKey::as_str),
             payload,
             attachment,
             &parts,
             marshal.qos,
-        ))
+            |answer| marshal.reply(answer),
+        )
     })
 }
 
@@ -2034,15 +2039,29 @@ mod tests {
                 put.is_express = express;
                 del.is_express = express;
                 let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-                let answer = door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, qos);
-                assert_eq!(answer.write_to(&mut tap), Ok(()));
+                let written =
+                    door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, qos, |answer| {
+                        answer.write_to(&mut tap)
+                    });
+                assert_eq!(written, Ok(()));
                 let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
-                let answer = door_answer(ReplyKind::Del, "a/b", &[], None, &parts, qos);
-                assert_eq!(answer.write_to(&mut tap), Ok(()));
+                let written =
+                    door_answer(ReplyKind::Del, "a/b", &[], None, &parts, qos, |answer| {
+                        answer.write_to(&mut tap)
+                    });
+                assert_eq!(written, Ok(()));
             }
             let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
-            let answer = door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, query_qos);
-            assert_eq!(answer.write_to(&mut tap), Ok(()));
+            let written = door_answer(
+                ReplyKind::Put,
+                "a/b",
+                &[1],
+                None,
+                &parts,
+                query_qos,
+                |answer| answer.write_to(&mut tap),
+            );
+            assert_eq!(written, Ok(()));
         }
         let expressed = query_qos.with_express(true);
         assert_eq!(
@@ -2146,8 +2165,10 @@ mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let answer = door_answer(ReplyKind::Put, "a/b", &moved, sent, &parts, qos);
-            assert_eq!(answer.write_to(&mut tap), Ok(()));
+            let written = door_answer(ReplyKind::Put, "a/b", &moved, sent, &parts, qos, |answer| {
+                answer.write_to(&mut tap)
+            });
+            assert_eq!(written, Ok(()));
             assert!(!crate::bytes::z_internal_bytes_check(&payload));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
         }
@@ -2218,11 +2239,14 @@ mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             assert_eq!(parts.sent_attachment().ok().flatten(), Some(&b"put"[..]));
             assert!(parts.encoding().is_some(), "the Put reply's encoding");
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(11));
-            assert!(parts.is_express);
-            assert!(parts.levels.is_none(), "a reply's levels are the query's");
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(11));
+            assert!(parts.is_express());
+            assert!(parts.levels().is_none(), "a reply's levels are the query's");
             #[cfg(feature = "unstable-api")]
-            assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x11));
+            assert_eq!(
+                parts.source_info().as_ref().map(|info| info.eid),
+                Some(0x11)
+            );
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
             assert!(!crate::encoding::z_internal_encoding_check(&coding));
 
@@ -2240,10 +2264,13 @@ mod tests {
             }
             let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
             assert!(parts.encoding().is_none(), "a Del reply has no encoding");
-            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(22));
-            assert!(parts.is_express);
+            assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(22));
+            assert!(parts.is_express());
             #[cfg(feature = "unstable-api")]
-            assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x22));
+            assert_eq!(
+                parts.source_info().as_ref().map(|info| info.eid),
+                Some(0x22)
+            );
             assert_eq!(parts.sent_attachment().ok().flatten(), Some(&b"del"[..]));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
 
@@ -2253,8 +2280,8 @@ mod tests {
             err.encoding = z_encoding_move(&mut coding).cast();
             let parts = SendParts::of(core::ptr::from_ref(&err).cast(), &REPLY_ERR_SEND);
             assert!(parts.encoding().is_some(), "the Err reply's encoding");
-            assert!(parts.timestamp.is_none() && parts.source_info.is_none());
-            assert!(!parts.is_express);
+            assert!(parts.timestamp().is_none() && parts.source_info().is_none());
+            assert!(!parts.is_express());
             assert!(!crate::encoding::z_internal_encoding_check(&coding));
         }
     }
@@ -2313,8 +2340,10 @@ mod tests {
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-            assert!(parts.encoding().is_none() && parts.timestamp.is_none());
-            assert!(parts.source_info.is_none() && !parts.is_express && parts.levels.is_none());
+            assert!(parts.encoding().is_none() && parts.timestamp().is_none());
+            assert!(
+                parts.source_info().is_none() && !parts.is_express() && parts.levels().is_none()
+            );
             assert!(matches!(parts.sent_attachment(), Ok(None)));
         }
     }
@@ -2916,41 +2945,45 @@ mod tests {
                 Z_OK
             );
         }
-        // SAFETY: the block holds the queryable's handle until it is let go of below.
-        let row = unsafe { crate::entity_handle::entity_of(z_queryable_loan(&queryable).cast()) }
-            .expect("the block holds its handle")
-            .row();
-        let own = wz_capi_port::SessionApi::entity_key(shared, row)
-            .own
+        // SAFETY: the loan is live until the queryable is let go of below.
+        let lent = unsafe { z_queryable_keyexpr(z_queryable_loan(&queryable)) };
+        // SAFETY: as above; the door wrote the loan's owner, so it reads as a key of the session.
+        let record = unsafe { crate::keyexpr::declared_of(lent) }
+            .expect("the record's key names its session");
+        let held = record
+            .held_on(shared, wz_session_core::link_restriction::RowLinks::ANY)
             .expect("the record holds the prefix's declaration");
+        let (own_row, mapping) = (
+            held.declaration.row.expect("the declaration's row"),
+            held.declaration.id,
+        );
         assert_eq!(
-            KeyHolds::declared_prefix(shared, own.row, key),
-            Some((own.mapping, own.prefix_len)),
+            KeyHolds::declared_prefix(shared, own_row, key),
+            Some((mapping, held.prefix_len)),
             "CONTROL: the record's hold keeps the declaration standing"
         );
         assert_eq!(
-            own.prefix_len,
+            held.prefix_len,
             "demo/lent/qbl".len(),
             "the key's non-wild start"
         );
         // SAFETY: the loan is live until the queryable is let go of below, and the row its slot 2
         // names stands while the record holds the declaration.
         unsafe {
-            let lent = z_queryable_keyexpr(z_queryable_loan(&queryable));
             assert_ne!((*lent)._start, key.as_ptr(), "not the caller's");
             assert_eq!(keyexpr_str(lent), Some(key));
             assert_eq!(
                 (*lent)._handle,
-                own.row_address(),
+                record.row_address(),
                 "slot 2 names the declaration's count, with no mark of a view's"
             );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
-                wire.mapping_id, own.mapping,
+                wire.mapping_id, mapping,
                 "named on the wire by the declaration the row holds"
             );
 
-            let count = &*(own.row_address() as *const KeyexprCount);
+            let count = &*(record.row_address() as *const KeyexprCount);
             let holds = count.holds();
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
@@ -2961,7 +2994,7 @@ mod tests {
             );
             assert_eq!(
                 (*z_keyexpr_loan(&copy))._handle,
-                own.row_address(),
+                record.row_address(),
                 "at its row"
             );
             assert_eq!(keyexpr_str(z_keyexpr_loan(&copy)), Some(key));
@@ -2971,7 +3004,7 @@ mod tests {
         // SAFETY: the queryable made above, let go of once here.
         unsafe { z_queryable_drop(z_queryable_move(&mut queryable)) };
         assert_eq!(
-            KeyHolds::declared_prefix(shared, own.row, key),
+            KeyHolds::declared_prefix(shared, own_row, key),
             None,
             "undeclared, the record and its hold of the key are gone: the declaration went with them"
         );
@@ -3652,7 +3685,7 @@ mod kept_query_tests {
     /// pico library opens at. The CONTROL is a get of the same kind ended by its Final, which hands
     /// its reply under either value, and the reply of the timed-out get sent while it stood.
     /// Turned red by an engine that hands what a get held at its deadline whatever the policy
-    /// says (`GetEnd::hands_held`), or by one that keeps no reply of a get its Final ends.
+    /// says (`GetFate::hands_held`), or by one that keeps no reply of a get its Final ends.
     #[test]
     fn a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says() {
         use wz_session_core::policy::HeldRepliesAtDeadline;

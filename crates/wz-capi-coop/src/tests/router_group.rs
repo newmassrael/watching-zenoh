@@ -486,6 +486,169 @@ fn a_members_query_reaches_a_client_through_the_node() {
     );
 }
 
+/// A peer's get whose leg on a link its egress rules deny, asked of its group besides, ends with the
+/// member's answer, long before its deadline: the leg the gate answered at once is given back at
+/// the issue, so the get does not wait for a Final from that link's face, which was sent nothing.
+/// The CONTROL is a get on a key no rule denies, which reaches the client and the member. Turned
+/// red by a gated leg not given back where the group is asked (`GetSend::told`,
+/// `LegNotes::given_back`).
+#[cfg(all(feature = "interceptors", feature = "query", feature = "queryable"))]
+#[test]
+fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
+    use std::sync::atomic::AtomicUsize;
+    use wz_capi_port::{GetOf, ReplyCallback};
+    use wz_router_core::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig, Permission,
+        SubjectSelector,
+    };
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// What a get saw: the key of each reply, and whether its callback is gone, which is when the
+    /// get is over.
+    #[derive(Default)]
+    struct Seen {
+        replies: Vec<String>,
+        ended: bool,
+    }
+
+    /// Owned by the get's callback: the get is over when it is dropped.
+    struct Ends(Arc<Mutex<Seen>>);
+
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().ended = true;
+        }
+    }
+
+    let turns = Turns::new(SEED);
+    let program = Arc::new(Program::default());
+    let denying = InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+        default_permission: Permission::Allow,
+        rules: vec![AclRule {
+            subject: SubjectSelector::Any,
+            key_exprs: vec!["demo/grp/secret".to_owned()],
+            messages: vec![AclMessage::Query],
+            flow: AclFlow::Egress,
+            permission: Permission::Deny,
+            link_protocols: Vec::new(),
+            interfaces: Vec::new(),
+            usernames: Vec::new(),
+            cert_common_names: Vec::new(),
+        }],
+    }));
+    // A peer, not a node: its get is the session's own, its legs on the links the write's.
+    let peer = open_on(
+        &turns,
+        &program,
+        Side::Node,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(Side::Node.id()),
+            listen: vec![AT.to_owned()],
+            groups: vec![join(GROUP, 0)],
+            lease_ms: 60_000,
+            traffic_policy: Some(denying),
+            ..client_config()
+        },
+    )
+    .expect("a peer that listens and joins one group opens");
+    let member = open_on(
+        &turns,
+        &program,
+        Side::Member,
+        member_config(Side::Member.id(), GROUP),
+    )
+    .expect("the member opens");
+    let client = open_on(
+        &turns,
+        &program,
+        Side::Client,
+        CoopConfig {
+            endpoints: vec![AT.to_owned()],
+            zid: config_zid(Side::Client.id()),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    )
+    .expect("the client opens");
+    turns.until("the link between the peer and the client", || {
+        peer.faces_up() >= 1 && client.faces_up() >= 1
+    });
+    let open_at_client = asked(&client, "demo/grp/open");
+    let secret_at_client = asked(&client, "demo/grp/secret");
+    let at_member = Arc::new(AtomicUsize::new(0));
+    let into = Arc::clone(&at_member);
+    member
+        .declare_entity_on_wire(
+            "demo/grp/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                crate::tests::answering(&member, move |query, out| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"r",
+                    ))
+                    .expect("a reply on the query's own key");
+                }),
+            ),
+        )
+        .expect("the member's queryable is declared");
+    // A deadline past every wait here: a get that waits on a leg nobody answers stalls the turns.
+    let ask = |keyexpr: &str| {
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 600_000;
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let ends = Ends(Arc::clone(&seen));
+        let issued = peer.issue_get(
+            &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), GetOf::Query(&opts.ask())),
+            None,
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                ends.0.lock().unwrap().replies.push(view.keyexpr.to_owned());
+            }),
+        );
+        (issued, seen)
+    };
+    let mut turn = 0usize;
+    turns.until(
+        "CONTROL: the open get reached the client and the member",
+        || {
+            if open_at_client.load(Ordering::SeqCst) > 0 && at_member.load(Ordering::SeqCst) > 0 {
+                return true;
+            }
+            // A get asked before the peer heard the client's queryable or the member's join asks
+            // fewer legs, and is asked again.
+            if turn.is_multiple_of(AGAIN_EVERY) {
+                let _ = ask("demo/grp/open");
+            }
+            turn += 1;
+            false
+        },
+    );
+
+    let (issued, seen) = ask("demo/grp/secret");
+    assert_eq!(
+        issued,
+        Ok(2),
+        "two legs: the client's link, which its gate answered, and the group"
+    );
+    turns.until("the denied get to end with the member's answer", || {
+        seen.lock().unwrap().ended
+    });
+    assert_eq!(seen.lock().unwrap().replies, ["demo/grp/secret"]);
+    assert_eq!(
+        secret_at_client.load(Ordering::SeqCst),
+        0,
+        "the client was sent no denied query"
+    );
+}
+
 /// A rule of `flow` that denies a put on `key` to every face, narrowed to the links on the NIC
 /// `iface`.
 #[cfg(feature = "access-acl-multicast")]

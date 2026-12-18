@@ -487,7 +487,7 @@ mod beside_a_group {
     wz_prepared_puts
 ))]
 mod puts_beside_a_group {
-    use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
     use wz_session_core::qos::CongestionControl;
 
     use super::*;
@@ -530,13 +530,22 @@ mod puts_beside_a_group {
             .with_congestion_control(CongestionControl::Block)
             .plain_put_params()
             .expect("a plain put");
-        let bare = || FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+            &params,
+        ));
+        let bare = || FilteredWrite::Bare(facts);
         assert_eq!(
             publisher.put_plain_filtered(filter, b"control", &params),
             FilteredPut::Sent(Ok(0)),
             "CONTROL: the first plain put is sent"
         );
-        publisher.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        publisher.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                WireKey::literal().declared(),
+            )),
+        );
         let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
         let put = || publisher.publish_filtered(filter, b"v", bare());
         let ready = prepared();

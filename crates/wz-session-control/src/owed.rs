@@ -16,7 +16,9 @@ use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::session_tables::told::{Owed, OwedAs, Telling};
-use wz_session_core::session_tables::{FilterInterest, RowCallbacks, SessionTables, WireForm};
+use wz_session_core::session_tables::{
+    FilterInterest, Plane, RowCallbacks, SessionTables, WireForm,
+};
 use wz_session_core::wire_id::{EntityId, ExprId};
 
 use crate::change::Change;
@@ -90,13 +92,29 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
         Self::Unnamed
     }
 
-    fn interest(interest: FilterInterest<'t>) -> Self {
+    fn filter(
+        plane: Plane,
+        links: Option<FilterInterest<'t>>,
+        groups: Option<FilterInterest<'t>>,
+    ) -> Option<Self> {
         #[cfg(not(feature = "group"))]
-        return Self::Interest(interest.into());
+        {
+            let _ = (plane, groups);
+            links.map(|interest| Self::Interest(interest.into()))
+        }
+        // The groups are asked by the filter's spent id, on its key, named as its Interest names it.
         #[cfg(feature = "group")]
-        Self::Filter {
-            links: Some(interest.into()),
-            groups: None,
+        {
+            let groups = groups.map(|ask| crate::change::FilterAsk {
+                id: u64::from(ask.id),
+                plane,
+                keyexpr: ask.key,
+                names: (ask.mapping_id, ask.suffix),
+            });
+            (links.is_some() || groups.is_some()).then(|| Self::Filter {
+                links: links.map(Into::into),
+                groups,
+            })
         }
     }
 

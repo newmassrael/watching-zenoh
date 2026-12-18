@@ -362,7 +362,7 @@
         {
           "helper": "<wz_capi_port::lodge::Kept as core::ops::drop::Drop>::drop",
           "count": 0,
-          "why": "without `key-anchors` a key keeps no anchor, and no count is let go of"
+          "why": "a key keeps no anchor: the row's count holds the declaration, and no count is let go of"
         },
         {
           "helper": "wz_session_core::slot_map::find_row",
