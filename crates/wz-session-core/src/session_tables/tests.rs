@@ -5286,14 +5286,16 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     assert!(!tables.tokens().holds_slot(token.handle));
 }
 
-/// An entity's row keeps the words the ABI that declared it writes beside it (`KeyLoan`): zero
-/// when the row is put, at one address while the row stands, written there and read back, each row
-/// its own; none once the row is undeclared, and a row put in the slot it freed starts zero again.
-/// The CONTROL is the entity read through the same word. Turned red by a row put with the words its
-/// slot's last row left, by words answered from a place other than the row's, or by words answered
-/// for a row undeclared.
+/// An entity's row keeps the loan of its key (`KeyLoan`), written as the row is put: the key's
+/// text where the row keeps it and, for a key no declaration names, no declaration and nothing it
+/// covers; the owner word, the ABI's alone, zero until the ABI writes it there, and read back at one
+/// address while the row stands, each row its own; none once the row is undeclared, and a row put
+/// in the slot it freed is lent its own key with no owner. The CONTROL is the entity read through
+/// the same words. Turned red by a row put with the words its slot's last row left (`owner`), by
+/// a loan of another text (`text`), by a write of the owner that touches another word
+/// (`KeyLoan::write_owner`), or by words answered for a row undeclared.
 #[test]
-fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
+fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
     let rows = small_rows();
     let (mut tables, _) = placed::<Calls>(&rows, 256);
     let first = tables
@@ -5301,7 +5303,7 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         .expect("under the subscribers' bound")
         .handle;
     let second = tables
-        .declare_subscriber("k/b", Locality::Any, KeyForm::default(), 2)
+        .declare_subscriber("k/bb", Locality::Any, KeyForm::default(), 2)
         .expect("under the subscribers' bound")
         .handle;
     let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
@@ -5309,20 +5311,39 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         KEY_LOAN_WORDS, 6,
         "a key's six words: the loan's four, the declaration's cover and its row"
     );
+    // The text the words lend, read where they say it lies.
+    let lent = |words: NonNull<[usize; KEY_LOAN_WORDS]>| {
+        // SAFETY: the words are a standing row's loan, whose text stands with the row.
+        unsafe {
+            let words = *words.as_ptr();
+            std::string::String::from(
+                std::str::from_utf8(core::slice::from_raw_parts(words[0] as *const u8, words[1]))
+                    .unwrap(),
+            )
+        }
+    };
     assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
     let at = tables
         .entity_key_loan(a)
         .expect("a standing row keeps its words");
+    assert_eq!(lent(at), "k/a", "text");
     // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
     unsafe {
+        let words = *at.as_ptr();
         assert_eq!(
-            *at.as_ptr(),
-            [0; KEY_LOAN_WORDS],
-            "zero when the row is put"
+            words[2..],
+            [0; 4],
+            "no declaration, no owner, nothing covered"
         );
-        (*at.as_ptr())[0] = 0xA1;
-        (*at.as_ptr())[KEY_LOAN_WORDS - 1] = 0xA9;
+        KeyLoan::write_owner(at, 0xA9);
+        assert_eq!((*at.as_ptr())[3], 0xA9, "the owner, where it is written");
+        assert_eq!(
+            [(*at.as_ptr())[2], (*at.as_ptr())[4], (*at.as_ptr())[5]],
+            [0; 3],
+            "the owner's write touches no other word"
+        );
     }
+    assert_eq!(lent(at), "k/a", "the owner's write leaves the text");
     assert_eq!(
         tables.entity_key_loan(a),
         Some(at),
@@ -5333,22 +5354,17 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         Some(a),
         "the words' address names their row"
     );
+    let other = tables.entity_key_loan(b).expect("the second row's words");
     assert_eq!(
-        tables.entity_of_key_loan(tables.entity_key_loan(b).expect("the second row's words")),
+        tables.entity_of_key_loan(other),
         Some(b),
         "each row by its own words"
     );
-    let other = tables.entity_key_loan(b).expect("the second row's words");
     assert_ne!(other, at, "each row its own");
+    assert_eq!(lent(other), "k/bb", "text");
     // SAFETY: as above.
     unsafe {
-        assert_eq!(
-            *other.as_ptr(),
-            [0; KEY_LOAN_WORDS],
-            "the other row's untouched"
-        );
-        assert_eq!((*at.as_ptr())[0], 0xA1);
-        assert_eq!((*at.as_ptr())[KEY_LOAN_WORDS - 1], 0xA9);
+        assert_eq!((*other.as_ptr())[3], 0, "the other row's owner untouched");
     }
     assert!(tables.undeclare_subscriber(first).is_some());
     assert_eq!(tables.entity_key_loan(a), None, "none once undeclared");
@@ -5364,14 +5380,124 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
     let words = tables
         .entity_key_loan(DeclaredRow::of(again))
         .expect("the new row's words");
+    assert_eq!(lent(words), "k/c", "text");
     // SAFETY: as above.
     unsafe {
-        assert_eq!(
-            *words.as_ptr(),
-            [0; KEY_LOAN_WORDS],
-            "a new row starts zero"
-        );
+        assert_eq!((*words.as_ptr())[3], 0, "owner");
     }
+}
+
+/// An entity's loan names the declaration its row lends its key with: the one of the entity's own
+/// key where the row holds one, else the one the key is named by, by its row, the address of its
+/// count of holders and how many bytes of the key it covers; the CONTROL is a key named by no
+/// declaration, lent with none. Turned red by a loan written with the prefix where the entity's own
+/// declaration is another (`own`), with another row's count (`count`), or with a length other
+/// than the declaration's key's (`covers`, `KeyexprCount::covers`).
+#[test]
+fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
+    let mut tables = of_build::<Calls>();
+    let prefix = tables.declare_keyexpr("demo/").unwrap();
+    let own = tables.declare_keyexpr("demo/own").unwrap();
+    let words_of = |tables: &Tables, row: DeclaredRow| {
+        // SAFETY: the words are a standing row's loan, read while nothing writes them.
+        unsafe {
+            *tables
+                .entity_key_loan(row)
+                .expect("the row's words")
+                .as_ptr()
+        }
+    };
+    let count_of = |tables: &Tables, handle: KeyexprHandle| {
+        core::ptr::from_ref(tables.keyexprs().get(handle).unwrap().head().count()) as usize
+    };
+    let held_word = |handle: KeyexprHandle| {
+        let mut word = [0_usize; 1];
+        // SAFETY: an `Option` of a handle fits a word, written at the word's start as the loan
+        // writes it, the rest left zero as a new loan's is.
+        unsafe {
+            word.as_mut_ptr()
+                .cast::<Option<KeyexprHandle>>()
+                .write(Some(handle))
+        };
+        word[0]
+    };
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let named = tables
+        .declare_subscriber("demo/x", Locality::Any, form, 1)
+        .unwrap();
+    let words = words_of(&tables, DeclaredRow::of(named.handle));
+    assert_eq!(words[1], "demo/x".len(), "text");
+    assert_eq!(words[2], count_of(&tables, prefix.handle), "count");
+    assert_eq!(words[3], 0, "owner");
+    assert_eq!(words[4], "demo/".len(), "covers");
+    assert_eq!(words[5], held_word(prefix.handle), "row");
+
+    let owning = KeyForm {
+        own: Some(OwnDeclaration::held(own.handle)),
+        ..form
+    };
+    let token = tables.declare_token("demo/own", owning).unwrap();
+    let words = words_of(&tables, DeclaredRow::of(token.handle));
+    assert_eq!(words[2], count_of(&tables, own.handle), "own");
+    assert_eq!(words[4], "demo/own".len(), "covers");
+    assert_eq!(words[5], held_word(own.handle), "own");
+
+    let bare = tables
+        .declare_subscriber("demo/y", Locality::Any, KeyForm::default(), 2)
+        .unwrap();
+    let words = words_of(&tables, DeclaredRow::of(bare.handle));
+    assert_eq!(words[2..], [0; 4], "CONTROL: lent with no declaration");
+}
+
+/// A key named by a declaration on a set is lent as its text alone (`link-sets`): the program
+/// may name the key on any link, and the declaration names it only on the links of its set. The
+/// CONTROL is the same key named by a declaration on every link, lent with it. Turned red by a
+/// loan that names a declaration whose links are a set (`EntityPlace::write`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_key_named_by_a_declaration_on_a_set_is_lent_as_its_text_alone() {
+    let mut tables = of_build::<Calls>();
+    let on_set = tables
+        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .unwrap();
+    let anywhere = tables.declare_keyexpr("demo/").unwrap();
+    let form = |handle| KeyForm {
+        prefix: Some(handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let words_of = |tables: &Tables, row: DeclaredRow| {
+        // SAFETY: the words are a standing row's loan, read while nothing writes them.
+        unsafe {
+            *tables
+                .entity_key_loan(row)
+                .expect("the row's words")
+                .as_ptr()
+        }
+    };
+    let set = tables
+        .declare_subscriber("demo/x", Locality::Any, form(on_set.handle), 1)
+        .unwrap();
+    let words = words_of(&tables, DeclaredRow::of(set.handle));
+    assert_eq!(words[1], "demo/x".len(), "text");
+    assert_eq!(
+        [words[2], words[4], words[5]],
+        [0; 3],
+        "a set's declaration lends nothing"
+    );
+    let every = tables
+        .declare_subscriber("demo/y", Locality::Any, form(anywhere.handle), 2)
+        .unwrap();
+    let words = words_of(&tables, DeclaredRow::of(every.handle));
+    assert_ne!(
+        words[2], 0,
+        "CONTROL: lent with the declaration on every link"
+    );
+    assert_eq!(words[4], "demo/".len(), "CONTROL");
 }
 
 /// Declare a queryable on `key` through the one declaration, a history cache's with `cache`.

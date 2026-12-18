@@ -1415,6 +1415,18 @@ impl KeyexprCount {
         unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
     }
 
+    /// How many bytes of a key the declaration covers ([`KeyexprHead::key_len`]), read at this
+    /// count's address over the head it leads.
+    ///
+    /// # Safety
+    /// As [`Self::facts`], and the head keeps its key's length as `Len` (its table's
+    /// [`Storage::KeyLen`]).
+    pub unsafe fn covers<Len: crate::bounded::KeyLength>(&self) -> usize {
+        // The key's length is written with the head and never again while the row stands.
+        // SAFETY: the caller's: the count leads a head of `Len`, at offset zero, as the facts do.
+        unsafe { (*core::ptr::from_ref(self).cast::<KeyexprHead<Len>>()).key_len() }
+    }
+
     /// The table's first hold of the declaration it put in `row`, at `row`'s generation.
     fn first_hold(&self, row: KeyexprHandle) {
         self.0.store(
@@ -1540,13 +1552,45 @@ impl KeyexprCount {
 /// declaration stay the row's own ([`EntityKey`]'s): the words name them and hold neither.
 pub const KEY_LOAN_WORDS: usize = 6;
 
-/// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
-/// as the entity is declared and read by it where it lies while the row stands: the loan of the
-/// entity's key a door hands out a pointer to, and what the loan names its session and its
-/// declaration by. The core neither reads nor writes these words, but zeroes them when the row is
-/// put; they stand at one address while the row does, since a row of the slot map never moves.
+/// The loan of an entity's key, kept in the entity's row and read by the ABI that declared it where
+/// it lies while the row stands: the key a door hands out a pointer to, laid out as [`LentKey`]
+/// says. The core writes it as the row is put ([`Self::lend`]), from the key the row keeps and
+/// the declaration the row holds, so the ABI keeps no copy of either; the ABI writes its one word
+/// of its own, the owner ([`Self::write_owner`]), which the core never reads. It stands at one
+/// address while the row does, since a row of the slot map never moves.
 #[repr(transparent)]
 pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
+
+/// The words of a key loan ([`KeyLoan`]), in the order a C ABI's key keeps them: the key's text,
+/// the address of the count of the declaration it is lent with (`0` for none, its low bits left
+/// clear for the ABI's marks), the owner, how many bytes of the key the declaration covers, and the
+/// declaration's row.
+#[repr(C)]
+struct LentKey {
+    text: *const u8,
+    len: usize,
+    count: usize,
+    owner: usize,
+    covers: usize,
+    held: Option<KeyexprHandle>,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<LentKey>() == core::mem::size_of::<[usize; KEY_LOAN_WORDS]>()
+        && core::mem::align_of::<LentKey>() <= core::mem::align_of::<[usize; KEY_LOAN_WORDS]>()
+);
+
+/// The declaration an entity's key is lent with ([`KeyLoan::lend`]): its row, the count of its
+/// holders where the row keeps it, and how many bytes of the key it covers.
+#[derive(Clone, Copy, Debug)]
+pub struct LentDeclaration<'a> {
+    /// The declaration's row.
+    pub handle: KeyexprHandle,
+    /// The count of its holders, at the row's address.
+    pub count: &'a KeyexprCount,
+    /// How many bytes of the key it covers.
+    pub covers: usize,
+}
 
 impl KeyLoan {
     /// No loan written yet: every word zero. What an engine that keeps its entities' records apart
@@ -1560,11 +1604,41 @@ impl KeyLoan {
         // SAFETY: an `UnsafeCell`'s pointer is never null.
         unsafe { core::ptr::NonNull::new_unchecked(self.0.get()) }
     }
+
+    /// Write the loan of `text`, lent with `held`, the text alone for none: every word but the
+    /// owner's, which stays as it was.
+    ///
+    /// # Safety
+    /// No loan of the words was handed out yet and nothing else reaches them meanwhile; `text`
+    /// stays where it is, and `held`'s row stands, for as long as the words are read.
+    pub unsafe fn lend(&self, text: &str, held: Option<LentDeclaration<'_>>) {
+        let at = self.0.get().cast::<LentKey>();
+        // SAFETY: the caller's: the words are this call's alone, laid out as a `LentKey` is
+        // (asserted beside it); each field is written where it lies, the owner left alone.
+        unsafe {
+            (*at).text = text.as_ptr();
+            (*at).len = text.len();
+            (*at).count = held.map_or(0, |held| core::ptr::from_ref(held.count) as usize);
+            (*at).covers = held.map_or(0, |held| held.covers);
+            (*at).held = held.map(|held| held.handle);
+        }
+    }
+
+    /// Write `owner`, the ABI's own word of the loan at `words`, and nothing else of it.
+    ///
+    /// # Safety
+    /// `words` are a loan's ([`Self::words`]) that stands, and nothing else reaches them
+    /// meanwhile.
+    pub unsafe fn write_owner(words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>, owner: usize) {
+        // SAFETY: the caller's: the words are a loan's, laid out as a `LentKey` is.
+        unsafe { (*words.cast::<LentKey>().as_ptr()).owner = owner };
+    }
 }
 
 impl core::fmt::Debug for KeyLoan {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // The words are the ABI's, written through their pointer: nothing of them is read here.
+        // The words are read by the ABI where they lie, its owner word written through their
+        // pointer: nothing of them is read here.
         f.write_str("KeyLoan")
     }
 }
@@ -4413,8 +4487,8 @@ trait KeyedRow {
     /// The key as the row keeps it, lent with its declaration ([`EntityKey::lent`]).
     fn row_key(&self) -> RowKey;
 
-    /// The words the declaring ABI keeps the loan of the key in ([`KeyLoan`]), where they lie.
-    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>;
+    /// The loan of the key ([`KeyLoan`]), where the row keeps it.
+    fn loan(&self) -> &KeyLoan;
 }
 
 /// A write filter's key is lent with the one declaration its row holds, the one it is named by.
@@ -4423,8 +4497,8 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
         RowKey::of(self.key.as_str(), self.own)
     }
 
-    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+    fn loan(&self) -> &KeyLoan {
+        &self.loan
     }
 }
 
@@ -4433,8 +4507,8 @@ impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
         self.key.lent()
     }
 
-    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+    fn loan(&self) -> &KeyLoan {
+        &self.loan
     }
 }
 
@@ -4633,6 +4707,7 @@ impl<'a, P: Storage> Declaring<'a, P> {
             ids: next_entity,
             key: admitted.key,
             holds: admitted.holds,
+            found: admitted.found,
         })
     }
 }
@@ -4659,6 +4734,8 @@ impl FoundDeclaration<'_> {
 struct KeyAdmitted<'a, Key> {
     key: EntityKey<Key>,
     holds: [Option<FoundDeclaration<'a>>; 2],
+    /// The declarations the key names, held or not: the one it is lent with is among them.
+    found: [Option<FoundDeclaration<'a>>; 2],
 }
 
 /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
@@ -4725,6 +4802,7 @@ fn admit_key<'a, P: Storage>(
             proven,
         },
         holds,
+        found: [prefix, named],
     })
 }
 
@@ -4782,6 +4860,8 @@ struct EntityPlace<'a, K, R, P: Storage> {
     ids: Option<&'a mut EntityIds>,
     key: EntityKey<P::Key>,
     holds: [Option<FoundDeclaration<'a>>; 2],
+    /// The declarations the key names ([`KeyAdmitted::found`]), the row's loan is written with.
+    found: [Option<FoundDeclaration<'a>>; 2],
 }
 
 impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
@@ -4819,13 +4899,39 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
         id: EntityId,
         make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R,
     ) -> (Declared<K>, core::ptr::NonNull<R>) {
-        let Self { vacant, key, .. } = self;
+        let Self {
+            vacant, key, found, ..
+        } = self;
         let (handle, row) = vacant.insert(make(id, key));
+        let key = row.row_key();
+        // The declaration the key is lent with is the one the row names it by, held by the row;
+        // one on a set names the key only on the links of its set, so the program, which may name
+        // the key on any link, is lent the text alone.
+        let held = found
+            .into_iter()
+            .flatten()
+            .find(|found| key.held == Some(found.handle))
+            // SAFETY: a found declaration's count is one a row's head leads, in a table of this
+            // storage, and the row stands under the borrow the place was found in.
+            .filter(|found| {
+                unsafe { found.count.facts() }
+                    .links()
+                    .admits(FaceLink::UNNAMED)
+            })
+            .map(|found| LentDeclaration {
+                handle: found.handle,
+                count: found.count,
+                // SAFETY: as above; the table keeps its keys' lengths as `P::KeyLen`.
+                covers: unsafe { found.count.covers::<P::KeyLen>() },
+            });
+        // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
+        // the row keeps it, and the row holds the declaration, for as long as the row stands.
+        unsafe { row.loan().lend(key.text(), held) };
         let declared = Declared {
             handle,
             id,
-            key: row.row_key(),
-            loan: row.loan_words(),
+            key,
+            loan: row.loan().words(),
         };
         (declared, core::ptr::NonNull::from(row))
     }

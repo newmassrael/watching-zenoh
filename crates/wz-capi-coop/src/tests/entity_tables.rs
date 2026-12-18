@@ -2007,13 +2007,15 @@ fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
 
 /// A publisher's or a querier's write filter keeps what its ABI keeps of the entity in the
 /// filter's row: the schema the entity was declared with, as given though it is not UTF-8, and
-/// the ABI's words, its key loan, apart from another filter's, and its facts, zero when declared; none of them is answered once the filter is undeclared. The CONTROL is a
+/// the ABI's words, its key loan, apart from another filter's and lending the filter's key from the
+/// declaration on, and its facts, zero when declared; none of them is answered once the filter is
+/// undeclared. The CONTROL is a
 /// filter declared with no schema, which answers none. Turned red by a schema kept as other bytes
-/// or not kept (`schema`), a loan shared with another row (`loan`), or words answered past the
-/// filter (`gone`).
+/// or not kept (`schema`), a loan shared with another row or lending no key (`loan`), or words
+/// answered past the filter (`gone`).
 #[test]
 fn a_filters_row_keeps_its_entitys_schema_and_words() {
-    use wz_session_core::session_tables::{FILTER_FACTS_WORDS, KEY_LOAN_WORDS};
+    use wz_session_core::session_tables::FILTER_FACTS_WORDS;
     let schema = [0xff_u8, 0x00, 0xc3, 0x28];
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2044,7 +2046,13 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
         let facts = engine.filter_facts(filter).expect("the filter's facts");
         // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
         unsafe {
-            assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
+            let words = *loan.as_ptr();
+            assert_eq!(
+                core::slice::from_raw_parts(words[0] as *const u8, words[1]),
+                b"demo/schema",
+                "loan"
+            );
+            assert_eq!(words[3], 0, "no owner yet");
             assert_eq!(
                 *facts.as_ptr(),
                 [0; FILTER_FACTS_WORDS],
@@ -2092,14 +2100,13 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
 }
 
 /// The words the ABI keeps beside an entity lie in the session's row of it
-/// (`wz_capi_port::SessionApi::entity_key_loan`): zero when the entity is declared, written and read back at
-/// one address while it stands, and none once it is undeclared or its session closed; its key
+/// (`wz_capi_port::SessionApi::entity_key_loan`): lending the entity's key when it is declared, with no
+/// owner, the owner written and read back at one address while it stands, and none once it is undeclared or its session closed; its key
 /// (`wz_capi_port::SessionApi::entity_key`) is read off the same row, and absent once it went. The CONTROL
 /// is the entity's id, read off the same row. Turned red by an engine that answers words from a
 /// place other than the row, or answers them past the entity.
 #[test]
 fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
-    use wz_session_core::session_tables::KEY_LOAN_WORDS;
     let declare = |engine: &SimEngine| {
         engine
             .declare_entity_on_wire(
@@ -2133,13 +2140,19 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
         let at = engine.entity_key_loan(row).expect("the row's words");
         // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
         unsafe {
-            assert_eq!(*at.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
-            (*at.as_ptr())[0] = 0x5A;
+            let words = *at.as_ptr();
+            assert_eq!(
+                core::slice::from_raw_parts(words[0] as *const u8, words[1]),
+                b"demo/loan/**",
+                "the key lent when declared"
+            );
+            assert_eq!(words[3], 0, "no owner yet");
+            wz_session_core::session_tables::KeyLoan::write_owner(at, 0x5A);
         }
         assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
         // SAFETY: as above.
         assert_eq!(
-            unsafe { (*at.as_ptr())[0] },
+            unsafe { (*at.as_ptr())[3] },
             0x5A,
             "read back where written"
         );
