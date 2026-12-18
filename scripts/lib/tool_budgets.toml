@@ -1303,6 +1303,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."policy_fold_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."policy_fold_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."postsubmit.py"]
 mem_mb = 512
 where = "local"

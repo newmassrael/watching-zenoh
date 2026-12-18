@@ -5202,6 +5202,10 @@ layer_c0_test_discipline() {
     # hands them over.
     _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
     _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
+    # A branch on a policy's value reads it by the build's domain (scripts/lib/policy_fold_gate.py,
+    # docs/size/steps/in-build.md): the branches that do not are a table that only falls. No compiler.
+    _runci_leg policy_fold_gate.selftest -- python3 scripts/lib/policy_fold_gate.py --selftest >/dev/null
+    _runci_leg policy_fold_gate --after policy_fold_gate.selftest -- python3 scripts/lib/policy_fold_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
     # public declaration of the shipped headers commented, the register read, the export held to its
     # committed schema and that schema to its version. The manual is its package maker's. No compiler.
