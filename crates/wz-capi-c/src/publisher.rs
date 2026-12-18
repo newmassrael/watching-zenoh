@@ -965,7 +965,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         let filter = declared.filter;
         // zenoh's publisher is held back by no filter: each write goes to every link, while the
         // filter still asks its Interest and answers the matching status.
-        if declared.key.is_absent() || !engine.lift_write_filter(filter) {
+        if !engine.lift_write_filter(filter) {
             engine.undeclare_write_filter(filter);
             return Z_EGENERIC;
         }
@@ -979,16 +979,14 @@ pub(crate) unsafe fn declare_publisher_stated(
             return Z_EGENERIC;
         };
         // SAFETY: the words are the row's, which stands until the publisher lets its filter go,
-        // and no one reads them before the publisher's handle is answered; the key's text lies in
-        // the row, a `str` there while the row stands.
+        // and no one reads them before the publisher's handle is answered; the engine lent the key
+        // in them as it made the row, its text lying in the row, a `str` there while the row
+        // stands, which the publisher's loan is written over.
         unsafe {
             FilterFacts::beside_loan(declared.loan)
                 .word()
                 .store(word, Ordering::Relaxed);
-            let text = std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                declared.key.start,
-                declared.key.len,
-            ));
+            let text = wz_session_core::session_tables::KeyLoan::lent_text(declared.loan);
             declared.loan.cast::<RowLoan>().as_ptr().write(RowLoan {
                 key: z_loaned_keyexpr_t::alias(text),
                 own: (declared.own.id != 0).then_some(declared.own.id),
