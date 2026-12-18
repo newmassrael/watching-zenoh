@@ -120,7 +120,7 @@ pub fn clock_now() -> Clock {
 /// and a negative result is clamped to 0 (`system.c:235-238`). Reproducing the clamp
 /// rather than the obvious `Duration` subtraction matters because the C side may hand
 /// back a clock it advanced past now, and a `Duration` subtraction would panic where
-/// pico returns zero. The seconds unit uses only `tv_sec`, so a 0.9 s gap is 0.
+/// pico returns zero. The seconds unit counts the interval's whole seconds (`interval`).
 ///
 /// An interval past what the host's `unsigned long` holds is that type's largest value. On a
 /// 32-bit host that is about 71 minutes of microseconds, which pico computes in a 32-bit `long`
@@ -136,6 +136,12 @@ pub fn clock_elapsed_between(instant: &Clock, epoch: &Clock, unit: Unit) -> c_ul
         NANOS_PER_SECOND as i64,
         unit,
     );
+    clamped(elapsed)
+}
+
+/// `elapsed` as an `unsigned long` of this host: a negative interval is none and one past the
+/// type's range its largest value, so no interval wraps to another.
+fn clamped(elapsed: i64) -> c_ulong {
     if elapsed > 0 {
         c_ulong::try_from(elapsed).unwrap_or(c_ulong::MAX)
     } else {
@@ -145,20 +151,30 @@ pub fn clock_elapsed_between(instant: &Clock, epoch: &Clock, unit: Unit) -> c_ul
 
 /// `secs` whole seconds and `parts` more, of which `parts_per_second` make a second, as a count
 /// of `unit`: the one arithmetic of the monotonic and the wall clock's intervals, which differ only
-/// in the part a reading carries (nanoseconds and microseconds) and in what they make of a negative
-/// count. Saturating, the parts truncated toward zero; the seconds unit reads the seconds alone, as
-/// pico's reads only `tv_sec`.
+/// in the part a reading carries (nanoseconds and microseconds). The two are a difference of two
+/// readings, each part below a second; where they have opposite signs the part borrows a second, so
+/// the count is the interval's own truncated toward zero: 1.9 s to 2.1 s is no whole second, where
+/// pico's difference of the seconds alone reads one. Saturating.
 #[inline(never)]
 fn interval(secs: i64, parts: i64, parts_per_second: i64, unit: Unit) -> i64 {
     // At most a million, which an `i64` holds.
     let per_second = units_per_second(unit) as i64;
-    let part = match unit {
-        Unit::Second => 0,
-        // Both are a power of ten and `per_second` the smaller, so the divisor is one or more.
-        Unit::Micro | Unit::Milli => parts
-            .checked_div(parts_per_second.checked_div(per_second).unwrap_or(1))
-            .unwrap_or(0),
+    let (secs, parts) = if secs > 0 && parts < 0 {
+        (
+            secs.saturating_sub(1),
+            parts.saturating_add(parts_per_second),
+        )
+    } else if secs < 0 && parts > 0 {
+        (
+            secs.saturating_add(1),
+            parts.saturating_sub(parts_per_second),
+        )
+    } else {
+        (secs, parts)
     };
+    // Both are a power of ten and `per_second` the smaller, so the divisor is one or more.
+    let scale = parts_per_second.checked_div(per_second).unwrap_or(1);
+    let part = parts.checked_div(scale).unwrap_or(0);
     secs.saturating_mul(per_second).saturating_add(part)
 }
 
@@ -170,18 +186,28 @@ fn interval(secs: i64, parts: i64, parts_per_second: i64, unit: Unit) -> i64 {
 /// may then hand the advanced clock to the elapsed functions, whose clamp is what
 /// makes a FUTURE instant read as 0.
 ///
-/// The two parts are converted as pico converts them, `(time_t)` and `(long int)`: the seconds
-/// wrap into the host's `time_t` as that cast does, and the nanoseconds part is below 1e9, which
-/// a `long` holds on every host, so the sum with `tv_nsec` stays below 2e9 on a 32-bit one too.
+/// A reading moved past the largest `time_t` is the largest reading, its last nanosecond: pico
+/// casts the seconds to `time_t` and adds them wrapping, so `ULONG_MAX` seconds read as -1 there
+/// and move the reading a second back, and a deadline so far it means never is one already past.
+/// The nanoseconds part is below 1e9, which a `long` holds on every host, so the sum with
+/// `tv_nsec` stays below 2e9 on a 32-bit one too.
 pub fn clock_advance(clock: &mut Clock, unit: Unit, duration: c_ulong) {
     let (secs, nsecs) = split_seconds(duration, unit);
-    clock.tv_sec = clock.tv_sec.wrapping_add(secs as libc::time_t);
     // Below 2e9, as said above, and back below 1e9 after the one carry.
-    clock.tv_nsec = clock.tv_nsec.wrapping_add(nsecs as libc::c_long);
-    if clock.tv_nsec >= 1_000_000_000 {
-        clock.tv_sec = clock.tv_sec.wrapping_add(1);
-        clock.tv_nsec = clock.tv_nsec.wrapping_sub(1_000_000_000);
+    let mut nanos = clock.tv_nsec.wrapping_add(nsecs as libc::c_long);
+    let mut carry = 0;
+    if nanos >= 1_000_000_000 {
+        carry = 1;
+        nanos = nanos.wrapping_sub(1_000_000_000);
     }
+    let advanced = libc::time_t::try_from(secs)
+        .ok()
+        .and_then(|secs| clock.tv_sec.checked_add(secs))
+        .and_then(|secs| secs.checked_add(carry));
+    (clock.tv_sec, clock.tv_nsec) = match advanced {
+        Some(secs) => (secs, nanos),
+        None => (libc::time_t::MAX, 999_999_999),
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -203,11 +229,10 @@ pub fn wall_now() -> WallTime {
 
 /// Elapsed time in `unit` on the WALL clock since `time`.
 ///
-/// No clamp, unlike the monotonic family: upstream casts a signed difference straight
-/// to `unsigned long` (`system.c:307-313`), so a `time` in the future WRAPS rather than
-/// reading 0. Reproduced, because a program that compares against a huge value is
-/// reading upstream's behaviour, not a bug wz should silently repair. The seconds unit
-/// drops the sub-second part.
+/// Clamped as the monotonic family is: a `time` in the future reads 0, and an interval past the
+/// host's `unsigned long` its largest value. pico casts the signed difference to `unsigned long`
+/// (`system.c:307-313`), so a wall clock set back by the host reads there as a huge interval, which a
+/// timeout compares as long expired.
 pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
     let now = wall_now();
     // As in `clock_elapsed_between`: the differences of two readings fit an `i64`.
@@ -217,9 +242,7 @@ pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
         1_000_000,
         unit,
     );
-    // The wrapping cast IS the contract here. Truncating the 64-bit result to a 32-bit host's
-    // `unsigned long` gives what pico's 32-bit `long` arithmetic wraps to.
-    elapsed as c_ulong
+    clamped(elapsed)
 }
 
 #[cfg(not(target_os = "nto"))]
@@ -845,9 +868,9 @@ mod tests {
         assert_eq!(split_seconds(0, Unit::Micro), (0, 0));
     }
 
-    /// The one interval body reads nanoseconds and microseconds at each unit, borrows a negative
-    /// part from the seconds, and the seconds unit reads the seconds alone. Turned red by a part
-    /// divided at another unit's scale or one the seconds unit adds.
+    /// The one interval body reads nanoseconds and microseconds at each unit, and a part of the
+    /// other sign than the seconds borrows a second, in every unit. Turned red by a part divided at
+    /// another unit's scale, or a seconds unit that reads the seconds alone.
     #[test]
     fn an_interval_reads_its_parts_at_each_unit() {
         let nanos = NANOS_PER_SECOND as i64;
@@ -857,7 +880,15 @@ mod tests {
         assert_eq!(interval(1, -1_000, nanos, Unit::Micro), 999_999);
         assert_eq!(interval(3, 250_000, 1_000_000, Unit::Micro), 3_250_000);
         assert_eq!(interval(3, 250_000, 1_000_000, Unit::Milli), 3_250);
-        assert_eq!(interval(3, -999_999, 1_000_000, Unit::Second), 3);
+        assert_eq!(interval(3, -999_999, 1_000_000, Unit::Second), 2);
+        assert_eq!(
+            interval(1, -800_000_000, nanos, Unit::Second),
+            0,
+            "1.9 s to 2.1 s"
+        );
+        assert_eq!(interval(1, -1_500, nanos, Unit::Micro), 999_998);
+        assert_eq!(interval(-1, 800_000_000, nanos, Unit::Second), 0);
+        assert_eq!(interval(-2, 500_000_000, nanos, Unit::Milli), -1_500);
         assert_eq!(interval(i64::MAX, 0, nanos, Unit::Micro), i64::MAX);
     }
 
@@ -882,6 +913,25 @@ mod tests {
         assert_eq!((e.tv_sec, e.tv_nsec), (10, 123));
     }
 
+    /// A reading moved past the largest `time_t`, by the seconds or by the carry, is the largest
+    /// reading, never one moved back; up to it the move is exact. Turned red by a wrapping add of
+    /// the seconds, which reads `ULONG_MAX` seconds as one second back.
+    #[test]
+    fn advancing_past_the_largest_time_saturates() {
+        let mut far = at(100, 5);
+        clock_advance(&mut far, Unit::Second, c_ulong::MAX);
+        assert_eq!((far.tv_sec, far.tv_nsec), (libc::time_t::MAX, 999_999_999));
+        let mut carried = at(libc::time_t::MAX, 900_000_000);
+        clock_advance(&mut carried, Unit::Milli, 200);
+        assert_eq!(
+            (carried.tv_sec, carried.tv_nsec),
+            (libc::time_t::MAX, 999_999_999)
+        );
+        let mut last = at(libc::time_t::MAX - 1, 7);
+        clock_advance(&mut last, Unit::Second, 1);
+        assert_eq!((last.tv_sec, last.tv_nsec), (libc::time_t::MAX, 7));
+    }
+
     /// `clock_elapsed_between` CLAMPS a negative interval to zero and DROPS the
     /// sub-second part in the seconds arm. Both are upstream behaviours a `Duration`
     /// subtraction would get wrong in opposite directions (panic, and rounding up).
@@ -899,6 +949,10 @@ mod tests {
         // Backwards: clamped, not wrapped.
         assert_eq!(clock_elapsed_between(&early, &late, Unit::Milli), 0);
         assert_eq!(clock_elapsed_between(&early, &late, Unit::Second), 0);
+        // 1.9 s to 2.1 s holds no whole second.
+        let (before, after) = (at(1, 900_000_000), at(2, 100_000_000));
+        assert_eq!(clock_elapsed_between(&after, &before, Unit::Second), 0);
+        assert_eq!(clock_elapsed_between(&after, &before, Unit::Milli), 200);
     }
 
     /// An interval past what this host's `unsigned long` holds reads as that type's largest
@@ -917,26 +971,19 @@ mod tests {
         );
     }
 
-    /// The WALL clock family does NOT clamp: upstream casts a signed difference to
-    /// `unsigned long`, so a future timestamp wraps. Pinned because it is the
-    /// opposite of the monotonic family above, and "obviously both should clamp" is
-    /// the plausible wrong repair.
+    /// A wall time in the future, as a clock the host set back leaves one, reads as no time
+    /// elapsed in every unit, as a future monotonic reading does. Turned red by a wall interval
+    /// cast to `unsigned long` unclamped, which reads it as a huge one.
     #[test]
-    fn a_future_wall_time_wraps_rather_than_clamping() {
+    fn a_future_wall_time_reads_as_none_elapsed() {
         let now = wall_now();
         let future = libc::timeval {
             tv_sec: now.tv_sec + 3_600,
             tv_usec: now.tv_usec,
         };
-        let elapsed = wall_elapsed(&future, Unit::Second);
-        // Past half the type's range: a wrap of the whole 64-bit difference on a 64-bit host
-        // (a difference truncated to 32 bits there would stay below it), the 32-bit wrap
-        // pico's own `long` gives on a 32-bit one.
-        assert!(
-            elapsed > c_ulong::MAX / 2,
-            "a future wall time must WRAP (got {elapsed}), which is what upstream's \
-             unsigned cast does"
-        );
+        assert_eq!(wall_elapsed(&future, Unit::Second), 0);
+        assert_eq!(wall_elapsed(&future, Unit::Milli), 0);
+        assert_eq!(wall_elapsed(&future, Unit::Micro), 0);
     }
 
     /// The ABI claim this layer rests on, asserted rather than assumed: the owned

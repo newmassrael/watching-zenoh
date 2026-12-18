@@ -176,8 +176,9 @@ pub fn wall_now() -> WallTime {
     }
 }
 
-/// Elapsed time in `unit` on the WALL clock since `time`, with no clamp: pico casts the signed
-/// difference to `unsigned long`, so a `time` in the future wraps, and so does this.
+/// Elapsed time in `unit` on the WALL clock since `time`, clamped as the monotonic family is: a
+/// `time` in the future reads 0, where pico's cast of the signed difference to `unsigned long`
+/// reads it as a huge interval.
 pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
     let now = wall_now();
     let elapsed = arith::elapsed(
@@ -186,8 +187,7 @@ pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
         MICROS_PER_SECOND,
         unit,
     );
-    // The wrapping cast IS the contract here.
-    elapsed as c_ulong
+    c_ulong::try_from(arith::clamped(elapsed)).unwrap_or(c_ulong::MAX)
 }
 
 /// Render `time` as LOCAL time in `buf` as `%Y-%m-%dT%H:%M:%SZ` with the C library's
