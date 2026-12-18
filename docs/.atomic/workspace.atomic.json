@@ -11305,6 +11305,21 @@
       "carry_forward_bullets": [
         "reader_room test a_callbacks_declaration_with_no_room_is_told_over_the_next_link fails in the bridge-feature form on the parent too; owned by the doors lane. Next ONE-link step: link making in one body (step 5)."
       ]
+    },
+    "Round 6415": {
+      "decision_summary": "Defect fix: the told-at-once reader-room test opened its session with the stand-in peer zid, which the session now refuses as its own; it opens with a zid of its own.",
+      "changes_bullets": [
+        "wz-capi-coop tests/reader_room.rs: the session zid 0xc3 (ROUTER_ZID, the stand-in) becomes 0xc6, with the reason comment the neighbouring test carries. Test file only; no image moves."
+      ],
+      "verification_bullets": [
+        "Red on origin/main c09be78b47 and dee5411c03 in the reader-never-waits form (2 passed, 1 failed at sim.rs:2809); on the tip tests::reader_room ran 3, passed 3; clippy -p wz-capi-coop --all-targets -D warnings rc 0 in that form and the default; static gates soft_job, nondefault_feature_legs, logic_census_coverage, row_table rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
