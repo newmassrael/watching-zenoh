@@ -1873,10 +1873,9 @@ pub struct FilterFacts {
 
 // The ABI reads the words through `FilterFacts::words` as plain words.
 const _: () = assert!(
-    core::mem::size_of::<[core::sync::atomic::AtomicUsize; FILTER_FACTS_WORDS]>()
-        == core::mem::size_of::<[usize; FILTER_FACTS_WORDS]>()
-        && core::mem::align_of::<core::sync::atomic::AtomicUsize>()
-            == core::mem::align_of::<usize>()
+    core::mem::size_of::<[AtomicU32; FILTER_FACTS_WORDS]>()
+        == core::mem::size_of::<[u32; FILTER_FACTS_WORDS]>()
+        && core::mem::align_of::<AtomicU32>() == core::mem::align_of::<u32>()
 );
 
 impl FilterFacts {
