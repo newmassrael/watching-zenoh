@@ -273,10 +273,12 @@ impl<'a> LinkstateOamOf<'a> {
     /// How many bytes [`Self::encode`] writes.
     pub fn encoded_len(&self) -> usize {
         let len = self.list.len();
-        1 + vle_len_u64(u64::from(wire_const::OAM_LINKSTATE_ID))
-            + LENT_HEAD_EXT.len()
-            + vle_len_u64(len as u64)
-            + len
+        // A list's length is under `u32` (`Self::new`), so no sum here comes near `usize`.
+        1usize
+            .saturating_add(vle_len_u64(u64::from(wire_const::OAM_LINKSTATE_ID)))
+            .saturating_add(LENT_HEAD_EXT.len())
+            .saturating_add(vle_len_u64(len as u64))
+            .saturating_add(len)
     }
 
     /// Write the message into `w`: the bytes [`build_linkstate_oam`] answers for the list,
