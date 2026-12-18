@@ -2194,10 +2194,8 @@ unsafe fn slice_from(
         // What an export leaves in `out` when it refuses: an owned value null, a string's view
         // empty, and a payload or a slice's view as the caller had them.
         match mode.makes {
-            // An owned string lays out as an owned slice (asserted beside `store_slice`).
-            Makes::Slice | Makes::String => {
-                *out.cast::<z_owned_slice_t>() = z_owned_slice_t::null_value()
-            }
+            Makes::Slice => *out.cast::<z_owned_slice_t>() = z_owned_slice_t::null_value(),
+            Makes::String => *out.cast::<z_owned_string_t>() = z_owned_string_t::null_value(),
             Makes::StringView => z_view_string_empty(out.cast()),
             Makes::Bytes | Makes::SliceView => {}
         }

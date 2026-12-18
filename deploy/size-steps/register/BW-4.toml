@@ -10,5 +10,5 @@ owner = "doors-struct-1218"
 # slice_from already reads its modes from one table (SliceMode); the step left is one store body
 # for the three owned types, whose one layout constants assert.
 estimate = [150, 300]
-deletes = ["store_kept", "store_aliased_payload", "slice_from's calls of store_slice", "one of slice_from's two arms that write a null owned value"]
+deletes = ["store_kept", "store_aliased_payload", "slice_from's calls of store_slice"]
 after = ["BW-3"]
