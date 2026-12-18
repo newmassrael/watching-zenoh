@@ -2628,7 +2628,7 @@ impl GetEnd {
     /// its rows go back with its retirement ([`SessionTables::cancel_get`]).
     pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
         !matches!(
-            (self, at_deadline),
+            (self, crate::policy_binding::in_build(at_deadline)),
             (
                 GetEnd::TimedOut,
                 crate::policy::HeldRepliesAtDeadline::Discard
