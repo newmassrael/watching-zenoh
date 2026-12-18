@@ -473,6 +473,69 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     SessionDrive::close(&*first);
 }
 
+/// A subscriber a member declares is announced on the host's group, as zenoh-pico declares its
+/// entities over a multicast transport (`GroupDeclarations::Entities`), and retracted from it when
+/// it is undeclared: the other member's write filter, which counts what its peers declared, opens
+/// on the announcement and shuts on the retraction. The CONTROL is the filter before any
+/// declaration. Turned red by a retraction the groups are not told (`Replays::retract`'s groups),
+/// which leaves the filter open, or by an announcement they are not told
+/// (`Replays::tell_groups_declared`), which never opens it.
+#[cfg(feature = "threads")]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    let endpoint = format!("udp/239.255.77.15:{port}");
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let first = open_member(1, &endpoint, policy);
+    let second = open_member(2, &endpoint, policy);
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    eventually("each member to list the other", || {
+        first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
+    });
+
+    let filter = subscriber_filter(&first, "demo/host-group/x");
+    assert!(
+        first.write_filter_active(filter),
+        "CONTROL: no member holds a subscriber yet"
+    );
+    let subscriber = second
+        .declare_entity_on_wire(
+            "demo/host-group/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares")
+        .id;
+    eventually("the announcement to open the first's filter", || {
+        !first.write_filter_active(filter)
+    });
+    second.undeclare_entity(subscriber);
+    eventually("the retraction to shut the first's filter", || {
+        first.write_filter_active(filter)
+    });
+    first.undeclare_write_filter(filter);
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// What one session's subscriber on `demo/same-port/**` heard.
 #[cfg(all(feature = "threads", feature = "group-shared-port"))]
 type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
@@ -742,6 +805,74 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
     eventually("the first member to lose the second", || {
         first.call(|engine| engine.group_member_zids()).is_empty()
     });
+}
+
+/// [`a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it`] in the form of
+/// one thread, each member opened, called and read on a thread of its own ([`OwnThread`]): the form
+/// that tells each change as it is made, keeping nothing of what a peer was told. The CONTROL is
+/// the filter before any declaration. Turned red by a retraction the groups are not told
+/// (`Replays::retract`'s groups), which leaves the filter open.
+#[cfg(not(feature = "threads"))]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on_one_thread() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on_one_thread
+        ),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    let endpoint = format!("udp/239.255.77.16:{port}");
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let member = |id: u8| {
+        let endpoint = endpoint.clone();
+        OwnThread::open(move || open_member(id, &endpoint, policy))
+    };
+    let first = member(1);
+    let second = member(2);
+    eventually("each member to list the other", || {
+        first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
+            && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
+    });
+
+    let filter = first.call(|engine| subscriber_filter(engine, "demo/host-group/x"));
+    assert!(
+        first.call(move |engine| engine.write_filter_active(filter)),
+        "CONTROL: no member holds a subscriber yet"
+    );
+    let subscriber = second.call(|engine| {
+        engine
+            .declare_entity_on_wire(
+                "demo/host-group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares")
+            .id
+    });
+    eventually("the announcement to open the first's filter", || {
+        !first.call(move |engine| engine.write_filter_active(filter))
+    });
+    second.call(move |engine| {
+        engine.undeclare_entity(subscriber);
+    });
+    eventually("the retraction to shut the first's filter", || {
+        first.call(move |engine| engine.write_filter_active(filter))
+    });
+    first.call(move |engine| engine.undeclare_write_filter(filter));
 }
 
 /// A session that listens and joins a group reads its quiet client face and the group in one run
