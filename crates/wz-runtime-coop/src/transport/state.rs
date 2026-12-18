@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::SeqsGrow;
 #[cfg(feature = "group")]
-use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
@@ -615,9 +615,6 @@ pub struct PlacedWire<
 > {
     /// The session's half of the link.
     pub session: K::Session,
-    /// The facts of the link the face's place reads, by a reference on the link that counts
-    /// nothing: read while the link's owner lives ([`Self::held`]).
-    pub facts: HandleOn<T, dyn LinkReadiness>,
     /// What the owner waits on for the link's input, when its stack gives one, read off the link
     /// without the gates ([`SessionDatagramLink::input_wait`]).
     pub input_wait: Option<WaitOn>,
@@ -642,13 +639,27 @@ pub type HeldOf<T> = RowLink<BodyOf<T>, CountOf<T>, DueWordOf<T>>;
 /// owner lets it go only once every reference on the link its parts and its read held went.
 pub struct RowLink<B: LinkBody<N>, N: CountKind, W: WordCell> {
     place: RowPlace<<B::Pump as SharedPump<N>>::Sink, W>,
-    _body: PlacedBody<B, N>,
+    body: PlacedBody<B, N>,
 }
 
 impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
     /// The row's handle on the link.
     pub fn place(&self) -> RowPlace<<B::Pump as SharedPump<N>>::Sink, W> {
         self.place
+    }
+
+    /// The facts of the link, read behind the table of [`LinkReadiness`] alone, as the link's
+    /// pump shares it ([`SharedPump::share`]): what a holder of the face's place reads, off the
+    /// link the row holds, so the place keeps no handle of its own on them. The session's pump
+    /// steps the same reference ([`TransportState::place_wire`]), and the session's calls
+    /// (`LinkCalls`) have no place to put anything between them.
+    pub fn facts(&self) -> &dyn LinkReadiness {
+        // SAFETY: the pump is read here alone, while this owns the body it reads.
+        let link = <B::Pump as SharedPump<N>>::share(unsafe { self.body.pump() });
+        let facts = <<B::Pump as SharedPump<N>>::Link as DynLink>::ref_into_facts(link);
+        // SAFETY: the link lies in the body this owns, which stays where it lies until this
+        // drops, so it outlives the borrow of `self`.
+        unsafe { &*CellRef::as_ptr(&facts) }
     }
 }
 
@@ -662,12 +673,11 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
 
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
-/// type the gates read it as (`LinkCalls::Link`).
+/// stack's links are read (`StackLinkOf`).
 struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>> {
-    fields: LinkFields<T, HandleOn<T, K::Link>>,
+    fields: LinkFields<T, LinkOf<T>>,
     dispatch: K::Dispatch,
     session: K::Session,
-    link: HandleOn<T, K::Link>,
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
     held: HeldOf<T>,
@@ -776,7 +786,7 @@ impl<T: TransportFaces> TransportState<T> {
         };
         let placed = PlacedActions {
             actions: handle,
-            held: RowLink { place, _body: sink },
+            held: RowLink { place, body: sink },
         };
         // Every link has its row, the policy off included: the dial role's is refused by the
         // links the admission holds rows of, whichever way they went.
@@ -833,8 +843,9 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
-    /// the statement made for that node read inside it ([`LinkStatements::of_node`]); one that
-    /// states nothing when neither does, or for a link of no endpoint.
+    /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with what
+    /// the endpoint's own config states where neither does ([`LinkSettings::with_endpoint_config`]);
+    /// one that states nothing when none does, or for a link of no endpoint.
     #[cfg(feature = "link-settings")]
     pub fn link_settings_of(
         &self,
@@ -856,7 +867,9 @@ impl<T: TransportFaces> TransportState<T> {
         node: Option<&crate::faces::NodeZid>,
     ) -> LinkSettings {
         let node: &[u8] = node.map_or(&[], |node| node);
-        self.link_settings.of_node(Some(endpoint), node)
+        self.link_settings
+            .of_node(Some(endpoint), node)
+            .with_endpoint_config(endpoint)
     }
 
     /// The rule the tries of the port in `row` are paced by, where the session's ports' is
@@ -923,7 +936,8 @@ impl<T: TransportFaces> TransportState<T> {
         endpoint: &str,
         options: crate::group_transport::GroupOptions,
     ) -> Result<GroupPlan, Refusal> {
-        let locator = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
+            .map_err(Refusal::GroupEndpoint)?;
         Ok(GroupPlan {
             locator,
             options,
@@ -1112,7 +1126,7 @@ impl<T: TransportFaces> TransportState<T> {
         place: PumpPlace<'p, T>,
     ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
     where
-        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
+        K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
     {
         let PumpPlace {
             place,
@@ -1138,7 +1152,6 @@ impl<T: TransportFaces> TransportState<T> {
         written.keep();
         Ok(PlacedWire {
             session: built.session,
-            facts: <K::Link as DynLink>::ref_into_facts(built.link),
             input_wait: built.input_wait,
             room_wait: built.room_wait,
             dispatch: built.dispatch,
@@ -1212,6 +1225,8 @@ impl<T: TransportFaces> TransportState<T> {
         };
         #[cfg(feature = "link-times")]
         let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
+        #[cfg(feature = "link-times")]
+        let no_progress_us = stated.no_progress_us();
         #[cfg(feature = "link-settings")]
         let params = SessionInitParams {
             seq_num_res: stated.width(params.seq_num_res),
@@ -1222,6 +1237,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(feature = "link-times")]
             tx_queue: wz_session_core::session_init_params::TxQueueConf {
                 wait_before_close_us: send_wait_us.unwrap_or(params.tx_queue.wait_before_close_us),
+                no_progress_us: no_progress_us.or(params.tx_queue.no_progress_us),
                 ..params.tx_queue
             },
             keep_alive: wz_session_core::session_init_params::KeepAliveConf {
@@ -1259,10 +1275,17 @@ impl<T: TransportFaces> TransportState<T> {
             if let Some(crossing) = stated.crossing() {
                 actions.state_crossing(crossing);
             }
+            if stated.unbatched() {
+                actions.state_unbatched();
+            }
         }
         #[cfg(feature = "link-times")]
         if let Some(wait_us) = send_wait_us {
             actions.state_send_wait(wait_us);
+        }
+        #[cfg(feature = "link-times")]
+        if let Some(window_us) = no_progress_us {
+            actions.state_no_progress(window_us);
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);
@@ -1348,21 +1371,18 @@ impl<T: TransportFaces> TransportState<T> {
         if let Some(segment) = self.shm.as_ref() {
             actions.install_shm_auth(alloc::boxed::Box::new(segment.clone()));
         }
-        // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
-        // the stack's links are.
-        let pump = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
+        // One reference on the link, which the session's pump steps (`SharedPump::share`), read as
+        // the type the stack's links are: the link a face reads too (`RowLink::facts`).
+        let link = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
         #[cfg(feature = "key-wire-forms")]
         let key_form = Some(self.key_form_of(endpoint));
         #[cfg(not(feature = "key-wire-forms"))]
         let key_form = None;
         calls.link_made(face, &actions, key_form);
 
-        // What the session's read waits on for the link's input and its room, read off it before
-        // its gates take it.
-        let (input_wait, room_wait) = (pump.input_wait(), pump.room_wait());
-        let gate = calls.gate(pump, &actions);
-        let link = K::gated_link(&gate);
-        let (dispatch, session) = calls.wire_parts(face, actions.clone(), &gate);
+        // What the session's read waits on for the link's input and its room.
+        let (input_wait, room_wait) = (link.input_wait(), link.room_wait());
+        let (dispatch, session) = calls.wire_parts(face, actions.clone());
         Ok(WireBuilt {
             fields: PumpFields {
                 link,
@@ -1376,7 +1396,6 @@ impl<T: TransportFaces> TransportState<T> {
             },
             dispatch,
             session,
-            link,
             input_wait,
             room_wait,
             held,

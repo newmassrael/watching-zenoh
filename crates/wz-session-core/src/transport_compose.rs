@@ -83,7 +83,6 @@ use wz_codecs::wire_const;
 
 use crate::codec_owned::owned_bytes;
 use crate::frame_encode::{build_fragment_wire, build_frame_wire};
-use crate::handshake_encode::HeldBody;
 use crate::lease::lease_to_wire;
 use crate::qos::Priority;
 
@@ -483,6 +482,48 @@ fn chain_of(extensions: &[ExtSpec<'_>]) -> Result<Vec<ExtEntryOwned>, ComposeErr
         entries.push(ExtEntryOwned { header, body });
     }
     Ok(entries)
+}
+
+/// The body of one entry of a composed chain as the parts its writer reads, borrowed from the
+/// entry.
+#[derive(Clone, Copy)]
+enum HeldBody<'e> {
+    Unit,
+    Zint(u64),
+    Zbuf(Bytes<'e, 4294967295>),
+    Unknown(wz_codecs::ext_entry::ExtEntryUnknownTag),
+}
+
+/// The body of a unit entry, and of an entry whose encoding the grammar cannot name.
+const NO_BODY: wz_codecs::ext_unit::ExtUnitParts = wz_codecs::ext_unit::ExtUnitParts {};
+
+impl<'e> HeldBody<'e> {
+    fn of(entry: &'e ExtEntryOwned) -> Self {
+        match &entry.body {
+            ExtEntryOwnedVariant::CodecZenohExtUnit(_) => Self::Unit,
+            ExtEntryOwnedVariant::CodecZenohExtZint(z) => Self::Zint(z.value),
+            ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => Self::Zbuf(z.value.as_bytes()),
+            ExtEntryOwnedVariant::Default { tag, .. } => Self::Unknown(*tag),
+        }
+    }
+
+    fn parts(&self, header: u8) -> ExtEntryParts<'_> {
+        use wz_codecs::ext_entry::ExtEntryPartsBody as Body;
+        let body = match self {
+            Self::Unit => Body::CodecZenohExtUnit(NO_BODY),
+            Self::Zint(value) => {
+                Body::CodecZenohExtZint(wz_codecs::ext_zint::ExtZintParts { value: *value })
+            }
+            Self::Zbuf(value) => Body::CodecZenohExtZbuf(wz_codecs::ext_zbuf::ExtZbufParts {
+                value: Bounded::lent(value),
+            }),
+            Self::Unknown(tag) => Body::Default {
+                tag: *tag,
+                body: NO_BODY,
+            },
+        };
+        ExtEntryParts { header, body }
+    }
 }
 
 /// The entries of the chain [`chain_of`] built, each as the parts its writer reads, borrowed from

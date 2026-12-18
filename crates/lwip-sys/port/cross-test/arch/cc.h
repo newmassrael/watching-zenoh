@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * lwip-sys cross-test arch/cc.h — bare-metal compiler shim.
+ * lwip-sys cross-test arch/cc.h -- bare-metal compiler shim.
  *
  * R311az-3b validation port. Bare-metal-friendly compiler abstractions
  * for arm-none-eabi / riscv32 toolchains: no `<stdio.h>`, no
@@ -43,13 +43,13 @@
 #define LWIP_NO_UNISTD_H                1
 #define LWIP_NO_CTYPE_H                 1
 
-/* Diagnostic + assertion hooks — empty stubs so arch.h does not
+/* Diagnostic + assertion hooks -- empty stubs so arch.h does not
  * auto-include <stdio.h>/<stdlib.h>. Deploys override with real
  * implementations. */
 #define LWIP_PLATFORM_DIAG(x)           do { } while (0)
 #define LWIP_PLATFORM_ASSERT(x)         do { for (;;) { } } while (0)
 
-/* Non-cryptographic random source — deterministic stub for the
+/* Non-cryptographic random source -- deterministic stub for the
  * cross-test. Deploys override with a target-side entropy source
  * (RNG peripheral, etc.). */
 #define LWIP_RAND()                     ((u32_t)0u)

@@ -1,0 +1,12 @@
+title = "a get's extensions written from its fields, no entry list"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "branch"
+branch = "codec-e0-1218"
+change = "Ia8738c91a6dbd5fd3ac5f2129485479d22652918"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+# Its experiment read -2,128 in api and pdef, 0 in nostd, RAM 0 (write_layout 2,913 to 1,902).
+# The hand body goes when the codec writes typed extensions: codec-tx-W.
+deletes = ["RequestWire::write_envelope", "QueryWire::write_printed"]

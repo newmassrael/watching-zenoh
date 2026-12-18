@@ -42,7 +42,7 @@ const IPV6_JOIN: c_int = libc::IPV6_ADD_MEMBERSHIP;
 const IPV6_JOIN: c_int = libc::IPV6_JOIN_GROUP;
 
 /// The most instructions an `OwnSourceFilter` holds: an IPv6 source's, read as four words.
-#[cfg(all(feature = "host-multicast", target_os = "linux"))]
+#[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
 const OWN_FILTER_MOST: usize = 12;
 
 /// A classic socket filter that drops a UDP datagram whose source address and port are `own`'s
@@ -52,13 +52,13 @@ const OWN_FILTER_MOST: usize = 12;
 /// UDP socket's filter the packet begins at its UDP header, whose first two bytes are the source
 /// port, and the network header is read past `SKF_NET_OFF`: an IPv4 source at its byte 12, an
 /// IPv6 source at its bytes 8 to 24.
-#[cfg(all(feature = "host-multicast", target_os = "linux"))]
+#[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
 pub(super) struct OwnSourceFilter {
     code: [libc::sock_filter; OWN_FILTER_MOST],
     len: u16,
 }
 
-#[cfg(all(feature = "host-multicast", target_os = "linux"))]
+#[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
 impl OwnSourceFilter {
     /// What a kept datagram keeps of itself: the whole of it.
     pub(super) const KEEP: u32 = u32::MAX;
@@ -314,7 +314,7 @@ impl PosixUdpSocket {
     /// that drops them pays a system call, the source's conversion and a reading of the clock for
     /// each. An `own` the filter cannot tell (one with an IPv6 scope, or the unspecified address)
     /// is left to the receive, and nothing is set.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     pub(crate) fn drop_sent_by(&self, own: SocketAddr) -> bool {
         let Some(mut filter) = OwnSourceFilter::of(own) else {
             return false;

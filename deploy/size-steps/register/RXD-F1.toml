@@ -1,0 +1,10 @@
+title = "the face table read with no vtable"
+design = "docs/size/steps/row-view-by-job.md"
+section = "4"
+status = "not-started"
+families = ["peers", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-deliver-1218"
+estimate = [0, 200]
+# A diet: the walks stay bodies, the vtables and the indirect calls go. Not built: of the size the
+# coordinating session defers.

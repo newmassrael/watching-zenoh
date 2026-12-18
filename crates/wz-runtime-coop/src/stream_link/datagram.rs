@@ -44,6 +44,10 @@ use crate::udp_link::{
 /// socket's failures are kept where a stream's are (`StreamFlow::error`).
 pub struct DatagramPeer {
     binding: PeerBinding<SocketAddr>,
+    /// Whether the link was made by a dial, whose socket a stack that connects has connected to
+    /// the peer ([`DatagramSocket::CONNECTS`]); an accepting link's socket is never connected,
+    /// whatever its type, so it judges every source it takes.
+    dialled: bool,
     /// The longest this link may wait for a datagram when its session has nothing due sooner, in
     /// milliseconds: never below [`SERVICE_WAIT_MS`], the default and the tick the loop has always
     /// slept. The image raises it ([`StreamFlow::with_idle_wait_ms`]) only when this link is the
@@ -72,6 +76,7 @@ impl DatagramPeer {
                 Some(peer) => PeerBinding::dialled(peer),
                 None => PeerBinding::accepting(),
             },
+            dialled: peer.is_some(),
             idle_wait_ms: TICK_MS,
             armed_wait_ms: Cell::new(SERVICE_WAIT_MS),
             #[cfg(feature = "fragment-pacing")]
@@ -336,6 +341,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // as it waits (`Self::wait_for_datagram`).
     #[inline(never)]
     fn admit(&self, peer: &DatagramPeer, from: SocketAddr, datagram: &[u8]) -> bool {
+        // A socket the dial connected is handed its peer's datagrams alone: the stack dropped
+        // every other source, so there is none to judge or count here. An accepting link's socket
+        // of the same type is not connected: it binds to its first `InitSyn`'s source below.
+        if P::DATAGRAM.is_some_and(|one| one.connects()) && peer.dialled {
+            return true;
+        }
         // An accepting link takes the first `InitSyn`'s source as its peer: one whose locator the
         // build's pair of locators does not hold is not taken, so no session stands on a link it
         // cannot name.

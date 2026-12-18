@@ -1,8 +1,10 @@
-title = "the host's address kept in the kernel's form"
-design = "docs/design/edge-parity-2.md"
-section = "8.14"
-status = "not-started"
+title = "a dialled datagram link connected, its sources judged by the kernel"
+design = "docs/size/steps/driver-links.md"
+section = "7"
+status = "branch"
+branch = "k3-spike-1218"
 families = ["links"]
 cases = ["*"]
-owner = "peers-job"
+owner = "driver-links"
 estimate = [300, 450]
+change = "I3523b91c8a89b7757c7c0301035fb737258d48ba"

@@ -1,0 +1,10 @@
+title = "the generated writers write the known extensions in place of the hand bodies"
+design = "docs/size/steps/codec-parity.md"
+section = "13"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "reds-1215"
+# Waits on SCE request SR30, the write side of the known extensions kept as fields.
+estimate = [0, 400]
+after = ["codec-tx-S2", "codec-tx-S3", "codec-tx-S4", "codec-tx-S5", "codec-tx-S6", "codec-tx-S7a", "codec-tx-S7b", "codec-tx-S7c"]

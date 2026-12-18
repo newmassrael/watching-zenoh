@@ -149,7 +149,13 @@ fn a_config_the_open_cannot_carry_out_is_refused_with_its_code() {
                     r#""/nonexistent/wz-priv.pem""#,
                 ),
             ],
-            Z_EINVAL,
+            // A build with the method fails to load it, as zenoh-c's open does; one without it
+            // refuses the setting.
+            if cfg!(feature = "auth_pubkey") {
+                Z_ENETWORK
+            } else {
+                Z_EINVAL
+            },
         ),
         (
             "an access control that names a rule that does not exist",
@@ -164,7 +170,13 @@ fn a_config_the_open_cannot_carry_out_is_refused_with_its_code() {
                          policies: [ { rules: ["missing"], subjects: ["missing"] } ] }"#,
                 ),
             ],
-            Z_EINVAL,
+            // A build with the interceptors fails to compile it, as zenoh-c's open does; one
+            // without them refuses the setting.
+            if cfg!(feature = "interceptors") {
+                Z_ENETWORK
+            } else {
+                Z_EINVAL
+            },
         ),
         (
             "a zext member naming a value the policy does not have",

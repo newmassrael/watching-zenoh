@@ -1,0 +1,14 @@
+title = "the walk of what a peer is told one body, its asks handed as values"
+design = "docs/size/steps/replay-one-walk.md"
+section = "4"
+status = "withdrawn"
+change = "I5a38291436106fe11f4f21fa5de1f40c5ef1dd66"
+families = ["interest-replay"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-deliver-1218"
+estimate = [0, 290]
+measured = ["pico-api-coop-nostd=+300"]
+# A diet: the api image holds two copies of SessionTables::next_declared (tell_rows, answer_owed);
+# client and peer hold one and are to stay at 0.
+# Withdrawn by its measure: the size verdict of 103705c7e4 against its parent read api +300,
+# pdef +316, nostd +32 (replay-one-walk.md section 5). A diet lands only when no image grows.

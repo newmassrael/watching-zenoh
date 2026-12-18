@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * lwip-sys cross-test lwipopts.h — bare-metal NO_SYS + UDP-minimal.
+ * lwip-sys cross-test lwipopts.h -- bare-metal NO_SYS + UDP-minimal.
  *
  * R311az-3b validation port. Selected via
  *
@@ -15,9 +15,9 @@
  * minimum config sized for the compile-check, not a runtime port.
  *
  * Diff vs the host `port/include/lwipopts.h`:
- *   - MEM_LIBC_MALLOC=0 / MEMP_MEM_MALLOC=0 — bare-metal targets do
+ *   - MEM_LIBC_MALLOC=0 / MEMP_MEM_MALLOC=0 -- bare-metal targets do
  *     not link the glibc malloc family. Use lwIP's own static mem pool.
- *   - MEM_SIZE / pool counts shrunk — compile-check, not runtime sizing.
+ *   - MEM_SIZE / pool counts shrunk -- compile-check, not runtime sizing.
  *
  * `LWIP_NETIF_LOOPBACK=1` is intentionally kept ON so the cross-test
  * exercises the same lwIP surface wz-link-lwip uses on the host (the
@@ -66,7 +66,7 @@
 /* --- Multicast (IGMP) --- */
 /* igmp.c defines igmp_joingroup, which wz-link-lwip's
  * LwipLink::join_multicast_group links against on the cross-real lane.
- * (LWIP_LOOPIF_MULTICAST is host-only — real deploys join on their
+ * (LWIP_LOOPIF_MULTICAST is host-only -- real deploys join on their
  * ethernet netif, not the loopback.) */
 #define LWIP_IGMP                       1
 

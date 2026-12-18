@@ -5,7 +5,8 @@
 //!
 //! zenoh's runtime refuses one in a peer's or a router's connect list and fails the open
 //! (`zenoh/src/net/runtime/orchestrator.rs` @
-//! `bail!("Forbidden multicast endpoint in connect list!")`); a client tries every endpoint as a
+//! `bail!("Forbidden multicast endpoint in connect list!")`), unless its connect tries each
+//! endpoint once and goes on, where it goes on without the group; a client tries every endpoint as a
 //! unicast link and fails its open when none comes up, which a group never does. Both refusals
 //! happen before a socket is opened, so these legs need no multicast route and run everywhere.
 //! A group in `listen/endpoints` is the joined one, and is witnessed against zenohd by
@@ -101,6 +102,41 @@ fn a_peer_told_to_dial_a_group_fails_its_open() {
     // SAFETY: a gravestone drops as a no-op, a live session closes.
     unsafe { close_session(session) };
     assert_eq!(rc, Z_ENETWORK, "a peer dialling a multicast group opened");
+}
+
+/// A peer whose connect tries each endpoint once and goes on (`connect/timeout_ms: 0`) opens
+/// without a group it is told to dial, as zenoh's peer does: its unicast open of the group fails
+/// (`io/zenoh-transport/src/unicast/manager.rs` @
+/// `"Can not open a unicast transport with a multicast endpoint"`) and the peer goes on; told to
+/// fail on an endpoint it does not reach, it fails its open.
+///
+/// # Control
+///
+/// The second leg is the same peer with `exit_on_failure`, which fails: a group dropped whatever
+/// the arm reds it.
+#[cfg(feature = "listen-in-background")]
+#[test]
+fn a_peer_that_tries_its_group_once_opens_without_it() {
+    let once = |exit: bool| {
+        let mut entries = peer_dialling(&format!("[\"{GROUP}\"]"));
+        entries.push(("connect/timeout_ms", "0".to_owned()));
+        entries.push(("connect/exit_on_failure", exit.to_string()));
+        entries
+    };
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&once(false)) };
+    // SAFETY: a gravestone drops as a no-op, a live session closes.
+    unsafe { close_session(session) };
+    assert_eq!(
+        rc, Z_OK,
+        "a peer that goes on without its group did not open"
+    );
+
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&once(true)) };
+    // SAFETY: a gravestone drops as a no-op, a live session closes.
+    unsafe { close_session(session) };
+    assert_eq!(rc, Z_ENETWORK, "a peer told to fail on its group opened");
 }
 
 /// A client tries a group as a link it never establishes: with nothing else to dial it fails its

@@ -98,6 +98,7 @@ fn ask(
         chains: ScoutingExtRule::Refuse,
         chain_rules: wz_session_core::ext_admit::ChainRules::PICO,
         wildcard: false,
+        multicast_interfaces: false,
     }
 }
 
@@ -518,6 +519,7 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
     let pico = ask(group, None, 100);
     let zenoh = ScoutAsk {
         wildcard: true,
+        multicast_interfaces: true,
         ..pico
     };
     let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
@@ -917,6 +919,7 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
     let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 82)), 47_482);
     let zenoh = ScoutAsk {
         wildcard: true,
+        multicast_interfaces: true,
         ..ask(group, None, 100)
     };
     let none = AskSockets {

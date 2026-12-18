@@ -99,7 +99,7 @@ use core::ffi::{c_int, c_void};
 use core::ptr::NonNull;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
 use wz_session_core::face_listener_rows::{FaceListener, ListenerPlane, ListenerRows};
-use wz_session_core::text_out::{SliceText, TextOut};
+use wz_session_core::text_out::SliceText;
 
 use crate::abi::z_owned_string_t;
 use crate::bytes::{store_owned_string, NoRoom};
@@ -509,15 +509,23 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 /// A group is a UDP or a raweth one, so a scheme pico reads no config of is read with no key, and
 /// a config pico would have refused (a pair with no `=`) is written as none.
 fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
-    use crate::endpoint::PieceSink;
+    use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
+    use wz_session_core::locator_grammar::{read_link_config, LinkKeys, PairRule};
     let view = wz_session_core::endpoint::read_endpoint(endpoint);
-    let read = view.link_config(view.scheme.pico_config_keys().unwrap_or(&[]));
-    if read.is_malformed() {
-        out.push_str(read.locator);
-        return;
+    let keys = view.scheme.pico_config_keys().unwrap_or_default();
+    let read = read_link_config(view.config, LinkKeys::of(keys), PairRule::PICO);
+    EndpointText {
+        scheme: "",
+        address: AddressText::Text(view.locator),
+        metadata: "",
+        config: ConfigText::Pairs {
+            // pico writes no separator between the locator and the config.
+            separator: "",
+            keys: if read.malformed { &[] } else { keys },
+            words: &read.words,
+        },
     }
-    // pico writes no separator between the locator and the config.
-    read.text("").write(&mut PieceSink::Lent(out));
+    .write(out);
 }
 
 /// The link pico reports for one link of an established face.
@@ -975,13 +983,16 @@ impl FaceListener for Listening {
 /// row, then each link; its departure each link, then its transport, at its last row.
 pub(crate) type Listeners = ListenerRows<Listening>;
 
-/// What an owned listener's C block holds, of either plane: a count of its session's engine,
+/// What an owned listener's C block holds, of either plane: a weak hold of its session's engine,
 /// first, so the block's first word is never null while the listener stands and a block of zero
 /// bits is null, and the listener's id on that engine's face plane, which its release undeclares.
-/// No place of the session's is taken for the listener: it lies in its row of the plane.
+/// No place of the session's is taken for the listener: it lies in its row of the plane. The block
+/// keeps the engine standing no longer than the session's own holders do, as zenoh-pico's
+/// listener holds its session (`vendor/zenoh-pico/src/api/connectivity.c` @
+/// `_z_session_rc_t session_rc = _z_session_weak_upgrade(&listener->_session);`).
 #[repr(C)]
 pub(crate) struct ListenerHandle {
-    engine: crate::session::EngineHold,
+    engine: crate::session::EngineWeak,
     id: usize,
 }
 
@@ -2293,17 +2304,20 @@ mod option_default_tests {
 
 /// Undeclare the listener of either plane whose handle is in the owned block at `block`: stopped
 /// on its engine's face plane, its closure let go of once no call is running it (which runs its
-/// `drop(context)`), and then the block's count of the engine given back. A listener the end of
-/// its session let go of already is no longer on the plane, and nothing is let go of twice.
+/// `drop(context)`), and then the block's weak hold of the engine given back. A listener the end
+/// of its session let go of already is no longer on the plane, and nothing is let go of twice; one
+/// whose session is gone went with it, and is answered `Z_OK` as zenoh-pico answers it.
 ///
 /// # Safety
 /// `block` is a listener's owned block holding a live handle, let go of once, here.
 unsafe fn release_listener(block: *mut u8) -> ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<ListenerHandle>().read() };
-    crate::session::EngineHold::as_ref(&handle.engine)
-        .face_listeners()
-        .undeclare(handle.id);
+    if let Some(engine) = handle.engine.hold() {
+        crate::session::EngineHold::as_ref(&engine)
+            .face_listeners()
+            .undeclare(handle.id);
+    }
     Z_OK
 }
 
@@ -2576,7 +2590,7 @@ unsafe fn write_handle(out: *mut c_void, engine: &crate::session::EngineHold, id
         // SAFETY: the caller's: the block holds a handle (the assertion of each family).
         unsafe {
             out.cast::<ListenerHandle>().write(ListenerHandle {
-                engine: crate::session::EngineHold::clone(engine),
+                engine: crate::session::EngineHold::weak(engine),
                 id,
             });
         }
@@ -2756,6 +2770,7 @@ mod told_tests {
     use core::mem::MaybeUninit;
     use wz_session_core::face::{EndNames, LentEnd, RowEnds};
     use wz_session_core::link::{LinkEnds, LinkKind};
+    use wz_session_core::text_out::TextOut;
 
     /// A value's loan is its owned pointer, as zenoh-pico's `&obj->_val` is: nothing is read
     /// through it, so a null comes back null.
@@ -3423,6 +3438,48 @@ mod session_row_tests {
             2,
             "the session's end released the background listener's context"
         );
+    }
+
+    /// A listener's handle kept past its session keeps none of its engine: the session's drop
+    /// drops the engine and lets the listener go with it, and the handle's undeclare after finds
+    /// no engine, answers `Z_OK` as zenoh-pico does, and lets nothing go twice. Turned red by a
+    /// handle that holds a count of the engine (`write_handle` cloning the hold): the engine then
+    /// stands past the session's drop.
+    #[test]
+    fn a_listener_kept_past_its_session_keeps_none_of_its_engine() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned here.
+        let engine = crate::session::EngineHold::weak(crate::session::engine_held(
+            unsafe { crate::session::session_handle(z_session_loan(&session)) }
+                .expect("an open session"),
+        ));
+        let mut listener = declare_handled(&session, &DROPS);
+        // SAFETY: the block holds the handle the declare wrote, borrowed here and not let go of.
+        let held = unsafe { &*core::ptr::from_ref(&listener).cast::<ListenerHandle>() };
+        assert_eq!(
+            crate::session::EngineWeak::as_ptr(&held.engine),
+            crate::session::EngineWeak::as_ptr(&engine),
+            "CONTROL: the block names the session's engine"
+        );
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        assert!(
+            engine.hold().is_none(),
+            "the session's drop dropped its engine"
+        );
+        assert_eq!(
+            DROPS.load(Ordering::SeqCst),
+            1,
+            "the session's end released the listener's context"
+        );
+        // SAFETY: the handle written by the declare above, let go of once.
+        let undeclared = unsafe {
+            z_undeclare_transport_events_listener(z_transport_events_listener_move(&mut listener))
+        };
+        assert_eq!(undeclared, Z_OK);
+        assert!(listener.handle.is_null());
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "nothing is released twice");
     }
 
     /// A session holds as many transport listeners as its limit admits, and one more is refused

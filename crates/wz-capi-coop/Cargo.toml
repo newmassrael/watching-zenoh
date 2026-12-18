@@ -38,6 +38,9 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
+# The ownership kernel's retirement of what lies under the engine (`RetiresFirst`), which its last
+# holder runs before the engine goes: no `std`, nothing allocated.
+wz-own = { path = "../wz-own" }
 # The port, without its host half: `std` below asks for it (src/lib.rs, "Where it builds").
 wz-capi-port = { path = "../wz-capi-port", default-features = false }
 # The lock, the mutex, the condition variable and the threads the engine's state is held under, and
@@ -191,15 +194,22 @@ default = [
     "declaration-refusal-excludes",
     "get-legs-by-face",
     "unheld-token-retraction",
+    "declaration-repeats-once",
+    "sourced-tokens",
+    "unknown-retraction-count",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
     "group-tx-coalesce",
     "group-rx-burst",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
     "accept-cookie",
     "handshake-sieve",
     "reconnect-pace",
     "peer-close-final",
+    "connect-holds-endpoint",
     "keep-alive-after-send",
     "face-send-places",
     "reader-never-waits",
@@ -955,6 +965,14 @@ get-legs-by-face = []
 # the key its extension carries, as zenoh's session tells it, the session core's feature of the same
 # name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.
 unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
+# `declaration-repeats-once`, `sourced-tokens` and `unknown-retraction-count`: a peer's entity
+# declared under a second id told once, a token declared by its keyexpr held for each keyexpr, and
+# a retraction of an id not held counted, each as zenoh's session does, the session core's features
+# of the same names. Without them each id is an entity, a token is held under the id it came by and
+# nothing is counted, as zenoh-pico's session does.
+declaration-repeats-once = ["wz-session-core/declaration-repeats-once"]
+sourced-tokens = ["wz-session-core/sourced-tokens"]
+unknown-retraction-count = ["wz-session-core/unknown-retraction-count"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`), and an interface
 # named by an address it holds (`wz-runtime-posix`'s `interface-by-address`): a host group's
@@ -963,6 +981,7 @@ unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 multicast-locator-keys = [
     "wz-session-core/multicast-locator-keys",
     "wz-runtime-posix?/interface-by-address",
+    "wz-runtime-posix?/multicast-locator-keys",
 ]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
@@ -1006,6 +1025,27 @@ group-tx-coalesce = [
 # read a datagram a call into a buffer of one batch. It changes nothing in a build that joins no
 # group on the host's sockets (`group-host`).
 group-rx-burst = ["wz-runtime-posix?/group-rx-burst"]
+# `group-own-source-filter`: a group joined on the host's sockets has its joined socket given the
+# kernel's filter of the member's own datagrams (`wz-runtime-posix`'s feature of the same name),
+# so they never wake its reader. A behaviour of a group's reads that zenoh-pico's does not have.
+# Off, they reach the joined socket and its receive drops each by its source address and port, as
+# zenoh-pico's group read drops them. It changes nothing in a build that joins no group on the
+# host's sockets (`group-host`).
+group-own-source-filter = ["wz-runtime-posix?/group-own-source-filter"]
+# `group-port-kept`: the port a group named on port 0 was given at its first join, kept by the
+# host's joiner for its joins again in a table of the session's groups' ports (`host_group`),
+# which also refuses a group on another group's port where the sockets tell no groups apart. Off,
+# each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's,
+# and no table is held. It changes nothing in a build that joins no group on the host's sockets.
+group-port-kept = []
+# `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
+# (`wz-runtime-posix`'s feature of the same name), which this feature puts in the policy's domain
+# (`wz-session-core`'s `carries-multicast-loopback`). Off, the policy holds os-default alone and
+# each socket keeps the system's loopback, as zenoh-pico's sockets do.
+multicast-loopback = [
+    "wz-session-core/carries-multicast-loopback",
+    "wz-runtime-posix?/multicast-loopback",
+]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -1036,6 +1076,11 @@ handshake-sieve = [
 # none of the other values' code.
 reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
 peer-close-final = ["wz-session-core/carries-peer-close-final"]
+# `connect-holds-endpoint`: a client's open that dials the endpoint it retries again, alone,
+# until its retry is over (`client-connect-holds-endpoint`). On in this crate's own build, as
+# zenoh's client connects; off, each round of the retry dials every endpoint, as zenoh-pico's open
+# does, and the library links none of the hold.
+connect-holds-endpoint = ["wz-session-core/carries-connect-holds-endpoint"]
 # `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
 # `keep-alive-pace` policy's `after-last-send`. On in this crate's own build, as zenoh's link writer
 # sends one; off, a link sends one at the end of each interval it was silent in, as zenoh-pico
@@ -1169,8 +1214,9 @@ unixpipe-host = [
 # either, so its library leaves it off. Two of a session's groups on one port are refused by the
 # later group's row at its join, by the links (`LinkOpenError::GroupPortShared`), unless they
 # tell them apart (`group-shared-port`): a host that binds each group's socket on its port's
-# wildcard hands it every group joined on that port.
-multicast-beside-unicast = []
+# wildcard hands it every group joined on that port. The refusal reads the table of the groups'
+# ports (`group-port-kept`).
+multicast-beside-unicast = ["group-port-kept"]
 # `group-shared-port`: two groups of a session on one port, each group's link over the host's
 # sockets keeping the datagrams sent to its own group by the address each was sent to, which the
 # host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no
@@ -1217,8 +1263,15 @@ tls-mbedtls = [
 # material's `psk` (`wz-platform`'s `tls-psk`) made into Mbed TLS's session of such a key
 # (`wz-tls-mbedtls`'s `psk`: TLS 1.3 with the ephemeral exchange beside the key), for the dial
 # and the listen (`tls::HostChannel::psk`). Over Mbed TLS alone, as rustls has no such key
-# exchange. Off, material that names such a key is no material of this crate's.
-link-tls-psk = ["tls-mbedtls", "wz-tls-mbedtls/psk", "wz-platform/tls-psk"]
+# exchange. Off, material that names such a key is no material of this crate's, and the two keys
+# and `transport` are keys the link does not know (`wz-session-core`'s
+# `carries-tls-psk-at-link`).
+link-tls-psk = [
+    "tls-mbedtls",
+    "wz-tls-mbedtls/psk",
+    "wz-platform/tls-psk",
+    "wz-session-core/carries-tls-psk-at-link",
+]
 # The `tls/` link of a pre-shared key on TLS 1.2 and its one suite, TLS_PSK_WITH_AES_128_GCM_SHA256,
 # in place of TLS 1.3's exchange (`wz-tls-mbedtls`'s `psk-legacy-suite`), for a peer that speaks
 # no other: the same material and the same endpoints, and neither end meets an end of the default.
@@ -1785,11 +1838,13 @@ transport-shm = [
 # off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it. A
 # document's `aggregation/*` declares the session's subscribers and publishers under their aggregates
 # (`Session::set_declaration_aggregation`), the subscribers' as a row of the tables of its own
-# (`wz-session-core`'s `declaration-aggregation`).
+# (`wz-session-core`'s `declaration-aggregation`). Each endpoint's `#retry_period_*` is its own
+# link's, as zenoh reads it per endpoint, so the factory carries the times of a link (`link-times`).
 open-plan = [
     "std",
     "dep:wz-open-plan",
     "endpoint-metadata",
+    "link-times",
     "retry-schedule",
     "transport-qos",
     "wz-session-core/declaration-aggregation",

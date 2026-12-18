@@ -73,7 +73,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&core.app)
             .kept_write_filter(handle)
             .ok_or(Refusal::Closed)?;
-        let cache = DeclaredRow::from_bits(cache.bits())
+        let cache = tables(&core.app)
+            .row_of_entity_word(cache.bits())
+            .ok()
             .filter(|row| row.table == DeclaredTable::Queryables)
             .ok_or(Refusal::Closed)?;
         let (cache, _) = tables(&core.app).entity_of(cache).ok_or(Refusal::Closed)?;

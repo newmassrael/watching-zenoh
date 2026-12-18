@@ -368,14 +368,14 @@ mod tests {
             .open_listener(vsock(VMADDR_CID_ANY, VMADDR_PORT_ANY))
             .expect("a listener");
         assert_eq!(listener.local(), vsock(VMADDR_CID_ANY, 1024));
-        assert!(listener.accept().expect("a sound listener").is_none());
+        assert!(listener.accepted().expect("a sound listener").is_none());
         let mut dial = links.begin_initiator(vsock(1, 1024)).expect("a dial");
         let dialled = match dial.poll() {
             Some(Ok(link)) => link,
             _ => panic!("a connection to a port is made when it is asked for"),
         };
         let accepted = listener
-            .accept()
+            .accepted()
             .expect("a sound listener")
             .expect("the dial's connection is queued");
         assert_eq!(
@@ -427,7 +427,7 @@ mod tests {
             Err(LinkOpenError::Refused)
         ));
         assert!(
-            listener.accept().expect("a sound listener").is_none(),
+            listener.accepted().expect("a sound listener").is_none(),
             "the connection queued with no peer address is given up"
         );
     }

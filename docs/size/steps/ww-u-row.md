@@ -299,6 +299,61 @@ and its safety comment); `DirectParts`, `LinkCells` and `PartsMade`; `WireParts:
 `try_lend`, `hold_send`, `try_hold_send` and `SiteSend::tx`, each becoming a hold that answers
 the row's send half.
 
+**Completion proof.** Read from `size-verdict` and from size-explain of `47f3dcb01f` (api and
+client; pdef is no case of the explain and ship has no explain path). The cases are nostd
+(pico-client-coop-nostd), pdef (pico-default), api (pico-api-coop-nostd) and ship (the release
+DLL); a body inlined into another has no symbol of its own and is read by its lines where the
+explain names them.
+
+| | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| (a) deleted so far: `FaceHeld` (R4-1), `lend_row_link` and the `OnLink` objects (`TurnOn`, `LendInto`, `ActOn`, `WriteOn`) and their vtables (R4-2) | 151 | 44 + **M** | 271 + 169 + 128 | not measured |
+| (b) the path that replaced them: the try of the place answered as a value (`FaceSite::try_hold_send`, out of line only where another thread may hold the place), the acts read under it where they are made | 177, inlined into `batch_door` | **M** | 134 + 112 + 88 + 77 + 51, less what R4-2's second commit folded back | not measured |
+| (a) deleted by R4-3's facts step: `LinkCells::facts`, `PlacedWire::facts` and the table the place read the link through (`LinkReadiness`'s vtable, `fact_owes_write_if_free` 67 and `fact_write_owed_now` 170 as its entries) | 237 + 40 | **M** | 237 + 48, and the callers that loaded the table | not measured |
+| (b) its path: `RowLink::facts`, the link's own answer read where it is asked (`batch_door` +170, `told_owes` kept out of line) | 261 | **M** | see the total | not measured |
+| so far, R4-1 (`size-verdict` against `5fba0f26e4`), R4-2 (against `28db018d96`), R4-3's fill (against `120e3a19ce`) and its facts step (against `5805ec3d65`) | +0 +16 +0 -24 = -8 | not comparable: base and head built by different tools | +32 -232 +0 -768 = -968 | not measured |
+| R4-4's first commit: the link's facts read with nothing of the session's between the pump and its link (`LinkCalls::gate`, `gated_link` gone, `cc8785fd73`, against `b1da38775d`) | not comparable: base and head built by different tools | **M** | +0: the compiler had folded the gate | not measured |
+| (b) R4-4's experiment: the parts' drop finds its row through the session's room (`RowSession::of_actions`, `DirectFace::of_session`) and `PlacedActions::row` goes (`e4f4b78cfa`, against `cc8785fd73`) | -16 | **M** | +80: `group_life` +39, `drop_link` +20, the row's drop glue +17, `init_at` +14 | not measured |
+| (a) left for R4-3: the parts' fill made where the place keeps them (`PartsMade`, `DirectParts::holding`, inlined into `Session::place_link_session`) | 0 | **M** | 0: built at `a69e3787ef` and measured 0 in api and nostd, the compiler had folded the carrier already | not measured |
+| (a) left for R4-3: the parts' drop (`drop_glue::<InPlace<DirectParts>>`, 193 B client): `PlacedActions`' share at `direct.rs` 4608 to 4633 | 50 | **M** | **M** | not measured |
+| (a) left for R4-3: `LentLink` and `WireParts::link` read in `close_held` (`faces.rs` 651 to 657, 1317 to 1328) | about 40 of 132 | **M** | about 40 of 178 | not measured |
+
+What stays in any form of the row and is not counted as deleted: the session's and the link's
+drop inside the parts' drop (the other 143 B client), `close_held`'s close, `SiteSend`'s let go
+(71 / 172 / 172) and the holds, which R4-3 rewrites to read the row's fields; the read lane's
+bodies (`carry_late` 366 and the lock's doors).
+
+**The target read again.** R4's -370 to -580 B api read the lend's half by body before R4-2 was
+built; R4-2 took 568 B out of api and its path cost 336 of them back, as the acts now read the
+link where they are made. R4-3 was read as -170 to -240 B api (the fill -80 to -150, the parts'
+drop about -50, `LentLink`'s reads about -40) and -3 words of RAM a row (`PlacedActions::row`,
+`LinkCells::facts`); its first experiment, the fill written in place (`a69e3787ef`), measured 0
+in api and nostd, so the fill's share is 0 and R4-3 is left -90 B api at most, the parts' drop
+and `LentLink`'s reads, with the RAM. Read so, the target of the finished R4 is -200 to -290 B
+api, the fill having been folded by the compiler before R4 wrote it in place, and R4 goes on for
+the RAM, which a row of an MCU build pays per face. Its finish is judged on nostd `<= 0`, -3 words
+of RAM a row and api below the base R4 began on. The facts step then measured past that reading
+(`f349ab1a95`, `62ff1a0634`): api -768, nostd -24, -2 words a row. The place read its link
+through `LinkReadiness`' table, which the compiler could not see through, so each entry stayed a
+body of its own and each caller a call through the table; read off the link the row holds, the
+link's own answer is called where it is asked, and `told_owes` keeps the one teller's copy. The
+word left is `PlacedActions::row`: the parts drop where they lie under the place's hold, in
+`FaceSite`'s bodies, which hold the site and not the row, and a row reached back from its
+field's reference is outside what that reference may reach (the interpreter's lane, Vmiri). The
+reasoning the earlier range rested on: the read of each act where it is made is
+the cost a send pays once in zenoh-pico too (`_z_transport_tx_mutex_lock` inlined at each
+caller), and the shared lend that saved it was the body R4 set out to delete. (b) - (a) is `<= 0`
+for api and, since the facts step, for nostd; pdef and ship are unread.
+
+**R4 closed on the word.** The third word, `PlacedActions::row`, stays. R4-4 measured the drop
+without it (`e4f4b78cfa`): the parts drop under the place's hold, in bodies that hold the site and
+not the row, so the row is found again from the session's room, a place reached from the whole row
+(no field's reference narrows it), by two offsets. Where the word was one load, each body that
+drops the parts now computes those offsets, and a row's drop glue and its making carry them too: api
++80, nostd -16. The word is the drop's place under the hold, kept at 8 bytes a row against +80 B of
+code, and R4's finish is read as api -968, nostd -8 and -2 words of RAM a row, nostd `<= 0` and
+api below the base R4 began on. The experiment is not landed.
+
 **The accepted link's take.** The accept path's take of a face (`take_face` in `faces_added.rs`,
 `take_link` and `accept_links` in `direct.rs`, `next_accepted` in `state.rs`) is folded into
 R4, the same seam: `take_face` and `take_link` become one body. The face's slot, its read row,

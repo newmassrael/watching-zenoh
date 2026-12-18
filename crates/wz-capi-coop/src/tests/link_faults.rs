@@ -162,7 +162,7 @@ fn closes_in(stream: &[u8]) -> (usize, bool) {
 /// leases on the moving clock, and a put after the loss is heard. The CONTROL is the put before
 /// the loss, heard over the same link, and the port listening until it broke. Turned red by a
 /// broken port whose loss ends the session or its faces (`LinkSupervisor::accept_at` answering
-/// `Accepted::Broken`, `TransportState::next_accepted`), or by a face whose lease is no longer
+/// `Accepted::Broken`, which `accept_links` passes), or by a face whose lease is no longer
 /// kept once its port went.
 #[test]
 fn an_accepted_face_outlives_the_port_it_came_in_on() {

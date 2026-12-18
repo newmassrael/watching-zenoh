@@ -1,0 +1,12 @@
+title = "a declared key held once by its row, the row numbered once"
+design = "docs/size/steps/one-declaration-table.md"
+section = "5"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [100, 300]
+deletes = ["number_and_hold", "take_holds", "KeyForm::handed", "SessionTables::declare_own"]
+after = ["DT-5"]
+# Read by line on 40e52bfc6e (section 5, D1 and D5): admit_key's finds (155 B) and holds (95),
+# number (167) and number_and_hold (306); the finds are one body shared with the caller's key.

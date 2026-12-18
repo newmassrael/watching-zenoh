@@ -1,0 +1,11 @@
+title = "the close as zenoh-pico's, the drain and linger a policy a named profile turns on"
+design = "docs/size/steps/close-drain.md"
+section = "5"
+status = "not-started"
+families = ["open-close", "peers"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "unit-receive"
+estimate = [130, 260]
+deletes = ["StreamFlow::read_to_peer_end"]
+# The rest of the drain is parts of StreamFlow::close_turn, StreamFlow::close and
+# LinkSupervisor::drain_closes, which stay in the off form and are named in the design's table.

@@ -16,19 +16,6 @@ use sce_forge_runtime::codec::{CodecError, SceSink};
 
 use crate::tx_buf::{TxBuf, TxSink};
 
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(feature = "codec-push", feature = "alloc")
-))]
-use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(feature = "codec-push", feature = "alloc")
-))]
-use wz_codecs::ext_zint::ExtZintParts;
-
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
 /// turn ([`Layout::in_turn`]), or counted ([`Layout::count`]).
 pub(crate) struct Layout<'w> {
@@ -146,6 +133,37 @@ impl<'w> Layout<'w> {
         self.bytes(out.get(..len).unwrap_or(&out));
     }
 
+    /// `bytes` as their length and the bytes: a ZBuf body, a key's suffix, a schema.
+    #[cfg(any(
+        feature = "codec-response",
+        feature = "request-query",
+        all(feature = "codec-push", feature = "alloc"),
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ))]
+    pub(crate) fn zbuf(&mut self, bytes: &[u8]) {
+        self.vle(len_of(bytes.len()));
+        self.bytes(bytes);
+    }
+
+    /// `run` as its length and its slices, wherever they lie: a payload, an attachment, a
+    /// schema of a reply, which a cache may keep across chunks.
+    #[cfg(any(
+        feature = "codec-response",
+        all(feature = "codec-push", feature = "alloc")
+    ))]
+    pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
+        self.vle(len_of(run.len()));
+        run.each(&mut |slice| self.bytes(slice));
+    }
+
+    /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    #[inline(never)]
+    pub(crate) fn entry(&mut self, entry: Entry<'_>, more: bool) {
+        let Ok(()) = entry.put(self, more);
+    }
+
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
     /// counted.
     #[cold]
@@ -168,6 +186,129 @@ impl<'w> Layout<'w> {
             self.refused = sink.put(value).err();
         }
     }
+}
+
+/// A message's or an extension's header, marked as followed by an extension where `more` of them
+/// are left: the `Z` bit a writer sets from the count of the extensions it has still to write, as
+/// zenoh-pico sets it from the extensions left of its list.
+#[cfg(any(
+    feature = "codec-response",
+    feature = "request-query",
+    feature = "codec-declare",
+    all(feature = "codec-push", feature = "alloc")
+))]
+pub(crate) const fn chained(header: u8, more: usize) -> u8 {
+    if more == 0 {
+        header
+    } else {
+        header | EXT_FLAG_Z
+    }
+}
+
+/// The `Z` bit of a header: an extension follows.
+#[cfg(any(
+    feature = "codec-response",
+    feature = "request-query",
+    feature = "codec-declare",
+    all(feature = "codec-push", feature = "alloc")
+))]
+const EXT_FLAG_Z: u8 = 0x80;
+
+/// One extension entry as [`Layout::entry`] writes it: the header the entry is held with, whose
+/// encoding bits and `Z` bit the write states again, and the body.
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Entry<'e> {
+    /// The id, the mandatory bit and whatever encoding and `Z` bits the entry was held with.
+    pub(crate) header: u8,
+    /// What follows the header.
+    pub(crate) body: EntryBody<'e>,
+}
+
+/// The body of an extension entry, borrowed where it is held: a VLE, a ZBuf's bytes, or none.
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryBody<'e> {
+    /// A VLE.
+    Zint(u64),
+    /// The bytes, after their length.
+    Zbuf(&'e [u8]),
+    /// No body, with the encoding bits the entry states: 0 for a unit, or an encoding the
+    /// protocol names no body for, written as the codec writes it. Only a held chain carries one.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    Bare(u8),
+}
+
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
+impl<'e> Entry<'e> {
+    /// The entry written into `w`: its header, with the encoding its body is written in and the
+    /// `Z` bit set where `more` says another entry follows, then the body. A transport message's
+    /// chain is written entry by entry from where its entries are held, as zenoh-pico writes each
+    /// from its field (`_z_msg_ext_encode`), and no list of the codec's entries is made to be
+    /// walked.
+    pub(crate) fn put<K: SceSink>(self, w: &mut K, more: bool) -> Result<(), K::Error> {
+        use crate::ext_header::{EXT_ENC_MASK, EXT_FLAG_Z};
+        let encoding = match self.body {
+            EntryBody::Zint(_) => 1,
+            EntryBody::Zbuf(_) => 2,
+            #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+            EntryBody::Bare(tag) => tag,
+        };
+        let flags = (encoding << 5) & EXT_ENC_MASK | if more { EXT_FLAG_Z } else { 0 };
+        w.write_u8(self.header & !(EXT_ENC_MASK | EXT_FLAG_Z) | flags)?;
+        match self.body {
+            EntryBody::Zint(value) => w.write_vle_u64(value),
+            EntryBody::Zbuf(bytes) => {
+                w.write_vle_u64(len_of(bytes.len()))?;
+                w.write_bytes(bytes)
+            }
+            #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+            EntryBody::Bare(_) => Ok(()),
+        }
+    }
+
+    /// `entry`, a held chain's, with its body borrowed from it.
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    pub(crate) fn of(entry: &'e crate::transport_profile::ExtEntryOwned) -> Self {
+        use crate::transport_profile::ExtEntryOwnedVariant as Body;
+        Self {
+            header: entry.header,
+            body: match &entry.body {
+                Body::CodecZenohExtUnit(_) => EntryBody::Bare(0),
+                Body::CodecZenohExtZint(z) => EntryBody::Zint(z.value),
+                Body::CodecZenohExtZbuf(z) => {
+                    EntryBody::Zbuf(z.value.as_bytes().into_inner().as_slice())
+                }
+                Body::Default { tag, .. } => EntryBody::Bare(tag.get()),
+            },
+        }
+    }
+}
+
+/// A length as the VLE that writes it.
+#[cfg(any(
+    feature = "codec-response",
+    feature = "request-query",
+    feature = "codec-declare",
+    all(feature = "codec-push", feature = "alloc"),
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-join"
+))]
+pub(crate) fn len_of(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 /// What a layout in turn writes each store past its window to: the store's bytes, after the ones
@@ -232,76 +373,6 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError>>(
             out.finish()
         }
         None => Err(CodecError::BufferOverflow),
-    }
-}
-
-/// An entry no extension fills: a slot of a chain of parts that is never written.
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(feature = "codec-push", feature = "alloc")
-))]
-pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
-    header: 0,
-    body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value: 0 }),
-};
-
-/// The extension chain of a message described in the codec's parts, staged in an array of the
-/// chain's longest length: each entry a writer presents is stored after the ones before it, and
-/// [`Self::as_slice`] is the part the entries fill, which the codec's list borrows.
-///
-/// A writer presents each entry it may carry once, in the wire's order, so the array is sized by
-/// the number of its presentations and no entry finds the array full. Stored in place, an entry
-/// is moved once; no array of the absent ones is made and walked, and no slot is a copy of
-/// another entry.
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(feature = "codec-push", feature = "alloc")
-))]
-pub(crate) struct EntrySlots<T, const N: usize> {
-    /// The entries stored, then slots no entry was stored in, which hold what [`Self::new`] was
-    /// given and are never read.
-    slots: [T; N],
-    /// How many entries are stored, at most `N`.
-    len: usize,
-}
-
-#[cfg(any(
-    feature = "codec-response",
-    feature = "request-query",
-    all(feature = "codec-push", feature = "alloc")
-))]
-impl<T, const N: usize> EntrySlots<T, N> {
-    /// No entry yet, over `unused`: a value for each slot, which no list reads.
-    pub(crate) fn new(unused: [T; N]) -> Self {
-        Self {
-            slots: unused,
-            len: 0,
-        }
-    }
-
-    /// `entry` after the entries stored, when it is there. An entry past the last slot is not
-    /// stored: no writer presents more entries than its array has slots.
-    pub(crate) fn push(&mut self, entry: Option<T>) {
-        let Some(entry) = entry else {
-            return;
-        };
-        if let Some(slot) = self.slots.get_mut(self.len) {
-            *slot = entry;
-            self.len = self.len.wrapping_add(1);
-        }
-    }
-
-    /// The entries stored, in the order they were presented.
-    pub(crate) fn as_slice(&self) -> &[T] {
-        self.slots.get(..self.len).unwrap_or_default()
-    }
-
-    /// Whether no entry is stored.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
     }
 }
 
@@ -799,44 +870,39 @@ mod tests {
         assert_eq!(responder.value()[17..], [0xff, 0xff, 0xff, 0xff, 0x0f]);
     }
 
-    /// A chain holds the entries presented to it, in their order, and leaves the absent ones out;
-    /// its slice is the entries stored and none of the slots no entry was stored in. Turned red by a
-    /// push that stores an absent entry or one past the last slot, stores out of order, or a slice
-    /// that reaches past the entries stored.
+    /// An extension's header carries the `Z` bit exactly while another is left, and keeps its own
+    /// bits. Turned red by a `chained` that marks the last extension or drops a bit of the header.
+    #[cfg(any(
+        feature = "codec-response",
+        feature = "request-query",
+        feature = "codec-declare",
+        all(feature = "codec-push", feature = "alloc")
+    ))]
+    #[test]
+    fn an_extension_is_chained_while_another_is_left() {
+        assert_eq!(chained(0x51, 0), 0x51);
+        assert_eq!(chained(0x51, 1), 0xd1);
+        assert_eq!(chained(0x51, 2), 0xd1);
+        assert_eq!(chained(0xd1, 0), 0xd1, "a bit the header holds is its own");
+    }
+
+    /// A ZBuf is its length and its bytes, counted as it is written. Turned red by a length that is
+    /// not the bytes', or bytes left out.
     #[cfg(any(
         feature = "codec-response",
         feature = "request-query",
         all(feature = "codec-push", feature = "alloc")
     ))]
     #[test]
-    fn a_chain_holds_the_entries_presented_in_order() {
-        let mut chain = EntrySlots::new([0u8; 3]);
-        assert!(chain.as_slice().is_empty(), "no entry yet");
-        chain.push(None);
-        chain.push(Some(7));
-        chain.push(None);
-        chain.push(Some(9));
-        assert_eq!(chain.as_slice(), [7u8, 9]);
-        chain.push(Some(11));
-        chain.push(Some(13));
-        assert_eq!(
-            chain.as_slice(),
-            [7u8, 9, 11],
-            "an entry past the last slot is not stored"
-        );
-    }
-
-    /// A chain says it is empty until an entry is stored, absent ones not counted. Turned red by an
-    /// `is_empty` that reads the slots and not the entries stored.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    #[test]
-    fn a_chain_is_empty_until_an_entry_is_stored() {
-        let mut chain = EntrySlots::new([0u8; 2]);
-        assert!(chain.is_empty());
-        chain.push(None);
-        assert!(chain.is_empty(), "an absent entry stores nothing");
-        chain.push(Some(1));
-        assert!(!chain.is_empty());
+    fn a_zbuf_is_its_length_then_its_bytes() {
+        let mut room = [0u8; 8];
+        let mut out = Layout::window(&mut room);
+        out.zbuf(b"abc");
+        assert_eq!(out.left(), Some(4));
+        assert_eq!(room[..4], [3, b'a', b'b', b'c']);
+        let mut count = Layout::count();
+        count.zbuf(&[0u8; 200]);
+        assert_eq!(count.counted(), 202, "a length past 127 takes two bytes");
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.

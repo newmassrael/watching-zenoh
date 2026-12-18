@@ -352,8 +352,7 @@ fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without
 }
 
 /// An endpoint that names no group a session joins is refused by the reading of it, by its
-/// reason, before the stack is asked: no multicast address, metadata a group does not keep, an
-/// extra group of the other family. The CONTROL is [`GROUP`], which is joined. Turned red by a
+/// reason, before the stack is asked: no multicast address, an extra group of the other family. The CONTROL is [`GROUP`], which is joined. Turned red by a
 /// join that asks the stack before it reads the endpoint, or reads it under another reason.
 #[test]
 fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
@@ -365,10 +364,6 @@ fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
         (
             "udp/192.0.2.9:7447#iface=lan7",
             GroupLocatorError::NotAGroup,
-        ),
-        (
-            "udp/239.7.7.7:7447?rel=1#iface=lan7",
-            GroupLocatorError::MetadataNotKept,
         ),
         (
             "udp/239.7.7.7:7447#iface=lan7;join=ff02::1",
@@ -1635,7 +1630,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
 /// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
 /// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
-/// group's stop that writes its Close whatever the session's queue says (`GroupStep::stop`).
+/// group's stop that writes its Close whatever the session's queue says (`GroupStep::begin`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
@@ -1665,6 +1660,36 @@ fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
             "a session that tells its peers: {tells}"
         );
     }
+}
+
+/// A member dropped with no close leaves its group as a close does, with one Close, which its
+/// row's step whose stop is asked writes (`Session::leave_group_row`). CONTROL: no Close before
+/// the drop. No read task runs, so only the drop steps the row. Turned red by a drop that lets the
+/// group go with no leave (`Session::leave_group_rows` not called at the drop), or a leave that
+/// sends nothing.
+#[test]
+fn a_member_dropped_with_no_close_leaves_its_group_with_a_close() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
+    assert_eq!(closes(), 0, "CONTROL: no Close before the drop");
+    drop(member);
+    assert_eq!(closes(), 1, "the drop left the group with its Close");
 }
 
 /// A JOIN asked while another thread holds the group's row's send place waits for that place and
@@ -6662,7 +6687,7 @@ mod in_place {
     }
 
     /// A read that does not wait in the group's receive steps the group by the run of no wait
-    /// (`StepReads::run` with no time to wait), whose outcome is the step of a burst: the one
+    /// (`GroupStep::waits_until` with no time to wait), whose outcome is the step of a burst: the one
     /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
     /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
     /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads

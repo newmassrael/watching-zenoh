@@ -5222,8 +5222,14 @@ mod udp_multicast_config_tests {
     /// leaves `value` out.
     /// The config of a node of the build defaults. These cases are about the socket keys; each
     /// case about a policy selects its own snapshot.
+    /// No socket key, under the policies of the original this runtime's sessions stand in for:
+    /// zenoh's, whose link opens on the host's interface where its locator names none
+    /// (`multicast-link-requires-iface` off). The build's defaults are zenoh-pico's, which refuse
+    /// such a link, and are read by the tests of the policy itself.
     fn defaults() -> McastSocketConfig<'static> {
-        McastSocketConfig::of_policy(&crate::policy::SessionPolicy::defaults())
+        McastSocketConfig::of_policy(&crate::policy::SessionPolicy::of_original(
+            crate::policy::Original::Zenoh,
+        ))
     }
 
     fn requiring_iface(
@@ -5265,10 +5271,11 @@ mod udp_multicast_config_tests {
     /// each in its field, and a group named by no endpoint states none of them.
     #[test]
     fn a_group_endpoints_keys_reach_the_socket_config() {
-        use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+        use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 
         let Ok(GroupLocator::Udp(group)) = parse_group_locator(
             "udp/239.255.91.32:0#iface=lo;ttl=4;join=239.255.91.33;bind=127.0.0.1:0;dscp=0x28",
+            PairRule::OF_THE_BUILD,
         ) else {
             panic!("a udp group endpoint");
         };

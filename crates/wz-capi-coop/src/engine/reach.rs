@@ -130,6 +130,10 @@ struct Row {
     /// [`ReachEngine::is_current`].
     mark: AtomicU32,
     engine: UnderLock<Option<NonNull<()>>>,
+    /// The generation the next session opened in the row numbers its entities from
+    /// (`SessionTables::seed_generations`): past those of every session the row held, so an
+    /// entity's word kept past its session's close names no entity of a later one.
+    floor: UnderLock<u32>,
 }
 
 impl Row {
@@ -138,6 +142,7 @@ impl Row {
         Self {
             mark: AtomicU32::new(mark),
             engine: UnderLock::new(None),
+            floor: UnderLock::new(0),
         }
     }
 
@@ -242,11 +247,9 @@ impl RowPlaces {
     /// has no room for the block.
     fn take(_locked: &Locked, count: usize) -> Option<Self> {
         // A layout of no bytes takes no block.
-        let block = wz_session_core::on_use::take_block(
-            core::alloc::Layout::array::<GrownRow>(count).ok()?,
-            false,
-        )?
-        .cast::<GrownRow>();
+        let block =
+            wz_heap::take_block(core::alloc::Layout::array::<GrownRow>(count).ok()?, false)?
+                .cast::<GrownRow>();
         #[cfg(all(test, feature = "std"))]
         ROWS_TAKEN_HERE.with(|taken| taken.set(taken.get().saturating_add(1)));
         Some(Self {
@@ -496,10 +499,18 @@ impl<E> ReachEngine<E> {
     }
 
     /// Take the engine out of its row, at its session's close: no reach of it reaches it from
-    /// then on, and the row is vacant for the next open. A count taken before is kept until it is
-    /// given back. A reach whose row moved on already takes nothing out.
+    /// then on, and the row is vacant for the next open, which numbers its entities from
+    /// `next_floor` (`SessionTables::next_generation_floor`); with none, the session spent the
+    /// generations, and the row is retired. A count taken before is kept until it is given back.
+    /// A reach whose row moved on already takes nothing out.
+    pub(crate) fn close(&self, next_floor: Option<u32>) {
+        clear_row(self.row(), self.at.generation, next_floor);
+    }
+
+    /// [`Self::close`] of a session whose entities' generations do not matter to the test.
+    #[cfg(test)]
     pub(crate) fn clear(&self) {
-        clear_row(self.row(), self.at.generation);
+        self.close(Some(0));
     }
 
     /// Mark the engine's session as ended on its own, its engine kept in its row: what a session
@@ -549,10 +560,11 @@ impl<E> ReachEngine<E> {
 }
 
 /// Take the engine out of `row`, the row of a reach that names the generation `named`, unless the
-/// row moved on from it or holds no engine: [`ReachEngine::clear`], of no engine's type, so the
-/// session's close and its engine's last drop call one body.
+/// row moved on from it or holds no engine, and leave the row the floor `next_floor`, or retire
+/// it with none: [`ReachEngine::close`], of no engine's type, so the session's close and its
+/// engine's last drop call one body.
 #[inline(never)]
-fn clear_row(row: Option<&'static Row>, named: u32) {
+fn clear_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>) {
     let Some(row) = row else {
         return;
     };
@@ -560,6 +572,11 @@ fn clear_row(row: Option<&'static Row>, named: u32) {
         let mark = row.mark();
         if generation(mark) == named && row.engine.get(locked).is_some() {
             row.engine.set(locked, None);
+            let Some(floor) = next_floor else {
+                row.set_mark(RETIRED);
+                return;
+            };
+            row.floor.set(locked, floor);
             row.set_mark(generation(mark).wrapping_add(GENERATION_STEP));
         }
     });
@@ -613,6 +630,12 @@ impl RowClaim {
     /// more session.
     pub fn take() -> Option<Self> {
         ENGINES.claim()
+    }
+
+    /// The generation the session opened in the row numbers its entities from: where the last
+    /// session the row held left it ([`ReachEngine::close`]).
+    pub(crate) fn floor(&self) -> u32 {
+        ROWS_LOCK.with(|locked| self.row.floor.get(locked))
     }
 
     /// Hold the process's table to `sessions` rows: the count of sessions open at once a program
@@ -1317,5 +1340,30 @@ mod tests {
             "both at one generation: the first"
         );
         third.clear();
+    }
+
+    /// A close leaves the row the floor its session's tables name, which the next open of the row
+    /// reads from its claim; a close that names none retires the row. Turned red by a close that
+    /// leaves no floor (`row.floor.set` in `clear_row`), or one that names none and leaves the
+    /// row to the next open.
+    #[test]
+    fn a_close_leaves_its_row_the_next_floor_or_retires_it() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        let held = engine();
+        let claim = TABLE.claim().expect("a vacant row");
+        assert_eq!(claim.floor(), 0, "CONTROL: a row no session held");
+        // SAFETY: the test closes what it put before its engine goes.
+        let reach = unsafe { claim.fill(Shared::as_ptr(&held)) };
+        reach.close(Some(7));
+        let claim = TABLE.claim().expect("the row the close vacated");
+        assert_eq!(claim.floor(), 7);
+        // SAFETY: as above.
+        let reach = unsafe { claim.fill(Shared::as_ptr(&held)) };
+        reach.close(None);
+        assert!(
+            TABLE.claim().is_none(),
+            "a row whose session spent the generations"
+        );
+        assert!(reach.reach().is_none(), "and a reach of it reaches nothing");
     }
 }

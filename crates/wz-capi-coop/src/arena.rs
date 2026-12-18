@@ -46,7 +46,7 @@
 //!   the rows lent when the session opens, first. Where the tables take their memory on use none
 //!   of them is laid out: each link holds a receive buffer and [`LINK_TX_SLOTS`] slots of the
 //!   batch of its own, made of the allocator as it opens and given back with it, as zenoh-pico's
-//!   transport takes its buffers (`TransportRows::lent_from`);
+//!   transport takes its buffers (`TransportRows::laid`);
 //! - with `group`, a receive buffer for each group the session may join, of the largest batch a
 //!   group it names sends, which a group claims when it is joined, lent after the links' tables (`TransportRows::group_rx_from`); where the
 //!   tables take their memory on use none is laid out, each group taking its own of that length
@@ -72,7 +72,7 @@
 //!   go, and when its face's link is lost; each as long as the
 //!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
 //!   chain past it is ended at, as pico ends one), with the record of which are free
-//!   (`TransportRows::lent_from`), lent with the links' tables. Where the tables take their
+//!   (`TransportRows::laid`), lent with the links' tables. Where the tables take their
 //!   memory on use none is laid out: each chain takes a buffer of its own of that length at its
 //!   first fragment, counted against a table of the same count, which a kept message holds its
 //!   buffer out of as it holds a lent cell, a face's chains open at once held to the same
@@ -163,8 +163,8 @@ use wz_runtime_coop::udp_link::{LentPorts, PortPeerRow, PortRows, QueuedDatagram
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 #[cfg(not(wz_on_use))]
-use wz_session_core::bounded::Placer;
-use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
+use wz_session_core::bounded::Laid;
+use wz_session_core::bounded::{Arena, At, LendRefused, ARENA_ALIGN};
 #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
@@ -1674,7 +1674,7 @@ const LINK_BASIS: &CStr = c"MAX_FACES + MAX_ACCEPT_PENDING";
 
 /// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
 /// cells of their drivers, the reassembly buffers its links share, and the
-/// texts of its endpoints. The transport lends its tables from them (`TransportRows::lent_from`).
+/// texts of its endpoints. The transport lends its tables from them (`TransportRows::laid`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransportRows {
     /// The links whose buffers the arena holds.
@@ -1733,6 +1733,44 @@ pub struct TransportRows {
     /// for a session whose links keep none ([`ArenaPlan::lay_program_queues`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     program_queues: (usize, usize, Option<Quota>),
+    /// Where the plan laid each table out in the arena: the endpoints' texts, the dial table's
+    /// then the listen table's.
+    #[cfg(not(wz_on_use))]
+    texts_at: At,
+    /// The receive pool's cells, its buffers' row and its heads' row one span.
+    #[cfg(wz_links_lent)]
+    rx_at: At,
+    /// The transmit rings.
+    #[cfg(wz_links_lent)]
+    tx_at: At,
+    /// The drivers' cells ([`ArenaPlan::holding_cells`]).
+    #[cfg(not(wz_on_use))]
+    cells_at: At,
+    /// The groups' receive buffers.
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    group_rx_at: At,
+    /// The ports' datagram slots, then their peers' rows, then their queue's.
+    #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
+    ports_at: At,
+    /// The reassembly buffers.
+    #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
+    reassembly_at: At,
+    /// The kept publishes' places, then their table.
+    #[cfg(all(
+        wz_one_lock,
+        any(feature = "listen", feature = "group"),
+        not(wz_on_use)
+    ))]
+    handed_at: At,
+    /// The groups' rows ([`ArenaPlan::lay_group_rows`]).
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    group_rows_at: At,
+    /// The ports' rows ([`ArenaPlan::lay_port_rows`]).
+    #[cfg(all(feature = "listen", not(wz_on_use)))]
+    port_rows_at: At,
+    /// The queues of the links over a program's transport ([`ArenaPlan::lay_program_queues`]).
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    program_queues_at: At,
 }
 
 /// The flag of a cell of the links' tables: their count's ([`crate::LinkCount`]), which is the
@@ -1762,7 +1800,7 @@ pub(crate) struct LinkSource {
 #[cfg(wz_on_use)]
 pub(crate) type LinkSource = <crate::LinkCount as CountKind>::Buffers;
 
-/// The tables a session's transport is lent (`TransportRows::lent_from`), or, where the tables take
+/// The tables a session's transport is lent (`TransportRows::laid`), or, where the tables take
 /// their memory on use, counted from its rows (`TransportRows::counted`).
 pub(crate) struct TransportTables {
     /// Where the links take their parts: the tables of their buffers and the cells of their
@@ -1816,6 +1854,32 @@ impl TransportRows {
         udp_ports: 0,
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
         program_queues: (0, 0, None),
+        #[cfg(not(wz_on_use))]
+        texts_at: At::START,
+        #[cfg(wz_links_lent)]
+        rx_at: At::START,
+        #[cfg(wz_links_lent)]
+        tx_at: At::START,
+        #[cfg(not(wz_on_use))]
+        cells_at: At::START,
+        #[cfg(all(feature = "group", not(wz_on_use)))]
+        group_rx_at: At::START,
+        #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
+        ports_at: At::START,
+        #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
+        reassembly_at: At::START,
+        #[cfg(all(
+            wz_one_lock,
+            any(feature = "listen", feature = "group"),
+            not(wz_on_use)
+        ))]
+        handed_at: At::START,
+        #[cfg(all(feature = "group", not(wz_on_use)))]
+        group_rows_at: At::START,
+        #[cfg(all(feature = "listen", not(wz_on_use)))]
+        port_rows_at: At::START,
+        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+        program_queues_at: At::START,
     };
 
     /// The storage of the queues of the links over a program's transport, lent of `arena` zeroed
@@ -1827,24 +1891,23 @@ impl TransportRows {
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(crate) fn program_queues_from(
         &self,
-        arena: &mut wz_session_core::bounded::Arena,
+        laid: &Laid,
         per_link: Option<&'static dyn LinkQueueMemory>,
-    ) -> Result<Option<LentQueues>, wz_session_core::bounded::LendRefused> {
+    ) -> Option<LentQueues> {
         let (rows, bare, Some(queue)) = self.program_queues else {
-            return Ok(None);
+            return None;
         };
+        let at = self.program_queues_at;
         if let Some(memory) = per_link {
-            let at = arena.lend_zeroed_span(LentQueues::table_bytes(rows, bare, queue))?;
+            let span = laid.zeroed_span(at, LentQueues::table_bytes(rows, bare, queue)?);
             // SAFETY: as below, the span holding the head and the rows alone.
-            return Ok(Some(unsafe {
-                LentQueues::over_rows(at, rows, bare, queue, memory)
-            }));
+            return Some(unsafe { LentQueues::over_rows(span, rows, bare, queue, memory) });
         }
-        let at = arena.lend_zeroed_span(LentQueues::bytes(rows, bare, queue))?;
-        // SAFETY: the span was lent here to the table alone, zero, on an arena's alignment, of
-        // the bytes the rows and their queues take, and it is the arena's, a count of whose block
-        // the rows are lent with (`SessionArena::keeps_rows`).
-        Ok(Some(unsafe { LentQueues::over(at, rows, bare, queue) }))
+        let span = laid.zeroed_span(at, LentQueues::bytes(rows, bare, queue)?);
+        // SAFETY: the plan laid the span out for the table alone, now zero, on an arena's
+        // alignment, of the bytes the rows and their queues take, and it is the arena's, a count of
+        // whose block the rows are lent with (`SessionArena::keeps_rows`).
+        Some(unsafe { LentQueues::over(span, rows, bare, queue) })
     }
 
     /// The queues of the links over a program's transport as a memory that gives each link its own
@@ -1894,35 +1957,53 @@ impl TransportRows {
         );
     }
 
-    /// The transport's tables, lent by `lend` in the order the plan laid them out: each made in
-    /// its field of the value handed back, whose fields are made in the order they are written.
-    /// Where chains grow (`grow-with-peers`) their table is `reassembly`, of the allocator
-    /// ([`Self::growing_chains`]), and none is lent.
+    /// The transport's tables, each made in `laid` where the plan laid it out. Where chains grow
+    /// (`grow-with-peers`) their table is `reassembly`, of the allocator
+    /// ([`Self::growing_chains`]), and none is laid out.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn lent_from(
+    pub(crate) fn laid(
         &self,
-        lend: &mut Placer<'_>,
+        laid: &Laid,
         #[cfg(feature = "grow-with-peers")] reassembly: HeapChains,
     ) -> TransportTables {
         let (dials, listens) = self.endpoint_rows;
         TransportTables {
-            links: self.links_from(lend),
+            links: self.links_from(laid),
             #[cfg(feature = "group")]
-            groups: self.group_rx_from(lend),
+            groups: self.group_rx_from(laid),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
             #[cfg(not(feature = "grow-with-peers"))]
             reassembly: LentChainTable::over(
-                lend.byte_cells_of::<LinkCellFlag>(self.reassembly_bytes, self.reassembly_chains),
+                laid.byte_cells_of::<LinkCellFlag>(
+                    self.reassembly_at,
+                    self.reassembly_bytes,
+                    self.reassembly_chains,
+                ),
                 self.face_chains,
             ),
             #[cfg(feature = "grow-with-peers")]
             reassembly,
-            endpoints: EndpointTexts::over(lend.table(dials), lend.table(listens)),
+            endpoints: EndpointTexts::over(
+                laid.table(self.texts_at, dials),
+                laid.table(
+                    self.texts_at
+                        .past_rows(dials, core::mem::size_of::<EndpointRow>()),
+                    listens,
+                ),
+            ),
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             handed: HandedTable::over(
-                lend.byte_cells_of::<LinkCellFlag>(self.handed_bytes, self.handed_legs),
-                lend.table(self.handed_legs),
+                laid.byte_cells_of::<LinkCellFlag>(
+                    self.handed_at,
+                    self.handed_bytes,
+                    self.handed_legs,
+                ),
+                laid.table(
+                    self.handed_at
+                        .past_cells(self.handed_bytes, self.handed_legs),
+                    self.handed_legs,
+                ),
             ),
         }
     }
@@ -2022,38 +2103,50 @@ impl TransportRows {
             ring_len: self.ring_bytes(),
             cells: self.cell_count(),
             cell_bytes: self.cell_bytes,
+            rx_at: self.rx_at,
+            tx_at: self.tx_at,
+            cells_at: self.cells_at,
         }
     }
 
-    /// The links' records, lent by `lend` ([`LinkRows::lent_from`]).
+    /// The links' records, made in `laid` ([`LinkRows::laid`]).
     #[cfg(wz_links_lent)]
-    pub(crate) fn links_from(&self, lend: &mut Placer<'_>) -> LinkSource {
-        self.link_rows().lent_from(lend)
+    pub(crate) fn links_from(&self, laid: &Laid) -> LinkSource {
+        self.link_rows().laid(laid)
     }
 
-    /// The links' buffers, each link's its pipeline's, and the cells of their drivers lent by
-    /// `lend`.
+    /// The links' buffers, each link's its pipeline's, and the cells of their drivers made in
+    /// `laid`.
     #[cfg(all(wz_link_pipeline, not(wz_on_use)))]
-    pub(crate) fn links_from(&self, lend: &mut Placer<'_>) -> LinkSource {
+    pub(crate) fn links_from(&self, laid: &Laid) -> LinkSource {
         LinkSource {
             buffers: PipelineBuffers::sized(self.link_bytes),
             cells: (self.cell_bytes != 0)
-                .then(|| lend.byte_cells_of::<LinkCellFlag>(self.cell_bytes, self.cell_count()))
+                .then(|| {
+                    laid.byte_cells_of::<LinkCellFlag>(
+                        self.cells_at,
+                        self.cell_bytes,
+                        self.cell_count(),
+                    )
+                })
                 .into(),
         }
     }
 
-    /// The receive buffers of the groups the session may join, lent by `lend` after the links'
-    /// tables: a buffer of the groups' batch for each group the plan counts, which a group claims
-    /// when it is joined, so a joined group's datagram is read where the session's memory holds
-    /// it. `None` for a plan that counts no group, which laid no table of them out.
+    /// The receive buffers of the groups the session may join, made in `laid`: a buffer of the
+    /// groups' batch for each group the plan counts, which a group claims when it is joined, so a
+    /// joined group's datagram is read where the session's memory holds it. `None` for a plan that
+    /// counts no group, which laid no table of them out.
     #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) fn group_rx_from(
-        &self,
-        lend: &mut Placer<'_>,
-    ) -> Option<LentByteCells<LinkCellFlag>> {
+    pub(crate) fn group_rx_from(&self, laid: &Laid) -> Option<LentByteCells<LinkCellFlag>> {
         let (buffers, bytes) = self.group_rx;
-        (buffers > 0).then(|| lend.byte_cells_of(bytes, buffers))
+        (buffers > 0).then(|| laid.byte_cells_of(self.group_rx_at, bytes, buffers))
+    }
+
+    /// Where the plan laid the groups' rows out ([`ArenaPlan::lay_group_rows`]).
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    pub(crate) const fn group_rows_at(&self) -> At {
+        self.group_rows_at
     }
 
     /// The rows of the table of groups the plan lays out, one for each group it counts
@@ -2071,6 +2164,12 @@ impl TransportRows {
         self.endpoint_rows.1
     }
 
+    /// Where the plan laid the ports' rows out ([`ArenaPlan::lay_port_rows`]).
+    #[cfg(all(feature = "listen", not(wz_on_use)))]
+    pub(crate) const fn port_rows_at(&self) -> At {
+        self.port_rows_at
+    }
+
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
     /// as the buffer the arena would lend it (`Self::group_rx_from`), a burst of the plan's group
     /// batch;
@@ -2086,16 +2185,21 @@ impl TransportRows {
     }
 
     /// The slots the session's udp ports read their datagrams into and hold them in until the
-    /// links of their peers take them, and the rows of their peers and of those datagrams, lent by
-    /// `lend` after the groups' buffers: the ports share them, a slot of the links' batch for each
-    /// datagram, a peer's row for each link the session may hold. `None` for a plan that listens
-    /// on no `udp/` endpoint, which laid none of them out.
+    /// links of their peers take them, and the rows of their peers and of those datagrams, made in
+    /// `laid`: the ports share them, a slot of the links' batch for each datagram, a peer's row for
+    /// each link the session may hold. `None` for a plan that listens on no `udp/` endpoint, which
+    /// laid none of them out.
     #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
-    pub(crate) fn ports_from(&self, lend: &mut Placer<'_>) -> Option<LentPorts<LinkCellFlag>> {
+    pub(crate) fn ports_from(&self, laid: &Laid) -> Option<LentPorts<LinkCellFlag>> {
         let (slots, bytes) = self.port_rx;
         (slots > 0).then(|| {
-            let read = lend.byte_cells_of::<LinkCellFlag>(bytes, slots);
-            let rows = PortRows::over(lend.table(self.port_peers), lend.table(slots));
+            let read = laid.byte_cells_of::<LinkCellFlag>(self.ports_at, bytes, slots);
+            let peers_at = self.ports_at.past_cells(bytes, slots);
+            let queue_at = peers_at.past_rows(self.port_peers, core::mem::size_of::<PortPeerRow>());
+            let rows = PortRows::over(
+                laid.table(peers_at, self.port_peers),
+                laid.table(queue_at, slots),
+            );
             LentPorts::new(rows, read)
         })
     }
@@ -2146,6 +2250,19 @@ pub struct SessionRows {
     /// of the session (`MAX_PENDING_REPLIES`).
     #[cfg(feature = "query")]
     held_replies: usize,
+    /// Where the plan laid the kept Requests' place out.
+    #[cfg(all(wz_owes_answers, not(wz_on_use)))]
+    kept_at: At,
+    /// Where it laid the gossip's rows out: its nodes', its faces', then the span it owes in.
+    #[cfg(all(wz_gossip_rows, not(wz_on_use)))]
+    gossip_at: At,
+    /// Where it laid the peers' pools out and the bytes of their rows, which their lend lends
+    /// several spans of (`lend_peer_pools`).
+    #[cfg(wz_face_spans)]
+    pools_at: (At, usize),
+    /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
+    #[cfg(wz_face_spans)]
+    face_rows_at: (At, usize),
 }
 
 impl SessionRows {
@@ -2175,7 +2292,39 @@ impl SessionRows {
         gossip: GossipRowCounts::NONE,
         #[cfg(feature = "query")]
         held_replies: 0,
+        #[cfg(all(wz_owes_answers, not(wz_on_use)))]
+        kept_at: At::START,
+        #[cfg(all(wz_gossip_rows, not(wz_on_use)))]
+        gossip_at: At::START,
+        #[cfg(wz_face_spans)]
+        pools_at: (At::START, 0),
+        #[cfg(wz_face_spans)]
+        face_rows_at: (At::START, 0),
     };
+
+    /// Where the plan laid the kept Requests' place out.
+    #[cfg(all(wz_owes_answers, not(wz_on_use)))]
+    pub(crate) const fn kept_at(&self) -> At {
+        self.kept_at
+    }
+
+    /// Where the plan laid the gossip's rows out.
+    #[cfg(all(wz_gossip_rows, not(wz_on_use)))]
+    pub(crate) const fn gossip_at(&self) -> At {
+        self.gossip_at
+    }
+
+    /// Where the plan laid the peers' pools out, and the bytes of their rows.
+    #[cfg(wz_face_spans)]
+    pub(crate) const fn pools_at(&self) -> (At, usize) {
+        self.pools_at
+    }
+
+    /// Where the plan laid the face table's places out, and their bytes.
+    #[cfg(wz_face_spans)]
+    pub(crate) const fn face_rows_at(&self) -> (At, usize) {
+        self.face_rows_at
+    }
 
     /// How many rows each table of the engine's record of the session's declarations is lent.
     pub fn entities(&self) -> EntityRows {
@@ -2243,6 +2392,25 @@ pub struct PlaceRows {
     /// lays out, or, where the tables take their memory on use, one the open takes of the allocator.
     #[cfg(feature = "lookup-walk")]
     lookup_bytes: usize,
+    /// Where the plan laid the ABI's places out, each row's table after the one before it
+    /// ([`ArenaPlan::holding_places`]).
+    #[cfg(not(wz_on_use))]
+    places_at: At,
+    /// Where it laid the looks' place out.
+    #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+    lookup_at: At,
+    /// Where it laid the faces' rooms' place out ([`ArenaPlan::holding_rooms`]).
+    #[cfg(not(wz_on_use))]
+    rooms_at: At,
+    /// Where it laid the runtime's span out ([`ArenaPlan::holding_runtime`]).
+    #[cfg(not(wz_on_use))]
+    runtime_at: At,
+    /// Where it laid the link admission's place out.
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    admission_at: At,
+    /// Where it laid the faces' read slots and send places out.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+    direct_faces_at: At,
 }
 
 impl PlaceRows {
@@ -2250,20 +2418,64 @@ impl PlaceRows {
     const NONE: Self = Self {
         #[cfg(feature = "lookup-walk")]
         lookup_bytes: 0,
+        #[cfg(not(wz_on_use))]
+        places_at: At::START,
+        #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+        lookup_at: At::START,
+        #[cfg(not(wz_on_use))]
+        rooms_at: At::START,
+        #[cfg(not(wz_on_use))]
+        runtime_at: At::START,
+        #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+        admission_at: At::START,
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+        direct_faces_at: At::START,
     };
 
-    /// The table each look takes its place from, lent by `lend` where the plan laid it out: a
+    /// Where the plan laid the ABI's places out.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn places_at(&self) -> At {
+        self.places_at
+    }
+
+    /// Where the plan laid the faces' rooms' place out.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn rooms_at(&self) -> At {
+        self.rooms_at
+    }
+
+    /// Where the plan laid the runtime's span out.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn runtime_at(&self) -> At {
+        self.runtime_at
+    }
+
+    /// Where the plan laid the link admission's place out.
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    pub(crate) const fn admission_at(&self) -> At {
+        self.admission_at
+    }
+
+    /// Where the plan laid the faces' read slots and send places out.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+    pub(crate) const fn direct_faces_at(&self) -> At {
+        self.direct_faces_at
+    }
+
+    /// The table each look takes its place from, made in `laid` where the plan laid it out: a
     /// table of one buffer, `None` for a plan that laid none, whose looks take a transmit slot
     /// of the links' ([`ArenaPlan::lay_lookup`]).
     #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
-    pub(crate) fn lookup_from(&self, lend: &mut Placer<'_>) -> Option<LentByteCells<LinkCellFlag>> {
-        (self.lookup_bytes != 0).then(|| lend.byte_cells_of::<LinkCellFlag>(self.lookup_bytes, 1))
+    pub(crate) fn lookup_from(&self, laid: &Laid) -> Option<LentByteCells<LinkCellFlag>> {
+        (self.lookup_bytes != 0)
+            .then(|| laid.byte_cells_of::<LinkCellFlag>(self.lookup_at, self.lookup_bytes, 1))
     }
 }
 
 /// What a session's arena holds, row by row, and the rows each layer lends its tables from
 /// ([`Self::transport`], [`Self::session`], [`Self::places`]). The arena is the sum of the rows'
-/// spans whatever order they are lent in, so each layer lends its own in an order of its own.
+/// spans, each row laid out at the bytes of the rows before it, which the layer that lays it out
+/// keeps as the offset its table is made at ([`At`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
@@ -2502,6 +2714,32 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 shape.listens,
                 Some(limits.app_link_queue_bytes()),
             ),
+            #[cfg(not(wz_on_use))]
+            texts_at: At::START,
+            #[cfg(wz_links_lent)]
+            rx_at: At::START,
+            #[cfg(wz_links_lent)]
+            tx_at: At::START,
+            #[cfg(not(wz_on_use))]
+            cells_at: At::START,
+            #[cfg(all(feature = "group", not(wz_on_use)))]
+            group_rx_at: At::START,
+            #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
+            ports_at: At::START,
+            #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
+            reassembly_at: At::START,
+            #[cfg(all(
+                wz_one_lock,
+                any(feature = "listen", feature = "group"),
+                not(wz_on_use)
+            ))]
+            handed_at: At::START,
+            #[cfg(all(feature = "group", not(wz_on_use)))]
+            group_rows_at: At::START,
+            #[cfg(all(feature = "listen", not(wz_on_use)))]
+            port_rows_at: At::START,
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            program_queues_at: At::START,
         };
         // The largest message a link rejoins is decided before the lane that hands it on, so a
         // value over the build's is refused under its own name.
@@ -2534,7 +2772,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let faces = self.sized(shape.faces());
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
-        // (`TransportRows::lent_from`): one row of the plan, the two tables' spans. Where the
+        // (`TransportRows::laid`): one row of the plan, the two tables' spans. Where the
         // tables take their memory on use the texts take their own rows, and none is laid out.
         #[cfg(not(wz_on_use))]
         {
@@ -2548,7 +2786,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                     _ => None,
                 },
             );
-            self.put(ArenaPart::EndpointTexts, 1, texts);
+            self.transport.texts_at = self.put(ArenaPart::EndpointTexts, 1, texts);
         }
         // The links' rows are lent when the session opens, in this order
         // (`TransportRows::links_from`). Where the links take their buffers of the heap (the
@@ -2566,7 +2804,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 Some(cell) => cell.saturating_sub(CELL_HEAD),
                 None => usize::MAX,
             };
-            self.put(
+            self.transport.rx_at = self.put(
                 ArenaPart::LinkReceiveBuffers,
                 self.transport.rx_buffers,
                 buffer,
@@ -2578,7 +2816,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             );
             // A ring for each link, which bounds the links that open: a link the table has none
             // left for is not opened. Each holds the batches its ring is built for.
-            self.put_table(
+            self.transport.tx_at = self.put_table(
                 ArenaPart::LinkTransmitSlots,
                 links,
                 self.transport.slot_bytes.saturating_mul(LINK_TX_SLOTS),
@@ -2599,7 +2837,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Where the tables take their memory on use none is laid out: each group takes its
             // own buffer of the batch as it is joined (`TransportRows::groups_sized`).
             #[cfg(not(wz_on_use))]
-            self.put_table(ArenaPart::LinkGroupReceiveBuffers, buffers, bytes);
+            {
+                self.transport.group_rx_at =
+                    self.put_table(ArenaPart::LinkGroupReceiveBuffers, buffers, bytes);
+            }
         }
         // The slots the udp ports of a session that listens read their datagrams into and hold
         // them in until the links of their peers take them, lent after the groups' buffers
@@ -2626,7 +2867,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 // (`TransportRows::ports_sized`).
                 #[cfg(not(wz_on_use))]
                 {
-                    self.put_table(ArenaPart::LinkPortDatagramSlots, slots, link_bytes);
+                    self.transport.ports_at =
+                        self.put_table(ArenaPart::LinkPortDatagramSlots, slots, link_bytes);
                     let peer_rows = self.sized(Arena::table_bytes::<PortPeerRow>(links));
                     self.put(ArenaPart::UdpPortPeers, 1, peer_rows);
                     let queue_rows = self.sized(Arena::table_bytes::<QueuedDatagram>(slots));
@@ -2634,15 +2876,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 }
             }
         }
-        // The session's reassembly buffers, which its links share (`TransportRows::lent_from`).
+        // The session's reassembly buffers, which its links share (`TransportRows::laid`).
         // Where the tables take their memory on use, or chains grow, each chain takes its own,
         // and none is laid out.
         #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
-        self.put_table(
-            ArenaPart::ReassemblyBuffers,
-            self.transport.reassembly_chains,
-            self.transport.reassembly_bytes,
-        );
+        {
+            self.transport.reassembly_at = self.put_table(
+                ArenaPart::ReassemblyBuffers,
+                self.transport.reassembly_chains,
+                self.transport.reassembly_bytes,
+            );
+        }
         // The publishes the session keeps for its other faces while a send holds it, each in a
         // place of a link's batch: a publish longer than one is dropped on every face, as one
         // that finds every place held is. Under `every-face` a publish that finds the session
@@ -2665,7 +2909,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Counted in both forms; laid out only where the arena lends them.
             #[cfg(not(wz_on_use))]
             {
-                self.put_table(ArenaPart::HandedLegPlaces, legs, batch);
+                self.transport.handed_at = self.put_table(ArenaPart::HandedLegPlaces, legs, batch);
                 let rows = self.sized(Arena::table_bytes::<Handed>(legs));
                 self.put(ArenaPart::HandedLegs, 1, rows);
             }
@@ -2754,7 +2998,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if SHARES_ROWS {
             let pools = self.session.peers.pools;
             let aliases = self.sized(pools.alias_bytes());
-            self.put(ArenaPart::PeerAliasPool, 1, aliases);
+            let at = self.put(ArenaPart::PeerAliasPool, 1, aliases);
             let declarations = self.sized(pools.decl_bytes());
             self.put(ArenaPart::PeerDeclarationPools, 1, declarations);
             // A build that answers no peer's Interest keeps none of their rows and is lent no span
@@ -2769,6 +3013,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // last place.
             let directory = self.sized(pools.directory_bytes());
             self.put(ArenaPart::PeerRowDirectory, 1, directory);
+            self.session.pools_at = (at, self.laid_since(at));
         }
         self.session.held_queries = if cfg!(feature = "queryable") {
             self.lent_to::<{ caps::MAX_PENDING_FINALS }>(
@@ -2786,11 +3031,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Where the tables take their memory on use the place is taken at the open apart from
             // the arena (`OwnHandle`), and none is laid out.
             #[cfg(not(wz_on_use))]
-            self.put(
-                ArenaPart::KeptRequests,
-                1,
-                crate::engine::KEPT_REQUEST_BYTES,
-            );
+            {
+                self.session.kept_at = self.put(
+                    ArenaPart::KeptRequests,
+                    1,
+                    crate::engine::KEPT_REQUEST_BYTES,
+                );
+            }
         }
         #[cfg(feature = "advanced")]
         {
@@ -2827,7 +3074,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             };
             #[cfg(not(wz_on_use))]
             {
-                self.put(
+                self.session.gossip_at = self.put(
                     ArenaPart::GossipNodes,
                     gossip_rows::NODE_ROWS,
                     core::mem::size_of::<gossip_rows::NodeRowOf>(),
@@ -2946,11 +3193,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.session.held_queries
     }
 
-    /// Add a row. A plan has room for every row of the build with every feature (`ARENA_ROWS`);
-    /// a row past them is refused as an arena past what the plan can lay out, which the plan keeps
-    /// as its refusal unless it holds an earlier one ([`Self::settled`]).
+    /// Add a row, and answer where it lies in the arena: the bytes the rows before it take
+    /// ([`Self::next_at`]). A plan has room for every row of the build with every feature
+    /// (`ARENA_ROWS`); a row past them is refused as an arena past what the plan can lay out,
+    /// which the plan keeps as its refusal unless it holds an earlier one ([`Self::settled`]).
     #[inline(never)]
-    const fn put(&mut self, name: ArenaPart, count: usize, entry_bytes: usize) {
+    const fn put(&mut self, name: ArenaPart, count: usize, entry_bytes: usize) -> At {
+        let at = self.next_at();
         let row = ArenaRow {
             name,
             count,
@@ -2958,7 +3207,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         if self.len >= ARENA_ROWS {
             self.refuse(ArenaRefused::TooLarge);
-            return;
+            return at;
         }
         let span = row.span();
         // A row the list cannot state is past what the plan can lay out, as one past the address
@@ -2972,12 +3221,46 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // Below `ARENA_ROWS`, checked above.
         self.len = self.len.saturating_add(1);
         self.reserve(span);
+        at
     }
 
-    /// Add `span` to the bytes the plan reserves, `None` for one past the address space.
+    /// Where the next row lies in the arena: the bytes the rows before it take, on
+    /// [`ARENA_ALIGN`] as every row's span is and within 32 bits as the sum is ([`Self::reserve`]),
+    /// so each row lies after every row before it and inside the bytes reserved once it is added.
+    /// A sum past those, or off the alignment, is kept as the plan's refusal, the arena one the
+    /// plan cannot lay out, and the row answered at the arena's start, which no open of a refused
+    /// plan reads.
+    const fn next_at(&mut self) -> At {
+        match self.reserved {
+            Some(sum) => match At::laid(sum) {
+                Some(at) => at,
+                None => {
+                    self.refuse(ArenaRefused::TooLarge);
+                    At::START
+                }
+            },
+            None => At::START,
+        }
+    }
+
+    /// The bytes the plan laid out from `at` on: the rows laid out since that row, itself among
+    /// them, which a lender that lends several spans of them is given whole.
+    #[cfg(wz_face_spans)]
+    const fn laid_since(&self, at: At) -> usize {
+        match self.reserved {
+            Some(sum) => sum.saturating_sub(at.offset()),
+            None => 0,
+        }
+    }
+
+    /// Add `span` to the bytes the plan reserves, `None` for one past the address space or past
+    /// the 32 bits an offset of the arena is counted in ([`At`]).
     const fn reserve(&mut self, span: Option<usize>) {
         self.reserved = match (self.reserved, span) {
-            (Some(sum), Some(span)) => sum.checked_add(span),
+            (Some(sum), Some(span)) => match sum.checked_add(span) {
+                Some(sum) if sum <= u32::MAX as usize => Some(sum),
+                _ => None,
+            },
             _ => None,
         };
     }
@@ -2985,11 +3268,19 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Add a table of `count` entries of `entry_bytes`, its entries the part `entries`: its record
     /// and its entries' flags, then its entries, as an arena lends a table of cells in one span
     /// (`Arena::byte_cells_bytes`). One row of the plan, whose record a reader of the rows reads
-    /// off it ([`ArenaPart::record`]). A table of no entry takes neither.
+    /// off it ([`ArenaPart::record`]). A table of no entry takes neither. Answers where its
+    /// record lies, its entries after it ([`At::past_cells`]).
     #[inline(never)]
-    const fn put_table(&mut self, entries: ArenaPart, count: usize, entry_bytes: usize) {
+    const fn put_table(&mut self, entries: ArenaPart, count: usize, entry_bytes: usize) -> At {
+        let at = self.next_at();
+        // What a table of cells is made without (`Laid`): a count its record's links hold and a
+        // size its record's word holds, refused here, once, as the plan is laid out.
+        if count > wz_session_core::byte_cells::MOST_CELLS || entry_bytes > u32::MAX as usize {
+            self.refuse(ArenaRefused::TooLarge);
+        }
         self.reserve(Arena::span(LentByteCells::head_bytes(count)));
         self.put(entries, count, entry_bytes);
+        at
     }
 
     /// Keep `refused` as the plan's refusal unless it holds an earlier one.
@@ -3071,6 +3362,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         #[cfg(not(wz_on_use))]
         let kinds = self.session.kind_rows();
+        #[cfg(not(wz_on_use))]
+        {
+            self.places.places_at = self.next_at();
+        }
         let mut rest = rows;
         while let Some((row, after)) = rest.split_first() {
             rest = after;
@@ -3082,7 +3377,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             #[cfg(not(wz_on_use))]
             match row.count(&kinds) {
                 0 => {}
-                count => self.put_table(ArenaPart::AbiPlaces(row.per), count, row.bytes(&kinds)),
+                count => {
+                    self.put_table(ArenaPart::AbiPlaces(row.per), count, row.bytes(&kinds));
+                }
             }
         }
         Ok(())
@@ -3110,7 +3407,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             if !cfg!(wz_links_lent) || self.transport.links == 0 || self.transport.slot_bytes < cell
             {
                 self.places.lookup_bytes = cell;
-                self.put_table(ArenaPart::Lookup, 1, cell);
+                self.places.lookup_at = self.put_table(ArenaPart::Lookup, 1, cell);
             }
         }
         // Taken at the open apart from the arena.
@@ -3144,7 +3441,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if count == 0 {
             return;
         }
-        self.put_table(ArenaPart::LinkCells, count, bytes);
+        let at = self.put_table(ArenaPart::LinkCells, count, bytes);
+        #[cfg(not(wz_on_use))]
+        {
+            self.transport.cells_at = at;
+        }
+        #[cfg(wz_on_use)]
+        let _ = at;
         self.transport.cell_bytes = bytes;
     }
 
@@ -3160,7 +3463,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// The place of `Self::holding_rooms`, the plan not settled.
     pub(crate) const fn lay_rooms(&mut self, bytes: usize) {
-        self.put(ArenaPart::LinkRooms, 1, bytes);
+        let at = self.put(ArenaPart::LinkRooms, 1, bytes);
+        #[cfg(not(wz_on_use))]
+        {
+            self.places.rooms_at = at;
+        }
+        #[cfg(wz_on_use)]
+        let _ = at;
     }
 
     /// Lay out, where the session's links `keep` a table of their rows (a transport the program
@@ -3179,7 +3488,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         match bytes {
             Some(0) => self.transport.program_queues = (0, 0, None),
-            Some(bytes) => self.put(ArenaPart::ProgramLinkQueues, 1, bytes),
+            Some(bytes) => {
+                self.transport.program_queues_at = self.put(ArenaPart::ProgramLinkQueues, 1, bytes)
+            }
             None => self.refuse(ArenaRefused::TooLarge),
         }
     }
@@ -3202,7 +3513,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn lay_runtime(&mut self, bytes: usize) {
         if bytes != 0 && self.runtime_bytes == 0 {
             self.runtime_bytes = bytes;
-            self.put(ArenaPart::RuntimeState, 1, bytes);
+            self.places.runtime_at = self.put(ArenaPart::RuntimeState, 1, bytes);
         }
     }
 
@@ -3215,7 +3526,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_direct_faces(&mut self, bytes: usize) {
         if TAKES_FACES {
-            self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
+            let at = self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
+            #[cfg(any(feature = "listen", feature = "group"))]
+            {
+                self.places.direct_faces_at = at;
+            }
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            let _ = at;
         }
     }
 
@@ -3228,7 +3545,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn lay_group_rows(&mut self, bytes: usize) {
         let (groups, _) = self.transport.group_rx;
         if groups > 0 {
-            self.put(ArenaPart::GroupRows, groups, bytes);
+            self.transport.group_rows_at = self.put(ArenaPart::GroupRows, groups, bytes);
         }
     }
 
@@ -3240,7 +3557,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let (_, listens) = self.transport.endpoint_rows;
         if listens > 0 {
             let bytes = self.sized(wz_runtime_coop::faces::lent_port_bytes(listens, row_bytes));
-            self.put(ArenaPart::PortRows, 1, bytes);
+            self.transport.port_rows_at = self.put(ArenaPart::PortRows, 1, bytes);
         }
     }
 
@@ -3253,7 +3570,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
-        self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
+        let at = self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
+        self.session.face_rows_at = (at, self.laid_since(at));
     }
 
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
@@ -3261,7 +3579,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn lay_admission(&mut self, bytes: usize) {
-        self.put(ArenaPart::LinkAdmissionState, 1, bytes);
+        self.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
     }
 
     /// The bytes of the looks' place, which the open takes of the allocator, `0` for none.
@@ -4606,12 +4924,12 @@ pub struct AllocatorMemory;
 
 impl ArenaMemory for AllocatorMemory {
     fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-        wz_session_core::on_use::take_block(layout, false)
+        wz_heap::take_block(layout, false)
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's contract: `reserve` took `base` for `layout`, given back once.
-        unsafe { wz_session_core::on_use::give_block(base, layout) }
+        unsafe { wz_heap::give_block(base, layout) }
     }
 }
 
@@ -4867,14 +5185,14 @@ unsafe impl Send for HandlePlace {}
 unsafe impl Sync for HandlePlace {}
 
 impl HandlePlace {
-    /// A place of `bytes`, lent by `lend` for the session's life: `None` for none, and for a
-    /// refusal, which the lender answers once, after every table.
+    /// A place of `bytes` at `at` of `laid`, where the plan laid it out for the session's life:
+    /// `None` for none.
     #[cfg(all(wz_owes_answers, not(wz_on_use)))]
-    pub(crate) fn lent_from(lend: &mut Placer<'_>, bytes: usize) -> Option<Self> {
-        if bytes == 0 {
-            return None;
-        }
-        lend.span(bytes).map(|base| Self { base, bytes })
+    pub(crate) fn laid(laid: &Laid, at: At, bytes: usize) -> Option<Self> {
+        (bytes != 0).then(|| Self {
+            base: laid.span(at, bytes),
+            bytes,
+        })
     }
 
     /// Where the place starts, aligned to [`ARENA_ALIGN`].
@@ -4908,8 +5226,7 @@ impl OwnHandle {
         let layout =
             Layout::from_size_align(bytes, ARENA_ALIGN).map_err(|_| ArenaRefused::TooLarge)?;
         // The layout's size is not zero, so the on-use policy's entry takes a block of it.
-        let base = wz_session_core::on_use::take_block(layout, true)
-            .ok_or(ArenaRefused::NoMemory { bytes })?;
+        let base = wz_heap::take_block(layout, true).ok_or(ArenaRefused::NoMemory { bytes })?;
         Ok(Some(Self {
             place: HandlePlace { base, bytes },
         }))
@@ -4934,7 +5251,7 @@ impl Drop for OwnHandle {
         let HandlePlace { base, bytes } = self.place;
         if let Ok(layout) = Layout::from_size_align(bytes, ARENA_ALIGN) {
             // SAFETY: `taken` took the block for this layout, given back once, here.
-            unsafe { wz_session_core::on_use::give_block(base, layout) };
+            unsafe { wz_heap::give_block(base, layout) };
         }
     }
 }
@@ -5019,7 +5336,7 @@ impl SessionArena {
         bytes: usize,
         memory: &'static dyn ArenaMemory,
     ) -> Result<Self, ArenaRefused> {
-        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], ()>(
+        let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], crate::image::NoChildren>(
             0,
             bytes,
             #[cfg(wz_rows_late)]
@@ -5035,13 +5352,13 @@ impl SessionArena {
     /// last.
     ///
     /// # Safety
-    /// The `bytes` at `at`, on the arena's alignment, are a span this arena lent
-    /// ([`Placer::span`]), to the runtime alone.
+    /// The `bytes` at `at`, on the arena's alignment, are a span of this arena its plan laid out
+    /// ([`Laid::span`]), for the runtime alone.
     pub(crate) unsafe fn runtime_place(&self, at: NonNull<u8>, bytes: usize) -> RuntimePlace {
         // SAFETY: the span is the runtime's alone, by the caller, and the block it lies in stands
         // while a count of it is held, which the arena holds until the session lets it go, after
         // the runtime is made.
-        unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) }
+        unsafe { RuntimePlace::new(at, bytes, self.hold.clone()) }
     }
 
     /// `queues`, rows this arena lent the session's links (`TransportRows::program_queues_from`), with
@@ -5061,17 +5378,18 @@ impl SessionArena {
         self.arena.bytes()
     }
 
-    /// One placer of the arena's tables ([`Placer`]): the tables of the plan are placed through
-    /// it whole, a table short of the arena leaving the ones after it rowless, and whether every
-    /// one was placed is asked once, after them all.
-    pub(crate) fn placer(&mut self) -> Placer<'_> {
-        Placer::over(&mut self.arena)
+    /// The arena's tables, each made where the plan it was reserved by laid it out ([`Laid`]).
+    ///
+    /// # Safety
+    /// The arena was reserved by the plan whose offsets the tables are made at, each made once,
+    /// and nothing is lent of it but through what this answers.
+    pub(crate) unsafe fn laid(&self) -> Laid {
+        // SAFETY: the caller's contract, which is `Laid::over`'s.
+        unsafe { Laid::over(&self.arena) }
     }
 
-    /// The arena, to lend from: by the open, where it lends the arena more than its placer's
-    /// tables (the faces' spans and pools, the ports' rows, the queues of a program's links), and
-    /// by the tests that lend its rows.
-    #[cfg(any(test, wz_face_spans, feature = "app-transport"))]
+    /// The arena, which the tests lend spans of as an arena lends them.
+    #[cfg(test)]
     pub(crate) fn arena_mut(&mut self) -> &mut Arena {
         &mut self.arena
     }
@@ -5280,11 +5598,21 @@ mod tests {
     #[cfg(all(not(wz_on_use), feature = "std"))]
     #[test]
     fn a_session_arena_lends_its_buffers_without_writing_them() {
-        let mut arena = SessionArena::of_bytes(4096, &Marked).expect("the memory answers");
-        let mut lend = arena.placer();
-        let _cells = lend.byte_cells(1024, 3);
-        lend.whole().expect("the arena holds the table");
-        assert!(arena.arena.high_water() > 3 * 1024, "the table was lent");
+        let arena = SessionArena::of_bytes(4096, &Marked).expect("the memory answers");
+        assert!(
+            Arena::byte_cells_bytes(1024, 3).is_some_and(|bytes| bytes <= 4096),
+            "CONTROL: the arena holds the table"
+        );
+        // SAFETY: the one table made lies at the arena's start, inside its bytes.
+        let laid = unsafe { arena.laid() };
+        let cells = laid.byte_cells(At::START, 1024, 3);
+        assert_eq!(cells.capacity(), 3, "the table was made");
+        assert!(
+            arena.lying()[..LentByteCells::RECORD_BYTES]
+                .iter()
+                .any(|byte| *byte != MARK),
+            "CONTROL: the lend wrote the table's record"
+        );
         assert!(
             arena.lying()[LentByteCells::RECORD_BYTES..]
                 .iter()
@@ -5446,14 +5774,18 @@ mod tests {
     /// rows' tables take.
     #[cfg(not(wz_on_use))]
     fn lent_from_plan(plan: &ArenaPlan, rows: &[PlaceRow]) -> alloc::vec::Vec<usize> {
-        let mut arena = SessionArena::reserve(plan, &AllocatorMemory).expect("an arena");
+        let arena = SessionArena::reserve(plan, &AllocatorMemory).expect("an arena");
         let kinds = plan.session().kind_rows();
-        let mut lend = arena.placer();
-        let tables: alloc::vec::Vec<LentByteCells> =
-            rows.iter().map(|row| row.lend(&mut lend, &kinds)).collect();
-        lend.whole().expect("the plan holds every table");
+        // SAFETY: the arena was reserved by `plan`, which laid each table out from its places'
+        // offset, and is lent through these tables alone.
+        let laid = unsafe { arena.laid() };
+        let mut at = plan.places().places_at();
+        let tables: alloc::vec::Vec<LentByteCells> = rows
+            .iter()
+            .map(|row| row.lend(&laid, &mut at, &kinds))
+            .collect();
         assert_eq!(
-            Some(arena.arena_mut().high_water()),
+            Some(at.offset()),
             plan.reserved_bytes(),
             "the tables take every byte the plan reserved"
         );
@@ -5586,23 +5918,22 @@ mod tests {
             LentQueues::bytes(3, 1, queue) > LentQueues::bytes(3, 0, queue),
             "the listener's row is laid out"
         );
-        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        // SAFETY: the arena was reserved by `plan`, whose one table is made of it once.
+        let laid = unsafe { arena.laid() };
         let lent = plan
             .transport()
-            .program_queues_from(arena.arena_mut(), None)
-            .expect("the plan holds the table")
+            .program_queues_from(&laid, None)
             .expect("a table laid out");
         assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
         assert_eq!(
-            Some(arena.arena_mut().high_water()),
+            LentQueues::bytes(3, 1, queue)
+                .and_then(Arena::span)
+                .map(|span| plan.transport().program_queues_at.offset() + span),
             plan.reserved_bytes(),
             "the table takes every byte the plan reserved"
         );
-        assert!(none
-            .transport()
-            .program_queues_from(arena.arena_mut(), None)
-            .expect("nothing to lend")
-            .is_none());
+        assert!(none.transport().program_queues_from(&laid, None).is_none());
     }
 
     /// The plan of a session that listens at the build's limits, the links of whose stack keep
@@ -5686,18 +6017,19 @@ mod tests {
         plan.transport.program_queues = (3, 1, Some(queue));
         plan.lay_program_queues(true);
         let per_link = HostPages.link_queues();
-        let mut arena = SessionArena::reserve(&plan, &HostPages).expect("an arena");
+        let arena = SessionArena::reserve(&plan, &HostPages).expect("an arena");
+        // SAFETY: the arena was reserved by `plan`, whose one table is made of it once.
+        let laid = unsafe { arena.laid() };
         let lent = plan
             .transport()
-            .program_queues_from(arena.arena_mut(), per_link)
-            .expect("the plan holds the table")
+            .program_queues_from(&laid, per_link)
             .expect("a table laid out");
         assert!(lent.per_link(), "each link takes its queues of the memory");
         assert_eq!((lent.rows(), lent.bare(), lent.queue()), (3, 1, queue));
         assert_eq!(
-            Some(arena.arena_mut().high_water()),
-            plan.reserved_over(true),
-            "the rows take every byte the open reserved"
+            plan.transport().program_queues_at,
+            At::START,
+            "CONTROL: the plan's one table"
         );
         assert_eq!(
             plan.reserved_over(true),
@@ -5780,27 +6112,26 @@ mod tests {
             plan.transport.rx_buffers = 1;
             plan.transport.link_bytes = 16;
             plan.transport.slot_bytes = 8;
-            plan.put(ArenaPart::LinkReceiveBuffers, 1, 16);
+            plan.transport.rx_at = plan.put(ArenaPart::LinkReceiveBuffers, 1, 16);
             plan.put(ArenaPart::LinkReceiveHeads, 1, CELL_HEAD);
-            plan.put_table(ArenaPart::LinkTransmitSlots, 3, 8);
+            plan.transport.tx_at = plan.put_table(ArenaPart::LinkTransmitSlots, 3, 8);
             plan
         };
         let mut plan = links();
         plan.holding_cells(48).expect("the cells fit");
-        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
-        let mut lend = arena.placer();
-        let records = plan.transport().links_from(&mut lend);
-        lend.whole().expect("the plan lays the links out");
+        let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
+        let records = plan.transport().links_from(&unsafe { arena.laid() });
         assert_eq!(
             records.cells.map(|cells| (cells.size(), cells.capacity())),
             Some((48, 3))
         );
 
         let none = links();
-        let mut arena = SessionArena::reserve(&none, &AllocatorMemory).expect("an arena");
-        let mut lend = arena.placer();
-        assert!(none.transport().links_from(&mut lend).cells.is_none());
-        lend.whole().expect("the plan lays the links out");
+        let arena = SessionArena::reserve(&none, &AllocatorMemory).expect("an arena");
+        // SAFETY: as above, of `none`.
+        let laid = unsafe { arena.laid() };
+        assert!(none.transport().links_from(&laid).cells.is_none());
     }
 
     /// Each kind's build bound is what the session's rows of it are at the build's limits, the
@@ -5865,6 +6196,184 @@ mod tests {
         );
         assert_eq!(plan.len, 2, "a table is one row of the plan");
         assert_eq!(plan.reserved_bytes(), Arena::byte_cells_bytes(40, 3));
+    }
+
+    /// Random plans lay each row out where the rows before it end, on an arena's alignment, and
+    /// a lender's step past a row (`At::past_rows`, `At::past_cells`) is the span the plan
+    /// reserved for it, so no two tables overlap and the last ends at the bytes reserved; each
+    /// table made at its offset in the arena the plan reserves lies there, inside it, and a table
+    /// of cells, made of its shape alone over the arena's zeros, lends each of its cells once, every
+    /// one inside its row's span. Turned red by an offset that is not the bytes before it, a step
+    /// that is not the row's span, a reservation no offset accounts for, or an arena whose zeros
+    /// are not every cell free.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn random_plans_lay_each_table_apart_inside_what_they_reserve() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for _ in 0..512 {
+            let mut plan = empty_plan();
+            let mut tables = alloc::vec::Vec::new();
+            let mut end = At::START;
+            for _ in 0..next(ARENA_ROWS) {
+                let (count, bytes, cells) = (next(6), 1 + next(300), next(2) == 1);
+                let (at, past) = if cells {
+                    let at = plan.put_table(ArenaPart::LinkTransmitSlots, count, bytes);
+                    (at, at.past_cells(bytes, count))
+                } else {
+                    let at = plan.put(ArenaPart::EndpointTexts, count, bytes);
+                    (at, at.past_rows(count, bytes))
+                };
+                assert_eq!(at, end, "a row lies where the rows before it end");
+                assert_eq!(at.offset() % ARENA_ALIGN, 0, "on an arena's alignment");
+                tables.push((at, count, bytes, cells));
+                end = past;
+            }
+            assert_eq!(plan.settled(), Ok(()), "CONTROL: the rows fit the plan");
+            assert_eq!(
+                plan.reserved_bytes(),
+                Some(end.offset()),
+                "the last row ends at the bytes reserved"
+            );
+            if end == At::START {
+                continue;
+            }
+            let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+            // SAFETY: the arena was reserved by `plan`, each of whose tables is made once.
+            let laid = unsafe { arena.laid() };
+            for (at, count, bytes, cells) in tables {
+                if cells {
+                    let table = laid.byte_cells(at, bytes, count);
+                    assert_eq!(table.capacity(), count, "a table of its row's cells");
+                    if count > 0 {
+                        assert_eq!(table.size(), bytes, "each of its row's bytes");
+                    }
+                    let held: alloc::vec::Vec<_> =
+                        (0..count).map_while(|_| table.claim()).collect();
+                    assert_eq!(held.len(), count, "every cell is free");
+                    assert!(table.claim().is_none(), "none past the count");
+                    let past = at.past_cells(bytes, count).offset();
+                    for cell in &held {
+                        let from =
+                            (cell.raw().0 as usize).wrapping_sub(arena.start.as_ptr() as usize);
+                        assert!(
+                            from >= at.offset() && from + bytes <= past,
+                            "a cell inside its row's span"
+                        );
+                    }
+                    continue;
+                }
+                let span = laid.span(at, count * bytes);
+                let from = (span.as_ptr() as usize).wrapping_sub(arena.start.as_ptr() as usize);
+                assert_eq!(from, at.offset(), "a table lies at its offset");
+                assert!(from + count * bytes <= arena.bytes(), "inside the arena");
+            }
+        }
+    }
+
+    /// A plan refuses, as it is laid out, a table of cells a record cannot hold: more cells than
+    /// its links name, or cells larger than its word, so no open makes one without the tests a
+    /// record's laying held (`Laid`). CONTROL: the most cells a record names, each of a word's
+    /// bytes, settle. Turned red by a plan that lays such a table out.
+    #[test]
+    fn a_plan_refuses_a_table_of_cells_no_record_holds() {
+        use wz_session_core::byte_cells::MOST_CELLS;
+        let mut most = empty_plan();
+        most.put_table(ArenaPart::LinkTransmitSlots, MOST_CELLS, 1);
+        assert_eq!(most.settled(), Ok(()), "CONTROL: the most cells");
+        let mut many = empty_plan();
+        many.put_table(ArenaPart::LinkTransmitSlots, MOST_CELLS + 1, 1);
+        assert_eq!(
+            many.settled(),
+            Err(ArenaRefused::TooLarge),
+            "past the links"
+        );
+        let mut large = empty_plan();
+        large.put_table(
+            ArenaPart::LinkTransmitSlots,
+            1,
+            (u32::MAX as usize).saturating_add(1),
+        );
+        assert_eq!(
+            large.settled(),
+            Err(ArenaRefused::TooLarge),
+            "past the word"
+        );
+    }
+
+    /// Where a plan laid the row of `part` out: the spans of the rows before it.
+    #[cfg(not(wz_on_use))]
+    fn offset_of(plan: &ArenaPlan, part: ArenaPart) -> Option<At> {
+        let mut at = 0_usize;
+        for row in plan.rows() {
+            if row.name == part {
+                return At::laid(at);
+            }
+            at = at.checked_add(row.span()?)?;
+        }
+        None
+    }
+
+    /// Each layer of a plan of a session's shape keeps, for each table it lays out, the offset of
+    /// that table's first row, which the open makes the table at: the endpoints' texts, the links'
+    /// receive cells and transmit rings, their drivers' cells, the reassembly buffers, the faces'
+    /// rooms and the runtime's span. Turned red by an offset kept for another row than the
+    /// table's, or one kept before the row is laid out.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn each_layer_keeps_the_offset_of_its_tables_rows() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let limits = SessionLimits::defaults();
+        for (dials, batch) in [(1, 512_u16), (2, 2048), (1, 1000)] {
+            let shape = PlanShape::dial_only(dials, batch, &policy);
+            let mut plan = ArenaPlan::planned(shape, &limits).expect("the build's limits");
+            plan.holding_cells(48).expect("the cells fit");
+            plan.holding_rooms(64).expect("the rooms fit");
+            plan.holding_runtime(256).expect("the runtime fits");
+            let transport = plan.transport();
+            assert_eq!(
+                offset_of(&plan, ArenaPart::EndpointTexts),
+                Some(transport.texts_at)
+            );
+            #[cfg(wz_links_lent)]
+            {
+                assert_eq!(
+                    offset_of(&plan, ArenaPart::LinkReceiveBuffers),
+                    Some(transport.rx_at)
+                );
+                assert_eq!(
+                    offset_of(&plan, ArenaPart::LinkTransmitRecord),
+                    Some(transport.tx_at)
+                );
+            }
+            assert_eq!(
+                offset_of(&plan, ArenaPart::LinkCellRecord),
+                Some(transport.cells_at)
+            );
+            #[cfg(not(feature = "grow-with-peers"))]
+            assert_eq!(
+                offset_of(&plan, ArenaPart::ReassemblyRecord),
+                Some(transport.reassembly_at)
+            );
+            assert_eq!(
+                offset_of(&plan, ArenaPart::LinkRooms),
+                Some(plan.places().rooms_at())
+            );
+            assert_eq!(
+                offset_of(&plan, ArenaPart::RuntimeState),
+                Some(plan.places().runtime_at())
+            );
+            assert_ne!(
+                plan.places().runtime_at(),
+                At::START,
+                "CONTROL: the runtime's span lies after the rows before it"
+            );
+        }
     }
 
     /// A row of a size the list cannot state is laid out by no plan: the arena is refused as too
@@ -6020,9 +6529,10 @@ mod tests {
         plan.holding_runtime(bytes).expect("the span fits");
         plan.holding_runtime(bytes).expect("held already");
         assert_eq!(plan.rows().count(), 1, "the span, once");
-        let mut arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
-        let at = arena.placer().span(bytes).expect("the plan holds the span");
-        // SAFETY: the span was lent above, to this runtime alone.
+        let arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
+        // SAFETY: the arena was reserved by `plan`, whose one span is made of it once.
+        let at = unsafe { arena.laid() }.span(plan.places().runtime_at(), bytes);
+        // SAFETY: the plan laid the span out for this runtime alone.
         let place = unsafe { arena.runtime_place(at, bytes) };
         let (runtime, local) = CoopRuntime::placed(Still, rows, place).expect("the span fits");
         let before = RELEASES.load(core::sync::atomic::Ordering::SeqCst);

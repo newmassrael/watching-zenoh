@@ -35,7 +35,7 @@ use crate::session_drive::{
     BodyPlace, DialBegun, LinkBody, LinkListener, LinkWait, LinkWaits, Locator, PendingDial,
     PortOpen, SessionLinks, SessionWake, WaitOn, LOOK_US,
 };
-use crate::stream_link::DialPeer;
+use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
@@ -524,7 +524,7 @@ where
         on_side!(EitherListener, self, listener => listener.local())
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<P>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<P>) -> Taken {
         on_side!(EitherListener, self, listener => listener.accept_in(place))
     }
 
@@ -1446,11 +1446,11 @@ mod tests {
         fn local(&self) -> Locator {
             self.0
         }
-        fn accept_in(&self, place: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+        fn accept_in(&self, place: &mut dyn BodyPlace<HeapBody>) -> Taken {
             if !self.1.replace(false) {
-                return Ok(false);
+                return Taken::Nothing;
             }
-            HeapBody::write(place, Held(RIGHT)).map(|()| true)
+            Taken::written(HeapBody::write(place, Held(RIGHT)))
         }
     }
 
@@ -1723,17 +1723,21 @@ mod tests {
         assert_eq!(listener.local(), at);
         assert!(listener.input_wait().is_none());
         let taken = listener
-            .accept()
+            .accepted()
             .expect("the listener is whole")
             .expect("one connection waits");
         assert!(!taken.pump().holds_input(), "the second stack's link");
-        assert!(matches!(listener.accept(), Ok(None)));
+        assert!(matches!(listener.accepted(), Ok(None)));
         assert!(matches!(
             left().open_listener(at),
             Err(LinkOpenError::Unsupported)
         ));
         let group = "udp/239.1.2.3:7447#iface=lo";
-        let read = wz_session_core::group_locator::parse_group_locator(group).expect("a group");
+        let read = wz_session_core::group_locator::parse_group_locator(
+            group,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group");
         assert!(matches!(
             left().open_group(
                 group,

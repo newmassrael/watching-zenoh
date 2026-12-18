@@ -94,6 +94,8 @@ use crate::stream_link::StreamListen;
 ))]
 use crate::stream_link::StreamSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::stream_link::Taken;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::stream_link::STREAM_RX_CAPACITY;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::bind_refused;
@@ -1452,10 +1454,11 @@ where
     /// A socket that failed to read is looked at again on the next call, as a stack with no
     /// buffer for a connection is: UDP has no connection to lose, and a datagram the next read
     /// takes is sorted as any other.
-    fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Result<bool, LinkOpenError> {
-        let Some(share) = UdpPort::take_fresh(&self.port).map_err(|_| LinkOpenError::Exhausted)?
-        else {
-            return Ok(false);
+    fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Taken {
+        let share = match UdpPort::take_fresh(&self.port) {
+            Ok(Some(share)) => share,
+            Ok(None) => return Taken::Nothing,
+            Err(_) => return Taken::NoRoom,
         };
         // The port told this source apart from the others, so the link's remote end is known from
         // the start, as a dialled link's is; the session over it still runs as the acceptor.
@@ -1464,11 +1467,16 @@ where
         let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
         // As a stream port's: the source is off the port before the buffers are claimed, so one
         // the session's tables have none left for is let go of, not left waiting.
-        let (rx, tx) = self.shape.datagram_buffers::<U>()?;
-        self.shape
-            .place
-            .link::<P, X>(Opening::datagram(share, Some(peer)), rx, tx, place)
-            .map(|()| true)
+        let (rx, tx) = match self.shape.datagram_buffers::<U>() {
+            Ok(buffers) => buffers,
+            Err(refused) => return Taken::of(refused),
+        };
+        Taken::written(self.shape.place.link::<P, X>(
+            Opening::datagram(share, Some(peer)),
+            rx,
+            tx,
+            place,
+        ))
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -1507,6 +1515,22 @@ where
     fn step_due_ms(&self) -> Option<u64> {
         self.port.step_due_ms()
     }
+}
+
+/// The opening over the connection `listener` took, written where the stack's accept writes it,
+/// or what the accept came to when it took none.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[inline(always)]
+fn stream_opening<L, P, C>(listener: &L) -> Result<Opening<P, C>, Taken>
+where
+    L: StreamListen,
+    L::Stream: 'static,
+    P: PlacedSockets,
+    C: HoldsSocket<L::Stream>,
+{
+    let mut stream = None;
+    let taken = listener.accept(&mut stream);
+    stream.map(Opening::stream).ok_or(taken)
 }
 
 /// The listener a stream port takes its connections from, as its locator named it: the stack's
@@ -1554,21 +1578,22 @@ where
         }
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Taken {
         let over = match &self.listener {
-            PortListener::Tcp(listener) => listener.accept()?.map(Opening::stream),
-            PortListener::Tls(listener) => listener.accept()?.map(Opening::stream),
+            PortListener::Tcp(listener) => stream_opening(listener),
+            PortListener::Tls(listener) => stream_opening(listener),
         };
-        let Some(over) = over else {
-            return Ok(false);
+        let over = match over {
+            Ok(over) => over,
+            Err(taken) => return taken,
         };
         // The connection is off the port before the buffers are claimed, so one the session's
         // tables have none left for is closed, not left queued, as `IpAcceptor` closes it.
-        let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-        self.shape
-            .place
-            .link::<P, X>(over, rx, tx, place)
-            .map(|()| true)
+        let (rx, tx) = match self.shape.buffers(STREAM_RX_CAPACITY) {
+            Ok(buffers) => buffers,
+            Err(refused) => return Taken::of(refused),
+        };
+        Taken::written(self.shape.place.link::<P, X>(over, rx, tx, place))
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -1658,7 +1683,7 @@ where
         on_port!(self, port => port.local())
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Taken {
         on_port!(self, port => port.accept_in(place))
     }
 
@@ -2092,7 +2117,7 @@ where
         // The connection comes off the port before the buffers are claimed, so a node with a full
         // table closes it rather than leave it queued: its peer sees the close, not a handshake
         // that never starts, and a poll that finds no connection claims nothing.
-        let Some(stream) = self.listener.accept()? else {
+        let Some(stream) = self.listener.accepted()? else {
             return Ok(None);
         };
         let stream = named(stream)?;
@@ -2147,7 +2172,7 @@ where
     fn accept(&mut self) -> Result<Option<SlotBody<U, T, A::Stream>>, LinkOpenError> {
         // As [`IpAcceptor`]: the connection comes off the port before the buffers are claimed, so
         // a full node closes it, and a poll that finds none claims nothing.
-        let Some(stream) = self.listener.accept()? else {
+        let Some(stream) = self.listener.accepted()? else {
             return Ok(None);
         };
         let stream = named(stream)?;
@@ -2239,6 +2264,8 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use crate::session_drive::OpenedLink;
     use crate::stream_link::StreamEnds;
+    #[cfg(feature = "session-slot")]
+    use crate::stream_link::Taken;
     // The heap profile's stack names no stream's own type; its tests make streams of their own.
     #[cfg(not(feature = "session-slot"))]
     use crate::stream_link::StreamSocket;
@@ -3050,15 +3077,16 @@ mod tests {
         fn local(&self) -> SocketAddr {
             LISTENING
         }
-        fn accept(&self) -> Result<Option<Stream>, LinkOpenError> {
+        fn accept(&self, into: &mut Option<Stream>) -> Taken {
             if self.broken {
-                return Err(LinkOpenError::Unsupported);
+                return Taken::Gone;
             }
             match self.waiting.get() {
-                0 => Ok(None),
+                0 => Taken::Nothing,
                 left => {
                     self.waiting.set(left - 1);
-                    Ok(Some(Stream(self.peer)))
+                    *into = Some(Stream(self.peer));
+                    Taken::Link
                 }
             }
         }
@@ -3329,7 +3357,11 @@ mod tests {
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn group_of(endpoint: &str) -> wz_session_core::group_locator::GroupLocator {
-        wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+        wz_session_core::group_locator::parse_group_locator(
+            endpoint,
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint")
     }
 
     /// Links of an atomic kind lent a table of group buffers of their kind's flag hand each group
@@ -5531,12 +5563,12 @@ mod tests {
             let (listener, _queued, _sent, recvs) = counted_listener();
             for _ in 0..STEPS {
                 if !listener.asked_when_ready() {
-                    assert!(matches!(listener.accept(), Ok(None)), "nothing queued");
+                    assert!(matches!(listener.accepted(), Ok(None)), "nothing queued");
                 }
             }
             assert_eq!(recvs.get(), 0, "no receive in {STEPS} idle steps");
             for _ in 0..STEPS {
-                assert!(matches!(listener.accept(), Ok(None)), "nothing queued");
+                assert!(matches!(listener.accepted(), Ok(None)), "nothing queued");
             }
             assert_eq!(
                 recvs.get(),
@@ -5560,7 +5592,7 @@ mod tests {
         fn each_source_that_opens_a_session_gets_a_link_of_its_own() {
             let (listener, queued, sent) = listener();
             assert_eq!(listener.local(), Locator::udp(LISTENING));
-            assert!(listener.accept().expect("a readable port").is_none());
+            assert!(listener.accepted().expect("a readable port").is_none());
             for (bytes, from) in [
                 (SYN, PEER_A),
                 (SYN, PEER_B),
@@ -5570,15 +5602,15 @@ mod tests {
                 queued.borrow_mut().push_back((bytes.to_vec(), from));
             }
             let a = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("A's link");
             let b = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("B's link");
             assert!(
-                listener.accept().expect("a readable port").is_none(),
+                listener.accepted().expect("a readable port").is_none(),
                 "two sources, two links"
             );
             assert_eq!(
@@ -5622,10 +5654,10 @@ mod tests {
             let (listener, queued, _sent) = listener();
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
             let a = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("A's link");
-            assert!(listener.accept().expect("a readable port").is_none());
+            assert!(listener.accepted().expect("a readable port").is_none());
             assert_eq!(read_all(&a), [SYN.to_vec()], "A's own InitSyn");
             let on = listener.input_wait();
             assert!(on.is_some(), "CONTROL: the port names its socket");
@@ -5658,11 +5690,11 @@ mod tests {
             );
 
             let b = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("B's link");
             assert!(
-                listener.accept().expect("a readable port").is_none(),
+                listener.accepted().expect("a readable port").is_none(),
                 "a take that finds none"
             );
             assert_eq!(listener.input_wait(), on, "the port names its socket again");
@@ -5678,17 +5710,17 @@ mod tests {
         fn a_stray_opens_no_link_and_a_link_let_go_of_frees_its_source() {
             let (listener, queued, _sent) = listener();
             queued.borrow_mut().push_back((vec![0x05, 0xc1], PEER_A));
-            assert!(listener.accept().expect("a readable port").is_none());
+            assert!(listener.accepted().expect("a readable port").is_none());
             assert_eq!(listener.port.strays(), 1);
 
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
             let a = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("A's link");
             drop(a);
             queued.borrow_mut().push_back((vec![0x05, 0xa2], PEER_A));
-            assert!(listener.accept().expect("a readable port").is_none());
+            assert!(listener.accepted().expect("a readable port").is_none());
             assert_eq!(
                 listener.port.strays(),
                 2,
@@ -5697,7 +5729,7 @@ mod tests {
 
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
             let again = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("A's new link");
             assert_eq!(read_all(&again), [SYN.to_vec()]);
@@ -5710,13 +5742,13 @@ mod tests {
             let (listener, queued, _sent) = listener();
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
             let a = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("A's link");
             for n in 0..crate::udp_link::PORT_PEER_BACKLOG {
                 queued.borrow_mut().push_back((vec![0x05, n as u8], PEER_A));
             }
-            assert!(listener.accept().expect("a readable port").is_none());
+            assert!(listener.accepted().expect("a readable port").is_none());
             assert_eq!(
                 listener.port.overflows(),
                 1,
@@ -5762,17 +5794,17 @@ mod tests {
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_B));
             let a = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("A's link");
             assert_eq!(a.sink().link_rx_capacity(), rx_len, "the tables' buffer");
             assert_eq!(tables.in_use(), 1);
-            assert!(matches!(listener.accept(), Err(LinkOpenError::Exhausted)));
+            assert!(matches!(listener.accepted(), Err(LinkOpenError::Exhausted)));
             drop(a);
             assert_eq!(tables.in_use(), 0);
             queued.borrow_mut().push_back((SYN.to_vec(), PEER_B));
             let b = listener
-                .accept()
+                .accepted()
                 .expect("a readable port")
                 .expect("B's link once the buffers are back");
             assert_eq!(b.sink().link_rx_capacity(), rx_len);
@@ -5881,8 +5913,8 @@ mod tests {
             fn local(&self) -> SocketAddr {
                 SocketAddr::new(NODE, 7447)
             }
-            fn accept(&self) -> Result<Option<Stream>, LinkOpenError> {
-                Ok(None)
+            fn accept(&self, _: &mut Option<Stream>) -> Taken {
+                Taken::Nothing
             }
         }
 
@@ -5914,7 +5946,7 @@ mod tests {
             !tcp.accept_may_start_work(),
             "a plain stream port's accept leaves nothing under way"
         );
-        assert!(matches!(tcp.accept(), Ok(None)), "no connection queued");
+        assert!(matches!(tcp.accepted(), Ok(None)), "no connection queued");
         let udp = links
             .open_listener(Locator::udp(SocketAddr::new(NODE, 0)))
             .unwrap_or_else(|_| panic!("a datagram port"));
@@ -5940,8 +5972,13 @@ mod tests {
         fn local(&self) -> SocketAddr {
             self.0.local()
         }
-        fn accept(&self) -> Result<Option<Channel>, LinkOpenError> {
-            Ok(self.0.accept()?.map(Channel))
+        fn accept(&self, into: &mut Option<Channel>) -> Taken {
+            let mut stream = None;
+            let taken = self.0.accept(&mut stream);
+            if let Some(stream) = stream {
+                *into = Some(Channel(stream));
+            }
+            taken
         }
         // As a secure channel's whose handshake is under way.
         #[cfg(feature = "secure-stream")]
@@ -6079,7 +6116,7 @@ mod tests {
         );
 
         let plain = tcp
-            .accept()
+            .accepted()
             .expect("the port is sound")
             .expect("a connection waited")
             .into_sink();
@@ -6093,14 +6130,14 @@ mod tests {
         );
         assert_eq!(tables.in_use(), 1, "the link holds the one buffer pair");
         assert!(
-            matches!(tls.accept(), Err(LinkOpenError::Exhausted)),
+            matches!(tls.accepted(), Err(LinkOpenError::Exhausted)),
             "no buffers are left for the channel"
         );
         drop(plain);
         assert_eq!(tables.in_use(), 0, "the link gave its buffers back");
 
         let secure = tls
-            .accept()
+            .accepted()
             .expect("the port is sound")
             .expect("the second channel waited, the refused one was not left queued")
             .into_sink();
@@ -6115,7 +6152,7 @@ mod tests {
         assert_eq!(secure.peer_credential_zid(), Some(PROVEN));
         drop(secure);
         assert!(
-            matches!(tls.accept(), Ok(None)),
+            matches!(tls.accepted(), Ok(None)),
             "both channels were taken off the port"
         );
     }

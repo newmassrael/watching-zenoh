@@ -1,0 +1,17 @@
+title = "a declaration's order carries its key's cut, made once where the door makes it"
+design = "docs/size/steps/one-declaration-table.md"
+section = "5"
+status = "branch"
+branch = "dt4-code-1218"
+change = "I8f7046e71e755ebf0c21b53ddd793e3737033ba1"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [400, 550]
+deletes = ["DeclareOrder::cut"]
+# Read by line on 40e52bfc6e (section 5, D6): the cut is compiled into Session::declare_row
+# (268 B nostd), SessionTables::declare (312), name_key (156) and declare_filtered (84); one
+# copy stays in order_of.
+# Its size verdict against 347a64e75e, nostd: flash -288, RAM +0. By symbol: order_of +509
+# (the one cut and the order's words), declare_row -262, name_key -189, declare_filtered -177,
+# SessionTables::declare -173.

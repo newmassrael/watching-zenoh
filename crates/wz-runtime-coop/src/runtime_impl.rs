@@ -114,7 +114,7 @@ use crate::executor::{ExecutorState, TaskJoin};
 use crate::executor::{StoreLayout, TaskStore};
 use crate::join_handle::CoopJoinHandle;
 #[cfg(not(feature = "session-slot"))]
-use crate::kept::{self, Kept};
+use crate::kept::{self, KeptHold};
 use crate::sync::{Confined, ConfinedOwner, LockKind, Shared};
 use crate::time::ClockSource;
 use crate::timer::TimerQueue;
@@ -342,18 +342,18 @@ impl<C: ClockSource> CoopRuntime<C> {
 pub struct RuntimePlace {
     at: NonNull<u8>,
     bytes: usize,
-    memory: NonNull<Kept>,
+    memory: KeptHold,
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl RuntimePlace {
-    /// The `bytes` bytes at `at`, in the memory `memory` keeps.
+    /// The `bytes` bytes at `at`, in the memory `memory` keeps, a count of which the place holds
+    /// until it is used.
     ///
     /// # Safety
     /// `at` is valid for reads and writes of `bytes` bytes, which nothing else uses while a count
-    /// of `memory` is held; `memory` is a live count of the memory that holds them, which the
-    /// caller holds one of until the place is used.
-    pub unsafe fn new(at: NonNull<u8>, bytes: usize, memory: NonNull<Kept>) -> Self {
+    /// of `memory` is held; `memory` is a count of the memory that holds them.
+    pub unsafe fn new(at: NonNull<u8>, bytes: usize, memory: KeptHold) -> Self {
         Self { at, bytes, memory }
     }
 }
@@ -448,6 +448,28 @@ impl<C: ClockSource> CoopRuntime<C> {
         if place.bytes < parts.layout.size() || off_alignment {
             return None;
         }
+        // SAFETY: the span holds the layout of `rows`, on its alignment, tested above.
+        Some(unsafe { Self::placed_laid(clock, rows, place) })
+    }
+
+    /// The runtime [`Self::placed`] makes, in a span its owner laid out for
+    /// [`Self::placed_layout`] of `rows` when it laid out the memory the span lies in, once: none
+    /// of `placed`'s tests is made again here, and nothing is refused.
+    ///
+    /// # Safety
+    /// As [`Self::placed`]'s, and `place` holds [`Self::placed_layout`] of `rows`, which is not
+    /// `None`, at least, starting on its alignment.
+    #[inline(always)]
+    pub unsafe fn placed_laid(
+        clock: C,
+        rows: RuntimeRows,
+        place: RuntimePlace,
+    ) -> (Self, crate::local::CoopLocalSet<C>) {
+        let Some(parts) = PlacedParts::of::<C>(rows) else {
+            // SAFETY: the caller's: the layout of `rows` is not `None`.
+            unsafe { core::hint::unreachable_unchecked() }
+        };
+        let at = place.at.as_ptr();
         let store_block = if parts.laid.layout().size() == 0 {
             ptr::null_mut()
         } else {
@@ -461,7 +483,7 @@ impl<C: ClockSource> CoopRuntime<C> {
                 parts.laid,
                 NonNull::new_unchecked(at.wrapping_add(parts.store)),
                 store_block,
-                place.memory,
+                &place.memory,
             )
         };
         let executor = ExecutorState::taskless_in(store);
@@ -480,7 +502,7 @@ impl<C: ClockSource> CoopRuntime<C> {
         let claim = unsafe {
             kept::SharedClaim::<RuntimeInner<C>>::placed(
                 NonNull::new_unchecked(at.wrapping_add(parts.inner)),
-                place.memory,
+                &place.memory,
             )
         };
         let state = claim.value().as_ptr();
@@ -514,10 +536,10 @@ impl<C: ClockSource> CoopRuntime<C> {
             crate::local::CoopLocalSet::placed(
                 &runtime,
                 NonNull::new_unchecked(at.wrapping_add(parts.set)),
-                place.memory,
+                &place.memory,
             )
         };
-        Some((runtime, local))
+        (runtime, local)
     }
 }
 

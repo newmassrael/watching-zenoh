@@ -1,8 +1,11 @@
 title = "the replay's declarations sent through the core's one send"
 design = "docs/size/steps/s2-one-declaration-writer.md"
 section = "8"
-status = "not-started"
+status = "withdrawn"
 families = ["interest-replay"]
 cases = ["*"]
-owner = "size-request-sendchange-1215"
+owner = "rx-deliver-1218"
 estimate = [0, 450]
+reason = "read by job it has no bytes at 40e52bfc6e: in api send_change already calls the out-of-line send_declare_entity_in, and in client and peer the send has one caller, inlined once (docs/size/steps/replay-one-walk.md section 4)"
+# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
+# live branch, and withdrawn by this lane's reading.

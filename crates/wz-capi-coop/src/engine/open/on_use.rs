@@ -285,12 +285,11 @@ pub(in crate::engine) fn lend_session<
     };
     // The texts of the endpoints, each read and written once into the row the plan counted for
     // it: a text that has no row is refused here, before anything is bound or dialled.
-    texts.write_into(held.endpoints())?;
-    // The locators a lookup finds are read as the endpoints the ABI states are.
-    #[cfg(feature = "lookup-walk")]
-    if let Some(lookup) = held.lookup() {
-        lookup.read_found_by(texts.reading);
-    }
+    texts.write_into(
+        held.endpoints(),
+        #[cfg(feature = "link-settings")]
+        config.batch_size,
+    )?;
     // The gossip's rows, each filled before the table is made over them: a fill the allocator
     // refuses is memory the open could not be given.
     #[cfg(wz_gossip_rows)]
@@ -382,13 +381,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn chains(&self) -> &ChainSource {
         // SAFETY: as `Self::endpoints`.
         unsafe { &(*self.state_at()).engine.face_chains }
-    }
-
-    /// The lookup of the dial walk, where the session looks its node up.
-    #[cfg(feature = "lookup-walk")]
-    fn lookup(&mut self) -> Option<&mut crate::look_up::Lookup> {
-        // SAFETY: as `Self::endpoints`.
-        unsafe { (*self.state_at()).engine.lookup.as_mut() }
     }
 
     /// The rows of the endpoints' texts, written where the transport keeps them.

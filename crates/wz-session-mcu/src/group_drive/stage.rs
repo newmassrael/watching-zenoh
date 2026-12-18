@@ -987,7 +987,7 @@ mod tests {
     #[cfg(feature = "client-core")]
     #[test]
     fn a_reply_its_codec_refuses_leaves_as_the_err_in_its_place() {
-        use wz_session_core::byte_run::RunRef;
+        use wz_session_core::byte_run::ReplyRun;
         use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplySink};
         use wz_session_core::reply_stage::{
             EncodingParts, PartsBody, PartsKind, ReplyEncoding, ReplyParts,
@@ -1019,7 +1019,7 @@ mod tests {
             Some((&[1, 2, 3, 4], 5)),
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(RunRef::of(b"answer")),
+                body: PartsBody::Put(ReplyRun::of(b"answer")),
                 encoding: Some(ReplyEncoding::of(EncodingParts {
                     packed_id: (5 << 1) | 1,
                     schema: Some(&schema),

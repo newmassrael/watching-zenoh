@@ -79,7 +79,11 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     let mut held = Vec::new();
     tables.held.lend(lend).each_of(&chain, |row| {
         let reply = row.record();
-        held.push((reply.keyexpr.into(), reply.payload.to_vec()));
+        let mut payload = Vec::new();
+        reply
+            .payload
+            .each(&mut |slice| payload.extend_from_slice(slice));
+        held.push((reply.keyexpr.into(), payload));
     });
     held
 }
@@ -4780,8 +4784,8 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     }
 }
 
-/// The place of the face the admission tests' gets ask their one leg of.
-#[cfg(feature = "storage-profile")]
+/// The place of the face the admission tests' gets ask their one leg of, in every build: a
+/// standing query's answer is awaited by its leg whether or not the session tier is compiled.
 const ASKED_AT: usize = 0;
 
 /// A key gate that takes every key: what the admission tests read a Response through, so a build
@@ -9348,6 +9352,8 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 name: InterestName::whole(key),
                 asks: own_key::Asking::Always,
                 schema: None,
+                #[cfg(feature = "alloc")]
+                plain: None,
             }),
         )
         .expect("a filter with room");
@@ -11293,17 +11299,18 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
 
 /// A row a declaration was retracted from whatever held it, taken again by the next declaration,
 /// counts the new declaration's holders only: a hold of the first given back at the address lets
-/// go of nothing, and none is taken there for it, as long as the slot was taken again fewer than
-/// 65536 times since. At 65536 the generation in the count's word has come round, and the stale
-/// hold reads as the new declaration's: the bound [`KeyexprHead`] states, pinned here.
+/// go of nothing, and none is taken there for it. The slot serves 65536 declarations and is spent
+/// before the generation in the count's word comes round, so the next declaration takes another
+/// row and the stale hold never reads as a later declaration's: the bound [`KeyexprHead`]
+/// states, pinned here.
 ///
 /// # Control
 ///
 /// A word that does not carry the slot's generation reds the assertions on the first
-/// declaration's hold after the second declaration took its row; a generation wider or narrower
-/// than the handle's reds the last assertion.
+/// declaration's hold after the second declaration took its row; a slot taken again past its
+/// 65536th declaration reds the last assertions.
 #[test]
-fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_reuses() {
+fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/row/first").unwrap();
     let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
@@ -11331,7 +11338,7 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
     );
     assert_eq!(head.holds(), 2);
     assert_eq!(tables.retract_keyexpr(second.handle), Some(second.id));
-    // The slot taken again until its generation is the first declaration's once more.
+    // The slot taken again through every generation it serves.
     let mut last = second.handle;
     for _ in 2..=u32::from(u16::MAX) {
         let taken = tables.declare_keyexpr("demo/row/again").unwrap();
@@ -11343,14 +11350,14 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
         "65535 reuses: the generation has not come round"
     );
     let round = tables.declare_keyexpr("demo/row/round").unwrap();
-    assert_eq!(
-        round.handle, first.handle,
-        "the 65536th takes the first's generation"
+    assert_ne!(
+        round.handle.place(),
+        first.handle.place(),
+        "the row's slot is spent: the next declaration takes another"
     );
-    assert_eq!(head.retain(round.handle), Ok(()));
     assert!(
-        head.release_shared(first.handle),
-        "past the bound the stale hold reads as the new declaration's"
+        !head.release_shared(first.handle),
+        "the stale hold still lets go of nothing"
     );
 }
 
@@ -14589,16 +14596,17 @@ struct Asked<'k> {
 impl<'k> Asked<'k> {
     /// The ask as the tables take it.
     fn ask(&self) -> own_key::DeclareOrder<'k> {
-        own_key::DeclareOrder {
-            key: self.key,
-            stated: self.stated,
-            longest: crate::limit_binding::Quota::UNBOUNDED,
-            given: self.given,
-            given_own: self.given_own,
-            given_hands: self.given_hands,
-            links: self.links,
-            restricted: self.restricted,
-        }
+        let mut order = own_key::DeclareOrder::new(
+            self.key,
+            self.stated,
+            crate::limit_binding::Quota::UNBOUNDED,
+            self.given,
+            self.given_own,
+            self.given_hands,
+            self.restricted,
+        );
+        order.links = self.links;
+        order
     }
 }
 
@@ -14659,6 +14667,8 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         name: InterestName::whole("demo/f"),
         asks: own_key::Asking::Never,
         schema: None,
+        #[cfg(feature = "alloc")]
+        plain: None,
     })
 }
 
@@ -14772,15 +14782,16 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     use crate::session_tables::own_key::{
         HeldDeclaration, KeyStated, OwnPrefix, RefusedAt, Unnamed,
     };
-    let order = |key, stated, longest| own_key::DeclareOrder {
-        key,
-        stated,
-        longest,
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
-        links: RowLinks::ANY,
-        restricted: false,
+    let order = |key, stated, longest| {
+        own_key::DeclareOrder::new(
+            key,
+            stated,
+            longest,
+            KeyexprRef::default(),
+            KeyexprRef::default(),
+            false,
+            false,
+        )
     };
     let unnamed = own_stated(OwnPrefix::Whole, None, false);
     let named = own_stated(
@@ -14822,6 +14833,79 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
             "a key the caller declared is not measured: {why:?}"
         );
     }
+}
+
+/// An order cuts its key once, where it is made, and a write filter's Interest names the rest
+/// off that cut: past the filter's own declaration where the key is within the session's bound,
+/// the whole key where the cut refused it, an order the key step refuses before any Interest is
+/// asked. Turned red by a rest read off another cut than the order's (`DeclareOrder::new`,
+/// `DeclareOrder::rest`).
+#[test]
+fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
+    use crate::limit_binding::Quota;
+    use crate::session_tables::own_key::OwnPrefix;
+    use crate::wire_key::KeyText;
+    let named = |key, longest| {
+        let order = own_key::DeclareOrder::new(
+            key,
+            own_stated(OwnPrefix::NonWild, None, false),
+            longest,
+            KeyexprRef::default(),
+            KeyexprRef::default(),
+            false,
+            false,
+        );
+        let name = order.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole(key));
+        (name.mapping_id, name.suffix.map(KeyText::as_str))
+    };
+    assert_eq!(named("demo/a/**", Quota::UNBOUNDED), (7, Some("/**")));
+    assert_eq!(
+        named("demo/a/**", Quota::at_most(4)),
+        (7, Some("demo/a/**")),
+        "a key past the bound has no cut: its rest is the whole key"
+    );
+}
+
+/// An order moved onto another key reads that key alone: it is cut again, measured against the
+/// session's bound as an order made on it is, and keeps what it was made with beside the key, the
+/// links the take set among them. Turned red by `DeclareOrder::keyed` keeping the cut of the key
+/// it was made on, or the links `DeclareOrder::new` starts from.
+#[test]
+fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
+    use crate::limit_binding::Quota;
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    use crate::wire_key::KeyText;
+    let bound = Quota::at_most(8);
+    let mut given = own_key::DeclareOrder::new(
+        "demo/$*$*$*/a",
+        own_stated(OwnPrefix::NonWild, None, false),
+        bound,
+        KeyexprRef::default(),
+        KeyexprRef::default(),
+        false,
+        false,
+    );
+    assert_eq!(
+        given.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
+        "CONTROL: the text as given is past the bound"
+    );
+    given.links = RowLinks::keeping(crate::link_restriction::LinkRestriction::Only(0b10));
+    let form = given.keyed("demo/*/a", bound);
+    assert_eq!(form.key(), "demo/*/a");
+    assert_eq!(form.links, given.links, "the links the take set");
+    assert_eq!(
+        form.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Closed),
+        "the form is within the bound"
+    );
+    let name = form.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole("x"));
+    assert_eq!(
+        (name.mapping_id, name.suffix.map(KeyText::as_str)),
+        (7, Some("/*/a")),
+        "the rest past the form's own cut"
+    );
 }
 
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
@@ -14912,6 +14996,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             name: InterestName::whole("demo/f"),
             asks: own_key::Asking::Never,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         }
         .retract(),
         Ok(RetractAs::ById)
@@ -15270,6 +15356,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             name,
             asks: own_key::Asking::Always,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         })
     };
     let ask = |key, stated, given| Asked {
@@ -15342,6 +15430,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             name: InterestName::whole("demo/f/c"),
             asks: own_key::Asking::Always,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         })
     };
     let given = || ask("demo/f/c", KeyStated::Given { retraction: None }, given);
@@ -15360,6 +15450,195 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
         "an entity that does not send to its own session counts none of it"
+    );
+}
+
+/// A filter declared for its entity keeps, from its put, the entity's id in its facts and its plain
+/// way, its head written for the entity's own declaration, where that declaration names the key;
+/// on a key the caller named it keeps no way and no id, and asked none it keeps none. The
+/// declaration answers the words the key is lent in, the row's own, a subscriber's as a filter's.
+/// Turned red by facts left zero or holding another id, a way kept where no own declaration names
+/// the key, a head of another declaration, or a loan of other words (`SessionTables::declare`,
+/// `SessionTables::put_filter`, `PlainWay::of`, `EntityPlace::write`).
+#[cfg(feature = "alloc")]
+#[test]
+fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
+    use crate::link_restriction::RowLinks;
+    use crate::publish_options::PlainPutParams;
+    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    let mut tables = of_build::<Calls>();
+    let params = PlainPutParams {
+        destination: Locality::Remote,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    let filter = |key, plain| {
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            count_local: false,
+            count_peers: true,
+            name: InterestName::whole(key),
+            asks: own_key::Asking::Never,
+            schema: None,
+            plain,
+        })
+    };
+    let ask = |key, stated, given| Asked {
+        key,
+        stated,
+        given,
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        links: RowLinks::ANY,
+        restricted: false,
+    };
+    let own = own_stated(OwnPrefix::Whole, None, false);
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/p", own, KeyexprRef::default()),
+        filter("demo/p", Some(params)),
+    )
+    .expect("a filter with room");
+    let mine = made.own.expect("its own declaration");
+    assert_ne!(made.id, 0, "a filter's entity is numbered");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
+    let facts = unsafe { row.facts().as_ptr().read() };
+    assert_eq!(facts, [made.id as usize], "facts");
+    let way = row.plain().expect("a way kept from the put");
+    assert_eq!(way.params, params, "params");
+    #[cfg(feature = "codec-push")]
+    assert_eq!(
+        way.head,
+        crate::lent_push::PutHead::new(mine.id, crate::sample::QosLevel::DEFAULT),
+        "head"
+    );
+    assert_eq!(made.entity.loan, row.key_loan(), "loan");
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/q", own, KeyexprRef::default()),
+        filter("demo/q", None),
+    )
+    .expect("a second filter with room");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.plain().is_none(), "asked none, kept none");
+
+    let given = KeyexprRef {
+        id: mine.id,
+        row: mine.row,
+    };
+    let made = declare_in(
+        &mut tables,
+        ask("demo/p", KeyStated::Given { retraction: None }, given),
+        filter("demo/p", Some(params)),
+    )
+    .expect("a third filter with room");
+    let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.plain().is_none(), "a key the caller named keeps no way");
+    // SAFETY: as above.
+    let facts = unsafe { row.facts().as_ptr().read() };
+    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "no entity numbered");
+    assert_eq!(made.entity.loan, row.key_loan(), "its loan");
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/s", own, KeyexprRef::default()),
+        Entity::Listener(ListenerAsk::subscriber(Locality::Any, 7)),
+    )
+    .expect("a subscriber with room");
+    assert_eq!(
+        Some(made.entity.loan),
+        tables.entity_key_loan(made.entity.row),
+        "a subscriber's loan"
+    );
+}
+
+/// An entity's word names its row by the whole generation the row was taken at: read back while
+/// the row stands, and of no row once it went, nor for a word whose generation differs from the
+/// row's above the 16 bits a handle names. The CONTROL is the word read back as it was made.
+/// Turned red by `row_of_entity_word` comparing the low half alone, or answering for a row gone.
+#[test]
+fn an_entitys_word_names_its_row_by_the_whole_generation() {
+    let mut tables = of_build::<Calls>();
+    let sub = tables
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let row = DeclaredRow::of(sub.handle);
+    let word = tables.entity_word(row).expect("a standing entity's word");
+    assert_ne!(word, 0);
+    assert_eq!(tables.row_of_entity_word(word), Ok(row), "CONTROL");
+    let higher = word + (1 << 32);
+    assert_eq!(
+        tables.row_of_entity_word(higher),
+        Err(StaleWord::Unknown),
+        "the same low half, another generation"
+    );
+    assert!(tables.undeclare_subscriber(sub.handle).is_some());
+    assert_eq!(tables.row_of_entity_word(word), Err(StaleWord::Unknown));
+    assert_eq!(tables.entity_word(row), None, "no word of a row gone");
+}
+
+/// A word of no table, or of an index of zero, names no row; a key expression's row is named by
+/// its own table's word, which names no entity. Turned red by `DeclaredRow::in_word` reading a
+/// word of no table or of no index as a row.
+#[test]
+fn a_word_of_no_row_names_none() {
+    let mut tables = of_build::<Calls>();
+    let key = DeclaredRow::of(tables.declare_keyexpr("demo").unwrap().handle);
+    let key_word = tables.entity_word(key).expect("a key's word");
+    assert_eq!(tables.row_of_entity_word(key_word), Ok(key));
+    let sub = tables
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let word = tables
+        .entity_word(DeclaredRow::of(sub.handle))
+        .expect("CONTROL: an entity's word");
+    for refused in [word & !0xFFFF, word | (0x3F << ENTITY_WORD_TABLE_SHIFT)] {
+        assert_eq!(tables.row_of_entity_word(refused), Err(StaleWord::Unknown));
+    }
+}
+
+/// Tables seeded at the floor the tables before them left take their rows past every generation
+/// those took theirs at: a word of the earlier tables names no row of the later ones, even at the
+/// same place, and is told apart as one of an earlier session; the later tables' own word names
+/// their row (the CONTROL). Seeding is refused once the table added a slot. Turned red by a seed
+/// that leaves the slots added at generation zero (`Core::adopt`), or a floor not past the
+/// highest generation (`next_generation_floor`).
+#[test]
+fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
+    let mut before = of_build::<Calls>();
+    let kept = before
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let stale = before.entity_word(DeclaredRow::of(kept.handle)).unwrap();
+    let floor = before.next_generation_floor().expect("generations left");
+    assert_eq!(floor, 1, "past the generation of the row held");
+    assert!(!before.seed_generations(floor), "a table that added a slot");
+
+    let mut after = of_build::<Calls>();
+    assert!(after.seed_generations(floor));
+    let sub = after
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    assert_eq!(sub.handle.place(), kept.handle.place(), "the same place");
+    let row = DeclaredRow::of(sub.handle);
+    let word = after.entity_word(row).unwrap();
+    assert_eq!(after.row_of_entity_word(word), Ok(row), "CONTROL");
+    assert_eq!(
+        after.row_of_entity_word(stale),
+        Err(StaleWord::EarlierSession)
+    );
+    assert_eq!(
+        (word >> 16) as u32,
+        floor,
+        "the first row is taken at the floor"
     );
 }
 
@@ -15394,6 +15673,8 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 name: InterestName::whole(key),
                 asks,
                 schema: None,
+                #[cfg(feature = "alloc")]
+                plain: None,
             });
             let made = declare_routed(tables, given(key), filter, &mut move || {
                 router.expect("the router is read for the rule that asks it alone")
@@ -15526,6 +15807,8 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             name: InterestName::whole(key),
             asks,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         });
         let made = declare_routed(&mut tables, given(key), filter, side).expect("room");
         assert!(made.interest.is_some(), "{key}: its groups are asked");

@@ -931,6 +931,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-own",
  "wz-platform",
  "wz-session-core",
 ]
@@ -1042,6 +1043,13 @@ dependencies = [
  "wz-node-time",
  "wz-router-core",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
 ]
 
 [[package]]
@@ -1171,6 +1179,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "wz-admin",
+ "wz-own",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",

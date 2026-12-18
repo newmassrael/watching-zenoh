@@ -127,6 +127,9 @@ alloc = [
     "portable-atomic-util/alloc",
     # The heap's one body, every block of the runtime's own taken and given back through it.
     "dep:wz-heap",
+    # The ownership kernel the counts of the values the runtime keeps by holders are made of
+    # (`kept`).
+    "dep:wz-own",
     # The session core's own heap forms, when the session core is in the build: a
     # heap build that names `session-unicast` or `reassembly` beside `alloc` gets
     # the owned frame forms that code reads, as it did when `session-unicast`
@@ -380,7 +383,7 @@ close-tells-peers = ["session-unicast"]
 # names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
 # states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
-stream-socket-buffers = ["session-unicast"]
+stream-socket-buffers = ["session-unicast", "wz-session-core/stream-socket-buffers"]
 
 # DTLS links (`dtls/` locators): the locator of one, read at the socket address a UDP link is
 # reached at and written under its own scheme, and a datagram link whose socket seals each datagram
@@ -388,7 +391,14 @@ stream-socket-buffers = ["session-unicast"]
 # frame a record holds. None of it touches a heap, so a socket of either profile can seal its
 # datagrams; the links whose sessions a host opens and listens with are the heap's, with
 # `udp-listen` beside this. Without it a `dtls/` endpoint is a scheme the build does not carry.
-dtls = ["session-unicast", "wz-session-core/link-dtls"]
+# A DTLS link is made of the pre-shared key its endpoint states, so the build reads that key's
+# words (`carries-tls-psk-at-link`): a `tls/` endpoint of the `dtls` transport names its link past
+# them (`locator_text::dtls_address_of_tls`).
+dtls = [
+    "session-unicast",
+    "wz-session-core/link-dtls",
+    "wz-session-core/carries-tls-psk-at-link",
+]
 
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
@@ -742,6 +752,7 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 # profile (wz-runtime-tokio also pulls `wz-runtime-core/alloc`).
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false, optional = true }
 wz-heap = { path = "../wz-heap", optional = true }
+wz-own = { path = "../wz-own", optional = true }
 # R311ih — the runtime-agnostic core, the MCU mirror of the
 # wz-runtime-tokio -> wz-session-core edge. Optional + default-features =
 # false: only the `scouting-static` feature pulls it today (the

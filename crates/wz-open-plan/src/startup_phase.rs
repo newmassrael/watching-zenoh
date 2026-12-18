@@ -207,8 +207,8 @@ impl PhaseArm {
 /// for the role the session dials as.
 ///
 /// The two halves are the document's, and the loop that runs them is an engine's
-/// (`wz_runtime_tokio::startup_phase::drive_connect_phase_on`), the transcription of upstream's
-/// `connect_peers` fork (`zenoh/src/net/runtime/orchestrator.rs` @
+/// (`wz_runtime_tokio::startup_phase::drive_connect_phase_on`, or the cooperative engine's link
+/// walk), the transcription of upstream's `connect_peers` fork (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`).
 /// Nothing here re-derives the arithmetic, so a C open cannot drift from the
 /// router's connect phase.

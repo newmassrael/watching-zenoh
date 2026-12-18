@@ -88,8 +88,14 @@ impl StreamListen for Queue {
         SocketAddr::from(([0, 0, 0, 0], 7447))
     }
 
-    fn accept(&self) -> Result<Option<Conn>, LinkOpenError> {
-        Ok(self.0.borrow_mut().pop_front())
+    fn accept(&self, into: &mut Option<Conn>) -> Taken {
+        match self.0.borrow_mut().pop_front() {
+            Some(conn) => {
+                *into = Some(conn);
+                Taken::Link
+            }
+            None => Taken::Nothing,
+        }
     }
 }
 
@@ -414,7 +420,7 @@ fn a_listener_answers_the_request_and_yields_the_link() {
     net.inbox.borrow_mut().extend(&request[..len - 1]);
     dial.queue.borrow_mut().push_back(Conn(Rc::clone(&net)));
     assert!(
-        listener.accept().expect("no failure").is_none(),
+        listener.accepted().expect("no failure").is_none(),
         "half a request"
     );
     assert!(net.outbox.borrow().is_empty());
@@ -430,7 +436,7 @@ fn a_listener_answers_the_request_and_yields_the_link() {
     let mut frame = alloc::vec![0x82, 0x83, 1, 2, 3, 4, b'a', b'b', b'c'];
     apply_mask(&mut frame[6..], [1, 2, 3, 4]);
     net.inbox.borrow_mut().extend(frame);
-    let link = listener.accept().expect("no failure").expect("the link");
+    let link = listener.accepted().expect("no failure").expect("the link");
     let mut expected = [0u8; 256];
     let expected_len = write_response(&mut expected, &accept_value(&key)).expect("room");
     assert_eq!(&net.outbox.borrow()[..], &expected[..expected_len]);
@@ -455,20 +461,20 @@ fn a_listener_lets_go_of_a_bad_or_silent_connection() {
         .borrow_mut()
         .extend(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".iter());
     dial.queue.borrow_mut().push_back(Conn(Rc::clone(&bad)));
-    assert!(listener.accept().expect("no failure").is_none());
+    assert!(listener.accepted().expect("no failure").is_none());
     assert!(bad.outbox.borrow().is_empty());
 
     let silent = Rc::new(Net::default());
     dial.queue.borrow_mut().push_back(Conn(Rc::clone(&silent)));
-    assert!(listener.accept().expect("no failure").is_none());
+    assert!(listener.accepted().expect("no failure").is_none());
     assert!(listener.input_wait().is_none(), "a handshake under way");
     dial.net.now_us.set(OPEN_WAIT_US);
-    assert!(listener.accept().expect("no failure").is_none());
+    assert!(listener.accepted().expect("no failure").is_none());
     let key = client_key(b"the sample nonce");
     let mut request = [0u8; 256];
     let len = write_request(&mut request, SERVER, &key).expect("room");
     silent.inbox.borrow_mut().extend(&request[..len]);
-    assert!(listener.accept().expect("no failure").is_none());
+    assert!(listener.accepted().expect("no failure").is_none());
     assert!(
         silent.outbox.borrow().is_empty(),
         "a connection let go is not answered"
@@ -492,7 +498,7 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
         dial.queue.borrow_mut().push_back(Conn(Rc::clone(net)));
     }
     for _ in 0..3 {
-        assert!(listener.accept().expect("no failure").is_none());
+        assert!(listener.accepted().expect("no failure").is_none());
     }
     assert_eq!(dial.queue.borrow().len(), 1, "the third waits on the port");
     assert_eq!(Rc::strong_count(&nets[0]), 2, "the first handshake is held");
@@ -510,7 +516,7 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
     let mut request = [0u8; 256];
     let len = write_request(&mut request, SERVER, &key).expect("room");
     nets[1].inbox.borrow_mut().extend(&request[..len]);
-    assert!(listener.accept().expect("no failure").is_some());
+    assert!(listener.accepted().expect("no failure").is_some());
     assert_eq!(
         dial.queue.borrow().len(),
         1,
@@ -519,7 +525,7 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
     assert_eq!(Rc::strong_count(&nets[0]), 2, "the first goes on");
 
     nets[2].inbox.borrow_mut().extend(&request[..len]);
-    let link = listener.accept().expect("no failure");
+    let link = listener.accepted().expect("no failure");
     assert!(dial.queue.borrow().is_empty(), "the queued one is taken");
     assert!(link.is_some(), "and its handshake answered");
     let mut expected = [0u8; 256];
@@ -538,7 +544,7 @@ fn a_listener_of_no_rows_takes_no_connection() {
         .expect("a listener");
     let net = Rc::new(Net::default());
     dial.queue.borrow_mut().push_back(Conn(Rc::clone(&net)));
-    assert!(listener.accept().expect("no failure").is_none());
+    assert!(listener.accepted().expect("no failure").is_none());
     assert_eq!(dial.queue.borrow().len(), 1);
     assert!(listener.input_wait().is_none());
     assert!(!listener.asked_when_ready(), "asked at every step");

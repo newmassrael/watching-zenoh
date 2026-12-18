@@ -66,7 +66,7 @@
  *
  * THE JSON SHAPE IS NOT FROZEN. Field names are wz's walker names and may
  * gain siblings as walkers are added. Read by name and tolerate unknown
- * keys — that forward-compatibility is the reason this ABI hands back a
+ * keys -- that forward-compatibility is the reason this ABI hands back a
  * self-describing document instead of a struct tree. wz_dissect_abi_version
  * moves when a SYMBOL or the memory rule changes, never when the JSON gains
  * fields.
@@ -83,7 +83,7 @@
  * here would only ever be a copy. (The envelope carries one more key for a
  * document that declares planes -- see the paragraph on planes below.) The names are "census",
  * "fields", "summary", "readable_surfaces", "selector_diagnose", "selector_bind",
- * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "declarations_from_proto_many", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" — one per function group, because a consumer calls the
+ * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "declarations_from_proto_many", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" -- one per function group, because a consumer calls the
  * function it wants and a single library-wide number would tell a reader of the
  * census that a document it never calls had moved.
  *
@@ -92,22 +92,22 @@
  * defined not to move for either. The document revision is the number that
  * does. A key never leaves without the revision before it having emitted it
  * alongside its replacement, so a consumer pinned to a revision always has one
- * revision's notice: read the revision, and refuse — or re-check — a value you
+ * revision's notice: read the revision, and refuse -- or re-check -- a value you
  * were not written against.
  *
  * AND IT MOVES FOR A WIDENED VALUE VOCABULARY, which is a second break
  * the two rules above left with no number. Some keys carry a string drawn from
  * a CLOSED SET this library owns, and a consumer switches on it. When that set
  * gains a word, no key is renamed and none is removed, so every rule above is
- * satisfied while the switch falls through to its own default — on a record the
+ * satisfied while the switch falls through to its own default -- on a record the
  * library described perfectly well. Measured: one revision added `not_on_the_wire` as
  * an eighth `payload_decode.state`, REPLACING what had been reported as
  * `no_payload` for SHM records, and nothing moved.
  *
- * ⚠ THE ASYMMETRY IS THE OPPOSITE OF THE KEY SET'S, and reading it the other
+ * WARNING: THE ASYMMETRY IS THE OPPOSITE OF THE KEY SET'S, and reading it the other
  * way round is the mistake to avoid. For KEYS the dangerous direction is
  * removal and an addition is safe. For VALUES the dangerous direction is
- * ADDITION — a word that leaves only makes one of your arms unvisited, while a
+ * ADDITION -- a word that leaves only makes one of your arms unvisited, while a
  * word that arrives is one your switch has no arm for. So there is no
  * announce-then-drop dance for values: the revision itself IS the notice, and
  * it moves in the round the word is added.
@@ -180,7 +180,7 @@
  *                    line with no addressing at all, whose key is empty in
  *                    every field).
  *
- * ⚠ READ `addr` THROUGH IT. The spelling depends on the link, and there is one
+ * WARNING: READ `addr` THROUGH IT. The spelling depends on the link, and there is one
  * rule per kind rather than one rule with exceptions:
  *
  *     `tcp` / `udp`  an IP address -- dotted quad for four bytes, RFC 5952
@@ -199,7 +199,7 @@
  * it asked specifically that it NOT be inferred from the endpoint shape, and it
  * is not: the library records the link kind where the frame is decapsulated.
  *
- * ⚠ AND `vsock` MOVED AT CENSUS REVISION 9 / FIELD-DOCUMENT REVISION 8, with no
+ * WARNING: AND `vsock` MOVED AT CENSUS REVISION 9 / FIELD-DOCUMENT REVISION 8, with no
  * key changing. That same inference reached one family over: an 8-byte
  * little-endian context id read as four hex groups, so cid 2 printed
  * `"addr":"200:0:0:0"` -- a well-formed IPv6 address, and therefore the kind of
@@ -208,7 +208,7 @@
  * is exactly what the revision number is for: pin it, and refuse a document
  * whose revision you have not read this paragraph for.
  *
- * ⚠ AND AN IPv6 `addr` MOVED AT CENSUS REVISION 14 / FIELD-DOCUMENT REVISION
+ * WARNING: AND AN IPv6 `addr` MOVED AT CENSUS REVISION 14 / FIELD-DOCUMENT REVISION
  * 18, with no key changing. Sixteen bytes were written as eight hex groups
  * with no `::`, so the loopback read `"addr":"0:0:0:0:0:0:0:1"`. They are RFC
  * 5952's text now -- lower case, no leading zeros, the longest run of two or
@@ -269,14 +269,14 @@
  *
  * @values fields kind
  *
- * ⚠ READ THE COMPANION KEY OFF THE WORD, not off the arms that happen to
+ * WARNING: READ THE COMPANION KEY OFF THE WORD, not off the arms that happen to
  * share one. `opaque` is the arm no capture in the wz tree produces, so a
  * consumer whose goldens come from real traffic meets it first in the field --
  * which is how the surface that asked for this vocabulary came to be missing
  * it. It is also why the words are reported from the library's own variant
  * walk rather than from anything observed.
  *
- * ⚠ AND IT IS NOT THE CENSUS `kind`. Same spelling, different closed set,
+ * WARNING: AND IT IS NOT THE CENSUS `kind`. Same spelling, different closed set,
  * different document: on an interest row the word is `subscriber`, `queryable`
  * or `liveliness_token`.
  *
@@ -372,7 +372,7 @@
  * It is emitted rather than omitted so a missing key cannot be confused with a
  * build that stopped reporting one.
  *
- * ⚠ Those three were one silence until revision 9, and the key below is what
+ * WARNING: Those three were one silence until revision 9, and the key below is what
  * separates them. Do not tell them apart by inspection.
  *
  * AND WHY, at field-document revision 9.
@@ -741,7 +741,7 @@
  *
  * @values fields keyexpr_mapping
  *
- * ⚠ REVISION 9 ALSO MOVED WHICH REFERENCES RESOLVE AT ALL, under a stationary
+ * WARNING: REVISION 9 ALSO MOVED WHICH REFERENCES RESOLVE AT ALL, under a stationary
  * `keyexpr`, and no `value_families` row can say so. Until it, this document
  * folded a keyexpr id space PER FLOW, while a zenoh session with
  * `transport/unicast/max_links` above 1 spreads one id space over several
@@ -1127,7 +1127,7 @@
  * whose headers have the bit, and on the `wire_expr` extension of an
  * undeclaration, which carries it in its own flags byte.
  *
- * ⚠ A DeclareKeyExpr HAS NO M BIT. Bit 6 of its header is reserved, so its
+ * WARNING: A DeclareKeyExpr HAS NO M BIT. Bit 6 of its header is reserved, so its
  * `keyexpr` node holds `id`, `suffix_len` and `suffix` and NO `mapping`: the
  * wire does not say which table the scope of a declared key expression
  * indexes, and the two upstream implementations answer it differently (zenoh
@@ -1182,7 +1182,7 @@
  * role. The rule above holds for the `tcp`, `udp`, `raweth` and `vsock` flows
  * these documents render (a serial line is rendered by none of them).
  *
- * ⚠ AN EMPTY `carried` IS A STATEMENT. A transport MID this build does not name
+ * WARNING: AN EMPTY `carried` IS A STATEMENT. A transport MID this build does not name
  * walks as the `Unknown` group -- the row says so under `name` -- and gets no
  * entry here, because `Unknown` is not a message and putting it in this
  * vocabulary would make the set something other than what the wire constants
@@ -1226,7 +1226,7 @@
  * makes the key a DISCRIMINANT. A scouting row has no session frame and
  * carries `"above_transport":null`.
  *
- * ⚠ THE SPANS UNDER `reassembled` ARE NOT CAPTURE OFFSETS. They index the
+ * WARNING: THE SPANS UNDER `reassembled` ARE NOT CAPTURE OFFSETS. They index the
  * buffer the chain was joined in, which exists only inside the reader, and the
  * row's own `offset_space` is untouched -- it still says where the FRAGMENT
  * stands, which stays measured. Do not add the two.
@@ -1354,7 +1354,7 @@
  *
  * @values census sender_end
  *
- * ⚠ AN INTEGER A JSON NUMBER WOULD MISREAD IS A STRING (field document 23, and
+ * WARNING: AN INTEGER A JSON NUMBER WOULD MISREAD IS A STRING (field document 23, and
  * the same rule in the other documents below). A 64-bit integer that this
  * library reads off the wire or off a clock is written as a bare number while
  * every JSON reader holds it exactly, which is up to 2^53 - 1 (9007199254740991),
@@ -1978,11 +1978,11 @@
  * two apart: `null` means "no answer", an empty table means "the answer is
  * none".
  *
- * ⚠ THE TRAP THIS CLOSES, and a consumer had already fallen into it: `null`
+ * WARNING: THE TRAP THIS CLOSES, and a consumer had already fallen into it: `null`
  * carries no keys, so nothing inside an absent plane says it is one. Every
  * plane this build CAN feed carries `narrowed_by_selector`, and reading that as
  * "the mark of a plane" works right up to the build that cannot feed it. What
- * was left was the guess "a top-level null is an absent plane" — true of this
+ * was left was the guess "a top-level null is an absent plane" -- true of this
  * library, promised by nothing, and it would stop being true the day a
  * non-plane key went null.
  *
@@ -1994,7 +1994,7 @@
  *
  * A key in that list is a plane: `null` means this build cannot feed it. A key
  * NOT in it is not a plane and is NEVER null. In the document rather than
- * behind a second function on purpose — what this function hands you is an owned
+ * behind a second function on purpose -- what this function hands you is an owned
  * string you may store, forward or compare against one you took earlier, and a
  * plane list fetched separately could be paired with a document from another
  * build with nothing able to notice. Here the list and the revision travel
@@ -2003,8 +2003,8 @@
  * A document that declares no plane OMITS the key rather than carrying an empty
  * list, and that silence is safe to read for the same reason: no document may
  * emit a PLANE it has not declared, in either shape you would recognise one by
- * — a top-level `null`, or a top-level object carrying `narrowed_by_selector`
- * — so a document with no `planes` key can never hand you an ambiguous one.
+ * -- a top-level `null`, or a top-level object carrying `narrowed_by_selector`
+ * -- so a document with no `planes` key can never hand you an ambiguous one.
  * `every_top_level_null_is_a_declared_plane` holds that over all six.
  *
  * A later revision widened this sentence and the arm behind it in the same change. It read
@@ -2049,7 +2049,7 @@
  * rather than as a missing key. A list says the word is a DISCRIMINANT, and
  * gives every SHAPE that word's object is emitted in.
  *
- * ⚠ A LIST OF SHAPES AND NOT ONE SHAPE, because a word does not always fix the
+ * WARNING: A LIST OF SHAPES AND NOT ONE SHAPE, because a word does not always fix the
  * whole object. `fields[].offset_space == "stream_byte"` arrives in two shapes,
  * with `payload_decode` and without, because that plane is present only when
  * you supplied a format map -- so the word decides `message_at` and does not
@@ -2131,7 +2131,7 @@
  * directions, so a family reclassified later cannot arrive unmarked and a
  * marker cannot outlive the family it names.
  *
- * ⚠ THE CENSUS'S FIVE ARE PASSENGERS BECAUSE ITS ROW EMITTERS ARE
+ * WARNING: THE CENSUS'S FIVE ARE PASSENGERS BECAUSE ITS ROW EMITTERS ARE
  * STRAIGHT-LINE, not because nobody looked: every row writes every key and puts
  * `null` where a value does not apply. That is a measured property of this
  * build, held by `the_declared_carries_axis_is_the_one_the_emitters_render`
@@ -2145,7 +2145,7 @@
  *     "offset_space":"stream_byte","first_anchor":43,"first_packet":43
  *
  * `first_packet` was the old name and it was WRONG on a stream link, where
- * the value is a byte offset — `offset_space` beside it has said so since the
+ * the value is a byte offset -- `offset_space` beside it has said so since the
  * revision before. `first_anchor` is the name, and it is the one the
  * throughput rows already used.
  *
@@ -2155,7 +2155,7 @@
  * nothing from revision 3, which is what the notice was for. Read
  * `first_anchor`.
  *
- * Revision 3 also ADDS `anchor_intervals` to each throughput row — one extent
+ * Revision 3 also ADDS `anchor_intervals` to each throughput row -- one extent
  * per coordinate space that contributed, with the record count in each. A row
  * folds every flow and both directions, so `anchors_exact:false` says the
  * pair covers only part of it; the intervals say which parts there are and
@@ -2168,7 +2168,7 @@
  *     "anchors_exact":true
  *
  * `last_anchor` is the anchor of the LAST message that named this node. The
- * node plane is CUMULATIVE — a node that goes away is never removed from it —
+ * node plane is CUMULATIVE -- a node that goes away is never removed from it --
  * so with a first anchor alone "this node is gone" could not be asked of this
  * document at all, and comparing two censuses could not answer it either: the
  * earlier node set is always a subset of the later one. A node whose
@@ -2181,10 +2181,10 @@
  * same way: a node is named on many flows, an anchor is a coordinate in ONE
  * space, and a node seen both on a UDP flow and inside a TCP stream has two
  * numbers that cannot bound one interval. `false` means the pair covers only
- * the observations in the space `offset_space` names — so treat the pair as an
+ * the observations in the space `offset_space` names -- so treat the pair as an
  * interval only when this is `true`.
  *
- * ⚠ Revision 10 also CHANGES A VALUE without moving its key. `offset_space` on
+ * WARNING: Revision 10 also CHANGES A VALUE without moving its key. `offset_space` on
  * a node first named by a HELLO used to report whichever space the reader's
  * last message list was in; it now reports `"packet"`, which is what a
  * scouting datagram's anchor has always been. A consumer that stored node
@@ -2198,8 +2198,8 @@
  * Until this revision the observer keyed each id space by the FLOW, so a
  * `DeclKexpr` sent on the link that was dialled first and a record referencing
  * that alias sent on the second landed in different tables and NEITHER
- * resolved. It never cross-resolved — the error was always in the safe
- * direction — but on a two-link session every reference published after the
+ * resolved. It never cross-resolved -- the error was always in the safe
+ * direction -- but on a two-link session every reference published after the
  * second link came up was reported unresolved.
  *
  * The unit is now the session, grouped by the zid pair the handshake named.
@@ -2208,7 +2208,7 @@
  * already holds joins that transport instead of making a new one. Two DIFFERENT
  * sessions still get separate spaces, so their colliding ids stay unrelated.
  *
- * ⚠ SO VALUES MOVE UNDER STATIONARY KEYS, and on a multilink capture they move
+ * WARNING: SO VALUES MOVE UNDER STATIONARY KEYS, and on a multilink capture they move
  * a lot: rows appear in `keyexprs.rows[]` that revision 10 reported as
  * unresolved, and `unresolved_records` falls. If you stored counts from an
  * earlier revision, they are not comparable across this boundary.
@@ -2217,19 +2217,19 @@
  *
  *     {"space":"a","id":7,"references":41,"cause":"no_session"}
  *
- * `no_declaration` — the session was named and nothing on it declared the id.
+ * `no_declaration` -- the session was named and nothing on it declared the id.
  * The gap is real: look for a lost batch, or a capture that began after the
  * declaration.
  *
- * `no_session` — the flow this reference travelled on never showed a two-sided
+ * `no_session` -- the flow this reference travelled on never showed a two-sided
  * handshake, so the observer could not attribute it to a session at all. It
  * still resolves that flow's OWN declarations, exactly as before, but a
  * sibling link of the same session is a space it cannot join. This is what a
  * capture started mid-session looks like, and it is the arm that says "start
  * capturing earlier", not "hunt for a missing declaration".
  *
- * Folded into one `unresolved` count — which is all revision 10 could give
- * you — those two are indistinguishable, and the consumer report that asked
+ * Folded into one `unresolved` count -- which is all revision 10 could give
+ * you -- those two are indistinguishable, and the consumer report that asked
  * for this had derived exactly that: the acceptance is not that multilink
  * resolves, it is that what STILL does not resolve says which of the two it is.
  *
@@ -2279,7 +2279,7 @@
  * reinterpretation of the old one. That rule stands.
  *
  * ABI revision 12 USED AN EXCEPTION TO IT, ONCE, AND THIS PARAGRAPH IS THE
- * RECORD OF WHY — because an exception nobody wrote down is read by the next
+ * RECORD OF WHY -- because an exception nobody wrote down is read by the next
  * person as a precedent, and this one is not.
  *
  * The struct's name ended in _v1 for one day. ABI revision 12 renamed it to
@@ -2303,7 +2303,7 @@
  * wz_dissect_abi_version() is the instrument: a consumer pinned to 11 meets 12
  * and parts company there, which is the whole mechanism. A version suffix on
  * the type was a SECOND marker for the same fact, and two markers for one fact
- * are two things that can disagree — which is why the suffix is gone rather
+ * are two things that can disagree -- which is why the suffix is gone rather
  * than incremented.
  *
  * THREE KINDS OF NOT-KNOWING, AND THEY ARE DIFFERENT ANSWERS.
@@ -2314,16 +2314,16 @@
  * THIRD, it belongs to every family here, and until this paragraph it was
  * nowhere:
  *
- *   1. THIS READER FAILED — a value the library reports because it could not
+ *   1. THIS READER FAILED -- a value the library reports because it could not
  *      decode. `WZ_DISSECT_KIND_UNDECODABLE`. About wz.
- *   2. THE WIRE CARRIED SOMETHING THIS BUILD DOES NOT KNOW — a value the
+ *   2. THE WIRE CARRIED SOMETHING THIS BUILD DOES NOT KNOW -- a value the
  *      library reports because the traffic was strange.
  *      `WZ_DISSECT_KIND_UNKNOWN`. About the network.
- *   3. YOUR SWITCH FELL THROUGH TO ITS DEFAULT — the library reported a value
+ *   3. YOUR SWITCH FELL THROUGH TO ITS DEFAULT -- the library reported a value
  *      THIS HEADER does not list, because the library is NEWER than the header
  *      you compiled against. About the two of us, and about nothing else.
  *
- * ⚠ THE THIRD MUST NOT BE FOLDED INTO THE SECOND. Reporting "the wire sent
+ * WARNING: THE THIRD MUST NOT BE FOLDED INTO THE SECOND. Reporting "the wire sent
  * something strange" about an ordinary message whose only fault is being newer
  * than your header is a confident wrong answer, and a confident wrong answer
  * is worse here than silence.
@@ -2680,13 +2680,13 @@ int wz_dissect_transport_message_in(const char *context_json,
  * log it writes this document byte for byte. Kept and still linkable. */
 int wz_dissect_pcap_summary(const unsigned char *bytes, size_t len, char **out);
 
-/* ABI revision 2 — the same summary, read under BOUNDED memory.
+/* ABI revision 2 -- the same summary, read under BOUNDED memory.
  *
  * wz_dissect_pcap_summary states no caps, so nothing in its
  * health.dropped_by_limits group can ever be non-zero however large the
  * capture is. This one reads under wz's live-tap preset, which is the
  * configuration whose caps bite, so a caller whose memory is finite has a
- * function — and what the bound cost is reported through that same group rather
+ * function -- and what the bound cost is reported through that same group rather
  * than discarded quietly.
  *
  * A NAMED PRESET and not a limits struct: this ABI hands back a
@@ -2769,7 +2769,7 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
                                   int limits, const unsigned char *keylog,
                                   size_t keylog_len, char **out);
 
-/* ABI revision 3 — the ANALYSIS planes, which this ABI could not
+/* ABI revision 3 -- the ANALYSIS planes, which this ABI could not
  * reach at all: the keyexpr plane (which keys carry the traffic, with
  * subtree rollups and the declarations still unresolved), the node plane
  * (the capture keyed by zid, and the links where both ends named
@@ -2781,7 +2781,7 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
  * cardinal that stood here: ask the document, whose envelope carries the
  * plane list under `planes`.
  *
- * They were never missing from the library — every one was compiled in and
+ * They were never missing from the library -- every one was compiled in and
  * had no symbol. What was
  * missing is the function, and a capability a consumer cannot call is one it
  * does not have.
@@ -2790,7 +2790,7 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
  * of this; ask for the one you want. Four walks of every frame is what this
  * costs, which is why it is a call and not part of the summary.
  *
- * `exchanges` and `payloads` are `null` — not an empty table — in a build
+ * `exchanges` and `payloads` are `null` -- not an empty table -- in a build
  * whose decoder cannot see the records they correlate. A plane that cannot
  * be fed is absent rather than empty, and `{"rows":[]}` would tell you this
  * capture had no queries in it.
@@ -2803,7 +2803,7 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
  * successors, so this line cannot go stale unnoticed.) */
 int wz_dissect_pcap_census(const unsigned char *bytes, size_t len, char **out);
 
-/* ABI revision 7 — the same planes, read under BOUNDED memory.
+/* ABI revision 7 -- the same planes, read under BOUNDED memory.
  *
  * The pairing wz_dissect_pcap_summary_bounded made for the transport
  * document, made here for the analysis one, and this is the half a live tap
@@ -3189,7 +3189,7 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * prefix as well and does not carry the key: ask the selection or the census
  * function which prefix was ambiguous. */
 
-/* ABI revision 4 — the same census, NARROWED by a selector in wz's own
+/* ABI revision 4 -- the same census, NARROWED by a selector in wz's own
  * filter language: `field op value` terms (key == robot/pose, kind == query,
  * bytes > 100, delay >= 10, ...) joined with and / or / not and parentheses.
  * The key term takes zenoh's own keyexpr wildcards; they are not spelled out
@@ -4398,7 +4398,7 @@ int wz_dissect_pcap_transfers(const unsigned char *bytes, size_t len,
                               const unsigned char *keylog, size_t keylog_len,
                               char **out);
 
-/* ABI revision 4 — compile a selector and say what is wrong with it,
+/* ABI revision 4 -- compile a selector and say what is wrong with it,
  * without a capture.
  *
  * Returns WZ_DISSECT_OK for any readable text and writes a JSON verdict:
@@ -4553,7 +4553,7 @@ int wz_dissect_selector_diagnose(const char *selector, char **out);
  * The first refusing term is the one reported. The table is judged before the
  * selector, so a bad table is reported whatever the selector says.
  *
- * ⚠ A bound term is an ordinary `zid` term, and a `zid` of eight or more digits
+ * WARNING: A bound term is an ordinary `zid` term, and a `zid` of eight or more digits
  * that does not spell a node of the capture in full is read as a PREFIX (see THE
  * SELECTOR LANGUAGE). A zid zenoh generated is 32 digits and cannot be one; a
  * shorter id you configured yourself is read as a prefix when its node is absent
@@ -4792,7 +4792,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * @carries selector_fields kind discriminant */
 int wz_dissect_selector_fields(char **out);
 
-/* ABI revision 5 — THE FIELD LAYER: every message in the capture,
+/* ABI revision 5 -- THE FIELD LAYER: every message in the capture,
  * dissected into the byte ranges it was decoded from.
  *
  * The summary above tells you to "walk the flows, then expand the messages
@@ -4836,7 +4836,7 @@ int wz_dissect_selector_fields(char **out);
 int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
                            size_t max_messages_shown_per_flow, char **out);
 
-/* ABI revision 6 — THE FIELD LAYER WITH THE APPLICATION PAYLOADS DECODED,
+/* ABI revision 6 -- THE FIELD LAYER WITH THE APPLICATION PAYLOADS DECODED,
  * under a mapping you declare.
  *
  * The command line decoded payloads first, and this ABI could
@@ -5318,7 +5318,7 @@ int wz_dissect_pcap_fields_with_payloads(const unsigned char *bytes, size_t len,
                                          size_t max_messages_shown_per_flow,
                                          const char *declarations, char **out);
 
-/* ABI revision 10 — THE FIELD LAYER UNDER A CEILING, with both of its
+/* ABI revision 10 -- THE FIELD LAYER UNDER A CEILING, with both of its
  * other axes as arguments.
  *
  * The summary has had a bounded form since ABI 2 and the census since ABI 7.
@@ -5364,14 +5364,14 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
                                    const char *declarations, int limits,
                                    char **out);
 
-/* ABI revision 17 — THE FIELD DOCUMENT OVER THE MESSAGES A SELECTOR PICKS,
+/* ABI revision 17 -- THE FIELD DOCUMENT OVER THE MESSAGES A SELECTOR PICKS,
  * with each row saying which way it went.
  *
  * The join of the two functions above it. The census functions took a selector and
  * answered with COUNTS; the field functions emitted rows and took none. A
  * consumer wanting "show me the messages this selector matches" had one
  * option left, which was to take every row back and apply the selector again
- * on its own side — a second implementation of this library's selector
+ * on its own side -- a second implementation of this library's selector
  * language, living in the caller, disagreeing with this one eventually.
  *
  * Given a selector, each message object gains a "selected" key with ONE OF
@@ -5575,7 +5575,7 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * the rows shown are a floor. Ask the census function for the totals.
  *
  * @bound limits work-ceiling -- the WALK is bounded, and what it cost is in
- * dropped_by_limits. ⚠ A ceiling that bit under a selector is the case this
+ * dropped_by_limits. WARNING: A ceiling that bit under a selector is the case this
  * function most needs a reader to notice: rows the walk never reached are absent
  * rather than unmatched, and "three matched" is not "three matched of what
  * you were shown". */
@@ -5585,7 +5585,7 @@ int wz_dissect_pcap_fields_where_limited(const unsigned char *bytes, size_t len,
                                          const char *declarations, int limits,
                                          char **out);
 
-/* ABI revision 6 — compile a declaration text and say what is wrong with
+/* ABI revision 6 -- compile a declaration text and say what is wrong with
  * it, WITHOUT a capture.
  *
  * Always returns WZ_DISSECT_OK for readable text and writes a verdict:
@@ -7595,11 +7595,11 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
                                     int framing, const char *sn_resolution,
                                     const char *profile_json, char **out);
 
-/* ABI revision 9 — what this build can READ, without a capture.
+/* ABI revision 9 -- what this build can READ, without a capture.
  *
- * Writes {"link_types":"0 NULL, 1 ETHERNET, …",
- *         "ext_bodies":{"zbuf":"Auth/pubkey, …","z64":"Declare/node_id, …"},
- *         "payload_field_types":"u8, i8, u16le, …",
+ * Writes {"link_types":"0 NULL, 1 ETHERNET, ...",
+ *         "ext_bodies":{"zbuf":"Auth/pubkey, ...","z64":"Declare/node_id, ..."},
+ *         "payload_field_types":"u8, i8, u16le, ...",
  *         "payload_formats":["cbor","json","protobuf","text"]}
  *
  * Revision 5 -- `payload_formats` is the list of payload formats this build
@@ -7611,7 +7611,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * a later build may list more. An addition; nothing retires.
  *
  * Revision 6 -- `functions` lists every pcap function this ABI exports, in
- * declaration order, each as {"name":…,"subsumed_by":…}:
+ * declaration order, each as {"name":...,"subsumed_by":...}:
  * `subsumed_by` names the function that answers the same question with more
  * arguments, and is null for a function that is the current shape. A program
  * choosing which function to call reads it here or beside the declaration. The
@@ -7627,7 +7627,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
  *     "value_families":[{"name":"fields","revision":103,"key":"state",
- *                        "values":["decoded","encoding_mismatch",…]}, …]
+ *                        "values":["decoded","encoding_mismatch",...]}, ...]
  *
  * every key in every document whose VALUE this build draws from a closed set,
  * with that set. `name` and `revision` say which document and which revision of
@@ -7652,7 +7652,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * `--help` gives. */
 int wz_dissect_readable_surfaces(char **out);
 
-/* ── ABI revision 11 — THE LIVE FUNCTION ─────────────────────────────────────
+/* -- ABI revision 11 -- THE LIVE FUNCTION -------------------------------------
  *
  * Every function above takes a whole capture and hands back a document. That is
  * right for a FILE, which ends, and wrong for a LINK, which does not: a
@@ -7695,7 +7695,7 @@ typedef struct wz_dissect_live wz_dissect_live;
  * @unknown NO not-an-enumeration */
 #define WZ_DISSECT_NO_TIMESTAMP UINT64_MAX
 
-/* wz_dissect_record.kind — the message kinds. Derived from the decoder's
+/* wz_dissect_record.kind -- the message kinds. Derived from the decoder's
  * own variants, so a kind this build gained
  * appears here and in that match on the same commit.
  *
@@ -7739,7 +7739,7 @@ typedef struct wz_dissect_live wz_dissect_live;
 #define WZ_DISSECT_KIND_HELLO 11
 #define WZ_DISSECT_KIND_UNKNOWN 255
 
-/* wz_dissect_record.origin — which of a flow's message lists this came
+/* wz_dissect_record.origin -- which of a flow's message lists this came
  * out of. A flow can carry several at once (a UDP conversation may hold
  * cleartext datagrams AND messages recovered from inside QUIC), and they
  * are different lists rather than one interleaved one.
@@ -7770,7 +7770,7 @@ typedef struct wz_dissect_live wz_dissect_live;
  * says -- which is what they are. */
 #define WZ_DISSECT_ORIGIN_SCOUTING 6
 
-/* wz_dissect_record.anchor_space — how to read `anchor`. They are small
+/* wz_dissect_record.anchor_space -- how to read `anchor`. They are small
  * numbers either way and cannot be told apart by looking, which is why the
  * record says. A PACKET index must not be added to anything.
  *
@@ -7786,7 +7786,7 @@ typedef struct wz_dissect_live wz_dissect_live;
 #define WZ_DISSECT_ANCHOR_PACKET 0
 #define WZ_DISSECT_ANCHOR_STREAM_BYTES 1
 
-/* wz_dissect_record.flags — zero for an ordinary message.
+/* wz_dissect_record.flags -- zero for an ordinary message.
  *
  * This family answers not-knowing DIFFERENTLY from the enumerated
  * ones, which is why it gets its own policy rather than a reserved member. A
@@ -8211,7 +8211,7 @@ int wz_dissect_live_push(wz_dissect_live *h, unsigned int link_type,
                          uint64_t ts_ns, const unsigned char *bytes,
                          size_t len);
 
-/* ── (ABI 57) — KEYS FOR A HANDLE THAT IS ALREADY OPEN ───────────────────
+/* -- (ABI 57) -- KEYS FOR A HANDLE THAT IS ALREADY OPEN -------------------
  *
  * Hand the handle an NSS key log, so the TLS and QUIC flows it names are
  * decrypted. `keylog` is the BYTES of the log, the text an SSLKEYLOGFILE
@@ -8281,7 +8281,7 @@ int wz_dissect_live_push(wz_dissect_live *h, unsigned int link_type,
 int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
                                size_t len, size_t *connections);
 
-/* ── ABI revision 15 — A CONTAINER THAT IS STILL BEING WRITTEN ───────────
+/* -- ABI revision 15 -- A CONTAINER THAT IS STILL BEING WRITTEN -----------
  *
  * Feed a GROWING capture container into an existing handle.
  *
@@ -8689,7 +8689,7 @@ uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
  * written. */
 int wz_dissect_live_settled_ns(const wz_dissect_live *h, uint64_t *settled_ns);
 
-/* ── ABI revision 14 — THE BYTES UNDER THE DESCRIPTION ───────────────────
+/* -- ABI revision 14 -- THE BYTES UNDER THE DESCRIPTION -------------------
  *
  * Every other output of this library DESCRIBES what was decoded: a document
  * naming the fields, or a record saying that a message arrived, when, on which
@@ -8767,7 +8767,7 @@ int wz_dissect_live_message_bytes(const wz_dissect_live *h,
                                   unsigned char *out, size_t cap,
                                   size_t *needed);
 
-/* ── (ABI 19) — THE JOINED BUFFER OF A COMPLETED FRAGMENT CHAIN ──
+/* -- (ABI 19) -- THE JOINED BUFFER OF A COMPLETED FRAGMENT CHAIN --
  *
  * A field row whose above_transport.carried_state is `reassembled` carries
  * above_transport.fields and above_transport.carried, and their start/end
@@ -8813,7 +8813,7 @@ int wz_dissect_live_message_bytes(const wz_dissect_live *h,
  * WZ_DISSECT_ERR_BYTES_RETIRED for a record this handle no longer holds.
  * `needed` is zero on both failures.
  *
- * ⚠ THESE ARE NOT CAPTURE BYTES. Offsets into this buffer are offsets into the
+ * WARNING: THESE ARE NOT CAPTURE BYTES. Offsets into this buffer are offsets into the
  * reader's own join, never into a packet; do not add them to a row's
  * `first_byte` or `message_at`.
  *
@@ -8825,7 +8825,7 @@ int wz_dissect_live_reassembled_bytes(const wz_dissect_live *h,
                                       unsigned char *out, size_t cap,
                                       size_t *needed);
 
-/* ── (ABI 21) — THE CAPTURED FRAME OF A PACKET ──────────────────
+/* -- (ABI 21) -- THE CAPTURED FRAME OF A PACKET ------------------
  *
  * A field row's `first_byte` names `packet` -- the captured packet holding the
  * row's first byte -- and `frame_offset`, where that byte sits in the CAPTURED
@@ -9152,7 +9152,7 @@ int wz_dissect_pcap_local_options_of_link_type(
     wz_dissect_local_option *out, size_t cap, size_t *needed,
     size_t *malformed, int *partial);
 
-/* ── ABI revision 16 — THE ANALYSIS PLANES OVER A LIVE HANDLE ────────────
+/* -- ABI revision 16 -- THE ANALYSIS PLANES OVER A LIVE HANDLE ------------
  *
  * The census functions above take a capture CONTAINER, and until this revision not
  * one of them took a wz_dissect_live *. So the five planes -- exchanges,
@@ -9408,7 +9408,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
 int wz_dissect_live_transfers_since(wz_dissect_live *h, const char *declarations,
                                     uint64_t after_seq, char **out);
 
-/* ABI revision 16 — THE FEED ENDED: spend the patience a capture's last packet
+/* ABI revision 16 -- THE FEED ENDED: spend the patience a capture's last packet
  * spends.
  *
  * A file ends, so every function taking (bytes, len) gives up on a reassembly gap
@@ -10752,7 +10752,7 @@ int wz_dissect_live_selected_packets(wz_dissect_live *h, const char *selector,
 int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
                                           size_t *out);
 
-/* ── (ABI 23) — WHAT AN OPEN HANDLE STILL HOLDS ──────────────────────────
+/* -- (ABI 23) -- WHAT AN OPEN HANDLE STILL HOLDS --------------------------
  *
  * Every ceiling a consumer could read (dropped_by_limits.caps) says how much
  * this reader MAY keep, and every counter beside it says how much it has
@@ -10935,7 +10935,7 @@ int wz_dissect_live_retention(const wz_dissect_live *h, char **out);
  * by wz_dissect_string_free. */
 int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
 
-/* ── (ABI 24) — WHAT AN OPEN HANDLE HAS LOST OR DOUBTED ──────────────────
+/* -- (ABI 24) -- WHAT AN OPEN HANDLE HAS LOST OR DOUBTED ------------------
  *
  * The summary's `health` object (wz_dissect_pcap_summary) counts what the wire
  * did to the capture -- retransmissions, reordering, checksums that did not
@@ -11019,7 +11019,7 @@ int wz_dissect_live_health(const wz_dissect_live *h, char **out);
  * commonest source of a double free at an FFI seam. */
 void wz_dissect_live_close(wz_dissect_live *h);
 
-/* ── ABI revision 13 — THE FUNCTION BETWEEN THE TWO HALVES ───────────────────
+/* -- ABI revision 13 -- THE FUNCTION BETWEEN THE TWO HALVES -------------------
  *
  * Read a whole capture FILE and hand back a LIVE HANDLE, so the records above
  * can be taken from a capture that has already been written down.
@@ -11070,7 +11070,7 @@ void wz_dissect_live_close(wz_dissect_live *h);
 int wz_dissect_pcap_replay(const unsigned char *bytes, size_t len, int limits,
                            wz_dissect_live **out);
 
-/* ── (ABI 50) — A CAPTURE THE CALLER LENDS THE HANDLE ────────────────────
+/* -- (ABI 50) -- A CAPTURE THE CALLER LENDS THE HANDLE --------------------
  *
  * wz_dissect_pcap_replay and wz_dissect_live_follow over a container the
  * caller LENDS the handle rather than hands it.

@@ -1,0 +1,12 @@
+title = "the peers' pools made at their offsets by their shape alone"
+design = "docs/size/steps/open-close-one-image.md"
+section = "8.2"
+status = "not-started"
+# Its body is no body of the open-close cell: `peers` holds its sessions bytes and `language`
+# the rest (section 10.3).
+families = ["peers", "language"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [300, 489]
+deletes = ["lend_peer_pools"]
+after = ["OI-Z"]

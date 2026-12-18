@@ -62,7 +62,7 @@ wz's same path, as it compiles into the image:
 | `_z_session_t` (one struct) | `PicoSessionHandle` → coop `Session<L, C, Abi>` → `StatePlaces` and the region → core `SessionState` → `SessionTables` → one plane per kind | - | four layers of holder for one |
 | fields of the struct | `runtime_cell` accessors over tables placed in the session's region (`coop::region`, `open::region`, `placed`, `table_growth`, `plane_lock`) | 3,541 + 3,049 | **yes**: an indirection per table read |
 | `net/primitives.c` (one function per API op) | coop engine session methods (`engine.rs`, `push`, `query`, `get`, `replies`, ...) | 35,762 in `engine.rs` alone; 59,439 in the engine's session modules | half: the op, written again over the core's half |
-| (none) | the engine's own view of the rows: `registry` (`Dispatch`, `CoopSinks`, sets), `pinned`, `deliveries`, `reach`, `hold`, `column`, `ledger`, `filter_scope` | 7,646 | **yes**: a second index of rows the core already holds |
+| (none) | the engine's own view of the rows: `registry` (`Dispatch`, `CoopSinks`, sets), `reach`, `hold`, `column`, `ledger`, `filter_scope` (`pinned` and `deliveries`, counted here before, are the hand-out and the threads' hold: no view, `docs/size/steps/deliver-one-hand-out.md` section 4) | 7,646 | **yes**: a second index of rows the core already holds |
 | (none) | the seam: traits of the engine, most implemented on `SessionState` (`Declarations` 3,628, `LinkPlan` 1,128, `Replays` 1,101, `FaceSets` 1,017, `SendTo` 849, `LegAfterTake` 712, `AddedFaces` 598, `Timing` 428, `FaceLinks`, `MemberReplies`, `OtherSets`, `Ending`, `FaceWires`, `GroupFaces`, ...) and the order values built to cross it | 10,339 (bodies) | the trait is; its bodies are not: they are each job's own work, counted in that job (section 1). Only the five crossed through a vtable cost dispatch of their own |
 | `session/*.c` lists and triggers | core `session_tables` (one plane per kind, `own_key`, `told`) | 20,555 | no, but per kind |
 | one trigger per kind | per-kind copies of the hand-out: `pubsub::in_place`, `reply::in_place`, `query::in_place`, `slot_observer`, `row_callback`, `reply_hold`, `query_rows`, `declare::*` | 12,545 | copies: one per kind where pico's triggers share one list walk shape |
@@ -155,14 +155,14 @@ step that crosses several lanes names each lane's part.
 
 | step | deletes (whole) | replaced by | jobs | owner | estimate, image | estimate, place |
 |---|---|---|---|---|---:|---:|
-| **OL-1 the dyn seams out** (WS-F; folded into OL-2d and OL-3) | the five seams crossed through a vtable (`FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies`) go with the row view (OL-2d) and the ops (OL-3) that call them; a step that first writes concrete calls OL-2d then deletes is not taken | - | all | ws-conn | 0 apart | - |
+| **OL-1 the dyn seams out** (WS-F; folded into RXD-F1 and OL-3) | the five seams crossed through a vtable (`FaceSets`, `OtherSets`, `SendTo`, `LegAfterTake`, `MemberReplies`) go with the face table read with no vtable (RXD-F1, `docs/size/steps/row-view-by-job.md`; OL-2d withdrawn) and the ops (OL-3) that call them; a step that first writes concrete calls OL-2d then deletes is not taken | - | all | ws-conn | 0 apart | - |
 | **OL-2a one relation: declare** (WS-R) | the declarations' per-kind bodies (`declare::*`, `*::in_place`) | S1: one index, one declare and undeclare | DECL, FILTER | L3-1 | 500 to 1,500 | - |
 | **OL-2b one relation: match and deliver** | the core's hand-out copies (`slot_observer`, `row_callback`) and the second dispatcher | S1: one dispatcher, one hand-out | REMOTE, DELIVER | perf-rx | 8,000 to 11,000 | - |
 | **OL-2c one relation: gets** | `query_rows`, `reply_hold` | S1: a get a row | part of QUERY | sz-get | 1,500 to 3,000 | - |
-| **OL-2d one relation: the engine's row view** (after OL-1) | `registry`, `pinned`, `deliveries`, `reach`, `hold`, `column`, `ledger`, `filter_scope` | S1: the relation the one index | CONN, DECL | ws-conn | 5,000 to 7,000 | - |
+| **OL-2d one relation: the engine's row view** (withdrawn 2026-12-18 by the coordinating session; the rows after it follow OL-2a) | `registry`, `reach`, `hold`, `column`, `ledger`, `filter_scope` (DELIVER's `pinned` and `deliveries` give 0; read by job, no body to delete: `docs/size/steps/row-view-by-job.md`) | S1: the relation the one index | CONN, DECL | rx-deliver | 0 | - |
 | **OL-3 the op once** | the engine's half of each op (`put_on_faces`, `decide_put`, `get_on`, `retire_gets_by`, `hand_reply`, `run_peer_queryable`, `assemble`, `lend_session`, `Session::close`, `Session::look`, `session_turn`, `declare_row`, `declare_entity`) | S3: one method each | PUT, QUERY, OPEN, READ, DECL | perf-tx (PUT), sz-get / edge-doors (QUERY), session-open (OPEN), readturn (READ), L3-1 (DECL) | 18,000 to 26,000 | - |
-| **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), ws-conn (cells) | 4,000 to 6,000 | - |
-| **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | ws-conn (measure first) | 3,000 to 6,000 | - |
+| **OL-4 fields, not cells** | `runtime_cell` accessors, `coop::region`, `open::region`, `placed`, `table_growth`, `StatePlaces` lookups | S2 | all | session-open (open), rx-deliver-1218 (cells; was ws-conn) | 4,000 to 6,000 | - |
+| **OL-5 rows proven by their handle** | per-access `Option` / `Result` / checked-index code; atomics of a threadless image | S6 | all | rx-deliver-1218 (measure first; was ws-conn) | 3,000 to 6,000 | - |
 | **OL-6 transport in the transport** | (moves) the core's transport modules and the group's session | S4 | READ, PUT, GROUP | readturn, perf-tx, l3-group | - | 15,000 to 18,700 |
 | **OL-7 text once** | WS-2a, WS-2b, WS-2c (`LinkTexts::copied`, `dialled_text`) | S5 | TEXT | ws-text-scout | 2,500 to 4,000 | 2,600 to 3,200 |
 | landed or under way | WS-1 (CONN), WS-3 (SCOUT), WS-4 (ADV) | | | ws-conn, ws-text-scout, unowned | 3,600 to 5,700 | - |
@@ -188,7 +188,8 @@ folds WS-F, OL-2a to OL-2d fold WS-R, and OL-7 is folded into WS-2. OL-3 is spli
 - OL-3d OPEN, session-open, 2,500 to 3,500
 - OL-3e DECL, L3-1, 500 to 1,500
 
-OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn), 2,000 to 3,000 each.
+OL-4 is split into OL-4a (open, session-open) and OL-4b (cells, ws-conn; rx-deliver-1218 since
+2026-12-18 by the coordinating session's decision), 2,000 to 3,000 each.
 OL-6 is split into OL-6a (readturn), OL-6b (perf-tx) and OL-6c (l3-group). OL-6b is 0: the
 send state is already one (`transport_tx::BatchTx` is `send_place::SendPlace`), so there is no
 second copy on the session's side to delete, and a move of code as it stands only moves bytes
@@ -211,11 +212,11 @@ lane. OL-4b and OL-5 cut across the jobs and are counted inside them, not added.
 | OL-8c | GROUP | 15,873 | 83 | 15,779 | 6,000 | 9,779 to 9,798 | l3-group |
 | OL-8d | PUT | 15,276 | 593 | 14,606 | 6,000 | 8,606 to 8,742 | perf-tx |
 | OL-8e | QUERY | 25,011 | 13,467 | 9,793 | 4,500 | 5,293 to 8,391 | sz-get |
-| OL-8f | CONN | 5,535 | 848 | 4,577 | 4,000 | 577 to 772 | ws-conn-1216 |
+| OL-8f | CONN | 5,535 | 848 | 4,577 | 4,000 | 577 to 772 | rx-deliver-1218 (was ws-conn-1216) |
 | OL-8g | TEXT | 3,991 | 0 | 3,991 | 2,500 | 1,491 to 1,491 | ws-text-scout |
 | OL-8h | ADV | 4,076 | 1,947 | 1,876 | 1,000 | 876 to 1,324 | preset-api-b |
 | OL-8i | SCOUT | 4,212 | 2,597 | 1,277 | 1,200 | 77 to 675 | preset-scout |
-| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 1,758 to 1,790 | ws-conn-1216 |
+| OL-8j | REST | 1,912 | 136 | 1,758 | 0 | 1,758 to 1,790 | rx-deliver-1218 (was ws-conn-1216) |
 | | OPEN, REMOTE, DELIVER | | | | | 0 (covered) | |
 | **sum** | | | | **100,029** | **55,200** | **46,683 to 52,834** | |
 
@@ -242,7 +243,7 @@ and REST (section 6 of `win-sessions.md`), all of them in OL-1 to OL-3. Estimate
 
 ## 5. Order, and what each step keeps
 
-1. **OL-2d after OL-2a, on HB-2's coop face rows.** OL-1 is folded into it and into OL-3 (owner
+1. **OL-2d after OL-2a, on HB-2's coop face rows** (withdrawn 2026-12-18: no body to delete, `docs/size/steps/row-view-by-job.md`). OL-1 is folded into it and into OL-3 (owner
    decision 2026-12-16): the seams go with the row view and the ops that call them, so no step
    writes code a later step deletes. OL-3a, OL-3b, OL-3d, OL-4b and OL-5 follow OL-2d.
 2. **OL-2 next, on L3-1's declaration body.** One relation needs one declare. The told sets and
@@ -280,6 +281,9 @@ behaviour. A behaviour that moves names its test in the step that moves it.
     `ok_or`: about 10,100), not `?` (`branch` 9,146), which carries real errors.
   - OL-5's estimate is therefore 3,000 to 6,000: half or less of the lookup checks, and at most
     700 of the atomics.
+  - Re-read 2026-12-18 by what those bytes do (`docs/size/steps/cells-and-checks.md`): the api
+    image threads by its contract, so its atomics stay, and a lookup's check is a compare and a
+    branch of a line whose other bytes are the work; OL-5 is api 500 to 1,500, OL-4b 300 to 700.
 - **OL-2's split between the lanes** was decided with L3-1's owner (the four rows OL-2a to
   OL-2d above). OL-2a goes first. OL-2d follows OL-1.
 - **The peer case** (61,314 against 29,888) is read by module only. Its JSON is needed to split the

@@ -1,12 +1,14 @@
 title = "a face ended by the one end of its row, the faces ended by one walk that tells, drains and ends"
-design = "docs/size/steps/peers-one-row.md"
-section = "6.3"
+design = "docs/size/steps/link-set-life.md"
+section = "6.2"
 status = "not-started"
 families = ["peers"]
 cases = ["*"]
-owner = "sz-get-1215"
-# Read in the explain reports of 2026-12-17: the end of a face and of the faces api 2,957, peer 1,999,
-# client 1,095 B against zenoh-pico's 672 / 565 / 565; target 1,000 / 800 / 500.
-estimate = [1700, 2000]
-deletes = ["FaceLinks::remove_face", "FaceLinks::lose_link", "FaceTable::release", "TablePlace::clear", "FaceRow::give_back", "faces::close_held", "SiteFacts::clear", "RejoinBuf::clear", "LinkSupervisor::abort_link", "FaceSite::carry_late", "FaceSite::carry_after", "FaceSite::let_go_called", "FaceSite::taken_called", "FaceSite::taken_if_free_called", "FaceSite::look_after_let_go", "FaceSite::hold_send", "faces::wake_reader", "Ending::end_links"]
+owner = "preset-wire"
+# Read again by its completion proof (link-set-life 6.3, explain of 40e52bfc6e): the end's own
+# structure deletes at most api 174, client 14, peer 157 B (frames and one walk). The layers' clears
+# go with WW-ROW's one record and the rows' close with the life; the send place's protocol is
+# WW-ROW-R4's and site-W1's. A diet after them, judged so.
+estimate = [14, 174]
+deletes = ["FaceLinks::lose_link", "Session::let_go_links"]
 after = ["WW-ROW", "l3-W1-L5"]

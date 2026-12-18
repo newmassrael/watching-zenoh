@@ -619,11 +619,12 @@ pub(crate) fn set_flag(fd: c_int, level: c_int, name: c_int) -> Result<(), c_int
 }
 
 /// Make `fd` non-blocking or blocking (`fcntl(F_SETFL, O_NONBLOCK)`): the `errno` when the kernel
-/// refuses. A socket is made this way and not by a flag of `socket` or `accept4`, which Neutrino
-/// does not have: the one call is the same on both kernels, and a connection a listener hands over
-/// is made non-blocking here whether the kernel's accept passed the listener's flag on (the BSD
-/// one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
-/// set it, and the two calls with their reads of `errno` are one copy.
+/// refuses. A socket is made this way and not by a flag of `socket`, which Neutrino does not have:
+/// the one call is the same on both kernels, and a connection a listener hands over where the
+/// kernel's accept takes no flags ([`ACCEPT_SETS_FLAGS`]) is made non-blocking here whether that
+/// accept passed the listener's flag on (the BSD one does) or not. Out of line: a dial, its
+/// connection made and each port's socket set it, and the two calls with their reads of `errno`
+/// are one copy.
 #[inline(never)]
 pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {
     // SAFETY: plain system call with value arguments.
@@ -641,6 +642,36 @@ pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {
         return Err(errno());
     }
     Ok(())
+}
+
+/// Whether the kernel's accept makes the connection it hands over close-on-exec and non-blocking
+/// itself (Linux's `accept4`): where it does not, its caller sets both (`set_close_on_exec`,
+/// `set_nonblocking`), as a dialled socket has them.
+pub(crate) const ACCEPT_SETS_FLAGS: bool = cfg!(target_os = "linux");
+
+/// Take the connection waiting on the listening socket `fd`, asking no peer name: its descriptor,
+/// close-on-exec and non-blocking where [`ACCEPT_SETS_FLAGS`], or a negative one with `errno` set.
+#[inline(always)]
+pub(crate) fn accept_on_port(fd: c_int) -> c_int {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
+        // listener's.
+        unsafe {
+            libc::accept4(
+                fd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            )
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
+        // listener's.
+        unsafe { libc::accept(fd, core::ptr::null_mut(), core::ptr::null_mut()) }
+    }
 }
 
 /// Close `fd` when the process starts another program (`FD_CLOEXEC`): the `errno` when the kernel
@@ -1025,7 +1056,10 @@ impl PosixUdpSocket {
         let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
         if got < 0 {
             return match errno() {
-                libc::EAGAIN | libc::EINTR => Ok(None),
+                // A connected socket reports a port unreachable its peer's host answered a sent
+                // datagram with here, once: that datagram is lost, and the link waits on as one
+                // that never connected, which hears no such report, does.
+                libc::EAGAIN | libc::EINTR | libc::ECONNREFUSED => Ok(None),
                 other => Err(PosixNetError::Recv(other)),
             };
         }
@@ -1205,6 +1239,15 @@ impl DatagramSocket for PosixUdpSocket {
         crate::interfaces::interface_names_of_address(address, each)
     }
 
+    // Linux and Android name the destination of a send on a connected socket as on any other, so
+    // a dialled socket connects there and its sends are unchanged; a system that refuses an
+    // address on a connected socket (`EISCONN`) connects none, and its links judge their sources.
+    const CONNECTS: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+    fn connect(&self, peer: SocketAddr) -> Result<(), PosixNetError> {
+        call_at(self.fd, peer, libc::connect).map_err(PosixNetError::Connect)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
         // SAFETY: `bytes` and `dest` are live for the call, lengths match.
@@ -1219,10 +1262,16 @@ impl DatagramSocket for PosixUdpSocket {
             )
         };
         if sent == bytes.len() as isize {
-            Ok(())
-        } else {
-            Err(PosixNetError::Send(sent, errno()))
+            return Ok(());
         }
+        let code = errno();
+        // A connected socket reports a port unreachable its peer's host answered an earlier
+        // datagram with as the error of its next send, which takes nothing and clears the report:
+        // that datagram is lost, as a datagram to a gone peer is, and the link goes on.
+        if Self::CONNECTS && code == libc::ECONNREFUSED {
+            return Ok(());
+        }
+        Err(PosixNetError::Send(sent, code))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -1310,7 +1359,7 @@ impl Drop for PosixUdpSocket {
 #[cfg(test)]
 mod tests {
     use super::multicast::unicast_link_local;
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     use super::multicast::OwnSourceFilter;
     use super::*;
 
@@ -1411,6 +1460,66 @@ mod tests {
         assert_eq!(
             plain.bind_to_device("wz-no-such-if0"),
             Err(PosixNetError::BindDevice(libc::ENODEV))
+        );
+    }
+
+    /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
+    /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
+    /// peer is gone is no failure: the receive that meets it reads nothing, and the send that
+    /// meets it loses its datagram and succeeds. Turned red by a dial that leaves the socket
+    /// unconnected (the stranger's datagram is read), by a send that reports the refusal
+    /// (`PosixUdpSocket::send_to`), or by a receive that reads it as the socket's failure
+    /// (`PosixUdpSocket::receive`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram() {
+        use wz_runtime_coop::udp_link::dial_socket;
+        use wz_session_core::policy::UdpInterfaceBind;
+        let peer = PosixUdpSocket::bind(LOOPBACK).expect("the peer");
+        let stranger = PosixUdpSocket::bind(LOOPBACK).expect("a stranger");
+        let node = IpAddr::from([127, 0, 0, 1]);
+        let to = peer.local();
+        let dialled = dial_socket::<PosixUdpSocket>(
+            &(),
+            node,
+            to,
+            "udp/127.0.0.1:7447",
+            UdpInterfaceBind::Address,
+        )
+        .expect("dialled");
+        let mut buf = [0u8; 16];
+        stranger.send_to(dialled.local(), b"stray").expect("sent");
+        peer.send_to(dialled.local(), b"peer").expect("sent");
+        dialled.wait_readable(1_000);
+        let got = dialled
+            .recv_waiting(&mut buf)
+            .expect("a receive")
+            .expect("the peer's datagram");
+        assert_eq!((&buf[..got.len], got.from), (&b"peer"[..], to));
+        assert_eq!(
+            dialled.try_recv(&mut buf).expect("a receive"),
+            None,
+            "the stranger's datagram never reached the socket"
+        );
+
+        drop(peer);
+        dialled.send_to(to, b"one").expect("the first send goes");
+        dialled.wait_readable(1_000);
+        assert_eq!(
+            dialled
+                .try_recv(&mut buf)
+                .expect("a refusal the receive meets is no failure"),
+            None
+        );
+        dialled.send_to(to, b"two").expect("the next send goes");
+        dialled.wait_readable(1_000);
+        dialled
+            .send_to(to, b"three")
+            .expect("a refusal the send meets is no failure");
+        assert_eq!(
+            dialled.try_recv(&mut buf).expect("a receive"),
+            None,
+            "the send took the refusal"
         );
     }
 
@@ -1969,7 +2078,7 @@ mod tests {
 
     /// A classic socket filter run as the kernel runs one at a UDP socket, on a datagram from
     /// `port` whose network header is `net`: how much of the datagram it keeps.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     fn run_filter(program: &[libc::sock_filter], port: u16, net: &[u8]) -> u32 {
         let base = libc::SKF_NET_OFF as u32;
         let mut a = 0u32;
@@ -2006,7 +2115,7 @@ mod tests {
     /// zero) has no filter. Turned red by a comparison that jumps to the wrong place, a source
     /// read at the wrong offset of its header, or a filter made for a scoped or unspecified address
     /// (`OwnSourceFilter::of`).
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     #[test]
     fn the_own_source_filter_drops_only_the_own_address_and_port() {
         let keep = OwnSourceFilter::KEEP;
@@ -2073,7 +2182,7 @@ mod tests {
     /// queued behind it. The CONTROL is the same two sends to a socket with no filter, whose first
     /// datagram is the own one. Turned red by a filter the kernel refuses
     /// (`PosixUdpSocket::drop_sent_by`), or one that drops the member's datagram too.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     #[test]
     fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
         let own = PosixUdpSocket::bind(LOOPBACK).expect("the own socket");

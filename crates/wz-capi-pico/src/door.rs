@@ -484,7 +484,7 @@ unsafe fn declare_entity(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_by(
     facts: &EntityFacts,
-    engine: &EngineHold,
+    engine: &crate::session::Engine,
     keys: EntityKeys,
     role: Option<WhatAmI>,
     keyexpr: &str,
@@ -508,7 +508,7 @@ pub(crate) fn declare_by(
     };
     // The session's record holds the declaration the key is announced on from here on, by the
     // hold the engine's key step took; the key is lent from the record.
-    wz_capi_port::SessionApi::declare_entity(EngineHold::as_ref(engine), request)
+    wz_capi_port::SessionApi::declare_entity(engine, request)
         .map_err(|refused| crate::refusal::declare_refusal_code(refused, facts.door))
 }
 

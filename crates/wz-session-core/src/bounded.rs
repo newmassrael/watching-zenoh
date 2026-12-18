@@ -923,6 +923,17 @@ pub enum KeyUnkept {
     NoRoom,
 }
 
+/// Why a key's canonical form was not kept as a key: its text has none, refused by the canonizer
+/// for this cause, or the form is not kept for a reason a key is not ([`KeyUnkept`]). Nothing was
+/// taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CanonUnkept {
+    /// The canonizer's refusal of the text.
+    Refused(crate::keyexpr_canon::KeyexprCanonError),
+    /// The form, refused as a key of its length is.
+    Unkept(KeyUnkept),
+}
+
 /// What a policy finds of a text before any key of it is made ([`KeyMaker::lookup`]): what a find
 /// of the text's row compares each row's key with, and what a new row's key of the text is made
 /// of ([`KeyMaker::key_found`]).
@@ -4795,183 +4806,208 @@ impl<'a> TableLender<'a> {
     }
 }
 
-/// Places the tables of a set in an [`Arena`] whose plan counted each of them: each table the next
-/// span, as [`TableLender`] lends it, where the plan the arena was reserved by asked every limit
-/// and sized the arena to the sum of the spans before the arena was taken. One test is left, of
-/// the span against what the arena has left, in the one body every table is placed through, which
-/// costs no reason made apart ([`TableLender`]'s `Arena::refusal`): a plan that counted less than
-/// its tables take is a defect the placer answers by placing nothing more and writing nothing past
-/// the arena, and its maker by refusing the whole set ([`Self::whole`]), never by memory it was not
-/// given.
-pub struct Placer<'a> {
-    arena: &'a mut Arena,
-    /// Why the first table that was short was: every table placed after it is a table of none.
-    refused: Option<LendRefused>,
+/// Where a table lies in an [`Arena`] its plan laid out: the table's offset from the arena's first
+/// byte, which the plan gave it as it added the table's span to the bytes it reserves, so every
+/// table's offset and the arena's bytes are one sum made once. On [`ARENA_ALIGN`] and within 32
+/// bits, as [`Self::laid`] holds it; what lies there is read by a [`Laid`] arena.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct At(u32);
+
+impl At {
+    /// The arena's first byte.
+    pub const START: Self = Self(0);
+
+    /// The table a plan lays out `offset` bytes into its arena: `None` off [`ARENA_ALIGN`] or
+    /// past 32 bits, which the plan refuses as an arena it cannot lay out.
+    pub const fn laid(offset: usize) -> Option<Self> {
+        if !offset.is_multiple_of(ARENA_ALIGN) || offset > u32::MAX as usize {
+            return None;
+        }
+        Some(Self(offset as u32))
+    }
+
+    /// The offset from the arena's first byte.
+    pub const fn offset(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The table after a span of `bytes` from here, as [`Arena::span`] rounds it: the next table
+    /// of a row the plan laid out as several tables one after another. Saturating, past what a
+    /// plan lays out, which refused an arena past 32 bits.
+    pub const fn past(self, bytes: usize) -> Self {
+        let span = bytes.saturating_add(ARENA_ROUND_UP) & !ARENA_ROUND_UP;
+        let next = (self.0 as usize).saturating_add(span);
+        if next > u32::MAX as usize {
+            Self(!(ARENA_ROUND_UP as u32))
+        } else {
+            Self(next as u32)
+        }
+    }
+
+    /// The table after `rows` rows of `stride` bytes from here, as [`Arena::stride_bytes`]
+    /// counts them.
+    pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
+        self.past(rows.saturating_mul(stride))
+    }
+
+    /// The table after a table of `count` cells of `size` bytes from here, its record's span and
+    /// its cells', as a plan lays out such a table (two spans, each rounded); none for no cell.
+    pub const fn past_cells(self, size: usize, count: usize) -> Self {
+        if count == 0 {
+            return self;
+        }
+        self.past(LentByteCells::head_bytes(count))
+            .past(size.saturating_mul(count))
+    }
 }
 
-impl<'a> Placer<'a> {
-    /// A placer of the tables of one set in `arena`, which the set's plan sized to hold each of
-    /// them: a table past what it has left, or past the build's ceiling, is placed as a table of
-    /// none, and the set is not whole.
-    pub fn over(arena: &'a mut Arena) -> Self {
+/// An arena whose plan laid out every table it holds at an offset ([`At`]), over memory every
+/// byte of which is zero: each table is made where its offset names, of the rows its plan counted,
+/// with no cursor, no test, no refusal and no zeroing, its empty state the memory's zeros and a
+/// table of cells its shape's two words. What the tests a cursor made of each span held holds
+/// when the plan lays the arena out, once: the offsets and the arena's bytes are one sum, on the
+/// alignment, within 32 bits; a table of cells holds at most a record's cells, each of a size a
+/// record holds; each table's rows are counted under the ceiling of its type; a plan that breaks
+/// one is refused, a region's when the build is compiled. A test of random plans lends every
+/// table of each and finds it inside its row's span, apart from every other, of its row's shape.
+#[derive(Clone, Copy, Debug)]
+pub struct Laid {
+    base: NonNull<u8>,
+    /// The arena's bytes, which a build with debug assertions holds each table to.
+    #[cfg(debug_assertions)]
+    bytes: usize,
+}
+
+impl Laid {
+    /// The tables of `arena`, laid out by its plan.
+    ///
+    /// # Safety
+    /// Every [`At`] this is handed, with the rows the table there is made of, was laid out by the
+    /// plan `arena` was reserved by, which laid each table's span inside the arena's bytes and
+    /// apart from every other table's; nothing is lent of `arena` but through this, and each table
+    /// is made once. Every byte of `arena` is zero ([`Arena::over_zeroed`]).
+    pub const unsafe fn over(arena: &Arena) -> Self {
+        debug_assert!(arena.zeroed, "a laid arena's memory is zero");
         Self {
-            arena,
-            refused: None,
+            base: arena.base,
+            #[cfg(debug_assertions)]
+            bytes: arena.bytes,
         }
     }
 
-    /// The next span of `bytes` (`None` past the address space), as [`Arena::span`] rounds it,
-    /// every byte zero where `zero` asks for it and the arena is not zeroed already; `None`, taking
-    /// nothing, once a span was past what the arena has left, this one among them. Out of line:
-    /// every table is placed through this one body.
-    #[inline(never)]
-    pub(crate) fn place(&mut self, bytes: Option<usize>, zero: bool) -> Option<NonNull<u8>> {
-        // `lent` never passes `bytes`.
-        let left = self.arena.bytes.wrapping_sub(self.arena.lent);
-        let span = bytes.and_then(Arena::span);
-        let span = match span {
-            Some(span) if self.refused.is_none() && span <= left => span,
-            asked => {
-                self.short(LendRefused::Exhausted { asked, left });
-                return None;
-            }
-        };
-        // SAFETY: the span starts `lent` bytes into the arena, a multiple of `ARENA_ALIGN` from a
-        // base aligned to it; it lies inside the arena, tested above, and nothing was lent it
-        // before, as `lent` only grows.
-        let at = unsafe { NonNull::new_unchecked(self.arena.base.as_ptr().add(self.arena.lent)) };
-        self.arena.lent = self.arena.lent.wrapping_add(span);
-        if zero && !self.arena.zeroed {
-            // SAFETY: the `span` bytes from `at` were placed above, to this call alone.
-            unsafe { at.as_ptr().write_bytes(0, span) };
-        }
-        Some(at)
+    /// The first byte of the table at `at`, `bytes` long.
+    fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
+        #[cfg(debug_assertions)]
+        assert!(
+            at.offset()
+                .checked_add(bytes)
+                .is_some_and(|end| end <= self.bytes),
+            "a table its plan laid out past the arena"
+        );
+        let _ = bytes;
+        // SAFETY: the plan laid the table inside the arena (`Self::over`), so its offset is a byte
+        // of it or one past its end.
+        unsafe { NonNull::new_unchecked(self.base.as_ptr().add(at.offset())) }
     }
 
-    /// The rows of a table of `rows` rows of `T` with no table made over them yet, as
-    /// [`TableLender::unmade`] lends them; rows of none once a table was short.
-    pub fn unmade<T, const N: usize>(&mut self, rows: usize) -> UnmadeTable<T, N> {
+    /// The rows of a table of `rows` rows of `T` at `at`, with no table made over them yet; the
+    /// plan counted them under the build's ceiling `N`, which a table holds them to.
+    pub fn unmade<T, const N: usize>(&self, at: At, rows: usize) -> UnmadeTable<T, N> {
         const {
             assert!(
                 core::mem::align_of::<T>() <= ARENA_ALIGN,
-                "a row of a placed table asks for more alignment than an arena's spans start on"
+                "a row of a laid table asks for more alignment than an arena's spans start on"
             )
         };
-        let (at, room) = self.place_rows(rows, N, core::mem::size_of::<T>());
+        debug_assert!(rows <= N, "a plan counted rows past a table's ceiling");
+        let room = rows.min(N);
         UnmadeTable {
-            at: at.cast::<T>(),
-            room,
+            at: self
+                .at(at, room.saturating_mul(core::mem::size_of::<T>()))
+                .cast::<T>(),
+            room: u32::try_from(room).unwrap_or(0),
         }
     }
 
-    /// The span of `rows` rows of `stride` bytes, at most `ceiling`, and the rows it holds,
-    /// counted in 32 bits as a table counts them (`LentSeq`): a span of no rows where the arena
-    /// has got to, aligned as every span is, once a table was short, this one among them. Untyped
-    /// and out of line, so every table of rows is placed through this one body and its caller
-    /// carries no test of its own.
-    #[inline(never)]
-    fn place_rows(&mut self, rows: usize, ceiling: usize, stride: usize) -> (NonNull<u8>, u32) {
-        match u32::try_from(rows).ok().filter(|_| rows <= ceiling) {
-            Some(room) => {
-                if let Some(at) = self.place(Arena::stride_bytes(rows, stride), false) {
-                    return (at, room);
-                }
-            }
-            None => self.short(LendRefused::OverCeiling { rows, ceiling }),
-        }
-        (self.arena.next_span(), 0)
+    /// A table of `rows` rows of `T` at `at`, none holding a value.
+    pub fn table<T, const N: usize>(&self, at: At, rows: usize) -> BoundedVec<T, N, Lent> {
+        self.unmade(at, rows).table()
     }
 
-    /// A table of `rows` rows of `T`, as [`TableLender::table`] lends one; of no rows once a
-    /// table was short.
-    pub fn table<T, const N: usize>(&mut self, rows: usize) -> BoundedVec<T, N, Lent> {
-        self.unmade(rows).table()
-    }
-
-    /// A table of `count` buffers of `size` bytes with the hold of the form `F`, as
-    /// [`TableLender::byte_cells_of`] lends one; of no buffer once a table was short.
-    pub fn byte_cells_of<F: CellFlag>(&mut self, size: usize, count: usize) -> LentByteCells<F> {
+    /// A table of `count` buffers of `size` bytes at `at`, its record laid and its cells zero
+    /// (`Arena::byte_cells_bytes`), with the hold of the form `F`; the table of none for no cell.
+    pub fn byte_cells_of<F: CellFlag>(
+        &self,
+        at: At,
+        size: usize,
+        count: usize,
+    ) -> LentByteCells<F> {
         // SAFETY: `cells_record` answers a record laid in the arena, whose memory outlives every
         // copy of the table and every buffer it lends, or the record of no cell.
-        unsafe { LentByteCells::at_record(self.cells_record(size, count)) }
+        unsafe { LentByteCells::at_record(self.cells_record(at, size, count)) }
     }
 
     /// [`Self::byte_cells_of`] with the hold of one thread.
-    pub fn byte_cells(&mut self, size: usize, count: usize) -> LentByteCells {
-        self.byte_cells_of(size, count)
+    pub fn byte_cells(&self, at: At, size: usize, count: usize) -> LentByteCells {
+        self.byte_cells_of(at, size, count)
     }
 
-    /// The record of a table of `count` cells of `size` bytes placed here, laid; the record of no
-    /// cell for a table of none, or once a table was short. Untyped and out of line, as
-    /// [`TableLender`]'s is.
-    #[inline(never)]
-    fn cells_record(&mut self, size: usize, count: usize) -> NonNull<u8> {
+    /// The record of a table of `count` cells of `size` bytes at `at`, its shape written over the
+    /// arena's zeros; the record of no cell for none. Untyped, so every form of hold lays its
+    /// tables by one body.
+    fn cells_record(&self, at: At, size: usize, count: usize) -> NonNull<u8> {
         if count == 0 {
             return byte_cells::no_cells();
         }
-        match self.place(Arena::byte_cells_bytes(size, count), true) {
-            // SAFETY: the span was placed here to this table alone, aligned to `ARENA_ALIGN` and
-            // zero, of a record, `count` links and `count` cells of `size` bytes
-            // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
-            Some(at) if unsafe { byte_cells::lay_record(at, size, count) } => at,
-            _ => byte_cells::no_cells(),
-        }
+        debug_assert!(
+            Arena::byte_cells_bytes(size, count).is_some(),
+            "a plan laid out a table of cells no record holds"
+        );
+        let place = self.at(at, LentByteCells::RECORD_BYTES);
+        // SAFETY: the plan laid the span out for this table alone, aligned to `ARENA_ALIGN`, of a
+        // record, `count` links and `count` cells of `size` bytes, a shape a record holds
+        // (`ArenaPlan`'s tables of cells), and the arena's memory is zero (`Self::over`).
+        unsafe { byte_cells::write_shape(place, size as u32, count as u32) };
+        place
     }
 
-    /// A counted table of `count` buffers of `size` bytes, as
-    /// [`TableLender::counted_cells_of`] lends one; of no buffer once a table was short.
+    /// A counted table of `count` buffers of `size` bytes at `at`, each behind the head that
+    /// counts its holders, every one free ([`CountedByteCells`]).
     pub fn counted_cells_of<F: CellFlag>(
-        &mut self,
+        &self,
+        at: At,
         size: usize,
         count: usize,
     ) -> CountedByteCells<F> {
-        self.place(Arena::counted_cells_bytes(size, count), true)
-            .and_then(|at| {
-                // SAFETY: the span was placed here to the counted table alone, zero, aligned to
+        Arena::counted_cells_bytes(size, count)
+            .and_then(|bytes| {
+                let place = self.at(at, bytes);
+                // SAFETY: the span was laid out for the counted table alone, zero, aligned to
                 // `ARENA_ALIGN`, and holds `count` cells of their stride; its memory is the
                 // arena's, held as long as any copy of the table and any buffer of it.
-                unsafe { CountedByteCells::within(at, count, size) }
+                unsafe { CountedByteCells::within(place, count, size) }
             })
             .unwrap_or(CountedByteCells::none())
     }
 
-    /// A span of `bytes` placed whole for the caller, written by nothing, as
-    /// [`TableLender::span`] lends it; none once a table was short.
-    pub fn span(&mut self, bytes: usize) -> Option<NonNull<u8>> {
-        self.place(Some(bytes), false)
+    /// The `bytes` at `at`, whole to the caller and written by nothing.
+    pub fn span(&self, at: At, bytes: usize) -> NonNull<u8> {
+        self.at(at, bytes)
     }
 
-    /// Keep `why` as the reason the set is short unless it holds an earlier one.
-    #[cold]
-    #[inline(never)]
-    fn short(&mut self, why: LendRefused) {
-        if self.refused.is_none() {
-            self.refused = Some(why);
-        }
+    /// The `bytes` at `at`, every one zero.
+    pub fn zeroed_span(&self, at: At, bytes: usize) -> NonNull<u8> {
+        self.at(at, bytes)
     }
 
-    /// A span of `bytes` (`None` past the address space), every byte zero, as
-    /// [`Arena::lend_zeroed_span`] lends it; none once a table was short, this one among them.
-    pub fn zeroed_span(&mut self, bytes: Option<usize>) -> Option<NonNull<u8>> {
-        self.place(bytes, true)
-    }
-
-    /// Why the set is short: the first table that was, past what the arena had left or past its
-    /// build's ceiling; past what is left, naming no size, where no table was.
-    pub(crate) fn shortfall(&self) -> LendRefused {
-        self.refused.unwrap_or(LendRefused::Exhausted {
-            asked: None,
-            left: self.arena.bytes.wrapping_sub(self.arena.lent),
-        })
-    }
-
-    /// Every table asked of the placer placed, or why the first that was not was: past what the
-    /// arena had left or past its build's ceiling, a plan that counted less than its set takes,
-    /// which the set's maker answers by refusing the set whole.
-    pub fn whole(self) -> Result<(), LendRefused> {
-        match self.refused {
-            Some(why) => Err(why),
-            None => Ok(()),
+    /// An arena of the `bytes` at `at`, which its own lends take from as an arena's: a row of the
+    /// plan whose lender lends several spans of it, written by nothing yet.
+    pub fn arena_at(&self, at: At, bytes: usize) -> Arena {
+        Arena {
+            base: self.at(at, bytes),
+            bytes,
+            lent: 0,
+            zeroed: true,
         }
     }
 }
@@ -5828,6 +5864,13 @@ mod tests {
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
     }
 
+    /// [`arena_of`] said zero, as a laid arena's memory is ([`Laid::over`]): its region is.
+    fn zeroed_arena_of(bytes: usize) -> Arena {
+        let arena = arena_of(bytes);
+        // SAFETY: as `arena_of`'s, its region made of zero blocks.
+        unsafe { Arena::over_zeroed(arena.base, arena.bytes) }
+    }
+
     /// A span split off an arena is taken from it whole, rounded up to the alignment, and lends its
     /// own spans from its start; it lies over zeroed memory exactly where its arena does; one past
     /// what is left is refused and takes nothing. Turned red by a split that takes none of its
@@ -5876,27 +5919,42 @@ mod tests {
         assert!(split.zeroed, "a split of zeroed memory lies over zero");
     }
 
-    /// A placer places the tables of a set where a lender lends them: each the arena's next span of
-    /// the bytes the arena counts for it (`Arena::stride_bytes`, `Arena::byte_cells_bytes`,
-    /// `Arena::counted_cells_bytes`), a table of buffers its record laid and its cells zero over
-    /// memory that held other bytes, and a set the arena holds is whole. Turned red by a placement
-    /// that takes other bytes than the arena counts, or a table of buffers whose record or cells
-    /// are not written.
+    /// A laid arena makes each table at the offset its plan gave it, as a plan lays a row of
+    /// several tables one after another (`At::past_rows`, `At::past_cells`, `At::past`): a table of
+    /// rows, a table of buffers made of its shape over the arena's zeros, every cell free and zero,
+    /// a counted table every cell of which is free, and a span; made in another order than laid,
+    /// each lies where its offset names. Turned red by a table made anywhere but its offset, or a
+    /// table of buffers whose shape is not written.
     #[test]
-    fn a_placer_places_each_table_where_a_lender_lends_it() {
+    fn a_laid_arena_makes_each_table_at_the_offset_its_plan_gave_it() {
         let rows = Arena::stride_bytes(3, 4).expect("within the address space");
         let cells = Arena::byte_cells_bytes(8, 2).expect("within the address space");
         let counted = Arena::counted_cells_bytes(8, 2).expect("within the address space");
-        let mut arena = arena_of(rows + cells + counted + ARENA_ALIGN);
+        let table_at = At::START;
+        let cells_at = table_at.past_rows(3, 4);
+        let counted_at = cells_at.past_cells(8, 2);
+        let span_at = counted_at.past(counted);
+        let bytes = span_at.offset() + ARENA_ALIGN;
+        let arena = zeroed_arena_of(bytes);
         let base = arena.base.as_ptr() as usize;
-        // SAFETY: the arena's own bytes, none of them placed yet.
-        unsafe { core::ptr::write_bytes(arena.base.as_ptr(), 0xA5, arena.bytes()) };
-        let mut place = Placer::over(&mut arena);
-        let table: BoundedVec<u32, 4, Lent> = place.table(3);
-        let buffers = place.byte_cells(8, 2);
-        let pool: CountedByteCells = place.counted_cells_of(8, 2);
-        let span = place.span(1).expect("a span is left");
-        assert_eq!(place.whole(), Ok(()));
+        // SAFETY: the offsets above lay each table apart from the others inside the arena's bytes.
+        let laid = unsafe { Laid::over(&arena) };
+        let span = laid.span(span_at, 1);
+        let pool: CountedByteCells = laid.counted_cells_of(counted_at, 8, 2);
+        let buffers = laid.byte_cells(cells_at, 8, 2);
+        let table: BoundedVec<u32, 4, Lent> = laid.table(table_at, 3);
+        assert_eq!(cells_at.offset(), rows);
+        assert_eq!(
+            Some(counted_at.offset()),
+            Arena::span(LentByteCells::head_bytes(2))
+                .zip(Arena::span(16))
+                .map(|(head, cells)| rows + head + cells),
+            "the record's span and the cells' span, each rounded"
+        );
+        assert!(
+            cells <= counted_at.offset() - cells_at.offset(),
+            "the table's one span fits the two a plan lays out"
+        );
         assert_eq!(table.free_slots(), 3);
         assert_eq!((buffers.size(), buffers.capacity()), (8, 2));
         let claims: std::vec::Vec<_> = core::iter::from_fn(|| buffers.claim()).collect();
@@ -5908,83 +5966,57 @@ mod tests {
         assert!(claims
             .iter()
             .all(|cell| cell.as_slice().iter().all(|&b| b == 0)));
+        assert!(claims
+            .iter()
+            .all(|cell| (cell.as_slice().as_ptr() as usize) < base + counted_at.offset()));
         let shares: std::vec::Vec<_> = core::iter::from_fn(|| pool.claim()).collect();
         assert_eq!(
             shares.len(),
             2,
             "every counted cell is free, and none past the count"
         );
-        assert_eq!(span.as_ptr() as usize, base + rows + cells + counted);
-        assert_eq!(arena.high_water(), rows + cells + counted + ARENA_ALIGN);
+        assert_eq!(span.as_ptr() as usize, base + span_at.offset());
+        assert_eq!(span_at.offset(), counted_at.offset() + counted);
+        assert_eq!(arena.high_water(), 0, "a laid arena moves no cursor");
     }
 
-    /// A placer whose arena is short of a table places it as a table of none, places nothing after
-    /// it and writes no byte past the arena, and answers the set as not whole with the bytes it
-    /// asked and those left; a table past its ceiling is placed as none too, named by it. The
-    /// CONTROL is the table before, which fits and is placed. Turned red by a placement past what
-    /// is left, a table placed after the first that was short, or a record laid past the arena.
+    /// A plan's offset is on the arena's alignment and within 32 bits, or none; the next table of a
+    /// row starts past the span the arena rounds, a table of no cell takes none, and a step past 32
+    /// bits stays on the alignment at their end. Turned red by an offset off the alignment taken,
+    /// a span not rounded, or a step that wraps.
     #[test]
-    fn a_placer_short_of_a_table_places_nothing_more_and_writes_nothing_past_its_arena() {
-        let backing = arena_of(4 * ARENA_ALIGN);
-        // SAFETY: the backing's own bytes, none of them lent.
-        unsafe { core::ptr::write_bytes(backing.base.as_ptr(), 0xA5, backing.bytes()) };
-        // SAFETY: the backing's first span, aligned to `ARENA_ALIGN` and leaked by `arena_of`;
-        // nothing else lends from the backing while this arena lives.
-        let mut arena = unsafe { Arena::over(backing.base, ARENA_ALIGN) };
-        let mut place = Placer::over(&mut arena);
-        let row: BoundedVec<u8, 1, Lent> = place.table(1);
-        let cells = place.byte_cells(8, 2);
-        let after: BoundedVec<u8, 1, Lent> = place.table(1);
-        let vacant = place.vacant::<u8>();
-        let span = place.span(0);
+    fn an_offset_is_aligned_and_within_32_bits_and_steps_past_whole_spans() {
+        assert_eq!(At::laid(0), Some(At::START));
+        assert_eq!(At::laid(ARENA_ALIGN).map(At::offset), Some(ARENA_ALIGN));
+        assert_eq!(At::laid(ARENA_ALIGN + 1), None, "off the alignment");
+        assert_eq!(At::laid(u32::MAX as usize + 1), None, "past 32 bits");
+        assert_eq!(At::START.past(1).offset(), ARENA_ALIGN);
+        assert_eq!(At::START.past(0).offset(), 0);
+        assert_eq!(At::START.past_rows(3, 4).offset(), ARENA_ALIGN);
+        assert_eq!(At::START.past_cells(64, 0), At::START, "no cell, no span");
         assert_eq!(
-            place.whole(),
-            Err(LendRefused::Exhausted {
-                asked: Arena::byte_cells_bytes(8, 2),
-                left: 0
-            })
+            Some(At::START.past_cells(64, 2).offset()),
+            Arena::span(LentByteCells::head_bytes(2))
+                .zip(Arena::span(128))
+                .map(|(head, cells)| head + cells)
         );
-        assert_eq!(
-            row.free_slots(),
-            1,
-            "CONTROL: the table that fits is placed"
-        );
-        assert_eq!((cells.capacity(), after.free_slots()), (0, 0));
-        assert!(span.is_none(), "nothing placed after");
-        assert_eq!(
-            vacant.err(),
-            Some(LendRefused::Exhausted {
-                asked: Arena::byte_cells_bytes(8, 2),
-                left: 0
-            }),
-            "a value placed after the short table is refused by the first short reason"
-        );
-        assert_eq!(arena.high_water(), ARENA_ALIGN);
-        // SAFETY: the backing's bytes past the arena, which nothing lent.
-        let past = unsafe {
-            core::slice::from_raw_parts(backing.base.as_ptr().add(ARENA_ALIGN), 3 * ARENA_ALIGN)
-        };
-        assert!(
-            past.iter().all(|&b| b == 0xA5),
-            "nothing written past the arena"
-        );
+        let end = At::START.past(usize::MAX);
+        assert_eq!(end.offset() % ARENA_ALIGN, 0);
+        assert_eq!(end.past(ARENA_ALIGN), end, "saturates, never wraps");
+    }
 
-        let mut arena = arena_of(1 << 8);
-        let mut place = Placer::over(&mut arena);
-        let past: BoundedVec<u32, 4, Lent> = place.table(5);
-        assert_eq!(
-            place.whole(),
-            Err(LendRefused::OverCeiling {
-                rows: 5,
-                ceiling: 4
-            })
-        );
-        assert_eq!(past.free_slots(), 0);
-        assert_eq!(
-            arena.high_water(),
-            0,
-            "a table past its ceiling takes nothing"
-        );
+    /// A build with debug assertions holds each table a laid arena makes inside the arena: one its
+    /// plan laid past it stops there. The CONTROL is the table that ends at the arena's last byte.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a table its plan laid out past the arena")]
+    fn a_table_laid_past_the_arena_stops_a_build_with_debug_assertions() {
+        let arena = zeroed_arena_of(2 * ARENA_ALIGN);
+        // SAFETY: the CONTROL's table lies inside the arena; the second is the one refused.
+        let laid = unsafe { Laid::over(&arena) };
+        let _fits: BoundedVec<u8, 32, Lent> = laid.table(At::START, 2 * ARENA_ALIGN);
+        let _past: BoundedVec<u8, 32, Lent> =
+            laid.table(At::START.past(ARENA_ALIGN), 2 * ARENA_ALIGN);
     }
 
     /// A lender keeps its first refusal for every kind of table it lends: after it a table of

@@ -618,6 +618,18 @@ pub(crate) unsafe fn lay_record(at: NonNull<u8>, size: usize, count: usize) -> b
         && unsafe { CellClass::<Cell<bool>>::lay(at, size, count, true) }.is_some()
 }
 
+/// Write at `at` the shape of a table of `count` cells of `size` bytes over zeroed memory, its
+/// list and its links already zero, every cell free: what [`lay_record`] writes there, with none of
+/// its tests, for a table whose plan laid it out under them ([`crate::bounded::Laid`]).
+///
+/// # Safety
+/// As [`lay_record`]'s, and `count` is at most [`MOST_CELLS`], as a plan lays a table out.
+pub(crate) unsafe fn write_shape(at: NonNull<u8>, size: u32, count: u32) {
+    // SAFETY: the caller's, which are `shape_zeroed`'s: `lay_record`'s, the shape one a record
+    // holds and `at` on sixteen.
+    unsafe { CellClass::<Cell<bool>>::shape_zeroed(at, size, count) };
+}
+
 impl LentByteCells {
     /// The bytes of a table's record, at the start of its span: the same for every form of its
     /// head, and a whole number of an arena's alignment.
@@ -785,7 +797,7 @@ impl HeapByteCells {
     /// the table's count.
     pub fn try_new(size: usize, count: usize) -> Option<Self> {
         // The count holds two cells and two words, so its layout is of some bytes.
-        let at = crate::on_use::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
+        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
             .cast::<HeapCells>();
         // SAFETY: `at` was allocated for one `HeapCells`, written once here before any handle
         // reads it.
@@ -810,7 +822,7 @@ impl HeapByteCells {
     /// `if new_len > self.capacity {`).
     #[cfg(feature = "growing-chains")]
     pub fn try_growing(bound: usize, count: usize) -> Option<Self> {
-        let at = crate::on_use::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
+        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
             .cast::<HeapCells>();
         // SAFETY: as in `Self::try_new`.
         unsafe {
@@ -888,7 +900,7 @@ impl Drop for HeapByteCells {
             // `Self::try_new` for its layout and is given back once, here.
             unsafe {
                 core::ptr::drop_in_place(self.at.as_ptr());
-                crate::on_use::give_block(
+                wz_heap::give_block(
                     self.at.cast::<u8>(),
                     core::alloc::Layout::new::<HeapCells>(),
                 );

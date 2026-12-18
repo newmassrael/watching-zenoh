@@ -1,0 +1,8 @@
+title = "a link built where it lives"
+design = "docs/size/steps/driver-links.md"
+section = "7.5"
+status = "withdrawn"
+families = ["links"]
+cases = ["*"]
+owner = "driver-links"
+reason = "closed by reading before a spike: the link is already written field by field in its place and the open asks for the place first; what is left, a closure's captures moved, is about 100 to 200 B"

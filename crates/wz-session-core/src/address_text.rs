@@ -5,7 +5,7 @@
 //! address of either family (`a.b.c.d:port`, `[x:y::z%scope]:port`), a port, and a bare IPv4 or
 //! IPv6 address. The one reader of address text in an image: the locators a session dials and
 //! listens on (`wz_runtime_coop::locator_text`), the group a scouting window asks
-//! (`scouting_host::parse_multicast_locator`) and a group's `#iface=` read through it, so none
+//! (`group_locator::read_udp_endpoint`) and a group's `#iface=` read through it, so none
 //! links `core::net`'s reader, which is one parser for both families and every radix, and no
 //! two of them hold a copy of the grammar.
 //!
@@ -39,11 +39,57 @@ use host::{read_ipv4 as ipv4_of, read_ipv6 as ipv6_of};
 // the reader inlined at each of those callers was the grammar again in each of them.
 #[inline(never)]
 pub fn read_socket_addr(text: &[u8]) -> Option<SocketAddr> {
-    if text.first() == Some(&b'[') {
-        read_socket_addr_v6(text).map(SocketAddr::V6)
+    let (host, bracketed, port) = cut_host_port(text)?;
+    socket_addr_at(host, bracketed, read_port(port)?)
+}
+
+/// `text` cut at its last `:` into the host before it and the port's text after it, the host
+/// taken out of a `[` and a `]` around it, which `bracketed` tells, as zenoh-pico's links cut
+/// an address (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`).
+/// `None` for a text with no `:`.
+// The one cut of a host from its port in an image: the readers of a socket address here and the
+// reader of an endpoint's host and port (`crate::endpoint::EndpointView::address_parts`), which
+// reads the port by the build's rule, cut alike and read apart only in the port's digits.
+#[inline(never)]
+pub fn cut_host_port(text: &[u8]) -> Option<(&[u8], bool, &[u8])> {
+    let colon = text.iter().rposition(|&byte| byte == b':')?;
+    let (host, port) = (text.get(..colon)?, text.get(colon.wrapping_add(1)..)?);
+    Some(match host {
+        [b'[', inside @ .., b']'] => (inside, true, port),
+        _ => (host, false, port),
+    })
+}
+
+/// The socket address of a host cut from its port ([`cut_host_port`]) and the port read: an IPv6
+/// address with its scope where the host was in brackets ([`socket_addr_v6_at`]), an IPv4
+/// address otherwise, as `SocketAddr`'s own reader tells the two apart. `None` for a host
+/// that is no address of its family.
+pub fn socket_addr_at(host: &[u8], bracketed: bool, port: u16) -> Option<SocketAddr> {
+    if bracketed {
+        socket_addr_v6_at(host, port).map(SocketAddr::V6)
     } else {
-        read_socket_addr_v4(text).map(SocketAddr::V4)
+        socket_addr_v4_at(host, port).map(SocketAddr::V4)
     }
+}
+
+/// The IPv4 socket address of `host`, an address as [`read_ipv4_addr`] reads one, at `port`.
+/// What a stack without IPv6 reads a host by, which links no reader of IPv6 text.
+pub fn socket_addr_v4_at(host: &[u8], port: u16) -> Option<SocketAddrV4> {
+    Some(SocketAddrV4::new(ipv4_of(host)?, port))
+}
+
+/// The IPv6 socket address of `inside`, the text between an address's brackets, at `port`: an
+/// IPv6 address (as [`read_ipv6_addr`] reads one) and a scope after a `%` ([`scope_of`]).
+pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
+    let (address, scope) = match inside.iter().position(|&byte| byte == b'%') {
+        Some(percent) => {
+            let address = ipv6_of(inside.get(..percent)?)?;
+            let scope = scope_of(&address, inside.get(percent.wrapping_add(1)..)?)?;
+            (address, scope)
+        }
+        None => (ipv6_of(inside)?, 0),
+    };
+    Some(SocketAddrV6::new(address, port, 0, scope))
 }
 
 /// The whole of `text` as a port, as a socket address's reader reads one: decimal digits only,
@@ -91,7 +137,7 @@ pub fn read_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
     ipv6_of(text)
 }
 
-/// `a.b.c.d:port` read as `SocketAddrV4`'s `FromStr` reads it: the address before the first `:`
+/// `a.b.c.d:port` read as `SocketAddrV4`'s `FromStr` reads it: the address before the `:`
 /// (as [`read_ipv4_addr`] reads one, so no address's text holds a colon), then a port of decimal
 /// digits, leading zeros taken, none above 65535. `None` for anything else.
 ///
@@ -99,59 +145,55 @@ pub fn read_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
 /// and every radix, some 1.5 KB of an image's text; a stack without IPv6 needs this grammar alone.
 /// `the_ipv4_reader_reads_what_core_reads` holds the two to the same answer for every text.
 pub fn read_socket_addr_v4(text: &[u8]) -> Option<SocketAddrV4> {
-    let colon = text.iter().position(|&byte| byte == b':')?;
-    let (address, port) = (text.get(..colon)?, text.get(colon.wrapping_add(1)..)?);
-    Some(SocketAddrV4::new(ipv4_of(address)?, read_port(port)?))
+    match cut_host_port(text)? {
+        (host, false, port) => socket_addr_v4_at(host, read_port(port)?),
+        (_, true, _) => None,
+    }
 }
 
 /// `[address%scope]:port` read as `SocketAddrV6`'s `FromStr` reads it: an IPv6 address in
 /// brackets (as [`read_ipv6_addr`] reads one), a scope after `%` inside them ([`scope_of`]),
 /// then `:` and a port as the IPv4 reader reads one. `None` for anything else. A scope that
-/// names one of the host's interfaces is read into its index, as the resolver zenoh-pico hands an
-/// address to reads it, where `core::net` reads digits alone.
+/// names one of the host's interfaces on a link-local address is read into its index, as the
+/// resolver zenoh-pico hands an address to reads it ([`scope_of`]), where `core::net` reads digits
+/// alone.
 ///
 /// Written here for the reason [`read_socket_addr_v4`] is: `core::net`'s reader of this text brings
 /// its reader of every family and radix (some 3 KB of an image's text).
 /// `the_ipv6_reader_reads_what_core_reads` holds the two to the same answer for every text whose
 /// scope names no interface.
 pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
-    let [b'[', inside @ ..] = text else {
-        return None;
-    };
-    let close = inside.iter().position(|&byte| byte == b']')?;
-    let (inside, after) = (inside.get(..close)?, inside.get(close.wrapping_add(1)..)?);
-    let [b':', port @ ..] = after else {
-        return None;
-    };
-    let (address, scope) = match inside.iter().position(|&byte| byte == b'%') {
-        Some(percent) => (
-            inside.get(..percent)?,
-            scope_of(inside.get(percent.wrapping_add(1)..)?)?,
-        ),
-        None => (inside, 0),
-    };
-    Some(SocketAddrV6::new(
-        ipv6_of(address)?,
-        read_port(port)?,
-        0,
-        scope,
-    ))
+    match cut_host_port(text)? {
+        (inside, true, port) => socket_addr_v6_at(inside, read_port(port)?),
+        (_, false, _) => None,
+    }
 }
 
-/// The scope written after an IPv6 address's `%`: its number in decimal digits (leading zeros
-/// taken, none above `u32::MAX`), or else the name of one of the host's interfaces, read into the
-/// interface's index by the host C library where the build links it (`host-address-text`:
-/// `if_nametoindex`), as the resolver zenoh-pico hands the host to reads a scope (`getaddrinfo`).
-/// A build without the library has no table of the host's interfaces to ask, and refuses a name.
-/// Digits past a `u32` are no scope and no name.
-fn scope_of(text: &[u8]) -> Option<u32> {
-    match Text(text).decimal() {
-        Some(number) => u32::try_from(number).ok(),
-        #[cfg(feature = "host-address-text")]
-        None => host::interface_index(text),
-        #[cfg(not(feature = "host-address-text"))]
-        None => None,
+/// The scope written after `address`'s `%`, in a build without the host C library: its number in
+/// decimal digits (leading zeros taken, none above `u32::MAX`). It has no table of the host's
+/// interfaces to ask, and refuses a name.
+#[cfg(not(feature = "host-address-text"))]
+fn scope_of(_address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
+    u32::try_from(Text(text).decimal()?).ok()
+}
+
+/// The scope written after `address`'s `%`, read as the resolver zenoh-pico hands the host to
+/// reads it (`getaddrinfo`): on a link-local unicast address (`fe80::/10`) and a multicast one of
+/// interface- or link-local scope, first the name of one of the host's interfaces, read into its
+/// index by the host C library (`if_nametoindex`); then, on any address, its number in decimal
+/// digits, none above `u32::MAX`. A name on an address of a wider scope is no scope: the
+/// resolver reads the whole text as a host's name then, which no host has.
+#[cfg(feature = "host-address-text")]
+fn scope_of(address: &Ipv6Addr, text: &[u8]) -> Option<u32> {
+    let [first, second, ..] = address.octets();
+    let link_local = (first == 0xfe && second & 0xc0 == 0x80)
+        || (first == 0xff && matches!(second & 0x0f, 1 | 2));
+    if link_local {
+        if let Some(index) = host::interface_index(text) {
+            return Some(index);
+        }
     }
+    u32::try_from(Text(text).decimal()?).ok()
 }
 
 /// The whole of `text` as an IPv4 address, read by the core's own reader (`ipv4_address`).
@@ -743,6 +785,28 @@ mod tests {
         }
     }
 
+    /// A host is cut from its port at the last `:`, out of a `[` and a `]` both written around it,
+    /// and a text with no `:` names no port. Turned red by a cut at the first `:`, or by a host
+    /// told bracketed with one bracket alone.
+    #[test]
+    fn a_host_is_cut_from_its_port_at_the_last_colon_out_of_its_brackets() {
+        for (text, host, bracketed, port) in [
+            ("[::1]:7447", "::1", true, "7447"),
+            ("1.2.3.4:7447", "1.2.3.4", false, "7447"),
+            ("a:b:7447", "a:b", false, "7447"),
+            ("[]:", "", true, ""),
+            ("[::1]", "[:", false, "1]"),
+            ("[:7447", "[", false, "7447"),
+        ] {
+            assert_eq!(
+                cut_host_port(text.as_bytes()),
+                Some((host.as_bytes(), bracketed, port.as_bytes())),
+                "{text:?}"
+            );
+        }
+        assert_eq!(cut_host_port(b"1.2.3.4"), None);
+    }
+
     /// Every reader a build has reads the corpus as the corpus says: the one it links, the
     /// core's own and, where the build names `host-address-text`, the host library's. Turned red
     /// by a host reader handed the text without its NUL or past a NUL inside it, by one handed
@@ -834,10 +898,12 @@ mod tests {
 
     /// A scope by name is read into the index of the host's interface of that name where the build
     /// reads the host's table of them (`host-address-text`, here Linux's loopback, whose index the
-    /// kernel lists under `/sys/class/net`), on a group's address as on a peer's; a name no
-    /// interface has, one with a NUL, one past any C text of an address, and one after an IPv4
-    /// address are refused in every build, and every name in a build without the table. Turned red
-    /// by a name read without the table, or by one the table does not hold read as a scope.
+    /// kernel lists under `/sys/class/net`), on a link-local address and a multicast one of
+    /// interface- or link-local scope, the rows glibc's `getaddrinfo` reads for zenoh-pico; a name
+    /// on an address of a wider scope, a name no interface has, one with a NUL, one past any C
+    /// text of an address, and one after an IPv4 address are refused in every build, and every name
+    /// in a build without the table. Turned red by a name read without the table, by one the table
+    /// does not hold read as a scope, or by a name read on a site-local or global address.
     #[test]
     fn a_scope_by_name_is_its_interfaces_index_where_the_build_reads_the_table() {
         let loopback: Option<u32> = if cfg!(all(feature = "host-address-text", target_os = "linux"))
@@ -853,8 +919,20 @@ mod tests {
                 Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
             ),
             (
+                "[febf::1%lo]:7447",
+                Ipv6Addr::new(0xfebf, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
                 "[ff02::1%lo]:7446",
                 Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
+                "[ff01::1%lo]:7446",
+                Ipv6Addr::new(0xff01, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
+                "[ff32::1%lo]:7446",
+                Ipv6Addr::new(0xff32, 0, 0, 0, 0, 0, 0, 1),
             ),
         ] {
             let read = loopback.map(|scope| {
@@ -872,6 +950,10 @@ mod tests {
             "[fe80::1%lo\0]:7447",
             long.as_str(),
             "[192.0.2.1%lo]:7447",
+            "[2001:db8::1%lo]:7447",
+            "[fec0::1%lo]:7447",
+            "[ff05::1%lo]:7446",
+            "[::ffff:192.0.2.1%lo]:7447",
         ] {
             assert_eq!(read_socket_addr(text.as_bytes()), None, "{text:?}");
         }

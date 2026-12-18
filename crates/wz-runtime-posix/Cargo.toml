@@ -161,12 +161,33 @@ group-destinations = ["host-multicast"]
 # interface is named by its name alone, as zenoh-pico compares `iface` with the interfaces' names,
 # and no code looks an address up.
 interface-by-address = []
+# A word of a group link's `#iface=` that names a rule instead of an interface
+# (`multicast::IfaceRule`): steps a deployment hands in, each read in order until one finds an
+# interface on the host (one that carries multicast by an address that is no loopback's, the
+# loopback, or the system's choice). Without it every word is an interface's name, as zenoh-pico
+# reads `iface`, and no code of a rule is linked.
+interface-rule = []
+# A group link's `#ttl=` and `#bind=` read into its plan (`multicast::SocketConfig`): the hop limit of
+# both sockets and the address the send socket binds. Without it neither is a field of the config,
+# and a link's plan is laid on its interface alone, as zenoh-pico's open binds the interface's
+# address and sets no hop limit.
+multicast-locator-keys = []
 # A group link's joined socket read in bursts: on Linux and Android one `recvmmsg` takes up to the
 # `GROUP_RECEIVE_BURST` limit's datagrams into the slots of the group's buffer, which the half
 # lends one a receive (`group::GROUP_RX_SLOTS`). Without it a link reads a datagram a call into
 # the whole buffer, as zenoh-pico's link does, and no code of the burst is linked. Other hosts read
 # a datagram a call either way.
 group-rx-burst = ["host-multicast"]
+# A group link's joined socket given the kernel's filter of the member's own datagrams
+# (`PosixUdpSocket::drop_sent_by`, a socket filter on Linux), so they never wake its reader.
+# Without it they reach the joined socket and its receive drops each by its source address and
+# port (`group_locator::sent_by_own`), as zenoh-pico's group read drops them, and no filter is
+# linked.
+group-own-source-filter = ["host-multicast"]
+# The `multicast-loopback` policy's on and off (`multicast::Loopback::On` and `Off`), set on a
+# group link's sockets. Without it `Loopback` holds the system's setting alone, as zenoh-pico's
+# sockets keep it, and no setting of the loopback is linked for a group.
+multicast-loopback = []
 # A scouting window's socket joined to the scouting group beside its ask sockets (`scouting`), a
 # behaviour zenoh-pico's scout does not have: it hears a Hello sent to the group rather than to the
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask

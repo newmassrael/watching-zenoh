@@ -186,8 +186,14 @@ impl StreamListen for TestListener {
         self.at
     }
 
-    fn accept(&self) -> Result<Option<TestConnection>, LinkOpenError> {
-        Ok(self.accepting.borrow_mut().pop_front())
+    fn accept(&self, into: &mut Option<TestConnection>) -> Taken {
+        match self.accepting.borrow_mut().pop_front() {
+            Some(connection) => {
+                *into = Some(connection);
+                Taken::Link
+            }
+            None => Taken::Nothing,
+        }
     }
 
     fn step_due_ms(&self) -> Option<u64> {
@@ -390,10 +396,10 @@ fn a_dial_and_a_listener_make_a_link_once_the_handshake_is_done() {
         _ => panic!("the handshake done makes the dial's link"),
     };
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("a sound listener")
         .expect("the listener's end of the connection");
-    assert!(listener.accept().expect("a sound listener").is_none());
+    assert!(listener.accepted().expect("a sound listener").is_none());
     assert_eq!(dst(&dialled).as_deref(), Some("quic/192.0.2.1:7447"));
     assert_eq!(dst(&accepted).as_deref(), Some("quic/10.0.0.2:40000"));
     assert_eq!(
@@ -457,7 +463,7 @@ fn a_dial_whose_handshake_fails_is_refused() {
     assert!(dial.poll().is_none());
     assert!(matches!(dial.poll(), Some(Err(LinkOpenError::Refused))));
     assert!(dial.poll().is_none(), "answered once");
-    assert!(listener.accept().expect("a sound listener").is_none());
+    assert!(listener.accepted().expect("a sound listener").is_none());
 }
 
 /// A `quic/` link is made by its handshake on the session's turns: an open that is not asked
@@ -538,7 +544,7 @@ fn a_connection_of_datagrams_carries_every_frame_apart() {
     assert_eq!(listener.local(), datagrams);
     let dialled = dialled(&links, datagrams);
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("a sound listener")
         .expect("the listener's end of the connection");
     assert_eq!(

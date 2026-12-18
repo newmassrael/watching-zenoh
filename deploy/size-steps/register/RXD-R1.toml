@@ -1,0 +1,17 @@
+title = "the bind of a peer's declaration answers the row it bound"
+design = "docs/size/steps/remote-one-relation.md"
+section = "4"
+status = "branch"
+branch = "rx-r1-1218"
+change = "I431c8195cdf7cba375d5484ed13437ec5f516601"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-deliver-1218"
+estimate = [100, 250]
+# Measured with the three session-rule switches under it (d8de551d42, off in these images) against
+# the merge-base 49ac5d3d2e, the two not yet read apart: pico-default not read (the measuring
+# tool's own defect); RAM 0.
+measured = ["pico-api-coop-nostd=-1840", "pico-client-coop-nostd=-640"]
+deletes = ["RemoteDeclPeer::declared_find"]
+# Deletes too, as lines and no body: a token's find before its bind (bound_as) and after it
+# (told_declared).

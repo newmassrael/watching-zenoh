@@ -717,3 +717,228 @@ change = "Ia8749305fa3890f9f984b4fa813ba473e808f633"
 [[landed]]
 step = "WW-ROW-R3b"
 change = "I3375cb4ef0f6bb292db747ccf44df2a742bb2c2e"
+
+[[landed]]
+step = "WW-ROW-R4"
+change = "If3fe66735dca3b126a59cafcc2739816bbb5f755"
+
+[[landed]]
+step = "OK-1"
+change = "Iea57007b395c87e96bbae58746194a06f095cb43"
+
+[[landed]]
+step = "DW-B"
+change = "I68d1aaee65b14dad1faa1ebb17284e180e057f29"
+commit = "9f4d31baf4"
+
+[[landed]]
+step = "DW-N"
+change = "Iff13ace145fd1993e1eb2b8939e3104f2ec2b671"
+commit = "fe14b1ffc3"
+
+[[landed]]
+step = "LO-1"
+change = "I3bdc5935ad2bc8575caf01c7dc0f372c09bc4579"
+commit = "2fbbebce7e"
+unmeasured = "read with LO-1 to LO-4 in one verdict, the four reverted on main 5fba0f26e4: nostd -160, pdef -64, api -144, RAM 0 in each; ship not read, its action stops at the import of pinned_cc.py"
+
+[[landed]]
+step = "LO-2"
+change = "I991e3569857f30bdc7fde5af4e1b5384fb0ad2b2"
+commit = "591a956855"
+unmeasured = "read with LO-1 to LO-4 in one verdict, the four reverted on main 5fba0f26e4: nostd -160, pdef -64, api -144, RAM 0 in each; ship not read, its action stops at the import of pinned_cc.py"
+
+[[landed]]
+step = "LO-3"
+change = "I668f703e56cc74196217c4efe318852af2be43ec"
+commit = "83c1849616"
+unmeasured = "read with LO-1 to LO-4 in one verdict, the four reverted on main 5fba0f26e4: nostd -160, pdef -64, api -144, RAM 0 in each; ship not read, its action stops at the import of pinned_cc.py"
+
+[[landed]]
+step = "LO-4"
+change = "Ia4636d0baf1dfd6bda5f384abe690d96d0e68aee"
+commit = "9aa37115df"
+unmeasured = "read with LO-1 to LO-4 in one verdict, the four reverted on main 5fba0f26e4: nostd -160, pdef -64, api -144, RAM 0 in each; ship not read, its action stops at the import of pinned_cc.py"
+
+[[landed]]
+step = "G0-e"
+change = "I4a04a51b937fc4ab8024fa878b9140c47fb10e4a"
+commit = "4bb84b141b"
+
+[[landed]]
+step = "G0-f1"
+change = "I463ae319945f367ffb20cd0aa14162201de68416"
+
+[[landed]]
+step = "ADV-B"
+change = "I5a2614aeee5c8641b48d9cc5ec16535fe879964d"
+commit = "65a2814bf5"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "BW-1"
+change = "I32b169ae9660602092b8415cfb0653d1f159a899"
+
+[[landed]]
+step = "TB-1"
+change = "Ib9d15ed45c49636bdecb9ba8199555846a4deda3"
+commit = "e2e14700e8"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-2a"
+change = "I99c8b3fe21036859b60121a317060708c10a6cce"
+commit = "c55d3939db"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-2b"
+change = "I17e7d1b1bb1e1d1f3f94d96632f1f95639947104"
+commit = "d52d07cee7"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-3a"
+change = "I2515c75f79b0a22ccf4afc18854a6321b3115178"
+commit = "82995e5096"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-3b"
+change = "I6fc25baabc3c2d55f01642cb0dd448123b5b8c22"
+commit = "c35493eb33"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "TB-4"
+change = "If45ed5dfa79c70b5545dc4c541f2ea199e442249"
+commit = "9e5f52a038"
+unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain reports of main e54abad383 against docs/size/steps/t-bytes.md 0 (2026-12-17): the doors' bytes and serde pair grew from 7,541 / 7,057 / 7,081 to 16,090 / 14,006 / 14,030 (api, client, peer), the writer's three bodies 5,937 / 6,092 / 6,092 of it; replacement BW (docs/size/steps/byte-writer-loop.md) takes that share back, BW-1 -2,128 in nostd, pdef and api"
+
+[[landed]]
+step = "codec-tx-S2"
+change = "Ia8738c91a6dbd5fd3ac5f2129485479d22652918"
+
+[[landed]]
+step = "OI-Z"
+change = "I02159efdf1b65da3a6cda89158eaa93c17993afe"
+
+[[landed]]
+step = "G0-f6"
+change = "I8356815f9cb26150836f873ebf2f4d4ba5cf6aed"
+
+[[landed]]
+step = "codec-tx-S3"
+change = "I2de9bd4c4b204f3c99cca86809fc8e2611d960cd"
+
+[[landed]]
+step = "RXD-C1"
+change = "I6f3b25cf87a4926ca62dcd1bf323a201d4e868de"
+
+[[landed]]
+step = "DT-4"
+change = "I8f7046e71e755ebf0c21b53ddd793e3737033ba1"
+
+[[landed]]
+step = "edge-PX1"
+change = "I3523b91c8a89b7757c7c0301035fb737258d48ba"
+
+[[landed]]
+step = "WS-2a"
+change = "Ic0ec6fcc8884b9f87edcc2c0275ac214bf4f5165"
+
+[[landed]]
+step = "RXD-R1"
+change = "I431c8195cdf7cba375d5484ed13437ec5f516601"
+
+[[landed]]
+step = "codec-tx-S4"
+change = "I8596e51a68a327826660b3d91eec4ff6d6bc5fbf"
+
+[[landed]]
+step = "codec-tx-S5"
+change = "I09cff7b291f409d36b6ce61119fc7effd8657351"
+
+[[landed]]
+step = "codec-tx-S6"
+change = "I950e8f600182fdc8c8394cda444f7713d86c9a93"
+
+[[landed]]
+step = "codec-tx-S7a"
+change = "Idbfbfa9a80f7c94d57edcbc56689e58611e9097d"
+
+[[landed]]
+step = "codec-tx-S7b"
+change = "I1750272a52dcaeafc41b685282b8f65c99af4a7d"
+
+[[landed]]
+step = "codec-tx-S7c"
+change = "I15dd4b2e17f71cf2429c23e4f89f52a3290a1f0a"
+
+[[landed]]
+step = "WS-2c"
+change = "I032b7f9780c6c3428bad4c7143faa1509f3f0b40"
+commit = "f58b3b3619"
+
+[[landed]]
+step = "D1-a"
+change = "I8b5616862b7a1f9a7eb7a2367ea0991cce279619"
+
+[[landed]]
+step = "DS-5"
+change = "I402949cd89a939943a7467a1bba768182bee666e"
+
+[[landed]]
+step = "DS-6"
+change = "Idc1cc4e03a35c419eb3036abb6fa13ea64ac9ba5"
+
+[[landed]]
+step = "FD-1"
+change = "I1d9d45a41cbfb47111537bf113fdd2f0d6bb781e"
+
+[[landed]]
+step = "FD-2"
+change = "I4a0c5bbc8f5afb31bdb7792aca649aac4cbcc235"
+
+[[landed]]
+step = "FD-3"
+change = "I2592fb92103849ed15f22f57ec16494180ab64ff"
+
+[[landed]]
+step = "OI-1a"
+change = "I7f5f4d83ed7f8907ced8e5c3fad48e4f9ac33211"
+commit = "d7cfd4a248"
+
+[[landed]]
+step = "OI-1b"
+change = "If23706b252dc83a8c46a1e1dd326e113155146b1"
+commit = "6dbb3d8e93"
+
+[[landed]]
+step = "OI-1c"
+change = "I0a8b4d64990a635fd3b15ee3e361728167d583aa"
+commit = "42dd8d8af2"
+
+[[landed]]
+step = "OI-2"
+change = "I94a604850c408e4ec30ad9b0d40b1cb0f72e9a30"
+commit = "6041393bd8"
+
+[[landed]]
+step = "OI-3"
+change = "Ia44d50cc4bf21b1dd4743ddc43cff95f724e296e"
+commit = "295310e2e6"
+
+[[landed]]
+step = "OI-4"
+change = "I94c9e3ba87d950b861b9860d4d046fc0f16e89e5"
+commit = "ba345137b5"
+
+[[landed]]
+step = "OI-6"
+change = "I869fc9a779837cac32e60425d88acb746fd05b1a"
+commit = "b4e3119f54"
+
+[[landed]]
+step = "RXD-C2"
+change = "If37798c088acf318469bb16bf83d6bd49e873598"

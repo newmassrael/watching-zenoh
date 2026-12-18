@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * lwip-sys cross-test-tcp lwipopts.h — the cross-test bare-metal NO_SYS port
+ * lwip-sys cross-test-tcp lwipopts.h -- the cross-test bare-metal NO_SYS port
  * PLUS the sizing a TCP connection needs at run time, so a bare-metal build
  * (QEMU mps2 or a real Cortex-M) of the node over `tcp/` can hold a session.
  *
- * Delta vs the shared `../cross-test/lwipopts.h` (which stays BYTE-IDENTICAL —
+ * Delta vs the shared `../cross-test/lwipopts.h` (which stays BYTE-IDENTICAL --
  * it feeds the other cross lanes and the zephyr staticlib, so this port
  * EXTENDS rather than edits it, as `../cross-test-mcast` does):
  *   - the TCP block, when the `tcp` feature of lwip-sys defines LWIP_TCP=1 on
@@ -14,7 +14,7 @@
  *     the node holds, as `deploy/zephyr-admin-node/lwip-port/lwipopts.h` states
  *     them for the kit (a window a connection's receive ring must hold at
  *     least: `LwipTcpSocket::connect` refuses a ring below it);
- *   - runtime-grade memory and pool sizing — cross-test ships compile-check
+ *   - runtime-grade memory and pool sizing -- cross-test ships compile-check
  *     MINIMA, and a connection's unacknowledged data (TCP_SND_BUF) is copied
  *     into lwIP's heap while a window of frames waits in the pbuf pool.
  *

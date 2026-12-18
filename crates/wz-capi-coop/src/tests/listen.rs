@@ -4782,7 +4782,9 @@ fn noted_for(
     Vec<wz_session_core::link_report::LinkReason>,
 )> {
     let entries = report.entries();
-    let at = entries.iter().position(|entry| entry.1 == config_zid(id))?;
+    let at = entries
+        .iter()
+        .position(|entry| entry.1 == config_zid(id).map(|zid| zid.zid()))?;
     let reasons = report
         .reasons()
         .into_iter()

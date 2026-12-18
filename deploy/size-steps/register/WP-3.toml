@@ -1,8 +1,9 @@
 title = "what a face's peer declared held by the session's relations, keyed by face"
 design = "docs/size/win-design/win-peer.md"
 section = "5.3"
-status = "not-started"
+status = "withdrawn"
 families = ["declare", "rest"]
 cases = ["pico-peer-coop"]
-owner = "pp-wait"
+owner = "rx-deliver-1218"
 estimate = [1500, 4000]
+reason = "a peer's declarations are one row of every kind read by shared row bodies (docs/size/steps/remote-one-relation.md section 3.1); the peer image's whole REMOTE is 3,376 B"

@@ -4,5 +4,5 @@ section = "4.1"
 status = "not-started"
 families = ["publish-tx", "links"]
 cases = ["*"]
-owner = "sized-gap2-1211"
+owner = "perf-tx"
 after = ["tokio-T9", "ltx-R5"]

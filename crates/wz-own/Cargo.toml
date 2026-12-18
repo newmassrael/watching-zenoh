@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-own -- the ownership kernel: the one place a count of a value's holders and a claim of a place
+# are taken and given back (docs/design/own-kernel.md). A value whose drop gives something back is
+# made here from the evidence that it was taken, a type no other crate constructs, so a holder made
+# on a path where nothing was taken does not compile. No `std`, nothing allocated, no feature.
+
+[package]
+name = "wz-own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The ownership kernel: counts of holders and claims of places, each made only from the evidence that it was taken."
+publish = false
+
+[lib]
+name = "wz_own"
+path = "src/lib.rs"
+
+# The words of a target without the native operation, as the cooperative runtime's are
+# (`wz-runtime-coop`'s `src/atomic.rs`): emulated under the critical section the image provides.
+[target.'cfg(any(not(target_has_atomic = "8"), not(target_has_atomic = "ptr")))'.dependencies]
+portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
+
+# The interleavings of the counts and the claims, searched by loom in a test build with
+# `--cfg loom` (`src/interleavings.rs`): every atomic of the kernel is then loom's (`src/sync.rs`).
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints]
+workspace = true

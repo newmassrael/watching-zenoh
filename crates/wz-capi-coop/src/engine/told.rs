@@ -360,6 +360,9 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Telling<L, C, Abi> for EngineState<L, C, Abi>
 {
+    // Out of line: the hand-out of the changes, a history and the reads of the faces that stand
+    // are its callers, and each inlined copy held its own walk of the rows.
+    #[inline(never)]
     fn read_row(
         &mut self,
         asked: AskedRow,

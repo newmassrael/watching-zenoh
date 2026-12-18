@@ -55,7 +55,7 @@ use crate::prelude::*;
 #[cfg(wz_publisher_record)]
 use crate::refusal::refusal_code;
 use crate::refusal::{declare_refusal_code, Door};
-use crate::result::{ZResult, Z_ERR_GENERIC};
+use crate::result::ZResult;
 use crate::session::{EngineHold, PicoSessionHandle};
 
 /// This session's own role: pico's `zn->_mode`, kept in the handle at open
@@ -124,32 +124,32 @@ impl<'a> PicoSession<'a> {
     }
 }
 
-/// A filtered entity as its declaration left it ([`declare_filtered`]): its write filter, the
-/// words of the filter's row its key is lent from, the loan written there, and what the engine
-/// answered of it.
+/// A filtered entity as its declaration left it ([`declare_filtered`]): its write filter and what
+/// the engine answered of it.
 pub(crate) struct Filtered {
     /// The entity's write filter.
     pub(crate) filter: WriteFilter,
-    /// The row's words the entity's key is lent from.
-    pub(crate) loan: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    /// What the engine answered of the entity: its id, and its key as the record keeps it and as
-    /// its declaration names it.
+    /// What the engine answered of the entity: its id, its key as the record keeps it and as its
+    /// declaration names it, and the row's words the key is lent from, the loan written there.
     pub(crate) declared: wz_capi_port::DeclaredFiltered,
 }
 
 /// Declare an entity's key `keyexpr` (`existing` when the caller's key is that declaration
 /// already), its id and its write filter on `plane`, by one request to the engine
 /// ([`wz_capi_port::SessionApi::declare_filtered`]), the filter's record keeping `schema`, the
-/// schema of the entity's encoding; then the loan of its key and its id written in the filter's
-/// row's own words, which are all its handle reads them by. An engine whose record lends no key,
-/// or whose row lends no words, refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`;
-/// a refusal of the engine is answered by its cause ([`Door::WriteFilter`]). One body for the
+/// schema of the entity's encoding, its id and `plain`, the plain way a write of it that brings
+/// nothing of its own is sent (`None` for the general way); then the loan of its key written in
+/// the row's words the engine names, which are all its handle reads it by. An engine whose record
+/// lends no key or no words refuses the entity as a closed session's, `Z_ERR_GENERIC`; every
+/// refusal of the engine is answered by its cause ([`Door::WriteFilter`]). One body for the
 /// publisher and the querier; `destination` is where the entity sends, which says whose
 /// declarations its filter counts, as pico's takes its entity's locality
 /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`);
 /// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
 /// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
-/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
+/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`. Where
+/// `canon` names a dialect, the entity is declared on that canonical form of `keyexpr`, which the
+/// engine keeps where it keeps its keys (`crate::keyexpr::declared_form`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_filtered(
     session: PicoSession<'_>,
@@ -160,6 +160,8 @@ pub(crate) fn declare_filtered(
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::EntityLinks,
     node: Option<wz_session_core::session_zid::SessionZid>,
+    plain: Option<wz_session_core::publish_options::PlainPutParams>,
+    canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
 ) -> Result<Filtered, ZResult> {
     let engine = session.engine;
     // The filter's Interest names the key by the caller's declaration, which must then be told to
@@ -180,33 +182,18 @@ pub(crate) fn declare_filtered(
             schema,
             links,
             node,
+            plain,
+            canon,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
-    let filter = WriteFilter {
-        id: declared.filter,
-    };
-    // The key is lent from the filter's row, and an engine that keeps none, or whose row lends no
-    // words, refuses the entity, its filter undeclared.
-    let loan = if declared.key.is_absent() {
-        None
-    } else {
-        filter.key_loan(engine)
-    };
-    let Some(loan) = loan else {
-        filter.retract(engine);
-        return Err(Z_ERR_GENERIC);
-    };
     // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
     // it, and no one reads them before the entity's handle is handed out; that handle holds a
     // count of the engine the loan names while the loan is lent.
-    unsafe { crate::keyexpr::write_row_loan(loan, declared.key, engine) };
-    if let Some(words) = filter.facts(engine) {
-        // SAFETY: as the loan's: the words are the row's, written here alone, once.
-        unsafe { words.as_ptr().write([declared.entity as usize]) };
-    }
+    unsafe { crate::keyexpr::write_row_loan(declared.loan, declared.key, engine) };
     Ok(Filtered {
-        filter,
-        loan,
+        filter: WriteFilter {
+            id: declared.filter,
+        },
         declared,
     })
 }
@@ -354,8 +341,10 @@ impl WriteFilter {
         engine.write_filter_holds_back(self.id)
     }
 
-    /// State how a write of this filter's entity that brings nothing of its own goes the plain
-    /// way, once, at the entity's declare: the filter's row in the engine keeps it.
+    /// State again how a write of this filter's entity that brings nothing of its own goes the
+    /// plain way, which the entity's declaration stated first: the filter's row in the engine
+    /// keeps it, `None` the general way.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn keep_plain(
         &self,
         engine: &EngineHold,
@@ -405,7 +394,7 @@ impl WriteFilter {
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
     /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, how the entity
-    /// rides) goes the plain way the row keeps ([`Self::keep_plain`]), or comes back `NotPlain`,
+    /// rides) goes the plain way the row keeps from the declaration, or comes back `NotPlain`,
     /// for the caller to send it again with the options it is sent with.
     pub(crate) fn publish(
         &self,
@@ -418,6 +407,7 @@ impl WriteFilter {
 
     /// The words the ABI keeps the loan of the entity's key in, where the filter's record on
     /// `engine` keeps them; `None` once the filter is gone or its session closed.
+    #[cfg(test)]
     pub(crate) fn key_loan(
         &self,
         engine: &EngineHold,
@@ -427,7 +417,8 @@ impl WriteFilter {
     }
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
-    /// keeps them; `None` as [`Self::key_loan`] answers none.
+    /// keeps them; `None` once the filter is gone or its session closed.
+    #[cfg(any(test, feature = "advanced", feature = "unstable-api"))]
     pub(crate) fn facts(
         &self,
         engine: &EngineHold,
@@ -494,7 +485,7 @@ impl WriteFilter {
     /// inside a callback), then the filter, which releases the Interest it took. Its owner calls it
     /// once, on every path that lets go of the filter (`z_undeclare_*` and `z_*_drop` alike), and
     /// uses the filter no more.
-    pub(crate) fn retract(&self, engine: &EngineHold) {
+    pub(crate) fn retract(&self, engine: &crate::session::Engine) {
         engine.undeclare_write_filter(self.id);
     }
 }
@@ -599,11 +590,7 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let Filtered {
-            filter,
-            loan,
-            declared,
-        } = declare_filtered(
+        let Filtered { filter, declared } = declare_filtered(
             pico,
             FilterPlane::Subscribers,
             "demo/filtered",
@@ -612,8 +599,11 @@ mod tests {
             None,
             wz_session_core::link_restriction::EntityLinks::ANY,
             None,
+            None,
+            None,
         )
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
+        let loan = declared.loan;
         // SAFETY: the record keeps the text, a `str` there, until the filter is retracted below.
         let keyexpr = unsafe {
             core::str::from_utf8_unchecked(core::slice::from_raw_parts(

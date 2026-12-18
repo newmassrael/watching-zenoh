@@ -88,12 +88,41 @@ use crate::zid::zid_hex;
 // the per-session slot
 // ===========================================================================
 
-/// One session's admin space: the locator its documents report as the
-/// transport's link, and the queryable while it runs (pico's
-/// `_admin_space_queryable_id`).
+/// One session's admin space: which of its endpoints its documents report as the transport's
+/// link, and the queryable while it runs (pico's `_admin_space_queryable_id`).
 pub(crate) struct AdminSpaceSlot {
-    transport_endpoint: Option<String>,
+    transport: TransportEnd,
     running: Mutex<Option<Running>>,
+}
+
+/// Which endpoint of a session is its one transport's, the link pico's admin space reports
+/// (`vendor/zenoh-pico/src/api/admin_space.c` @ `return _ze_admin_space_encode_link(je, common->_link);`):
+/// the endpoint of the link that transport was opened on. pico opens it on the listen locator when
+/// there is one, a group's included, and otherwise on the first connect locator that answers
+/// (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`
+/// and @ `_Z_DEBUG("Successfully opened connect locator [%zu]: %.*s", i, (int)_z_string_len(locator),`).
+/// Read from the session's own rows when the admin space starts, so the session keeps no copy of
+/// the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransportEnd {
+    /// The group the session joined by its listen or connect locator, the first of its groups.
+    Group,
+    /// The endpoint it listens on.
+    Listen,
+    /// The endpoint its dial role's link is up on: a connect locator that answered, or one its
+    /// lookup found.
+    Dial,
+}
+
+impl TransportEnd {
+    /// The transport of a session that joined `group` and listens on `listen`, as pico opens it.
+    pub(crate) fn of(group: Option<&str>, listen: Option<&str>) -> Self {
+        match (group, listen) {
+            (Some(_), _) => Self::Group,
+            (None, Some(_)) => Self::Listen,
+            (None, None) => Self::Dial,
+        }
+    }
 }
 
 /// The queryables a started admin space holds, retracted together when it stops
@@ -123,10 +152,10 @@ impl Running {
 }
 
 impl AdminSpaceSlot {
-    /// A stopped admin space whose transport is `transport_endpoint`.
-    pub(crate) fn new(transport_endpoint: Option<String>) -> Self {
+    /// A stopped admin space whose transport is `transport`.
+    pub(crate) fn new(transport: TransportEnd) -> Self {
         Self {
-            transport_endpoint,
+            transport,
             running: Mutex::new(None),
         }
     }
@@ -164,16 +193,17 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
         let identity = Identity {
             zid: zid_string(&handle.drive.zid()),
             mode: ext.mode,
-            // A session whose config states no locator reports the one its lookup found and its
-            // link is up on, as pico reports the link its transport opened
-            // (`vendor/zenoh-pico/src/api/admin_space.c` @
-            // `return _ze_admin_space_encode_link(je, common->_link);`).
-            link: match &ext.admin_space.transport_endpoint {
-                Some(stated) => TransportLink::parse(stated),
-                None => crate::session::engine_ref(handle)
-                    .dialled_text()
-                    .as_deref()
-                    .and_then(TransportLink::parse),
+            link: {
+                let engine = crate::session::engine_ref(handle);
+                match ext.admin_space.transport {
+                    #[cfg(feature = "multicast-transport")]
+                    TransportEnd::Group => engine.read_group(0, TransportLink::parse),
+                    #[cfg(not(feature = "multicast-transport"))]
+                    TransportEnd::Group => None,
+                    TransportEnd::Listen => engine.read_listen(0, TransportLink::parse),
+                    TransportEnd::Dial => engine.read_dialled(TransportLink::parse),
+                }
+                .flatten()
             },
         };
         let key = queryable_key(&identity.zid);
@@ -926,6 +956,20 @@ mod tests {
                 ("@/b".to_owned(), b"{}".to_vec()),
             ]
         );
+    }
+
+    /// The transport's endpoint is the one pico opens its transport on: a joined group's, else the
+    /// listen locator's, else the dial role's link that answered, never a connect locator that
+    /// did not. Turned red by a listen locator reported past a group, or a stated connect
+    /// locator chosen in place of the dialled link.
+    #[test]
+    fn the_transport_is_the_endpoint_pico_opens_it_on() {
+        let group = Some("udp/224.0.0.224:7447#iface=lo");
+        let listen = Some("tcp/0.0.0.0:7447");
+        assert_eq!(TransportEnd::of(group, listen), TransportEnd::Group);
+        assert_eq!(TransportEnd::of(group, None), TransportEnd::Group);
+        assert_eq!(TransportEnd::of(None, listen), TransportEnd::Listen);
+        assert_eq!(TransportEnd::of(None, None), TransportEnd::Dial);
     }
 
     #[test]

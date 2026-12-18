@@ -1,0 +1,182 @@
+# The doors' byte writer: zenoh-pico's fill-and-open loop, and the byte chain after it
+
+Status: design, 2026-12-18, lane doors-struct-1218 (the doors area; the rows of e2e-core-c-1215 and
+edge-doors are this lane's from this note's commit). Replacement BW, steps BW-1 to BW-4 (section 6,
+`deploy/size-steps/register/BW-*.toml`). BW-1 is built (commit `03ed6315f0`) and measured
+(section 5). Every other figure is a reading of the explain reports of main `e54abad383`
+(`size_ledger_gate.py --explain`, zenoh-pico pin `6a881c21dad1`), or an estimate marked so.
+
+## 0. Why the doors grew
+
+The doors area is the widest cell of the three judged pico cases:
+
+| case | wz doors | zenoh-pico doors | over |
+|---|---:|---:|---:|
+| pico-api-coop-nostd | 112,111 | 62,948 | +49,163 |
+| pico-client-coop-nostd | 39,121 | 13,940 | +25,181 |
+| pico-peer-coop | 42,502 | 14,465 | +28,037 |
+
+One owner is the largest in all three: `wz_capi_pico::bytes` (14,083 / 11,999 / 12,023), with
+`serde` beside it (2,007 each). On 2026-12-17 `t-bytes.md` 0 read the pair at 7,541 / 7,057 /
+7,081, under zenoh-pico's same job (10,143 / 9,936 / 9,936). The pair is now 16,090 / 14,006 /
+14,030: T-BYTES' steps TB-2a to TB-4 landed on 2026-12-18 (`e8a32e6e4d` to `65a2814bf5`,
+unfiled: their rows still say not-started) and took it +8,549 / +6,949 / +6,949 against a target of at most
+4,500. The writer's three bodies are 5,937 / 6,092 / 6,092 of the pair (section 2.1), where the
+bodies TB-3a (`82995e5096`) deleted, `ByteBuf::append` with `reserve` and `put_after`, were 1,151
+in the api image (`t-bytes.md` 2): the step that was to make the writer zenoh-pico's wrote one
+five times zenoh-pico's. This note takes that job first: it is in every image, the same in each.
+
+## 1. zenoh-pico, the same job, line by line
+
+A writer is `{cache, bytes}` (`include/zenoh-pico/collections/bytes.h`); bytes are a vector of
+arc slices. Every function, its lines at the pin, its bytes as linked in pico-client-coop-nostd
+(its own body plus the copies of it the explain places in headers).
+
+| function | file @ lines | bytes | what it does |
+|---|---|---:|---|
+| `_z_bytes_writer_write_all` | `src/collections/bytes.c` 368-384 | 152 + 23 | no cache: `init_cache`; else loop: `ensure_cache`, `memcpy` what the cache's room takes |
+| `_z_bytes_writer_ensure_cache` | bytes.c 332-350 | 141 + 133 | the cache full: a slice of twice its length, wrapped, appended, made the cache |
+| `_z_bytes_writer_init_cache` | bytes.c 352-366 | 110 | a slice copied from the bytes, exactly their length, appended, made the cache |
+| `_z_bytes_writer_append_z_bytes` | bytes.c 386-390 | 60 + 24 | `_z_bytes_append_bytes`, the cache dropped |
+| `_z_bytes_writer_append_slice` | bytes.c 392-396 | 62 + 49 | one slice appended, the cache dropped |
+| `_z_bytes_writer_finish` | bytes.c 398-403 | 60 | the bytes moved out |
+| `_z_bytes_writer_from_bytes` | bytes.c 314-319 | 28 | a writer over bytes, no cache |
+| `_z_bytes_append_slice` | bytes.c 119-126 | 47 + 25 | the vector's append (`_z_arc_slice_svec_append`), the slice dropped on failure |
+| `_z_bytes_append_bytes` | bytes.c 128-141 | 96 + 36 | each slice of the source moved in, the source dropped |
+| `z_bytes_writer_finish`, `_empty`, `_write_all`, `_append` | `src/api/api.c` 389-404 | 107 | the doors (`t-bytes.md` 1.4) |
+| the writer job | | **1,153** | |
+
+zenoh-pico's write is one loop over one question, "has the cache room": it fills, else it opens.
+It does not promise the writer as it was after a refusal (`_Z_RETURN_IF_ERR` in the loop returns
+with what was copied kept), and its vector grows on the heap, so it has no piece limit.
+
+## 2. wz, the area's bodies
+
+### 2.1 The writer job (every image)
+
+| wz body | api | client | peer | what it does |
+|---|---:|---:|---:|---|
+| `ChainWriter::write_all` (with `plan`, `write_planned`, `make_room`, `widen_last`, `gather`, `cut`, `owns_last` inlined) | 4,579 | 4,579 | 4,579 | section 3 |
+| `ByteBuf::own_table` | 762 | 856 | 856 | makes or grows a chain's table: moved, shared into, or the one piece moved in |
+| `ChainWriter::append` | 596 | 657 | 657 | shares each piece of the other payload in, the shares let go on a refusal |
+| `z_bytes_writer_append`, `z_bytes_writer_write_all`, `serde::write_into` | 175 | 175 | 175 | the doors |
+| the writer job | **6,112** | **6,267** | **6,267** | zenoh-pico: 1,153 |
+
+### 2.2 The byte chain's readers (every image)
+
+| wz body | api | client | peer |
+|---|---:|---:|---:|
+| `bytes::slice_from` | 773 | 773 | 773 |
+| `ByteBuf::walk` (`&mut dyn FnMut`) | 295 | 310 | 310 |
+| the closures and their vtable shims of `walk`, `pieces`, `piece`, `copy_to`, `joined` | 546 | 546 | 546 |
+| `Block::with_room`, `Block` drop | 326 | 309 | 309 |
+
+### 2.3 The rest of the area, by owner (client; api and peer in the explain reports)
+
+| owner | client | api | peer |
+|---|---:|---:|---:|
+| `wz_capi_pico::bytes` | 11,999 | 14,083 | 12,023 |
+| `wz_capi_pico::pubsub` | 5,659 | 7,402 | 5,691 |
+| `wz_capi_pico::keyexpr` | 3,589 | 4,519 | 3,595 |
+| `wz_capi_pico::session` | 3,089 | 6,265 | 3,786 |
+| `wz_capi_pico::serde` | 2,007 | 2,007 | 2,007 |
+| `wz_capi_pico::encoding` | 1,420 | 1,828 | 1,420 |
+| `wz_capi_pico::config` | 1,374 | 1,533 | 1,398 |
+| `wz_capi_pico::owned_rule` | 973 | 1,610 | 983 |
+| `wz_capi_pico::ffi::boundary` | 765 | 1,047 | 767 |
+| `wz_capi_pico::string_array` | 663 | 974 | 924 |
+| `wz_capi_pico::scout` | 0 | 1,998 | 2,006 |
+| the advanced owners (`wz_ext_pubsub::*`, `wz_capi_pico::advanced*`; zenoh-pico 21,732) | 0 | 33,773 | 0 |
+| `admin_space`, `connectivity`, `get`, `query`, `querier` | 0 | 16,430 | 0 |
+
+The largest bodies outside the byte chain are `session::place_session` (5,162 / 2,114 / 3,172:
+the open's request read across every config key, row `open-close-one-image.md` 538),
+`advanced::declare_subscriber_state` 3,697 and `declare_advanced_in` 2,651 (api only, ADV-2),
+`pubsub::write_family` 1,192 / 1,248 / 1,248 and `SampleParts::write_kept` 1,151 / 1,078 / 1,078
+(the put's join, TB-PUT). Language runtime inlined into the area's bodies: 29,078 / 10,643 / 11,797
+(`core::ptr`, `core::option`, `core::result`, `uint_macros`, in that order).
+
+## 3. The cause
+
+Read against section 1, the writer pays four times for one job:
+
+1. **Two layers doing one job.** `plan` walks the cuts of a write to count the pieces it opens;
+   `write_planned` walks the same cuts again to open them. Each inlines `cut` (its `checked_mul`,
+   `clamp`, the limit's branch) into its loop. zenoh-pico computes the cut once, when it opens.
+2. **A rollback written as a second write.** To leave the writer as it was, `write_planned` writes
+   every new piece past the table's count, commits the count last, and on a refused block drops the
+   uncounted pieces (`drop_in_place` of a slice of `ByteBuf`, which inlines the `Option<Block>`
+   drop per piece). The first write of an empty writer is a third path (`copy_of` of the head,
+   then `write_all` of the rest, reset on its refusal).
+3. **Two bodies of room-making.** `widen_last` (grow the last piece) and `gather` (fill the first
+   short piece) are one job, a piece laid into a fuller block, written twice.
+4. **The piece count through the dyn walk.** `pieces()` counts by `walk(&mut dyn FnMut)`, a
+   closure and a vtable shim, and the writer asks it six times; `piece_bufs()` already holds the
+   count for every chain a writer can hold.
+
+## 4. The structure
+
+**One loop, zenoh-pico's:** while bytes are left, fill the last piece's room if the writer owns it,
+else open a piece (`open`: the cut computed once, the piece's block taken, the piece put after the
+table's count). Where the writer holds `PAYLOAD_CHAIN_PIECES` pieces, opening is making room, one
+body (`gather(first, room)`): the last piece, when its cut promised less than the largest room,
+laid into a block of twice that (the old `widen_last`), else the first short piece filled to the
+largest room (the old `gather`). A write refused for a block is cut back to the bytes it found
+(`cut_back`: the pieces past them let go, the one they end in shortened), the room kept unless a
+piece was made fuller during the write, in which case the next write opens a piece (`CLOSED`):
+the promise is held, where zenoh-pico keeps the partial write. A write past what the pieces can
+hold is refused before a byte is written, as before.
+
+Unchanged: the cuts (first write exactly its bytes, then twice the last, clamped to the largest
+room, the last piece the table holds taking every byte left), the piece limit, the append, the
+owned value's words, every door's answer. No new state: `ChainWriter` is `{chain, room}` as before.
+
+**Deleted:** `Plan`, `ChainWriter::plan`, `ChainWriter::write_planned`, `ChainWriter::widen_last`,
+the first write's own path, and the writer's six `pieces()` calls through the dyn walk.
+
+**RAM:** no static area, no pool, no field. Making room took one block at a time before and does
+now; a widened last piece is now always copied into a new block (before, a block whose room already
+held the wider cut was kept): one more take of a block of the pools in that case, given back at once.
+
+## 5. The proof: BW-1 measured
+
+BW-1 (`03ed6315f0`, Change-Id `I32b169ae9660602092b8415cfb0653d1f159a899`) is the whole structure of
+section 4 for the write; `append` and `own_table` are untouched. `scripts/size-verdict.sh nostd pdef
+api` against the merge base `40e52bfc6e`:
+
+| image | flash base | flash head | delta | RAM delta | symbols that moved |
+|---|---:|---:|---:|---:|---|
+| nostd (pico-client-coop-nostd) | 221,962 | 219,834 | **-2,128** | 0 | `ChainWriter::write_all` -2,764, `ChainWriter::gather` +636 (now out of line, called from both arms of `make_room`) |
+| pdef (pico-default) | 451,787 | 449,659 | **-2,128** | 0 | the same two |
+| api (pico-api-coop-nostd) | 541,478 | 539,350 | **-2,128** | 0 | the same two |
+| peer (pico-peer-coop) | 250,616 | 248,488 | **-2,128** | | not a verdict image: the explain of 03ed6315f0 against 40e52bfc6e, function bytes; doors -2,128 (`bytes.rs` -2,135), every other area 0 |
+
+New minus deleted is -2,128 in every image read, RAM 0. The write's job is now `write_all` 1,815 and
+`gather` 636, 2,451 where it was 4,579; the writer job (2.1) is 3,984 / 4,139 / 4,139.
+
+Tests (`cargo test -p wz-capi-pico --lib`, by name, 21 run, 21 passed): the writer's eleven tests
+of `bytes::block_tests` as they were, the serializer's five, and the new
+`a_write_refused_for_a_block_leaves_the_writer_as_it_was` (pools drained mid-write: the bytes put
+into the last piece's room are cut back, the room restored). Clippy of the crate, all targets:
+clean.
+
+## 6. Steps
+
+Each lands as it is ready, with its tests green; the replacement is judged at BW-4.
+
+| step | what | deletes | estimate (B, each image) |
+|---|---|---|---:|
+| BW-1 | the write as one fill-and-open loop (section 4) | `plan`, `write_planned`, `widen_last`, the first write's path | measured, section 5 |
+| BW-2 | the count of a chain read from its table (`pieces` walks only a lent run); one out-of-line body lets the pieces past a count go, which `cut_back`, `gather`, `append` and `own_table` share; `append` puts its shares past the count and is cut back by `cut_back`; `own_table`'s three arms one move-or-share loop | the `pieces` closure and shim, `append`'s own unwinding, three inlined copies of the pieces' drop | -500 to -800 (estimate) |
+| BW-3 | the readers' walk without `dyn`: one iterator over the pieces of an owned chain or one piece, the lender's walk alone through `RunRef::each` | the closures and shims of `walk`, `piece`, `copy_to`, `joined` (546) | -300 to -500 (estimate) |
+| BW-4 | `slice_from`'s five modes read as one table of facts | the per-mode arms of `slice_from` | -200 to -400 (estimate) |
+
+Completion, judged at BW-4: the writer job at most 2,300 B (twice zenoh-pico's 1,153) and the pair
+(`bytes` plus `serde`) at most zenoh-pico's same job (10,143 / 9,936 / 9,936) in the three cases,
+no image grown, no RAM added. After BW-1 the pair reads 13,962 / 11,878 / 11,902 (the reading less
+2,128); the estimates of BW-2 to BW-4 sum to -1,000 to -1,700, so they reach the writer's bound and
+leave the pair 200 to 900 over zenoh-pico's at their high end: what is left is read again on
+BW-4's tip, by body, and its step named then, not promised now. The other
+losing bodies of the area have their own rows (ADV-2 for the advanced subscriber, KH-1 and KH-2 for
+the declared key, TB-PUT for the put's join); `place_session` has none and is the next design of
+this lane.

@@ -100,7 +100,7 @@ impl Drop for Stepped {
 /// answering session for `budget_ms`: its role and its locators, `None` when it heard nothing of
 /// it. The survey ends at the first Hello of it.
 fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(WhatAmI, Vec<String>)> {
-    let answering = config_zid(ANSWERING).expect("a zid");
+    let answering = config_zid(ANSWERING).expect("a zid").zid();
     let ask = ScoutAsk {
         group,
         port,
@@ -112,6 +112,7 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
         chains: ScoutingExtRule::Refuse,
         chain_rules: ChainRules::PICO,
         wildcard: false,
+        multicast_interfaces: false,
     };
     let sockets = AskSockets {
         interface: Some("127.0.0.1"),

@@ -1,10 +1,11 @@
 title = "a declaration and an undeclaration one body each in the tables, the engine one door each"
 design = "docs/design/l3-sessions-1215.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["DT-1", "DT-2", "DT-3", "DT-4", "DT-5", "DT-6", "DT-7"]
 families = ["declare", "matching"]
 cases = ["*"]
-owner = "l3-decl-1216"
+owner = "decl-table-1218"
 # Its steps land as they are ready; the step that deletes the last body below files it.
 # The engine's half of the declarations, read 2026-12-15: client 5,983 B, api 12,749 B.
 estimate = [10000, 12749]
@@ -39,3 +40,5 @@ deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNa
 # door each; so (b6) to (c2) owe nostd -6,660, pdef -6,784 and api -11,948 from (b5).
 # The estimates sum to -6,500 on nostd: the rest is read by line at (c2).
 # Its deltas are recorded here once measured.
+# Folded 2026-12-18 into the replacement DT (docs/size/steps/one-declaration-table.md),
+# whose DT-2 to DT-5 carry (b6), (c1) and (c2) above.

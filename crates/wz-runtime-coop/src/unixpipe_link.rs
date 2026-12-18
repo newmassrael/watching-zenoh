@@ -40,7 +40,7 @@ use crate::session_drive::{
     BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SessionLinks,
     UnixpipeLocator, WaitOn,
 };
-use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket};
+use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The mode a link's FIFOs are created with when neither its locator nor the links'
@@ -506,15 +506,14 @@ where
         }
     }
 
-    /// One step of the invitation being answered: the link once the dialer confirmed it, `None`
-    /// while it has not; one it confirmed with another suffix, or did not confirm in time, or
-    /// whose FIFO failed, is dropped, its FIFOs with it. A link the session's tables have no
-    /// buffers or place left for is refused as they are, and its FIFOs are let go. The link is
-    /// written in `place`.
-    fn step_answer(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
+    /// One step of the invitation being answered: the link written in `place` once the dialer
+    /// confirmed it, nothing while it has not; one it confirmed with another suffix, or did not
+    /// confirm in time, or whose FIFO failed, is dropped, its FIFOs with it. A link the session's
+    /// tables have no buffers or place left for is [`Taken::NoRoom`], and its FIFOs are let go.
+    fn step_answer(&self, place: &mut dyn BodyPlace<T::Body>) -> Taken {
         let mut slot = self.answering.borrow_mut();
         let Some(answering) = slot.as_mut() else {
-            return Ok(false);
+            return Taken::Nothing;
         };
         match answering.reading.read(&answering.uplink) {
             Ok(Read::Suffix(suffix)) if suffix == answering.suffix => {
@@ -525,7 +524,7 @@ where
                     ..
                 }) = slot.take()
                 else {
-                    return Ok(false);
+                    return Taken::Nothing;
                 };
                 let base = self.at.path.as_str();
                 let pipe = PipeStream {
@@ -534,17 +533,17 @@ where
                     read_node: uplink_path(base, suffix),
                     write_node: downlink_path(base, suffix),
                 };
-                self.shape.link::<_, T>(pipe, place).map(|()| true)
+                Taken::written(self.shape.link::<_, T>(pipe, place))
             }
             Ok(Read::Partial)
                 if self.opener.now_us().saturating_sub(answering.since_us)
                     < HANDSHAKE_TIMEOUT_US =>
             {
-                Ok(false)
+                Taken::Nothing
             }
             _ => {
                 slot.take();
-                Ok(false)
+                Taken::Nothing
             }
         }
     }
@@ -560,7 +559,7 @@ where
         Locator::Unixpipe(self.at)
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Taken {
         loop {
             if self.answering.borrow().is_some() {
                 return self.step_answer(place);
@@ -568,13 +567,11 @@ where
             // Eight bytes that are no invitation were one writer's alone, so the next eight are a
             // new question; a request FIFO that fails answers the same way every time, and ends the
             // listener.
-            let read = self
-                .invitation
-                .borrow_mut()
-                .read(&self.request)
-                .map_err(|_| LinkOpenError::Unsupported)?;
+            let Ok(read) = self.invitation.borrow_mut().read(&self.request) else {
+                return Taken::Gone;
+            };
             match read {
-                Read::Partial => return Ok(false),
+                Read::Partial => return Taken::Nothing,
                 Read::NotAnInvitation => continue,
                 Read::Suffix(suffix) => *self.answering.borrow_mut() = self.answer(suffix),
             }
@@ -1217,7 +1214,7 @@ mod tests {
         );
         let mut dial = links.begin_initiator(pipe("/tmp/p")).expect("a dial");
         assert!(dial.poll().is_none(), "the listener has not confirmed");
-        let accepted = listener.accept().expect("a sound listener");
+        let accepted = listener.accepted().expect("a sound listener");
         assert!(accepted.is_none(), "the dial has not confirmed");
         assert!(
             !listener.asked_when_ready(),
@@ -1228,7 +1225,7 @@ mod tests {
             _ => panic!("the listener's confirmation makes the dial's link"),
         };
         let accepted = listener
-            .accept()
+            .accepted()
             .expect("a sound listener")
             .expect("the dial's confirmation makes the listener's link");
         assert!(
@@ -1307,11 +1304,11 @@ mod tests {
             .expect("the dialer's read end");
         open.put("/tmp/p_uplink", b"junkjunk");
         open.put("/tmp/p_uplink", &invitation(9));
-        assert!(listener.accept().expect("a sound listener").is_none());
+        assert!(listener.accepted().expect("a sound listener").is_none());
         assert_eq!(open.take("/tmp/p_downlink9"), invitation(9), "confirmed");
         assert!(open.0.locked.borrow().contains("/tmp/p_uplink9"));
         open.0.now_us.set(HANDSHAKE_TIMEOUT_US);
-        assert!(listener.accept().expect("a sound listener").is_none());
+        assert!(listener.accepted().expect("a sound listener").is_none());
         assert!(
             !open.0.locked.borrow().contains("/tmp/p_uplink9"),
             "the unconfirmed pair is let go"
@@ -1340,7 +1337,7 @@ mod tests {
             let listener = links.open_listener(at).expect("a listener");
             let mut dial = links.begin_initiator(at).expect("a dial");
             assert!(dial.poll().is_none(), "the listener has not confirmed");
-            assert!(listener.accept().expect("a sound listener").is_none());
+            assert!(listener.accepted().expect("a sound listener").is_none());
             for node in ["/tmp/p_uplink", "/tmp/p_downlink7", "/tmp/p_uplink7"] {
                 assert_eq!(
                     open.0.modes.borrow().get(node),

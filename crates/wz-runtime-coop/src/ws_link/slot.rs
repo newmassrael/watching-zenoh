@@ -277,7 +277,7 @@ where
         let Some(row) = self.rows.iter_mut().find(|row| row.is_none()) else {
             return Ok(());
         };
-        let Some(stream) = self.listener.accept()? else {
+        let Some(stream) = self.listener.accepted()? else {
             return Ok(());
         };
         let stream = named(stream)?;

@@ -282,34 +282,30 @@ fn a_look_given_up_or_dropped_lets_its_socket_go() {
     assert_eq!(live(), 0, "the drop let the socket go");
 }
 
-/// Each locator a node answered with is written as the ABI's reading of its endpoints reads it, and
-/// as written where it was told no reading (the CONTROL). Turned red by a found locator written as
-/// the Hello carried it whatever the ABI reads.
+/// Each locator a node answered with is written as far as the driver's one reading of it reads, as
+/// a stated endpoint's row is: up to the key zenoh-pico's `tcp/` link does not know, or whole by
+/// zenoh's rule. Turned red by a found locator written as the Hello carried it under zenoh-pico's
+/// rule.
 #[test]
-fn a_found_locator_is_read_as_the_abis_endpoints_are() {
-    fn up_to_hash<'t>(text: &'t str, _kept: &'t mut LocatorText) -> &'t str {
-        text.split('#').next().unwrap_or(text)
-    }
-    let rows = |reading: Option<EndpointReading>| {
-        reset();
-        let ask = ask(1000, false);
-        let mut place = Place::FREE;
-        let mut lookup = lookup(&mut place);
-        if let Some(reading) = reading {
-            lookup.read_found_by(reading);
-        }
-        assert!(lookup.begin(&ask, None, 0));
-        answer(0x11, "tcp/10.0.0.1:7447#iface=lo");
-        assert_eq!(lookup.step(1_000), LookStep::Found);
-        let mut rows = Vec::new();
-        lookup.write_rows(|text| {
-            rows.push(String::from(text));
-            true
-        });
-        rows
+fn a_found_locator_is_read_as_the_stated_endpoints_are() {
+    use wz_session_core::locator_grammar::{PairRule, UnknownKey};
+    reset();
+    let ask = ask(1000, false);
+    let mut place = Place::FREE;
+    let mut lookup = lookup(&mut place);
+    assert!(lookup.begin(&ask, None, 0));
+    answer(0x11, "tcp/10.0.0.1:7447#iface=lo");
+    assert_eq!(lookup.step(1_000), LookStep::Found);
+    let mut rows = Vec::new();
+    lookup.write_rows(|text| {
+        rows.push(String::from(text));
+        true
+    });
+    let kept = match PairRule::OF_THE_BUILD.unknown {
+        UnknownKey::Stop => "tcp/10.0.0.1:7447",
+        UnknownKey::PassOver => "tcp/10.0.0.1:7447#iface=lo",
     };
-    assert_eq!(rows(None), ["tcp/10.0.0.1:7447#iface=lo"], "CONTROL");
-    assert_eq!(rows(Some(up_to_hash)), ["tcp/10.0.0.1:7447"]);
+    assert_eq!(rows, [kept]);
 }
 
 /// Each Scout of a look names the zid it is begun with, as zenoh-pico's lookup names its session's,

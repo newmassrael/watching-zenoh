@@ -1,0 +1,10 @@
+title = "a pinned call ended once, after the hand-out's arms"
+design = "docs/size/steps/deliver-one-hand-out.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-deliver-1218"
+estimate = [80, 200]
+# Deletes no body whole: the copies of Counter::finish past the first that each arm of
+# call_pinned inlines (346 B of row_callback.rs and atomic lines in it on the api image).

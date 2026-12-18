@@ -182,27 +182,21 @@ impl<P: FaceListener> ListenerGate<P> {
         if self.id.load(Ordering::Relaxed) == FREE {
             return;
         }
-        let let_go = {
-            let mut slot = lock(&self.gate);
-            let id = self.id.load(Ordering::Relaxed);
-            let heard = slot.listening.as_ref().filter(|listener| {
-                only.map_or(listener.since() <= told.at, |only| only == id)
-                    && hears(*listener, plane, kind, &told.row)
-            });
-            if let Some(listener) = heard {
-                self.calling
-                    .store(wz_platform::os::current_word(), Ordering::Relaxed);
-                listener.call(plane, kind, told);
-                self.calling.store(0, Ordering::Relaxed);
-            }
-            if self.id.load(Ordering::Relaxed) == RETIRED {
-                self.id.store(FREE, Ordering::Relaxed);
-                slot.listening.take()
-            } else {
-                None
-            }
-        };
-        drop(let_go);
+        let slot = lock(&self.gate);
+        let id = self.id.load(Ordering::Relaxed);
+        let heard = slot.listening.as_ref().filter(|listener| {
+            only.map_or(listener.since() <= told.at, |only| only == id)
+                && hears(*listener, plane, kind, &told.row)
+        });
+        if let Some(listener) = heard {
+            self.calling
+                .store(wz_platform::os::current_word(), Ordering::Relaxed);
+            listener.call(plane, kind, told);
+            self.calling.store(0, Ordering::Relaxed);
+        }
+        if self.id.load(Ordering::Relaxed) == RETIRED {
+            self.free(slot);
+        }
     }
 
     /// Let go of the row's listener, the one `only` names or whichever it holds, once nothing is
@@ -226,15 +220,21 @@ impl<P: FaceListener> ListenerGate<P> {
             }
             return;
         }
-        let let_go = {
-            let mut slot = lock(&self.gate);
-            if names(self.id.load(Ordering::Relaxed)) {
-                self.id.store(FREE, Ordering::Relaxed);
-                slot.listening.take()
-            } else {
-                None
-            }
-        };
+        let slot = lock(&self.gate);
+        if names(self.id.load(Ordering::Relaxed)) {
+            self.free(slot);
+        }
+    }
+
+    /// Free the row whose gate `slot` holds and let go of its listener past the gate, so the
+    /// listener's end may reach the session.
+    // Out of line: a call that finds its listener retired and an undeclaration each inlined the
+    // take and the listener's end.
+    #[inline(never)]
+    fn free(&self, mut slot: CalledGuard<'_, Slot<P>>) {
+        self.id.store(FREE, Ordering::Relaxed);
+        let let_go = slot.listening.take();
+        drop(slot);
         drop(let_go);
     }
 }

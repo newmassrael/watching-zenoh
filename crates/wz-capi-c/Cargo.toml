@@ -149,6 +149,9 @@ default = [
     # `reconnect-pace`, `peer-close-final`).
     "reconnect-pace",
     "peer-close-final",
+    # A client's open held on the endpoint it retries, as zenoh-c's client connects
+    # (`deploy/wz-config.toml`, `connect-holds-endpoint`).
+    "connect-holds-endpoint",
     # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
     # face owed (`deploy/wz-config.toml`, `get-legs-by-face`).
     "get-legs-by-face",
@@ -258,9 +261,17 @@ os-host = [
     "wz-capi-coop/outbound-key-canon",
     "wz-capi-coop/declaration-refusal-excludes",
     "wz-capi-coop/unheld-token-retraction",
+    "wz-capi-coop/declaration-repeats-once",
+    "wz-capi-coop/sourced-tokens",
+    "wz-capi-coop/unknown-retraction-count",
     "wz-capi-coop/multicast-locator-keys",
     "wz-capi-coop/query-replies-with-final",
-    "wz-capi-coop/multicast-send-hold",
+    # The group behaviours this library's binary carries, each a capability of the zenoh-c ABI
+    # (`deploy/wz-config.toml`), so its statement says what its sessions run.
+    "multicast-send-hold",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
     "wz-capi-coop/accept-cookie",
     "wz-capi-coop/face-send-places",
     "wz-capi-coop/reader-never-waits",
@@ -320,6 +331,24 @@ scout-wildcard-ask = [
 zenoh-session-rules = [
     "wz-capi-coop?/zenoh-session-rules",
     "wz-session-core/carries-zenoh-session-rules",
+]
+# A group's send socket holds the datagram it had no room for, the next send offering it first; a
+# session's group holds only while its policy of the same name is on (`wz-capi-coop`'s feature).
+multicast-send-hold = [
+    "wz-capi-coop?/multicast-send-hold",
+    "wz-session-core/carries-multicast-send-hold",
+]
+# A group's joined socket given the kernel's filter of the member's own datagrams, so they never
+# wake its reader (`wz-capi-coop`'s feature of the same name).
+group-own-source-filter = ["wz-capi-coop?/group-own-source-filter"]
+# The port a group named on port 0 was given at its first join, kept for its joins again
+# (`wz-capi-coop`'s feature of the same name).
+group-port-kept = ["wz-capi-coop?/group-port-kept"]
+# The `multicast-loopback` policy's on and off, set on a group's sockets (`wz-capi-coop`'s
+# feature of the same name). Without it the policy holds os-default alone.
+multicast-loopback = [
+    "wz-capi-coop?/multicast-loopback",
+    "wz-session-core/carries-multicast-loopback",
 ]
 # A session's own put delivered to its own subscribers, and its own get to its own queryables, as
 # zenoh-c's session delivers them: the session's `local-subscriber` and `local-queryable` policies
@@ -434,6 +463,13 @@ keep-alive-after-send = [
 peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
+]
+# `connect-holds-endpoint`: a client's open that dials the endpoint it retries again, alone,
+# until its retry is over (`client-connect-holds-endpoint`). On by default, as zenoh-c's client
+# connects.
+connect-holds-endpoint = [
+    "wz-capi-coop?/connect-holds-endpoint",
+    "wz-session-core/carries-connect-holds-endpoint",
 ]
 # `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
 # own legs (`wz-capi-coop`'s feature of the same name). On by default, as zenoh's router ends the

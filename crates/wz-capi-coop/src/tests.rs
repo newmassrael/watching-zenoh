@@ -272,6 +272,9 @@ where
     })
 }
 
+/// The lease a router stand-in's session advertises unless its node states another.
+const ROUTER_LEASE_MS: u64 = 10_000;
+
 pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
     SessionInitParams {
         whatami,
@@ -279,7 +282,7 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
         req_id_res: 2,
         batch_size: 1024,
-        lease_ms: 10_000,
+        lease_ms: ROUTER_LEASE_MS,
         keep_alive: KeepAliveConf::PICO,
         initial_sn: 0,
         cookie: Default::default(),
@@ -568,7 +571,10 @@ enum Command {
         wz_session_core::interest_build::InterestKinds,
     ),
     /// Ask the session, as Interest `.0`, for its declarations as `.1` asks, on the key `.2`
-    /// named whole.
+    /// named whole: put on the wire as asked, past the rule of what a link of the stand-in's own
+    /// role carries (`SessionLinkActions::carries_interest`), since the node it stands in for may
+    /// ask what a wz node of that role does not, such as a CURRENT Interest of entities, which
+    /// zenoh's receivers drop and zenoh-pico's answer.
     #[cfg(all(feature = "listen", feature = "interest-answer"))]
     Ask(
         u64,
@@ -1102,6 +1108,7 @@ fn run_router(
             whatami,
             role: SessionRole::Acceptor,
             catch_all,
+            lease_ms: ROUTER_LEASE_MS,
         },
         seen,
         host::Entropy,
@@ -1154,12 +1161,14 @@ fn first_datagram(
 }
 
 /// Who a router stand-in is: its node (four bytes of `zid`), what it announces itself as, which
-/// end of its link its session holds, and whether it holds the router's catch-all subscriber.
+/// end of its link its session holds, whether it holds the router's catch-all subscriber, and the
+/// lease its session advertises.
 struct StandInNode {
     zid: u8,
     whatami: WhatAmI,
     role: SessionRole,
     catch_all: CatchAll,
+    lease_ms: u64,
 }
 
 /// The router stand-in's session wherever it runs: on a thread of its own over the host's links
@@ -1267,7 +1276,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         // An acceptor mints a cookie per InitAck, from the entropy it is handed.
         let (_key, link) = owned_actions::<C, dyn BoxedLinkDriver, Shared, P>(
             opened,
-            params(node.whatami, node.zid),
+            SessionInitParams {
+                lease_ms: node.lease_ms,
+                ..params(node.whatami, node.zid)
+            },
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
@@ -1808,7 +1820,19 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::Ask(id, ask, key) => {
-                let _ = self.actions.send_interest_kinds(id, ask, 0, Some(key));
+                let interest = wz_session_core::interest_build::build_interest_asked(
+                    id,
+                    ask,
+                    self.actions.interest_form(),
+                    0,
+                    Some(key),
+                )
+                .expect("an Interest on a key named whole");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Interest(interest),
+                    true,
+                    false,
+                );
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::EndInterest(id) => {
@@ -6347,12 +6371,13 @@ const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
 impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
-    fn lent_from(
-        lend: &mut wz_session_core::bounded::Placer<'_>,
+    fn laid(
+        laid: &wz_session_core::bounded::Laid,
+        mut at: wz_session_core::bounded::At,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
-            lent: TWO_PLACES.map(|row| Some(row.lend(lend, rows))),
+            lent: TWO_PLACES.map(|row| Some(row.lend(laid, &mut at, rows))),
             counts: TWO_PLACES.map(|row| row.count(rows)),
         }
     }
@@ -6514,7 +6539,11 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
-    fn lent_from(_: &mut wz_session_core::bounded::Placer<'_>, _: &wz_capi_port::KindRows) -> Self {
+    fn laid(
+        _: &wz_session_core::bounded::Laid,
+        _: wz_session_core::bounded::At,
+        _: &wz_capi_port::KindRows,
+    ) -> Self {
         Self
     }
 

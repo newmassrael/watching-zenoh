@@ -89,6 +89,7 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
+use wz_session_core::keyexpr_canon::KeyexprDialect;
 #[cfg(all(feature = "publish-targets", feature = "push"))]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
@@ -101,7 +102,10 @@ use wz_session_core::reassembly_dispatch::FacePeers;
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
-#[cfg(any(feature = "router", feature = "open-plan"))]
+#[cfg(any(
+    feature = "router",
+    all(feature = "open-plan", feature = "entity-change")
+))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Latched, Listener, RowCallback};
 // Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
@@ -117,8 +121,8 @@ use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
     KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, MatchingOn, Plane,
-    Refused, Retracting, RowCallbacks, RowKey, SessionTables, Undone, Watching, WriteFilterHandle,
-    WRITE_FILTERS_KEEP_PEERS,
+    Refused, Retracting, RowCallbacks, RowKey, SessionTables, StaleWord, Undone, Watching,
+    WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -165,9 +169,6 @@ use wz_runtime_coop::faces::ListenRows;
 // The session's own entries of a read's wait, kept in the reader's seat.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_runtime_coop::faces::SeatWaits;
-use wz_runtime_core::error::SpawnRefusal;
-// A link is its own gate, read by a reference on it (`LinkCalls::Gate`).
-use wz_runtime_coop::link_cells::CellRef;
 #[cfg(feature = "reassembly-router")]
 use wz_runtime_coop::reassembly_rx::session_reassembly;
 use wz_runtime_coop::reassembly_rx::ChainStore;
@@ -186,6 +187,7 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -311,6 +313,7 @@ mod hold;
 #[cfg(any(feature = "engine-rows", test))]
 pub use hold::EngineHandle;
 pub use hold::EngineHold;
+pub use hold::EngineWeak;
 // The process's table of engines, in a build with a reader of it (`engine-rows`) and in the tests,
 // which read it: without it the open claims no row and the engine keeps no reach of one.
 #[cfg(any(feature = "engine-rows", test))]
@@ -3606,7 +3609,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
     /// The waits a read made in a group's receive within one step of the group's session, each
-    /// counted before it with the session's lock let go of (`direct::GroupHand`).
+    /// counted before it with the session's lock let go of (`direct::DirectSink::waits`).
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
     /// The droppable publishes that tried a face's or a group's row's send place and found it
@@ -6267,11 +6270,10 @@ fn lend_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     f: impl FnOnce(&LinkActions<C, D>) -> U,
 ) -> Option<U> {
-    let f = OnThisThread(f);
-    let lent = wire.try_session(move |session| OnThisThread(f.get()(&session.actions)));
+    let lent = wire.try_session(|session| f(&session.actions));
     found_held(&lent);
     match lent {
-        Lend::Lent(answer) => Some(answer.get()),
+        Lend::Lent(answer) => Some(answer),
         Lend::Held | Lend::Empty => None,
     }
 }
@@ -6285,25 +6287,6 @@ fn lend_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
 // (`HeldKey`, `SessionKeys`) is shared and let go of only under this lock, and read outside it
 // only for its text, which nothing writes while the key is held.
 unsafe impl<T> Send for Confined<T> {}
-
-/// What a lend of a link's session takes in from the thread that lends it: the engine and the
-/// session's own values, which no lend lets out. Made only to be moved into the closure of such a
-/// lend, which runs on the lending thread and returns before the lend does.
-struct OnThisThread<T>(T);
-
-// SAFETY: a carrier is moved only into a closure run by a lend of a link's session
-// (`LendsSession::try_session`, the lend of `lend_on` among them), which runs its closure on the
-// calling thread and returns before it returns: what is carried in or out never reaches another
-// thread. What is carried in keeps none of the session's handles it is lent: what leaves a lend
-// in a carrier is the session's own values and the link's waits.
-unsafe impl<T> Send for OnThisThread<T> {}
-
-impl<T> OnThisThread<T> {
-    /// The value carried, taken whole, so a lend's closure captures the carrier and not a part.
-    fn get(self) -> T {
-        self.0
-    }
-}
 
 /// The network stacks an engine opens its links over: those that serve sessions whose handles are
 /// counted as the engine's `SessionLock` counts a link's parts ([`LinkCount`]), so the form's
@@ -6497,18 +6480,31 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 }
 
-/// The row the port names an entity of the session's tables of declarations by: the row's word,
-/// its table and its handle, generation and all ([`DeclaredRow::to_bits`]).
-fn entity_row(row: DeclaredRow) -> EntityRow {
-    EntityRow::from_bits(row.to_bits())
+/// The row the port names a declaration of the session's tables by: its table, the whole
+/// generation its row was taken at and its place (`SessionTables::entity_word`), read where the
+/// row stands under the hold it was made under; a word of zero, which names none, for a row that
+/// stands no more.
+fn entity_row<Abi: EngineCallbacks>(app: &App<Abi>, row: DeclaredRow) -> EntityRow {
+    EntityRow::from_bits(tables(app).entity_word(row).unwrap_or(0))
 }
 
-/// The bits of the handle of the row `row` names, as `Handle::to_word` makes them, where
-/// [`DeclaredRow::to_bits`] puts them: the id a write filter is named by, which fits the 32 bits
-/// of a [`FilterId`]. Read off a row whose table the caller knows, so its kind's handle is
-/// [`row_of`] the id; `0`, which names no row, for a word of no row.
+/// The bits of the handle of the row `row` names, as `Handle::to_word` makes them
+/// (`DeclaredRow::in_word`): the id a write filter is named by, which fits the 32 bits of a
+/// [`FilterId`]. Read off a row whose table the caller knows and that it made under the hold it
+/// reads the id under, so its kind's handle is [`row_of`] the id; `0`, which names no row, for a
+/// word of no row.
 fn row_id_of(row: EntityRow) -> FilterId {
-    DeclaredRow::from_bits(row.bits()).map_or(0, |row| row.row.get())
+    DeclaredRow::in_word(row.bits()).map_or(0, |(row, _)| row.row.get())
+}
+
+/// What a change of an entity whose word names no row standing is refused as: a word of a session
+/// closed before this one as that session's close, any other as a row undeclared.
+#[cfg(feature = "entity-change")]
+fn change_refusal(stale: StaleWord) -> wz_capi_port::ChangeRefusal {
+    match stale {
+        StaleWord::EarlierSession => wz_capi_port::ChangeRefusal::Closed,
+        StaleWord::Unknown => wz_capi_port::ChangeRefusal::Undeclared,
+    }
 }
 
 /// What the links and the groups are told when the entity `id` of a row of `table` is undeclared,
@@ -6649,13 +6645,15 @@ fn hosted_as(
 /// filter's own declaration does not name its key, asked of the faces as `asks` says, and
 /// counting whose declarations its entity's `destination` says: the session's own where it
 /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
-/// alone. Its row keeps `schema`, the schema of the encoding its entity is declared with.
+/// alone. Its row keeps `schema`, the schema of the encoding its entity is declared with, and
+/// `plain`, how a write of its entity that brings nothing of its own is sent plain.
 fn filter_row<'k, C>(
     plane: FilterPlane,
     destination: Locality,
     name: InterestName<'k>,
     asks: Asking,
     schema: Option<&'k [u8]>,
+    plain: Option<wz_session_core::publish_options::PlainPutParams>,
 ) -> Option<RowAsk<'k, 'static, C>> {
     filter_built(plane, destination).then(|| RowAsk::WriteFilter {
         plane: plane_of(plane),
@@ -6664,6 +6662,7 @@ fn filter_row<'k, C>(
         name,
         asks,
         schema,
+        plain,
     })
 }
 
@@ -7096,7 +7095,10 @@ fn column_entity<Abi: EngineCallbacks>(
     tables: &CoopTables<Abi>,
     row: EntityRow,
 ) -> Option<&EntityLatched<Abi>> {
-    let handle = DeclaredRow::from_bits(row.bits())?.handle::<kind::Subscriber>()?;
+    let handle = tables
+        .row_of_entity_word(row.bits())
+        .ok()?
+        .handle::<kind::Subscriber>()?;
     let entity = tables.subscriber(handle)?.callback();
     entity.samples()?;
     Some(entity)
@@ -8964,6 +8966,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         open_retry: config.persistence.connect,
         pace: config.persistence.connect_pace,
         reconnect: config.reconnect,
+        holds_retried_endpoint: false,
     }
 }
 
@@ -9176,11 +9179,9 @@ fn found_held<U>(lent: &Lend<U>) {
 /// Send `send` over the link `wire` views: the link's session is lent to it by a try of the place
 /// that holds the link, under the session's lock with the caller
 /// ([`LendsSession::try_session`]). `send` reads the session's state it was made under, its
-/// tables among them, on the calling thread the lend runs it on, and keeps no handle on a cell of
-/// the link or of the session, so it is carried into the lend as that thread's own
-/// (`OnThisThread`). `Some` with whether the link took it; `None` while the link holds no
-/// session. A step of the link that answers yes or no (a batch's, or how the link names a key) is
-/// lent through it too.
+/// tables among them, on the calling thread the lend runs it on. `Some` with whether the link
+/// took it; `None` while the link holds no session. A step of the link that answers yes or no (a
+/// batch's, or how the link names a key) is lent through it too.
 #[inline(always)]
 fn send_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
@@ -9208,8 +9209,7 @@ fn lend_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     send: &dyn SendTo<C, D>,
 ) -> Lend<bool> {
-    let send = OnThisThread(send);
-    wire.try_session(move |session| send.get().send_to(&session.actions))
+    wire.try_session(|session| send.send_to(&session.actions))
 }
 
 /// Sleep `us` microseconds of the session's clock: what a read's wait with nothing to wait on
@@ -10943,8 +10943,8 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
 }
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
-/// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
-/// no cell, and its actions lie in the face's row (`direct::RowRoom`).
+/// holds, whatever the clock and the sink. The link is read by the pump's reference on it, which
+/// takes no cell, and its actions lie in the face's row (`direct::RowRoom`).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
     links.link_cell_bytes()
@@ -11174,15 +11174,32 @@ impl RuntimeTables {
     };
 
     /// The runtime these tables are reserved for, placed in `place`, the span of the session's
-    /// arena the open lent it ([`Self::placed_bytes`]), with the session's local set: nothing of
-    /// them is of the heap. `None` for a span short of it.
+    /// arena its plan laid out for it ([`Self::placed_bytes`]), with the session's local set:
+    /// nothing of them is of the heap, and nothing is tested or refused, the plan having laid the
+    /// span out once. Out of line, one body, so its layout folds to the constant of its rows.
+    ///
+    /// # Safety
+    /// `place` is the span a plan laid out of [`Self::placed_bytes`], which is not `None`, at an
+    /// arena's alignment, as `CoopRuntime::placed_laid` asks.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn runtime<C: ClockSource>(
+    #[inline(never)]
+    pub(crate) unsafe fn laid_runtime<C: ClockSource>(
         self,
         clock: C,
         place: RuntimePlace,
-    ) -> Option<(CoopRuntime<C>, CoopLocalSet<C>)> {
-        CoopRuntime::placed(clock, Self::ROWS, place)
+    ) -> (CoopRuntime<C>, CoopLocalSet<C>) {
+        const {
+            assert!(
+                match CoopRuntime::<C>::placed_layout(Self::ROWS) {
+                    Some(layout) => layout.align() <= wz_session_core::bounded::ARENA_ALIGN,
+                    None => true,
+                },
+                "a runtime's span starts on an arena's alignment"
+            )
+        };
+        // SAFETY: the caller's: the span holds the runtime's layout, on an arena's alignment,
+        // which is at least the layout's (asserted above).
+        unsafe { CoopRuntime::placed_laid(clock, Self::ROWS, place) }
     }
 
     /// The runtime of a session whose tables take their memory on use, and its local set, of the
@@ -11366,13 +11383,11 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
     }
 }
 
-/// Each record is handed out as it is read, so nothing holds the link back: the link is its own
-/// gate, read as the stack's links are, by a reference on it, and takes no cell of the gates.
+/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
+/// stack's links are, by the pump's reference on it.
 impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
     LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
 {
-    type Gate = CellRef<L, LinkCount>;
-    type Link = L;
     type Dispatch = direct::LinkRecords<C, D, Abi>;
     type Session = LinkSession<C, D>;
 
@@ -11385,23 +11400,10 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         self.tell_made(actions, key_form);
     }
 
-    fn gate(
-        &self,
-        pump: CellRef<L, LinkCount>,
-        _actions: &LinkHandle<C, D>,
-    ) -> CellRef<L, LinkCount> {
-        pump
-    }
-
-    fn gated_link(gate: &CellRef<L, LinkCount>) -> CellRef<L, LinkCount> {
-        *gate
-    }
-
     fn wire_parts(
         &self,
         _face: FaceId,
         actions: LinkHandle<C, D>,
-        _gate: &Self::Gate,
     ) -> (Self::Dispatch, LinkSession<C, D>) {
         self.link_parts(actions)
     }
@@ -12063,17 +12065,23 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Read the endpoint of the config's group `at` into the plan each of its joins is opened from,
     /// kept in the group's row of the table of groups (`TransportState::plan_group`), where the
     /// open admits the group: the plan holds the endpoint as written, so the config's copy of the
-    /// text is let go of and the row's is the session's one. [`OpenError::Group`] naming the row
-    /// for an endpoint that names no group this build joins, the config's text left as it was.
+    /// text is let go of and the row's is the session's one; and the parameters each of its joins
+    /// runs on read with it, once (`group::GroupFaces::group_params`), which the open's join is
+    /// given. [`OpenError::Group`] naming the row for an endpoint that names no group this build
+    /// joins, the config's text left as it was, and for a member cap the member table cannot hold.
     #[cfg(feature = "group")]
-    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
+    fn plan_group(
+        &mut self,
+        at: usize,
+    ) -> Result<wz_session_core::multicast_params::MulticastParams, OpenError>
     where
         C: Clone;
 
     /// Join the group of the config's row `at` as the face at place `at_place`, in two phases, as
     /// a prepare comes before its commit: first what can refuse the join, the stack's join of the
     /// group, its driver held and its state made in the group's row of the table of groups, and its
-    /// session and send part given the row's pump `column`; then the face, its set made where it
+    /// session and send part given the row's pump `column`, run on the `params` the open read with
+    /// the group's plan (`Self::plan_group`); then the face, its set made where it
     /// lies in the face table and its record, all of which the open's plan sized, the face's row
     /// of the reads made by the caller before. A join refused before its face is made leaves the
     /// face table as it was. The join is held in the group's row by the first phase; a face
@@ -12084,6 +12092,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         at: usize,
         at_place: usize,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
+        params: &wz_session_core::multicast_params::MulticastParams,
     ) -> Result<(), OpenError>
     where
         C: Clone;
@@ -12315,7 +12324,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
+    fn plan_group(
+        &mut self,
+        at: usize,
+    ) -> Result<wz_session_core::multicast_params::MulticastParams, OpenError>
     where
         C: Clone,
     {
@@ -12336,7 +12348,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
         groups.set_plan(at, plan);
-        Ok(())
+        let plan = self
+            .engine
+            .groups
+            .plan(at)
+            .ok_or(OpenError::NoTask(SpawnRefusal::NoTaskCell))?;
+        self.group_params(at, plan)
     }
 
     #[cfg(feature = "group")]
@@ -12345,6 +12362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         at_place: usize,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
+        params: &wz_session_core::multicast_params::MulticastParams,
     ) -> Result<(), OpenError>
     where
         C: Clone,
@@ -12368,7 +12386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     if matches!(why.why, Refusal::Link(link)
                         if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared))
             },
-            |core| core.join_group(held, at, &mut *column, None),
+            |core| core.join_group(held, at, &mut *column, group::JoinOf::Open(params)),
         )?;
         self.make_group_face(at, held)?;
         self.engine.transport.links.advance_face_id();
@@ -12554,7 +12572,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         };
         let face = HeldFace::new(group.at(), group.id());
         let (row, joined) = (group.row(), group.was_joined());
-        self.join_group(face, row, column, Some(joined)).is_ok()
+        self.join_group(face, row, column, group::JoinOf::Again(joined))
+            .is_ok()
     }
 
     #[cfg(feature = "group")]
@@ -15353,6 +15372,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = armed;
     }
 
+    /// Have the session's answering pass over every Scout from `askers` (`scout-answer`): the
+    /// addresses its own scouting asks by, whose Scouts the group carries back to it with no zid
+    /// to tell them by, as zenoh's autoconnect sends them. Empty once that scouting ended. A
+    /// session that answers no Scout, or is closed, has nothing to pass over.
+    #[cfg(feature = "scout-answer")]
+    pub(crate) fn answer_none_from(&self, askers: &[core::net::SocketAddr]) {
+        if let Some(mut core) = self.live() {
+            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
+                answer.pass_over(askers);
+            }
+        }
+    }
+
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
     /// or dialled: the config made, the key-wire form judged, the arena reserved and its tables
     /// lent, the zid decided; then the links lent their buffers and cells, the task and timer
@@ -15779,7 +15811,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's face's life, over the endpoints it dials. Its record is built where its
         // place lies, with the face table, inside the engine's state below.
         let dial_life = (
-            link_times(&config),
+            LinkTimes {
+                // A client's open holds the endpoint it retries where the session's policy says,
+                // as zenoh's client connect does; a peer and a router dial every endpoint.
+                holds_retried_endpoint: config.whatami == WhatAmI::Client
+                    && policy.client_connect_holds_endpoint(),
+                ..link_times(&config)
+            },
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup
@@ -16303,6 +16341,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = parts;
         let this = claim.value();
         let at = this.as_ptr();
+        // The session numbers its entities past those of every session its row held before it,
+        // seeded before it declares any.
+        #[cfg(any(feature = "engine-rows", test))]
+        {
+            // SAFETY: as below: nothing reaches the state but this body before the engine is
+            // handed out, and the reference does not outlive the block.
+            let state = unsafe { &mut *core.as_ptr() };
+            let seeded = tables_mut(&mut state.app).seed_generations(row.floor());
+            debug_assert!(
+                seeded,
+                "the session declared nothing before its engine was placed"
+            );
+        }
         // SAFETY: the open wrote the state whole at `core`, inside the lock at the engine's place,
         // and nothing takes the lock or reads the state but this body before the engine is handed
         // out below.
@@ -16326,6 +16377,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         // SAFETY: as the plane's.
         let decl_watches = unsafe { core.decl_watches.share() };
+        // Its watches are numbered past those of the sessions before it, as its entities are.
+        #[cfg(all(
+            any(feature = "engine-rows", test),
+            any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            )
+        ))]
+        decl_watches.seed(row.floor());
         // SAFETY: the engine holds the handle beside the state that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
@@ -17352,10 +17412,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The text of the endpoint the dial role's face is dialled to while its link is up, whose
-    /// handshake has completed: one the session's config states, or one its lookup found, which
-    /// the walk wrote in the same rows. `None` while that face has no link up.
-    pub fn dialled_text(&self) -> Option<String> {
+    /// `read` handed the text of the endpoint the session listens on at `at`, as its config
+    /// states it, under the session's lock; `None` past the last, and once the session is closed.
+    pub fn read_listen<R>(&self, at: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoints = &core.0.engine.transport.endpoints;
+        (at < endpoints.listens()).then(|| read(endpoints.listen_text(at)))
+    }
+
+    /// `read` handed the endpoint the session joined its group of the config's `row` by, as
+    /// written, under the session's lock; `None` for a row it joined none by, and once the
+    /// session is closed.
+    #[cfg(all(feature = "connectivity", feature = "group"))]
+    pub fn read_group<R>(&self, row: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoint = group::GroupEndpoints::endpoint(&core.0.engine.groups, row);
+        (!endpoint.is_empty()).then(|| read(endpoint))
+    }
+
+    /// `read` handed the text of the endpoint the dial role's face is dialled to while its link
+    /// is up, whose handshake has completed: one the session's config states, or one its lookup
+    /// found, which the walk wrote in the same rows. Lent where the rows hold it, under the
+    /// session's lock, so no copy of it is made; `None` while that face has no link up.
+    pub fn read_dialled<R>(&self, read: impl FnOnce(&str) -> R) -> Option<R> {
         use wz_session_core::link_life::LinkRole;
         let core = self.live()?;
         let row = core.0.faces.placed().find_map(|(_, place)| {
@@ -17363,7 +17442,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (life.role() == LinkRole::Dial && place.face.facts(place.row).is_some())
                 .then(|| life.endpoint_row())
         })?;
-        Some(core.0.engine.transport.endpoints.dial_text(row).into())
+        Some(read(core.0.engine.transport.endpoints.dial_text(row)))
     }
 
     /// How many faces of the session `core` holds have a link that is up, whose handshake has
@@ -18070,6 +18149,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn decided<U>(&self, decide: impl FnOnce(&mut EngineState<L, C, Abi>) -> U) -> Option<U> {
         let mut held = self.live()?;
         Some(decide(&mut held.0))
+    }
+
+    /// The row an entity's word names while it stands, at the word's whole generation
+    /// (`SessionTables::row_of_entity_word`), read under a hold of the session as an operation on
+    /// its rows takes one ([`Self::planned`]): of an open session, or of one a step ended that its
+    /// close has not let go of. `None` once the close let the session go.
+    fn standing(&self, row: EntityRow) -> Option<Result<DeclaredRow, StaleWord>> {
+        if let Some(live) = self.live() {
+            return Some(tables(&live.0.app).row_of_entity_word(row.bits()));
+        }
+        let ended = self.unreleased()?;
+        Some(tables(&ended.0.app).row_of_entity_word(row.bits()))
     }
 
     /// What [`Self::live`] and [`Self::live_to_send`] each are one body of.
@@ -19752,16 +19843,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: &WireKey,
         links: EntityLinks,
     ) -> DeclareOrder<'k> {
-        DeclareOrder {
+        DeclareOrder::new(
             key,
             stated,
-            longest: self.longest_key,
-            given: wire.declared(),
-            given_own: wire.own_declared(),
-            given_hands: wire.hands_own(),
-            links: RowLinks::ANY,
-            restricted: links.is_restricted(),
-        }
+            self.longest_key,
+            wire.declared(),
+            wire.own_declared(),
+            wire.hands_own(),
+            links.is_restricted(),
+        )
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire and in
@@ -19795,7 +19885,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables take an entity's ask from the door's place into the row; what they refuse the
         // door lets go of, past the lock.
         entity: BuiltRow<'k, '_, Abi>,
-    ) -> Result<(Declared<EntityRow>, Made<'k>), DeclareRefusal> {
+        // The dialect whose canonical form of the key the entity is declared on, kept first under
+        // the take below; `None` for the key as `ask` names it.
+        canon: Option<KeyexprDialect>,
+    ) -> Result<(Declared<EntityRow>, Made<'static>), DeclareRefusal> {
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port, is refused at the entity, a key the session cannot hold at the key first, as the
         // key step reads the key before the entity.
@@ -19842,7 +19935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
-            |core, legs| -> Result<(Made<'k>, KeyView), DeclareRefusal> {
+            |core, legs| -> Result<(Made<'static>, KeyView, EntityRow), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
                 let exposed = exposed_by(&core.engine.policy);
                 // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -19850,6 +19943,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "open-plan")]
                 let mut stands_on: Option<(aggregation::Side, String)> = None;
                 ask.links = core.engine.entity_links(links);
+                // A key declared in its canon form is kept in that form first, under this take, and
+                // the entity is declared on the form the session keeps: its row, its own declaration
+                // and its Interest read the form, which this key holds until the take ends, the
+                // row holding it by then.
+                let form = match canon {
+                    // Refused at the key, as the key step refuses a key it cannot keep.
+                    Some(dialect) => {
+                        Some(core.keys.canon_key(ask.key(), dialect).map_err(|why| {
+                            DeclareRefusal::Key(unnamed(Unnamed::Table(why.into())))
+                        })?)
+                    }
+                    None => None,
+                };
+                let ask = match &form {
+                    Some(form) => ask.keyed(form.as_str(), self.longest_key),
+                    None => ask,
+                };
                 // What the tables write as the row beside its key. An entity's ask goes as the door
                 // made it: its row's callback is made of it by `make` where the tables write the row,
                 // and a refusal leaves it in the door's place whole, nothing made.
@@ -19935,7 +20045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|(plane, name)| group::FilterAsk {
                         id: u64::from(declared.id),
                         plane,
-                        keyexpr: ask.key,
+                        keyexpr: ask.key(),
                         names: (
                             name.mapping_id,
                             name.suffix.map(wz_session_core::wire_key::KeyText::as_str),
@@ -20019,11 +20129,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
-                Ok((made, lent))
+                Ok((made.past_take(), lent, entity_row(&core.app, row)))
             },
         );
-        // The row it was made in and its id, and its key as the program is lent it.
-        let ((stepped, lent), refused_at_write) = match declared {
+        // The row it was made in and its id, and its key as the program is lent it and the word
+        // the port names it by.
+        let ((stepped, lent, word), refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
             None => return Err(closed),
@@ -20045,7 +20156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some((origin, kind)), false) = (stepped.listener.and_then(hosted_as), untold_holder)
         {
             let (row, id) = made;
-            self.host_in_router(row, id, ask.key, origin, kind);
+            self.host_in_router(row, id, ask.key(), origin, kind);
         }
         #[cfg(feature = "router")]
         if let Some(filter) = made.0.handle() {
@@ -20067,7 +20178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(token_id) = own_token {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Put,
-                keyexpr: ask.key,
+                keyexpr: ask.key(),
                 token_id,
             });
         }
@@ -20075,7 +20186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_matching(matched);
         }
         let declared = Declared {
-            id: entity_row(made.0),
+            id: word,
             key: lent,
         };
         // A token lends no key; a liveliness subscriber is handed its history now, past the
@@ -20276,7 +20387,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .iter()
             .find(|(_, row)| row.id() == id)
             .map(|(handle, _)| handle);
-        found.map(|handle| entity_row(DeclaredRow::of(handle)))
+        found.map(|handle| entity_row(&guard.0.app, DeclaredRow::of(handle)))
     }
 
     /// Whether an undeclaration made on this thread now waits for the calls of its row that run
@@ -21892,6 +22003,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         on: MatchingOn<'_>,
         sink: Abi::Matching,
     ) -> Result<MatchId, Declined> {
+        let on_filter = matches!(on, MatchingOn::Filter(_));
         let declare = |core: &mut EngineState<L, C, Abi>| -> MatchingDeclared<Abi::Matching> {
             let on = match on {
                 MatchingOn::Key {
@@ -21932,7 +22044,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
-            Ok(watching.handle.to_word())
+            // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
+            // so the one undeclaration of every entity retracts it; one on a key by its handle's.
+            Ok(if on_filter {
+                tables(&core.app)
+                    .entity_word(DeclaredRow::of(watching.handle))
+                    .unwrap_or(0)
+            } else {
+                watching.handle.to_word()
+            })
         });
         drop(refused_call);
         match declared {
@@ -23105,7 +23225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wire = announced_on.unwrap_or_default();
         let ask = self.order_of(keyexpr, stated, &wire, links);
         let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place))
+        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
             .map(|(declared, _)| declared)
     }
 
@@ -23113,7 +23233,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its write filter under one take of the session (`Self::declare_row`), in zenoh-pico's order
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_publisher`): the filter's row takes
     /// over the hold of its key's declaration, and its Interest is asked as the request's rule says
-    /// on the session's peers as that take finds them.
+    /// on the session's peers as that take finds them. The tables write the entity's id and its
+    /// plain way in the row as they put it, under that take, and name the words its key is lent
+    /// in; the let-go of the take publishes the verdicts the plain way is read by, as every filter
+    /// declared moves them.
     #[inline(never)]
     pub fn declare_filtered(
         &self,
@@ -23128,6 +23251,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             schema,
             links,
             node,
+            plain,
+            canon,
         } = request;
         let stated = KeyStated::Own {
             cut: wz_capi_port::OwnPrefix::Whole,
@@ -23154,10 +23279,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
             asks,
             schema,
+            // A filter addressed to one node below lets go of it: the plain way writes to every
+            // face (`SessionTables::address_write_filter`).
+            plain,
         ) else {
             return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
         };
-        let (declared, stepped) = self.declare_row(ask, links, filter)?;
+        let (declared, stepped) = self.declare_row(ask, links, filter, canon)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
@@ -23175,6 +23303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Every write names the key as the filter's own declaration does, holding nothing:
             // the filter's row holds the declaration, which covers the whole key.
             own: stepped.own.unwrap_or_default(),
+            loan: stepped.entity.loan,
         })
     }
 
@@ -23223,7 +23352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let ask = self.order_of(keyexpr, KeyStated::Given { retraction }, &wire, links);
         let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place))
+        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
             .map(|(declared, _)| declared)
             .map_err(declined)
     }
@@ -23454,8 +23583,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
         // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named by its handle's word under a listener's tag, so the one undeclaration of every
-        // entity retracts it.
+        // named by its word, as an entity's (`SessionTables::entity_word`), under a listener's
+        // tag, so the one undeclaration of every entity retracts it.
         self.declare_matching(MatchingOn::Filter(handle), sink)
             .map(EntityRow::of_matching)
     }
@@ -23533,10 +23662,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let aggregate = ask.is_some_and(|ask| ask.aggregate);
         let name = named_by(wire, keyexpr, aggregate);
-        let Some(filter) = filter_row(plane, destination, name, asks, schema) else {
+        let Some(filter) = filter_row(plane, destination, name, asks, schema, None) else {
             return Err(Declined::NotBuilt);
         };
-        let (declared, _) = self.declare_row(order, links, filter).map_err(declined)?;
+        let (declared, _) = self
+            .declare_row(order, links, filter, None)
+            .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
             id: row_id_of(declared.id),
@@ -23797,12 +23928,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: EntityRow,
     ) -> Result<usize, wz_capi_port::RedeclareRefusal> {
-        // Every kind is a row of the one table of entities; a word no row writes names none.
-        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
-            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
-        };
-        self.planned(|core, legs| core.reannounce(declared, legs))
-            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+        use wz_capi_port::RedeclareRefusal;
+        // Every kind is a row of the one table of entities; a word no row writes names none, and
+        // one of a session closed before names that session's close.
+        self.planned(|core, legs| {
+            let declared = tables(&core.app)
+                .row_of_entity_word(row.bits())
+                .map_err(|stale| match stale {
+                    StaleWord::EarlierSession => RedeclareRefusal::Closed,
+                    StaleWord::Unknown => RedeclareRefusal::Undeclared,
+                })?;
+            core.reannounce(declared, legs)
+        })
+        .unwrap_or(Err(RedeclareRefusal::Closed))
     }
 
     /// The session's [`SessionApi::entity_settings`]: read off the row of the subscriber or the
@@ -23814,14 +23952,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<wz_capi_port::EntitySettings, wz_capi_port::ChangeRefusal> {
         use wz_capi_port::ChangeRefusal;
         use wz_session_core::declare_form::GroupDeclaration;
-        let declared = DeclaredRow::from_bits(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
+        let (named, _) = DeclaredRow::in_word(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
         if !matches!(
-            declared.table,
+            named.table,
             DeclaredTable::Subscribers | DeclaredTable::Queryables
         ) {
             return Err(ChangeRefusal::NotOfKind);
         }
         let guard = self.live().ok_or(ChangeRefusal::Closed)?;
+        let declared = tables(&guard.0.app)
+            .row_of_entity_word(row.bits())
+            .map_err(change_refusal)?;
         let found = tables(&guard.0.app)
             .declaration_of(declared)
             .ok_or(ChangeRefusal::Undeclared)?;
@@ -23847,7 +23988,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), wz_capi_port::ChangeRefusal> {
         use wz_capi_port::ChangeRefusal;
         use wz_session_core::session_tables::change::{ChangeRefused, EntityChange, ToldChange};
-        let declared = DeclaredRow::from_bits(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
+        let (declared, _) = DeclaredRow::in_word(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
         // A row of another table than a subscriber's or a queryable's has none of these facts,
         // whatever the tables find at its place.
         if !matches!(
@@ -23876,6 +24017,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let changed = self
             .planned(|core, legs| -> Result<(), ChangeRefusal> {
+                // The word names the row at its whole generation, which the row read off its low
+                // half above may not be.
+                tables(&core.app)
+                    .row_of_entity_word(row.bits())
+                    .map_err(change_refusal)?;
                 // A subscriber moved off every origin a peer's traffic comes from leaves the aggregate
                 // it stood on; one moved onto such an origin stands on the aggregate its key falls
                 // under, made now where none stands, as its declaration would (`declare_row`).
@@ -24071,25 +24217,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(id) = row.as_decl_watch() {
             return wz_capi_port::Retraction::found(
                 self.undeclare_decl_watch::<DETACHED>(id),
-                || wz_capi_port::SessionApi::is_closed(self),
+                || {
+                    wz_capi_port::SessionApi::is_closed(self)
+                        || self.decl_watches.of_earlier_session(id)
+                },
             );
         }
-        // A matching listener is a row of the one table of entities named by its handle's word
-        // under a tag of its own, which the port keeps; the word is the handle's 32 bits
-        // (`Handle::to_word`), so only those are read, with no range to check.
+        // A matching listener on a filter is a row of the one table of entities, named by its
+        // word under a tag of its own, which the port keeps.
         if let Some(word) = row.as_matching() {
-            return match NonZeroU32::new(word as u32)
-                .and_then(Handle::<kind::MatchingListener>::from_bits)
-            {
-                Some(handle) => self.undeclare_row_as::<DETACHED>(DeclaredRow::of(handle)),
-                None => wz_capi_port::Retraction::Unknown,
+            return match self.retracting(word, |table| table == DeclaredTable::MatchingListeners) {
+                Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
+                Err(found) => found,
             };
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, a key's, or a word no row writes, is let be.
-        match DeclaredRow::from_bits(row.bits()) {
-            Some(row) if row.table.listener().is_some() => self.undeclare_row_as::<DETACHED>(row),
-            _ => wz_capi_port::Retraction::Unknown,
+        match self.retracting(row.bits(), |table| table.listener().is_some()) {
+            Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
+            Err(found) => found,
+        }
+    }
+
+    /// The row a declaration's `word` names while it stands, of a table `of` admits, as an
+    /// undeclaration takes it; what the undeclaration answers where it names none: a word of a
+    /// session its engine's row held before this one, or of a session the close let go of, as
+    /// that close's, and any other, of another table among them, as unknown.
+    fn retracting(
+        &self,
+        word: u64,
+        of: impl FnOnce(DeclaredTable) -> bool,
+    ) -> Result<DeclaredRow, wz_capi_port::Retraction> {
+        match DeclaredRow::in_word(word) {
+            Some((named, _)) if of(named.table) => {
+                match self.standing(EntityRow::from_bits(word)) {
+                    Some(Ok(declared)) => Ok(declared),
+                    Some(Err(StaleWord::Unknown)) => Err(wz_capi_port::Retraction::Unknown),
+                    Some(Err(StaleWord::EarlierSession)) | None => {
+                        Err(wz_capi_port::Retraction::Closed)
+                    }
+                }
+            }
+            _ => Err(wz_capi_port::Retraction::Unknown),
         }
     }
 
@@ -24122,23 +24291,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
         // Read off the row where it stands: a closed session's rows are gone, as zenoh-pico
         // answers its entities' ids with the null id.
-        let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
+        let tables = tables(&guard.0.app);
+        let declared = tables.row_of_entity_word(row.bits()).ok()?;
         // Every kind is a row of the one table of entities, read by one lookup.
-        tables(&guard.0.app).entity_of(declared).map(|(id, _)| id)
+        tables.entity_of(declared).map(|(id, _)| id)
     }
 
     /// The session's [`SessionApi::entity_key`].
     pub fn entity_key(&self, row: EntityRow) -> KeyView {
         // Read where the row holds it, as the declaration lent it: the row's text stands where it
         // is while the row does, so the view is answered past the lock.
-        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
-            return KeyView::ABSENT;
-        };
         let Some(guard) = self.live() else {
             return KeyView::ABSENT;
         };
         let tables = tables(&guard.0.app);
+        let Ok(declared) = tables.row_of_entity_word(row.bits()) else {
+            return KeyView::ABSENT;
+        };
         tables
             .entity_key(declared)
             .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
@@ -24151,9 +24321,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
         // The words lie in the row, which stands where it was put until it is retracted, so they
         // are answered where they lie, with no lock kept past the lookup.
-        let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
-        tables(&guard.0.app).entity_key_loan(declared)
+        let tables = tables(&guard.0.app);
+        tables.entity_key_loan(tables.row_of_entity_word(row.bits()).ok()?)
     }
 
     /// The judge the session was opened with ([`CoopConfig::sample_judge`]), which protects what
@@ -24527,7 +24697,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No handle reaches the session from here on: a key, a query or a token kept past the
         // close finds it closed whatever still holds the engine.
         #[cfg(any(feature = "engine-rows", test))]
-        self.reach.clear();
+        self.reach
+            .close(tables(&guard.0.app).next_generation_floor());
         let core = &mut guard.0;
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
@@ -24940,7 +25111,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // build that reads one back (`set-reads`).
     #[cfg(feature = "set-reads")]
     pub(crate) fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
-        self.link_set_of(SetOf::Entity(DeclaredRow::from_bits(row.bits())?))
+        let declared = self.standing(row)?.ok()?;
+        self.link_set_of(SetOf::Entity(declared))
     }
 
     /// The session's [`SessionApi::token_state`].
@@ -24948,8 +25120,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // links numbered (`link-sets`) to name them.
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
     pub(crate) fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
-        let declared = DeclaredRow::from_bits(row.bits())?;
         let core = self.live()?;
+        let declared = tables(&core.0.app).row_of_entity_word(row.bits()).ok()?;
         Self::token_state_in(&core.0, declared)
     }
 
@@ -25319,7 +25491,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::face_link_at`].
+    // Out of line: each door that lists the faces inlined the row's copy out.
     #[cfg(feature = "connectivity")]
+    #[inline(never)]
     pub(crate) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut core = self.live()?;
         let read = core
@@ -27029,7 +27203,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No handle reaches the engine once its last holder let go: its row is vacated before its
         // place is given back, which a session never closed has not done yet.
         #[cfg(any(feature = "engine-rows", test))]
-        self.reach.clear();
+        {
+            let next_floor = tables(&self.dropping().app).next_generation_floor();
+            self.reach.close(next_floor);
+        }
+        // A session never closed leaves its groups as its close would, each through its row's
+        // step; a closed one left them at its close.
+        #[cfg(feature = "group")]
+        self.leave_group_rows();
         // The one link's session holds handles of the state's cells: it goes first (`direct`).
         for face in self.direct.made_mut() {
             face.let_go_owned();
@@ -27158,11 +27339,13 @@ mod clock_moves_tests {
 #[cfg(test)]
 mod row_id_tests {
     //! How the port's ids of write filters and matching listeners name their rows.
-    use super::{counts_own, entity_row, plane_of, row_id_of, row_of};
+    use super::{counts_own, plane_of, row_id_of, row_of};
     use core::num::NonZeroU32;
     use wz_capi_port::FilterPlane;
     use wz_session_core::policy::{LocalQueryable, LocalSubscriber, SessionPolicy};
-    use wz_session_core::session_tables::{kind, DeclaredRow, Plane, WriteFilterHandle};
+    use wz_session_core::session_tables::{
+        kind, DeclaredTable, Plane, WriteFilterHandle, ENTITY_WORD_TABLE_SHIFT,
+    };
 
     /// A row's id is its handle's bits and names that handle back; an id no handle is made of
     /// names none: zero, and one past a handle's width, whose low bits alone would name a row.
@@ -27185,7 +27368,9 @@ mod row_id_tests {
     fn a_filters_row_word_names_it_by_its_handles_id() {
         let bits = NonZeroU32::new(0x0003_0005).expect("not zero");
         let handle = WriteFilterHandle::from_bits(bits).expect("an index");
-        let word = entity_row(DeclaredRow::of(handle));
+        let word = wz_capi_port::EntityRow::from_bits(
+            (u64::from(DeclaredTable::Interests as u8) << ENTITY_WORD_TABLE_SHIFT) | 0x0003_0005,
+        );
         assert_ne!(word.bits(), handle.to_word());
         assert_eq!(u64::from(row_id_of(word)), handle.to_word());
         assert_eq!(row_of::<kind::WriteFilter>(row_id_of(word)), Some(handle));

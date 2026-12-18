@@ -1,0 +1,12 @@
+title = "a listener of the faces let go of by one body"
+design = "docs/size/steps/conn-one-reader.md"
+section = "6.1"
+status = "branch"
+branch = "rx-conn2-1218"
+change = "If37798c088acf318469bb16bf83d6bd49e873598"
+families = ["connectivity"]
+cases = ["pico-api-coop-nostd"]
+owner = "rx-deliver-1218"
+estimate = [100, 200]
+# Deletes no body whole: the copies of the take and the end of a listener inlined in
+# ListenerGate::tell and ListenerGate::retire, by one out-of-line ListenerGate::free.

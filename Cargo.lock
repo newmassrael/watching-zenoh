@@ -4036,6 +4036,7 @@ dependencies = [
  "wz-link-quic",
  "wz-node-time",
  "wz-open-plan",
+ "wz-own",
  "wz-platform",
  "wz-router-core",
  "wz-routing-graph",
@@ -4110,6 +4111,7 @@ dependencies = [
  "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",
+ "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",
@@ -4144,6 +4146,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-own",
  "wz-platform",
  "wz-session-core",
 ]
@@ -4623,6 +4626,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "portable-atomic",
+]
+
+[[package]]
 name = "wz-package-face"
 version = "0.1.0"
 
@@ -4752,6 +4763,7 @@ dependencies = [
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-runtime-core",
  "wz-session-core",
  "wz-shm-host",
@@ -4964,6 +4976,7 @@ dependencies = [
  "heapless",
  "wz-admin",
  "wz-codecs",
+ "wz-own",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",

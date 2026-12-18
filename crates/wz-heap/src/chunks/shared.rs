@@ -24,7 +24,8 @@
 //! the free chunk it names, so the zeros of a span are every chunk free in order, and the record's
 //! own zeros a head at the first chunk with none held: a span laid over zeroed memory writes its
 //! shape alone. A held chunk's link names the chunk itself (every bit set), which no free chunk's
-//! does, so a give of a chunk that is not held is refused.
+//! does, and a give swaps the mark for its link whole, so a give of a chunk that is not held is
+//! refused, the second of two gives of one chunk at once among them.
 //!
 //! # The orders
 //!
@@ -111,6 +112,14 @@ pub trait LinkWord: sealed::Sealed + 'static {
     #[cfg(target_has_atomic = "32")]
     #[doc(hidden)]
     unsafe fn store(links: NonNull<u8>, at: u32, link: u32);
+    /// Swap the link of chunk `at` from the held chunk's mark to `link` as an atomic, with no
+    /// order; `false`, writing nothing, where it is not the mark: as [`Self::load`].
+    ///
+    /// # Safety
+    /// As [`Self::read`].
+    #[cfg(target_has_atomic = "32")]
+    #[doc(hidden)]
+    unsafe fn claim(links: NonNull<u8>, at: u32, link: u32) -> bool;
 }
 
 macro_rules! link_words {
@@ -144,6 +153,14 @@ macro_rules! link_words {
                 // SAFETY: as `load`.
                 unsafe { &*links.cast::<$atomic>().as_ptr().add(at as usize) }
                     .store(link as $word, Ordering::Relaxed)
+            }
+
+            #[cfg(target_has_atomic = "32")]
+            unsafe fn claim(links: NonNull<u8>, at: u32, link: u32) -> bool {
+                // SAFETY: as `load`.
+                unsafe { &*links.cast::<$atomic>().as_ptr().add(at as usize) }
+                    .compare_exchange(<$word>::MAX, link as $word, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
             }
         }
     )*};
@@ -202,6 +219,13 @@ pub trait HeadWord: sealed::Sealed + Sized {
     /// As [`LinkWord::read`].
     #[doc(hidden)]
     unsafe fn set_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32);
+    /// Swap the link of chunk `at` from the held chunk's mark to `link`, whole as this form
+    /// reaches it; `false`, writing nothing, where it is not the mark.
+    ///
+    /// # Safety
+    /// As [`LinkWord::read`].
+    #[doc(hidden)]
+    unsafe fn claim_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32) -> bool;
 }
 
 impl sealed::Sealed for Cell<u32> {}
@@ -254,6 +278,16 @@ impl HeadWord for Cell<u32> {
     unsafe fn set_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32) {
         // SAFETY: the caller's.
         unsafe { K::write(links, at, link) }
+    }
+
+    unsafe fn claim_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32) -> bool {
+        // SAFETY: the caller's; one task alone reaches the link, so a read and a write are whole.
+        let held = unsafe { K::read(links, at) } == K::MOST;
+        if held {
+            // SAFETY: as above.
+            unsafe { K::write(links, at, link) };
+        }
+        held
     }
 }
 
@@ -320,6 +354,11 @@ impl HeadWord for AtomicU64 {
         // SAFETY: the caller's.
         unsafe { K::store(links, at, link) }
     }
+
+    unsafe fn claim_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32) -> bool {
+        // SAFETY: the caller's.
+        unsafe { K::claim(links, at, link) }
+    }
 }
 
 /// The bits of each half of a 32-bit head.
@@ -379,6 +418,11 @@ impl HeadWord for AtomicU32 {
     unsafe fn set_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32) {
         // SAFETY: the caller's.
         unsafe { K::store(links, at, link) }
+    }
+
+    unsafe fn claim_link<K: LinkWord>(links: NonNull<u8>, at: u32, link: u32) -> bool {
+        // SAFETY: the caller's.
+        unsafe { K::claim(links, at, link) }
     }
 }
 
@@ -462,14 +506,17 @@ impl<H: HeadWord> FreeList<H> {
     /// As [`Self::take`]; the holder of chunk `at` gives it up with this call, once.
     #[inline]
     pub unsafe fn give<K: LinkWord>(&self, links: NonNull<u8>, count: u32, at: u32) -> bool {
-        // SAFETY: the caller's, `at` below the count.
-        if at >= count || unsafe { H::link::<K>(links, at) } != K::MOST {
+        if at >= count {
             return false;
         }
         let mut seen = self.head.read(Ordering::Relaxed);
+        // The held chunk's mark is swapped for the link whole: of two gives of one chunk at once,
+        // as a handle copied and dropped on two threads makes, one alone finds it.
+        // SAFETY: the caller's, `at` below the count.
+        if !unsafe { H::claim_link::<K>(links, at, past_of(at, H::named(seen)) & K::MOST) } {
+            return false;
+        }
         loop {
-            // SAFETY: as above.
-            unsafe { H::set_link::<K>(links, at, past_of(at, H::named(seen)) & K::MOST) };
             match self.head.swap_to(
                 &self.held,
                 seen,
@@ -480,6 +527,8 @@ impl<H: HeadWord> FreeList<H> {
                 Ok(()) => return true,
                 Err(now) => seen = now,
             }
+            // SAFETY: as above; the link is this give's since its claim.
+            unsafe { H::set_link::<K>(links, at, past_of(at, H::named(seen)) & K::MOST) };
         }
     }
 }
@@ -609,13 +658,29 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
                     .add(Self::RECORD)
                     .write_bytes(0, count.wrapping_mul(core::mem::size_of::<K>()));
             }
-            core::ptr::addr_of_mut!((*record).size).write(size as u32);
-            core::ptr::addr_of_mut!((*record).count).write(count as u32);
         }
-        Some(Self {
+        // SAFETY: as above; the span's links and list are zero, written above or so given.
+        Some(unsafe { Self::shape_zeroed(base, size as u32, count as u32) })
+    }
+
+    /// The class of `count` chunks of `size` bytes over the zeroed span at `base`, every chunk
+    /// free: its shape written and nothing else, as [`Self::lay`] over a zeroed span writes it,
+    /// with none of its tests, for a span whose owner laid it out under them once.
+    ///
+    /// # Safety
+    /// As [`Self::lay`]'s over a span said zeroed, and the shape is one [`Self::span`] answers
+    /// and `base` is on [`CHUNK_ALIGN`].
+    pub unsafe fn shape_zeroed(base: NonNull<u8>, size: u32, count: u32) -> Self {
+        let record = base.cast::<Record<H>>().as_ptr();
+        // SAFETY: the caller's: the record's bytes are the span's first and its alone.
+        unsafe {
+            core::ptr::addr_of_mut!((*record).size).write(size);
+            core::ptr::addr_of_mut!((*record).count).write(count);
+        }
+        Self {
             record: base,
             head: PhantomData,
-        })
+        }
     }
 
     /// The class whose record lies at `record`, laid by [`Self::lay`].
@@ -1135,6 +1200,26 @@ mod tests {
                         }
                     });
                 });
+            });
+        }
+
+        /// Two threads that give back one chunk at once, as a handle copied and dropped on both
+        /// does, are answered once: one give takes the chunk back, the other is refused, and the
+        /// chunk is free once. Turned red by a give that reads the held mark and then writes its
+        /// link, which lets both on and links the chunk twice.
+        #[test]
+        fn two_gives_of_one_chunk_at_once_take_it_back_once() {
+            check(|| {
+                let (_span, class) = class_of::<NativeHead>(8, 2);
+                let id = class.take().expect("two chunks");
+                let given = scope(|threads| {
+                    let one = threads.spawn(move || class.give(id));
+                    let other = threads.spawn(move || class.give(id));
+                    (one.join(), other.join())
+                });
+                assert_ne!(given.0, given.1, "one give of two: {given:?}");
+                assert_eq!(class.held(), 0);
+                assert_eq!(all_taken(&class), [0, 1], "each chunk free once");
             });
         }
 

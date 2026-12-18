@@ -4613,7 +4613,7 @@ mod stalled_link {
 
         let zid = config_zid(0xc8).expect("the stand-in's id");
         let mut id = [0u8; MAX_PEER_ID_BYTES];
-        id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+        id[..zid.len()].copy_from_slice(&zid);
         let set: &'static [[u8; MAX_PEER_ID_BYTES]] = Box::leak(Box::new([id]));
         let to_second = || {
             publish(CongestionControl::Drop)
