@@ -10,7 +10,7 @@ owner = "group-one"
 # (Session::group_after, Session::group_last) are this row's.
 estimate = [6000, 6500]
 deletes = ["Session::group_step", "Session::step_group", "perform_link_duties", "GroupFace::due_us"]
-after = ["G0-e", "G0-f1"]
+after = ["G0-e", "G0-f1", "G0-s3"]
 # Read at the chain's tip with G0-f1 to G0-f5, walk 2 of G0-o and the three switches, against
 # e54abad383: api -1,600, pdef -1,184, nostd +96 (Session::walk_read +382 for row_turn -297, the
 # one walk of every row, to be taken back before the replacement is judged), RAM 0 in each.

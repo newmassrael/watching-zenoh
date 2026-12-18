@@ -1,0 +1,12 @@
+title = "a group's row turned by the row's one turn, step then look"
+design = "docs/size/steps/group-one-face.md"
+section = "2.8"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# group_turn 267 B whole at 7fa31a59d7 and group_step's frame (483 whole); the step itself,
+# Session::group_step, becomes walk's arm in G0-f, which follows.
+estimate = [300, 750]
+deletes = ["Session::group_turn", "Session::group_look"]
+after = ["G0-s1b"]

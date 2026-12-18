@@ -1,0 +1,13 @@
+title = "a program transport's later join answer read as a pending dial, the session opened by the join's body"
+design = "docs/size/steps/group-one-face.md"
+section = "2.8"
+status = "not-started"
+families = ["multicast"]
+cases = ["*"]
+owner = "group-one"
+# After G0-s1 the seat at a look stands in app-link builds alone, beside the join's open: the
+# program's answer becomes the life's pending dial answered, which opens the session through the
+# body the join calls, and the seat goes in every build.
+estimate = [0, 1042]
+deletes = ["GroupPump::seat"]
+after = ["G0-s1"]
