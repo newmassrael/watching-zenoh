@@ -9109,6 +9109,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6269": {
+      "decision_summary": "Defect fix: the size register gate was red on main because the link set's life note was missing from the size documents table.",
+      "changes_bullets": [
+        "docs/size/README.md lists steps/link-set-life.md among the size documents."
+      ],
+      "verification_bullets": [
+        "Every note under docs/size/steps and win-budget compared against the table; none other missing.",
+        "Kind: defect fix; docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
