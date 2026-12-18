@@ -34,9 +34,9 @@ use wz_runtime_tokio::router_forward::{
     local_face_aliases, LocalFaceEvent, LocalFaceSink, MatchPlane, WeakRouterForwarder,
 };
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::HeldRepliesAtDeadline;
 use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::{ReplyAcceptance, ReplyKeyExpr};
+use wz_session_core::reply_hold::HoldRules;
 use wz_session_core::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyRef};
 
 use wz_platform::caller_span::CallerSpan;
@@ -271,8 +271,9 @@ struct State {
     /// replies ends it. The face has no alias table, so a key it is told is literal.
     queries: ReplyRegistry<ConsolidatingSink<BoxedReplySink>>,
     /// What a query of the face that asked for the latest reply of each key hands of what it
-    /// held when its deadline ends it: the node's `held-replies-at-deadline` policy.
-    held_at_deadline: HeldRepliesAtDeadline,
+    /// held when its deadline ends it, and which reply of a key a tie keeps: the node's
+    /// `held-replies-at-deadline` and `consolidation-tie` policies.
+    held: HoldRules,
     /// What the face watches in the router's tables, each with the verdict it last gave. The
     /// face asks the router outside every lock whenever the tables were written, and its
     /// handler is called when the verdict moves.
@@ -303,7 +304,7 @@ impl State {
         u64::try_from(at.saturating_duration_since(self.started).as_millis()).unwrap_or(u64::MAX)
     }
 
-    fn new(router: WeakRouterForwarder, held_at_deadline: HeldRepliesAtDeadline) -> Self {
+    fn new(router: WeakRouterForwarder, held: HoldRules) -> Self {
         Self {
             started: std::time::Instant::now(),
             remote: HashMap::new(),
@@ -311,7 +312,7 @@ impl State {
             subscribers: Vec::new(),
             gets: HashMap::new(),
             queries: ReplyRegistry::new(),
-            held_at_deadline,
+            held,
             watches: Vec::new(),
             router,
         }
@@ -419,7 +420,7 @@ impl State {
                             move |_| (ended.lock().unwrap_or_else(|p| p.into_inner()))(),
                         )
                         .with_deadline_told(told),
-                        self.held_at_deadline,
+                        self.held,
                     ),
                 );
                 if let Err(refusal) = held {
@@ -628,11 +629,11 @@ impl LocalLiveliness {
     /// Start the face's thread, and answer the sink the router is to tell the face through.
     ///
     /// `router` is the node's router, which the face asks what it watches in the tables
-    /// ([`Self::watch`]); a face started over none watches nothing. `held_at_deadline` is the
-    /// node's `held-replies-at-deadline` policy, which each query of the face ends by.
+    /// ([`Self::watch`]); a face started over none watches nothing. `held` is what the node's
+    /// policies say of the replies each query of the face holds.
     pub(super) fn start(
         router: WeakRouterForwarder,
-        held_at_deadline: HeldRepliesAtDeadline,
+        held: HoldRules,
     ) -> std::io::Result<(Self, LocalFaceSink)> {
         let (commands, received) = mpsc::channel::<Command>();
         let asked = router.clone();
@@ -647,7 +648,7 @@ impl LocalLiveliness {
                 // worker of its own (see the callback context of the top crate).
                 let runtime = tokio::runtime::Builder::new_current_thread().build().ok();
                 let _inside = runtime.as_ref().map(tokio::runtime::Runtime::enter);
-                let mut state = State::new(router, held_at_deadline);
+                let mut state = State::new(router, held);
                 loop {
                     // The next command, or the moment the first query that waits for an answer
                     // runs out of time, whichever comes first.
@@ -956,6 +957,15 @@ mod tests {
     use std::sync::{Arc, Mutex as StdMutex};
 
     use super::*;
+    use wz_session_core::policy::HeldRepliesAtDeadline;
+
+    /// What a face of a test holds its queries' replies by: `at_deadline`, and the build's own tie.
+    fn rules(at_deadline: HeldRepliesAtDeadline) -> HoldRules {
+        HoldRules {
+            at_deadline,
+            tie: <wz_session_core::policy::ConsolidationTie as wz_session_core::policy_binding::PolicyValue>::DEFAULT,
+        }
+    }
 
     fn recorder() -> (LivelinessHandler, Arc<StdMutex<Vec<String>>>) {
         let seen = Arc::new(StdMutex::new(Vec::new()));
@@ -975,7 +985,7 @@ mod tests {
     fn a_key_is_retracted_under_the_id_it_was_told_under_whichever_token_goes_last() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let told = Arc::new(StdMutex::new(Vec::new()));
@@ -1005,7 +1015,7 @@ mod tests {
     fn a_reply_is_completed_on_the_thread_that_hands_it_over_until_the_query_ends() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let log = Arc::new(StdMutex::new(Vec::<String>::new()));
@@ -1058,7 +1068,7 @@ mod tests {
     fn a_query_past_its_deadline_is_told_its_own_timeout_before_what_the_router_queued() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (release, waiting) = std::sync::mpsc::channel::<()>();
@@ -1103,7 +1113,8 @@ mod tests {
     /// with a reply held, on a face started with `at_deadline`.
     fn told_at_the_deadline_of_a_latest_query(at_deadline: HeldRepliesAtDeadline) -> Vec<String> {
         let (face, sink) =
-            LocalLiveliness::start(WeakRouterForwarder::default(), at_deadline).expect("a thread");
+            LocalLiveliness::start(WeakRouterForwarder::default(), rules(at_deadline))
+                .expect("a thread");
         let log = Arc::new(StdMutex::new(Vec::<String>::new()));
         let (replied, finished) = (log.clone(), log.clone());
         face.hold_query(QueryHold {
@@ -1162,7 +1173,7 @@ mod tests {
     fn a_retraction_that_names_only_the_key_ends_every_token_of_the_others_on_it() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (handler, seen) = recorder();
@@ -1226,7 +1237,7 @@ mod tests {
     fn a_tokens_get_is_told_what_the_face_knows_then_a_routers_answers_until_its_end() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         face.own_up(7, "a/own");
@@ -1262,7 +1273,7 @@ mod tests {
     fn a_tokens_get_of_a_node_that_asks_no_router_ends_with_what_the_face_knows() {
         let (face, _sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         face.own_up(7, "a/own");
@@ -1278,7 +1289,7 @@ mod tests {
     fn a_key_is_told_when_its_first_token_comes_alive_and_its_last_goes() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (handler, seen) = recorder();
@@ -1299,7 +1310,7 @@ mod tests {
     fn the_tokens_of_the_program_count_with_the_others_and_history_lists_them() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         face.own_up(100, "k/own");
@@ -1321,7 +1332,7 @@ mod tests {
     fn a_key_the_program_and_the_router_both_hold_is_told_once() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         face.own_up(100, "k");
@@ -1342,7 +1353,7 @@ mod tests {
     fn the_answer_to_an_interest_is_history_told_only_to_a_subscriber_that_asked_for_it() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (without, seen_without) = recorder();
@@ -1366,7 +1377,7 @@ mod tests {
     fn an_answer_to_one_interest_is_not_the_answer_of_another() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (first, seen_first) = recorder();
@@ -1384,7 +1395,7 @@ mod tests {
     fn a_key_alive_when_a_subscriber_asked_is_told_gone_to_it_whatever_its_history() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (without, seen_without) = recorder();
@@ -1404,7 +1415,7 @@ mod tests {
     fn a_retraction_by_key_reaches_a_subscriber_that_never_counted_the_token() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (handler, seen) = recorder();
@@ -1423,7 +1434,7 @@ mod tests {
     fn a_repeated_announcement_of_an_id_counts_once_and_a_retraction_of_a_stranger_does_nothing() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (handler, seen) = recorder();
@@ -1441,7 +1452,7 @@ mod tests {
     fn an_unsubscribed_handler_is_not_called_again() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (handler, seen) = recorder();
@@ -1458,7 +1469,7 @@ mod tests {
     fn a_retraction_told_to_a_face_with_no_subscriber_frees_the_id() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
-            HeldRepliesAtDeadline::Deliver,
+            rules(HeldRepliesAtDeadline::Deliver),
         )
         .expect("a thread");
         let (first, _seen_first) = recorder();

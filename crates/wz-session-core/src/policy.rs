@@ -1801,11 +1801,6 @@ mod tests {
                 ConsolidationTie::First
             };
             assert_eq!(defaults.consolidation_tie(), opens);
-            assert_eq!(
-                ConsolidationTie::OF_THE_BUILD,
-                opens,
-                "what every hold reads"
-            );
         }
     }
 

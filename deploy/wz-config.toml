@@ -12450,8 +12450,10 @@ arrive is kept. `last` orders replies by time and then by the source of the
 stamp, an unstamped reply below every stamped one, and keeps a reply at least
 as recent as the one it holds, as zenoh does: of two replies that tie, the
 later is kept. The rule decides the reply a get that keeps the latest of each
-key hands, and the replies a monotonic get drops as stale. The library is
-built with one value, which no session or document chooses.
+key hands, and the replies a monotonic get drops as stale. Each get keeps by
+the value its session's policy holds. The build decides which values a session
+may hold, its own value alone unless the build allows the other, and no
+document chooses it.
 '''
 
 [policy.original_default]

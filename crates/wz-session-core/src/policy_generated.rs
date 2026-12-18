@@ -2080,7 +2080,9 @@ impl Default for HeldRepliesAtDeadline {
 /// below every stamped one, and keeps a reply at least as recent as the one it holds, as
 /// zenoh does: of two replies that tie, the later is kept. The rule decides the reply a get
 /// that keeps the latest of each key hands, and the replies a monotonic get drops as stale.
-/// The library is built with one value, which no session or document chooses.
+/// Each get keeps by the value its session's policy holds. The build decides which values a
+/// session may hold, its own value alone unless the build allows the other, and no document
+/// chooses it.
 /// Upstream: Orders the replies of one key by their timestamps, time and then the source of
 /// the stamp, an unstamped reply below every stamped one, and keeps a reply at least as
 /// recent as the one it holds, so of two replies that tie the later is kept

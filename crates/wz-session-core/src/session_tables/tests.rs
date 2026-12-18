@@ -4143,9 +4143,8 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ),
         ReplyAdmitted::Held
     ));
-    // Two unstamped replies tie: the build's `consolidation-tie` names the one held.
-    let first_kept =
-        crate::policy::ConsolidationTie::OF_THE_BUILD == crate::policy::ConsolidationTie::First;
+    // Two unstamped replies tie: the tables' `consolidation-tie` names the one held.
+    let first_kept = tables.consolidation_tie.get() == crate::policy::ConsolidationTie::First;
     let again = tables.admit_reply(
         first.handle,
         Answering::Reply(&mut open_keys()),
@@ -4182,6 +4181,67 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
     assert_eq!(tables.held.len(), 1, "what a retired get held went with it");
     assert_eq!(held_by(&mut tables, first.handle).len(), 1, "and no other");
+}
+
+/// A get keeps of two unstamped replies of a key the one its session's `consolidation-tie`
+/// names, as the open rules the tables by it ([`SessionTables::rule`]): the first under `first`,
+/// the later under `last`. A value outside the build's domain is refused and the session keeps
+/// its own; the default build holds one value, and the leg that allows `last` runs both. Turned
+/// red by an admission that reads the build's value in place of the session's, or a `rule` that
+/// leaves the tie as it was.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
+    use crate::policy::{ConsolidationTie, SessionPolicy};
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let reply = |payload: &'static [u8]| ReplyRef::new(0, "a", ReplyKind::Put, payload);
+    for value in [ConsolidationTie::First, ConsolidationTie::Last] {
+        let mut policy = SessionPolicy::defaults();
+        let in_domain = <ConsolidationTie as PolicyValue>::DOMAIN.contains(value);
+        assert_eq!(
+            policy.select_consolidation_tie(value).is_ok(),
+            in_domain,
+            "{value:?}"
+        );
+        let mut tables = of_build::<Calls>();
+        tables.rule(&policy);
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    deadline: 0,
+                    told: DeadlineTold::Reply,
+                },
+                1,
+            )
+            .unwrap();
+        assert!(tables.owe_leg(get.handle, ASKED_AT, crate::get_legs::LegOwes::Final));
+        let admit = |tables: &mut Tables, payload: &'static [u8]| {
+            tables.admit_reply(
+                get.handle,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply(payload),
+            )
+        };
+        assert!(matches!(admit(&mut tables, b"one"), ReplyAdmitted::Held));
+        let first = policy.consolidation_tie() == ConsolidationTie::First;
+        let again = admit(&mut tables, b"two");
+        let kept: &[u8] = if first {
+            assert!(matches!(again, ReplyAdmitted::Dropped), "{value:?}: stale");
+            b"one"
+        } else {
+            assert!(matches!(again, ReplyAdmitted::Held), "{value:?}: held");
+            b"two"
+        };
+        assert_eq!(
+            held_by(&mut tables, get.handle),
+            [(std::string::String::from("a"), kept.to_vec())],
+            "{value:?}: the session's rule names the reply kept"
+        );
+    }
 }
 
 /// A get retired with replies still held hands back every row it held, in one step at its
