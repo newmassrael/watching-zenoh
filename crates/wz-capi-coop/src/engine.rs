@@ -21199,7 +21199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each group in a round of its own, its row's send place taken first and then the session, as
         // every send on the row takes them. A get addressed to one node falls back to the groups that
         // hold it only where no link took it: a link that reaches the node is its one leg.
-        #[cfg(feature = "multicast-beside-unicast")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut rows = self.direct.group_rows();
         #[cfg(feature = "group")]
         let mut row = if asks_groups && !(issued > 0 && reach.fallback_node().is_some()) {
