@@ -1,0 +1,11 @@
+title = "a member's Interest answered as a link peer's, owed across steps the same way"
+design = "docs/size/steps/group-one-face.md"
+section = "2.9"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# GroupNotes::answer_owed 1,465 B whole at 7fa31a59d7, of it the shared answer walk (1,085) stays.
+estimate = [300, 800]
+deletes = ["GroupNotes::answer_owed"]
+after = ["G0-L"]
