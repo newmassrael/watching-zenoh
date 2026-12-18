@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design: invariant I17 bound to the read seat of l3 W2, with the seqlock re-read and the fence places a writer must keep.
+'''
+changes = '''
+- own-kernel.md I17: the seat as its use, writers by their kind of guarantee, the loom case named.
+'''
+verification = '''
+- Docs only.
+- Kind: design note, no image change.
+'''
+carry = '''
+- The loom case is written in OK-8.
+'''
