@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OL-6c design: completion proof table, group owners in sessions are transport work in pico; the step is ledger owner rules, image 0.
+'''
+changes = '''
+docs/size/steps/group-one-face.md section 0.6, sessions-one-layer.md section 4 one sentence, register OL-6c estimate and note.
+'''
+verification = '''
+Docs only; 15 static gates including size_register rc 0.
+'''
+carry = '''
+OL-6c rule commit with rebased rows; OL-8c job multicast debt 18,804 B through the G0 rows.
+'''
