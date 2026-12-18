@@ -1757,6 +1757,35 @@ impl BudgetKeys {
         }
     }
 
+    /// `text`'s canonical form in `dialect` kept as a key of its own, counted against the budget:
+    /// an allocation of the form's length written by the canonizer straight from `text`, so no
+    /// room is taken for the text itself. Refused, taking nothing, for a text with no form, for a
+    /// form past the budget's longest key, and for no room, counted as [`KeyMaker::key`] counts it;
+    /// a handle of no budget keeps none.
+    pub fn canon_key(
+        &self,
+        text: &str,
+        dialect: crate::keyexpr_canon::KeyexprDialect,
+    ) -> Result<HeapKey, crate::bounded::CanonUnkept> {
+        use crate::bounded::CanonUnkept;
+        let len = crate::keyexpr_canon::canon_len(text, dialect).map_err(CanonUnkept::Refused)?;
+        let budget = self
+            .budget()
+            .ok_or(CanonUnkept::Unkept(KeyUnkept::NoRoom))?;
+        if !budget.holds_key(len) {
+            return Err(CanonUnkept::Unkept(KeyUnkept::TooLong));
+        }
+        HeapBytes::block_of(budget, len, |at| {
+            // SAFETY: `at` starts `len` writable bytes of a new allocation.
+            let room = unsafe { core::slice::from_raw_parts_mut(at, len) };
+            // `len` is the form's length, which the pass writes whole into a room of it.
+            let written = crate::keyexpr_canon::canonize_into(text, room, dialect);
+            debug_assert_eq!(written, Ok(len), "the form fills its allocation");
+        })
+        .map(HeapKey)
+        .map_err(CanonUnkept::Unkept)
+    }
+
     /// The owner holds the budget alone from here on ([`KeyBudget::owner_alone`]).
     pub fn owner_alone(&self) {
         if let Some(budget) = self.budget() {
@@ -2430,6 +2459,41 @@ mod tests {
         assert_eq!(budget.counts().used, used);
         drop(second);
         assert_eq!(budget.counts().used, 0);
+    }
+
+    /// A text's canonical form is kept as an allocation of the form's length, counted against the
+    /// budget, so a long text whose form fits takes no room for itself; refused, taking nothing: a
+    /// text with no form, a form with no room left, which is counted, and any form of a handle of
+    /// no budget. Turned red by `BudgetKeys::canon_key` keeping the text as given or asking room
+    /// for the text's length.
+    #[test]
+    fn a_texts_form_is_kept_at_its_own_length_and_refused_taking_nothing() {
+        use crate::bounded::CanonUnkept;
+        use crate::keyexpr_canon::KeyexprDialect::Pico;
+        let long = alloc::format!("demo/{}x", "$*".repeat(40));
+        let budget = budget_of(block_bytes("demo/$*x".len()).expect("short"));
+        // SAFETY: as in the tests above.
+        let keys = unsafe { budget.keys() };
+        let form = keys.canon_key(&long, Pico).expect("the form's length fits");
+        assert_eq!(form.as_str(), "demo/$*x");
+        assert_eq!(keys.counts().used, form.block_bytes());
+        assert_eq!(
+            keys.canon_key("demo/$*y", Pico).err(),
+            Some(CanonUnkept::Unkept(KeyUnkept::NoRoom))
+        );
+        assert_eq!(
+            keys.canon_key("demo//x", Pico).err(),
+            Some(CanonUnkept::Refused(
+                crate::keyexpr_canon::KeyexprCanonError::EmptyChunk
+            ))
+        );
+        assert_eq!(keys.counts().refused, 1, "the form with no room alone");
+        drop(form);
+        assert_eq!(keys.counts().used, 0);
+        assert_eq!(
+            BudgetKeys::default().canon_key("demo/x", Pico).err(),
+            Some(CanonUnkept::Unkept(KeyUnkept::NoRoom))
+        );
     }
 
     /// The empty key takes nothing and reads as empty; a table handed no budget keeps no key, the

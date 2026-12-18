@@ -378,6 +378,25 @@ impl<'k> DeclareOrder<'k> {
         self.key
     }
 
+    /// This order on `key` in place of the key it was made on, cut again as [`Self::new`] cuts
+    /// it, the session holding keys up to `longest`: for a key the session keeps in another form
+    /// than the caller handed (its canon form, kept under the take that declares it), which every
+    /// reader of the order then reads.
+    pub fn keyed<'f>(&self, key: &'f str, longest: Quota) -> DeclareOrder<'f> {
+        DeclareOrder {
+            links: self.links,
+            ..DeclareOrder::new(
+                key,
+                self.stated,
+                longest,
+                self.given,
+                self.given_own,
+                self.given_hands,
+                self.restricted,
+            )
+        }
+    }
+
     /// `why`, a refusal before the key step, at the step the key step answers it at: a key the
     /// entity's own declaration names past the session's bound first, at the key; a kind this
     /// build keeps no row of at the entity; any other at the key where the step would declare
@@ -648,6 +667,23 @@ pub struct Made<'k> {
     pub interest: Option<InterestName<'k>>,
     /// What an entity's row keeps beside its callback, `None` for a write filter.
     pub listener: Option<ListenerFacts>,
+}
+
+impl Made<'_> {
+    /// What a caller keeps of the declaration past the take that made it: all of it but the name
+    /// its Interest was asked by ([`Self::interest`]), which borrows the order's key and is read
+    /// under that take.
+    pub fn past_take(self) -> Made<'static> {
+        Made {
+            entity: self.entity,
+            own: self.own,
+            made: self.made,
+            id: self.id,
+            told: self.told,
+            interest: None,
+            listener: self.listener,
+        }
+    }
 }
 
 /// A declaration refused ([`SessionTables::declare`]): the step that refused, and the key

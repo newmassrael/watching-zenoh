@@ -14862,6 +14862,48 @@ fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
     );
 }
 
+/// An order moved onto another key reads that key alone: it is cut again, measured against the
+/// session's bound as an order made on it is, and keeps what it was made with beside the key, the
+/// links the take set among them. Turned red by `DeclareOrder::keyed` keeping the cut of the key
+/// it was made on, or the links `DeclareOrder::new` starts from.
+#[test]
+fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
+    use crate::limit_binding::Quota;
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    use crate::wire_key::KeyText;
+    let bound = Quota::at_most(8);
+    let mut given = own_key::DeclareOrder::new(
+        "demo/$*$*$*/a",
+        own_stated(OwnPrefix::NonWild, None, false),
+        bound,
+        KeyexprRef::default(),
+        KeyexprRef::default(),
+        false,
+        false,
+    );
+    assert_eq!(
+        given.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
+        "CONTROL: the text as given is past the bound"
+    );
+    given.links = RowLinks::keeping(crate::link_restriction::LinkRestriction::Only(0b10));
+    let form = given.keyed("demo/*/a", bound);
+    assert_eq!(form.key(), "demo/*/a");
+    assert_eq!(form.links, given.links, "the links the take set");
+    assert_eq!(
+        form.refused(Unnamed::Closed),
+        RefusedAt::Key(Unnamed::Closed),
+        "the form is within the bound"
+    );
+    let name = form.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole("x"));
+    assert_eq!(
+        (name.mapping_id, name.suffix.map(KeyText::as_str)),
+        (7, Some("/*/a")),
+        "the rest past the form's own cut"
+    );
+}
+
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
 /// empty declaration, which declares nothing, and the rest is the whole key, a declaration the
 /// caller holds of the whole key not taken for the cut. Turned red by a cut of `Nothing` that
