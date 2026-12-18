@@ -509,7 +509,15 @@ mod tests {
     #[test]
     fn a_stack_of_the_session_locks_count_is_an_engines_stack() {
         fn opens_over<L: crate::CoopLinks>(_: PhantomData<L>) {}
-        opens_over(PhantomData::<crate::app_link::AppLinks<super::LinkCount>>);
+        opens_over(
+            PhantomData::<
+                crate::app_link::AppLinks<
+                    super::LinkCount,
+                    crate::app_link::AppSockets,
+                    wz_runtime_posix::host::Entropy,
+                >,
+            >,
+        );
     }
 
     /// The read slot's column across two threads: a read holds its face's slot and waits for the
