@@ -4969,6 +4969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         #[cfg(feature = "link-times")]
         if told.established && !before.established {
             facts.tell_send_wait(actions.stated_send_wait_us().map(|wait_us| wait_us / 1_000));
+            facts.tell_no_progress(actions.stated_no_progress_us());
         }
         facts.tell(told);
         moved
@@ -4981,6 +4982,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     pub(super) fn stated_send_wait_us(&self) -> Option<u64> {
         let wait_ms = self.site.facts().send_wait_ms()?;
         Some(wait_ms.saturating_mul(1_000))
+    }
+
+    /// How long, in microseconds, a message that may not be dropped waits on the row's link with
+    /// nothing of it going out, where one is stated for it ([`Self::tell_facts`]), read as
+    /// [`Self::stated_send_wait_us`] is; `None` for the session's.
+    #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
+    pub(super) fn stated_no_progress_us(&self) -> Option<u64> {
+        self.site.facts().no_progress_us()
     }
 
     /// Drop the pump, when one is written, and what its steps are handed: its deadlines go with

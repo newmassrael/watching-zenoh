@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * lwip-sys microbit-minimal lwipopts.h — nrf51-class (Cortex-M0, 16 KB
+ * lwip-sys microbit-minimal lwipopts.h -- nrf51-class (Cortex-M0, 16 KB
  * SRAM total) constrained NO_SYS + UDP-minimal port.
  *
  * R311jc. The cross-test port (../cross-test/lwipopts.h) is a compile-check
@@ -10,7 +10,7 @@
  * acceptor session stack's STACK: the session runtime (SCXML engine + HMAC-
  * SHA256 + codec dispatch) needs ~5-6 KB of stack on ARMv6-M (M0 codegen
  * spills more than the ~1.7 KB measured on M3), and 8 KB lwIP + 4 KB heap
- * left only ~4.2 KB — the stack overflowed into .bss and corrupted lwIP's
+ * left only ~4.2 KB -- the stack overflowed into .bss and corrupted lwIP's
  * udp_pcb pool (a HardFault in udp_bind). This port trims the static lwIP
  * footprint to ~5 KB so a ~4 KB heap (measured ~3.15 KB slim peak) and a
  * ~7 KB stack both fit. The cross-test port's own header anticipates this:
@@ -51,7 +51,7 @@
 #define LWIP_ARP                        1
 #define LWIP_ETHERNET                   1
 
-/* --- IP reassembly / fragmentation OFF — this constrained session profile
+/* --- IP reassembly / fragmentation OFF -- this constrained session profile
  * carries only small (<= 256 B) control / handshake frames over loopback;
  * nothing fragments, so the FRAG_PBUF + REASSDATA memp pools are dead RAM. */
 #define IP_REASSEMBLY                   0

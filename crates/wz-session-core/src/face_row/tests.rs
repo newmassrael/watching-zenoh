@@ -15,6 +15,7 @@ const TIMES: LinkTimes = LinkTimes {
     open_retry: crate::link_life::OpenRetry::Once,
     pace: crate::link_life::PaceRule::PICO,
     reconnect: crate::link_life::Reconnect::AT_ONCE,
+    holds_retried_endpoint: false,
 };
 
 /// A block of all zero bytes for one row of `T`, given back when dropped; the row it holds, if

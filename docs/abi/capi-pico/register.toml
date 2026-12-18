@@ -2111,6 +2111,18 @@ The port a multicast group named on port 0 was given at its first join, kept for
 The multicast-loopback policy's on and off, set on a session's group sockets, in a build with multicast-loopback (off by default; session-groups brings it); without it the policy holds os-default alone and a config that states on or off is refused.
 '''
 
+[[revision]]
+revision = 121
+major = 1
+records = ["declaration-repeats-once", "sourced-tokens", "unknown-retraction-count"]
+summary = '''
+A peer's subscriber or queryable entity declared under a second id, told once and told gone with its last declaration, in a build with declaration-repeats-once (off by default, as in the zenoh-pico preset); without it each id is an entity, told and retracted under its own id.
+
+A token a peer declares by its keyexpr (id 0) held for each keyexpr and found again by it, in a build with sourced-tokens (off by default, as in the zenoh-pico preset); without it such a token is held under the id 0 it came by.
+
+A peer's retraction of a subscriber or queryable id the session does not hold counted for a reader of the session's tables, in a build with unknown-retraction-count (off by default, as in the zenoh-pico preset); without it nothing is counted.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3764,3 +3776,18 @@ since = 120
 id = 183
 name = "multicast-loopback"
 since = 120
+
+[[capability]]
+id = 184
+name = "declaration-repeats-once"
+since = 121
+
+[[capability]]
+id = 185
+name = "sourced-tokens"
+since = 121
+
+[[capability]]
+id = 186
+name = "unknown-retraction-count"
+since = 121

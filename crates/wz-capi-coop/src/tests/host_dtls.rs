@@ -78,6 +78,8 @@ fn try_open(config: CoopConfig, key: &[u8]) -> Result<EngineHold<Engine>, crate:
                 row,
                 role,
                 tls: keyed(key),
+                dials: true,
+                handshake_timeout_ms: None,
             })
             .collect(),
     };

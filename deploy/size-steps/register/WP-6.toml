@@ -6,5 +6,5 @@ families = ["text"]
 cases = ["pico-peer-coop"]
 owner = "link-words"
 estimate = [400, 900]
-after = ["WS-2"]
+after = ["WS-2c"]
 deletes = ["address_text::read_socket_addr", "Session::dialled_text"]

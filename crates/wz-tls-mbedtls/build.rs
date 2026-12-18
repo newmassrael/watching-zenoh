@@ -163,7 +163,11 @@ fn main() {
     for flag in &path_maps {
         cmake_config.cflag(wz_cdylib_build::cmake_flags_word(flag));
     }
+    // Installed in OUT_DIR, where the crate's tests find the library by `env!("OUT_DIR")`: a build
+    // script that only links can be stood in for by a `links` override, and an environment value it
+    // printed would change what the crate compiles to.
     let dst = cmake_config
+        .out_dir(env::var("OUT_DIR").expect("set by cargo"))
         .define("TF_PSA_CRYPTO_DIR", &crypto)
         .define("MBEDTLS_CONFIG_FILE", config.join(TLS_CONFIG))
         .define("TF_PSA_CRYPTO_CONFIG_FILE", config.join(CRYPTO_CONFIG))
@@ -239,13 +243,6 @@ fn main() {
     for library in LIBRARIES {
         println!("cargo:rustc-link-lib=static={library}");
     }
-    // Where the TLS library was installed, for the tests that read what it defines.
-    let installed = ["lib", "lib64"]
-        .iter()
-        .map(|dir| dst.join(dir))
-        .find(|dir| dir.join("libmbedtls.a").is_file() || dir.join("mbedtls.lib").is_file())
-        .unwrap_or_else(|| panic!("no TLS library installed in {}", dst.display()));
-    println!("cargo:rustc-env=WZ_TLS_LIBRARY_DIR={}", installed.display());
     // The headers and configuration an image compiling against this build would need.
     println!("cargo:include={}", include.display());
     println!("cargo:config={}", config.display());

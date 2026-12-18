@@ -12,8 +12,11 @@
 
 use core::net::SocketAddr;
 
-use crate::address_text::read_port;
-use crate::locator_grammar::{pairs, split_once_byte, split_tail};
+use crate::address_text::{cut_host_port, read_port};
+use crate::locator_grammar::{
+    read_link_config, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule,
+    UnknownKey, TLS_MATERIAL,
+};
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
@@ -127,10 +130,14 @@ impl Scheme {
     /// TCP's (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @
     /// `#define TCP_CONFIG_MAPPING_BUILD`), UDP's, unicast and group alike
     /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @ `#define UDP_CONFIG_MAPPING_BUILD`),
-    /// and the raweth link's (`vendor/zenoh-pico/src/transport/raweth/link.c` @
-    /// `#define RAWETH_CONFIG_MAPPING_BUILD`). `None` for a scheme whose config the pico preset
-    /// does not read, which a reader of it keeps as it was written.
-    pub const fn pico_config_keys(self) -> Option<&'static [&'static str]> {
+    /// the raweth link's (`vendor/zenoh-pico/src/transport/raweth/link.c` @
+    /// `#define RAWETH_CONFIG_MAPPING_BUILD`), the WebSocket link's
+    /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/ws.h` @ `#define WS_CONFIG_MAPPING_BUILD`)
+    /// and the serial link's (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+    /// `#define SERIAL_CONFIG_MAPPING_BUILD`), and the `tls/` link's material
+    /// ([`TLS_MATERIAL`]). `None` for a scheme zenoh-pico has no link for, whose config a reader
+    /// reads by its own keys.
+    pub const fn pico_config_keys(self) -> Option<&'static [LinkKey]> {
         match self {
             // `tout` means what pico's means: the wake period of a blocking receive (its
             // `SO_RCVTIMEO`), not a connect timeout, and nothing in a runtime that never blocks
@@ -139,15 +146,23 @@ impl Scheme {
             // `vendor/zenoh-pico/src/transport/unicast/read.c` @
             // `return _Z_UNICAST_PEER_READ_STATUS_PENDING_DATA;`), and a peer gone silent is
             // closed by the lease, so ignoring it changes nothing a peer can observe.
-            Scheme::Tcp => Some(&[crate::locator_grammar::TOUT_KEY]),
-            Scheme::Udp => Some(&["iface", crate::locator_grammar::TOUT_KEY, "join"]),
-            Scheme::Reth => Some(&["iface", "ethtype", "mapping", "whitelist"]),
+            Scheme::Tcp => Some(&[LinkKey::Tout]),
+            Scheme::Udp => Some(&[LinkKey::Iface, LinkKey::Tout, LinkKey::Join]),
+            Scheme::Reth => Some(&[
+                LinkKey::Iface,
+                LinkKey::Ethtype,
+                LinkKey::Mapping,
+                LinkKey::Whitelist,
+            ]),
+            // pico's WebSocket link reads `tout` as its TCP link does
+            // (`vendor/zenoh-pico/src/link/unicast/ws.c` @
+            // `char *tout_as_str = _z_str_intmap_get(&zl->_endpoint._config, WS_CONFIG_TOUT_KEY);`).
+            Scheme::Ws => Some(&[LinkKey::Tout]),
+            Scheme::Serial => Some(&[LinkKey::Baudrate]),
+            Scheme::Tls => Some(&TLS_MATERIAL),
             Scheme::Unnamed
             | Scheme::Other
-            | Scheme::Tls
             | Scheme::Quic
-            | Scheme::Ws
-            | Scheme::Serial
             | Scheme::Unixpipe
             | Scheme::UnixsockStream
             | Scheme::Vsock => None,
@@ -184,19 +199,44 @@ pub struct EndpointView<'a> {
 }
 
 impl<'a> EndpointView<'a> {
-    /// The host and the port of an address written `<host>:<port>`, cut at its last `:` as
-    /// zenoh-pico's link cuts it (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `char *_z_endpoint_parse_host(` and `char *_z_endpoint_parse_port(`), the host as written,
-    /// brackets and all; `None` with no `:`, a port that is no decimal `u16`, or a port of 0,
-    /// which names nothing a dial reaches. The one cut of a host from its port, for every reader
-    /// that hands a host on: out of line, where inlined each carried the cut and the port's reader.
-    #[inline(never)]
+    /// The host and the port of an address written `<host>:<port>`, cut as zenoh-pico's links cut
+    /// it: at its last `:`, the host out of a `[` and a `]` around it and not empty
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`), and the port
+    /// decimal digits up to 65535. Under zenoh-pico's rule (`endpoint-pair-rule`) white space and a
+    /// `+` before the digits are read past, as its `strtoul` reads them
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `unsigned long port_val = strtoul(port, &endptr, 10);`). A port of 0 is told where it is
+    /// written in digits alone, for a listener whose port the system chooses: it names nothing a
+    /// dial reaches. `None` for any other text.
+    ///
+    /// The host and the port of [`Self::address_parts`], for the door that judges an endpoint and
+    /// every reader that hands its host on.
+    #[inline]
     pub fn host_port(&self) -> Option<(&'a str, u16)> {
+        self.address_parts().map(|(host, _, port)| (host, port))
+    }
+
+    /// The host, whether it was written in brackets, and the port of an address, read as
+    /// [`Self::host_port`] says: the one reading of an endpoint's host and port, for the door that
+    /// judges an endpoint and for the engine's reader of the socket address it names, so the two
+    /// take the same texts. The host is cut from its port by the image's one cut
+    /// ([`crate::address_text::cut_host_port`]); out of line, where inlined each reader carried
+    /// the port's rule.
+    #[inline(never)]
+    pub fn address_parts(&self) -> Option<(&'a str, bool, u16)> {
         let address = self.address;
-        let colon = address.bytes().rposition(|byte| byte == b':')?;
-        let host = address.get(..colon)?;
-        let port = read_port(address.as_bytes().get(colon.wrapping_add(1)..)?)?;
-        (port != 0).then_some((host, port))
+        let (host, bracketed, written) = cut_host_port(address.as_bytes())?;
+        // The host opens the address, or the byte after its bracket.
+        let from = usize::from(bracketed);
+        let host = address.get(from..from.wrapping_add(host.len()))?;
+        let digits = if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::Stop) {
+            past_strtouls_lead(written)
+        } else {
+            written
+        };
+        let port = read_port(digits)?;
+        (!host.is_empty() && (port != 0 || digits.len() == written.len()))
+            .then_some((host, bracketed, port))
     }
 
     /// The text the endpoint read is written back as: its locator, its metadata after a `?` and
@@ -210,6 +250,17 @@ impl<'a> EndpointView<'a> {
             config: ConfigText::Span(self.config),
         }
     }
+}
+
+/// `written` past what `strtoul` reads before a number's digits: C's white space, then a `+`. A `-`
+/// is left, which no port is read after.
+fn past_strtouls_lead(written: &[u8]) -> &[u8] {
+    let start = written
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r'))
+        .unwrap_or(written.len());
+    let rest = written.get(start..).unwrap_or_default();
+    rest.strip_prefix(b"+").unwrap_or(rest)
 }
 
 /// `endpoint` cut into its parts ([`EndpointView`]): the text is scanned once for the first
@@ -234,110 +285,14 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     }
 }
 
-/// The most config keys a link of zenoh-pico declares: the raweth link's four
-/// ([`Scheme::pico_config_keys`]).
-pub const LINK_CONFIG_KEYS: usize = 4;
-
-/// An endpoint's config as zenoh-pico's link reads it with the keys the link declares
-/// ([`Scheme::pico_config_keys`]): views into the endpoint's own text. pico takes the config after
-/// the first `#` (`vendor/zenoh-pico/src/link/endpoint.c` @
-/// `char *p_start = (char *)memchr(_z_string_data(str), ENDPOINT_CONFIG_SEPARATOR, _z_string_len(str));`)
-/// and reads it up to the first key its link does not know, the last value of a key given twice
-/// standing, and refuses a pair that has no `=` (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `z_result_t _z_str_intmap_from_strn(`). It declares no metadata key, so the metadata is read
-/// and kept by no link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkConfig<'a> {
-    /// `<protocol>/<address>`, the metadata left out.
-    pub locator: &'a str,
-    keys: &'static [&'static str],
-    /// The value kept of each of `keys`, in their order.
-    values: [Option<&'a str>; LINK_CONFIG_KEYS],
-    /// What the reading stopped at before the config's end, `None` where it read all of it:
-    /// `Ok` the first key the link does not know, `Err` a pair with no `=`, for which pico
-    /// refuses the endpoint.
-    stopped: Option<Result<&'a str, &'a str>>,
-}
-
-impl<'a> EndpointView<'a> {
-    /// The config as the link of `keys` reads it ([`LinkConfig`]).
-    pub fn link_config(&self, keys: &'static [&'static str]) -> LinkConfig<'a> {
-        // Read into the value handed back, so no value is built apart and then moved in.
-        let mut read = LinkConfig {
-            locator: self.locator,
-            keys,
-            values: [None; LINK_CONFIG_KEYS],
-            stopped: None,
-        };
-        for pair in pairs(self.config) {
-            let (key, value) = match pair {
-                Ok(read) => read,
-                Err(pair) => {
-                    read.stopped = Some(Err(pair));
-                    break;
-                }
-            };
-            // A key past the room the values have is read as one the link does not know.
-            let Some(slot) = keys
-                .iter()
-                .position(|known| *known == key)
-                .and_then(|slot| read.values.get_mut(slot))
-            else {
-                read.stopped = Some(Ok(key));
-                break;
-            };
-            *slot = Some(value);
-        }
-        read
-    }
-}
-
-impl<'a> LinkConfig<'a> {
-    /// Whether pico refuses the endpoint for a malformed config.
-    pub fn is_malformed(&self) -> bool {
-        matches!(self.stopped, Some(Err(_)))
-    }
-
-    /// The value kept of the first of the link's keys.
-    #[cfg(all(
-        feature = "scouting-active",
-        feature = "alloc",
-        feature = "codec-scout",
-        feature = "codec-hello",
-        target_has_atomic = "ptr"
-    ))]
-    pub(crate) fn first_value(&self) -> Option<&'a str> {
-        let [first, ..] = self.values;
-        first
-    }
-
-    /// What the reading stopped at: the first key the link does not know, or as `Err` a pair
-    /// with no `=`; `None` where the whole config was read.
-    #[cfg(all(
-        feature = "scouting-active",
-        feature = "alloc",
-        feature = "codec-scout",
-        feature = "codec-hello",
-        target_has_atomic = "ptr"
-    ))]
-    pub(crate) fn stopped(&self) -> Option<Result<&'a str, &'a str>> {
-        self.stopped
-    }
-
-    /// The text pico keeps of the endpoint (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `char *_z_endpoint_config_to_string(`): the locator, then, when a pair is kept,
-    /// `separator` and the pairs, `key=value`, in the link's order of the keys, joined by `;`.
-    pub fn text<'s>(&'s self, separator: &'s str) -> EndpointText<'s> {
-        EndpointText {
-            scheme: "",
-            address: AddressText::Text(self.locator),
-            metadata: "",
-            config: ConfigText::Pairs {
-                separator,
-                keys: self.keys,
-                values: &self.values,
-            },
-        }
+impl EndpointView<'_> {
+    /// Whether zenoh-pico's reading refuses the metadata, which it reads of every endpoint, its
+    /// scheme's link built or not, with no key and before the config: a span whose first pair has
+    /// no `=` (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `z_result_t _z_locator_metadata_from_string(`), as the one reader of a span reads it by
+    /// pico's rule.
+    pub fn metadata_unread(&self) -> bool {
+        read_link_config(self.metadata, LinkKeys::NONE, PairRule::PICO).malformed
     }
 }
 
@@ -356,18 +311,18 @@ pub enum AddressText<'a> {
 pub enum ConfigText<'a> {
     /// A config as it was written, after a `#`; nothing when it is empty.
     Span(&'a str),
-    /// The pairs `key=value` of the `keys` that hold a value in `values` (the value of
-    /// `keys[i]` is `values[i]`, a key past the values holds none), in the keys' order and joined
-    /// by `;`, after `separator`; nothing when no key holds one. What zenoh-pico keeps of a config
-    /// its link reads with its keys (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `char *_z_endpoint_config_to_string(`), behind its own separator.
+    /// The pairs `key=value` of the `keys` a reading took a word of, in the keys' order and
+    /// joined by `;`, after `separator`; nothing when no key holds one. What zenoh-pico writes
+    /// back of a config its link read with its keys, in the order of its link's mapping
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_config_to_string(`), behind
+    /// its own separator.
     Pairs {
         /// Written before the first pair.
         separator: &'a str,
         /// The keys, in the order their pairs are written.
-        keys: &'a [&'a str],
-        /// The value each key holds, in the keys' order.
-        values: &'a [Option<&'a str>],
+        keys: &'a [LinkKey],
+        /// The words the reading took.
+        words: &'a LinkWords<'a>,
     },
 }
 
@@ -419,15 +374,15 @@ impl EndpointText<'_> {
             ConfigText::Pairs {
                 separator,
                 keys,
-                values,
+                words,
             } => {
                 let mut before = separator;
-                for (&key, value) in keys.iter().zip(values) {
-                    let Some(value) = *value else {
+                for &key in keys {
+                    let Some(value) = words.get(key) else {
                         continue;
                     };
                     out.put(before);
-                    out.put(key);
+                    out.put(key.written());
                     out.put("=");
                     out.put(value);
                     before = ";";
@@ -439,61 +394,98 @@ impl EndpointText<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme,
-        LINK_CONFIG_KEYS,
-    };
+    use super::{read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme};
     use crate::locator_grammar::split_locator_parts;
+    use crate::locator_grammar::{read_link_config, LinkConfigRead, LinkKey, LinkKeys, PairRule};
     use crate::text_out::{FixedText, Overflow, SliceText};
 
-    /// The text a link's reading of `written` keeps, behind `#`.
+    /// `written`'s config read by zenoh-pico's rule with the keys of pico's link for its scheme.
+    fn pico_read(written: &str) -> LinkConfigRead<'_> {
+        let view = read_endpoint(written);
+        let keys = view.scheme.pico_config_keys().unwrap_or_default();
+        read_link_config(view.config, LinkKeys::of(keys), PairRule::PICO)
+    }
+
+    /// The text zenoh-pico writes back of `written`: its locator and the pairs its link read, in
+    /// the order of the link's keys, behind `#`.
     fn kept(written: &str) -> alloc::string::String {
         let view = read_endpoint(written);
-        let mut out: FixedText<64> = FixedText::new();
-        view.link_config(view.scheme.pico_config_keys().unwrap_or_default())
-            .text("#")
-            .write(&mut out);
-        alloc::string::String::from(out.finish().expect("64 bytes hold the text"))
+        let read = pico_read(written);
+        let mut out: FixedText<256> = FixedText::new();
+        EndpointText {
+            scheme: "",
+            address: AddressText::Text(view.locator),
+            metadata: "",
+            config: ConfigText::Pairs {
+                separator: "#",
+                keys: view.scheme.pico_config_keys().unwrap_or_default(),
+                words: &read.words,
+            },
+        }
+        .write(&mut out);
+        alloc::string::String::from(out.finish().expect("256 bytes hold the text"))
+    }
+
+    /// Whether zenoh-pico's reading refuses `written`, its metadata or its config.
+    fn malformed(written: &str) -> bool {
+        read_endpoint(written).metadata_unread() || pico_read(written).malformed
     }
 
     /// A link reads its keys up to the first it does not know, the last value of a key given twice
-    /// standing and an empty pair passed over, and writes what it kept in its own order of the
-    /// keys; a pair with no `=` before the first unknown key is malformed, one after it is not
-    /// read. Turned red by a read that goes on past an unknown key, keeps a key's first value,
-    /// writes the pairs in the order they came, or reads a pair past the first unknown key.
+    /// standing, and writes what it kept in its own order of the keys; an empty pair makes the key
+    /// after it one no link knows, as pico's key runs to the next `=`; a rest with no `=` before
+    /// the first unknown key is malformed, one after it is not read. zenoh-pico's own parser
+    /// answers the same rows (`it_zenoh_pico_sys`'s `endpoint_link_table`). Turned red by a read
+    /// that goes on past an unknown key, keeps a key's first value, writes the pairs in the order
+    /// they came, passes over an empty pair, or reads a pair past the first unknown key.
     #[test]
     fn a_link_reads_its_keys_up_to_the_first_it_does_not_know() {
+        // The keys of a `reth/` and a `serial/` link are read where the build has the link.
+        let reth = if LinkKey::Ethtype.read_by_the_build() {
+            "reth/eth0#ethtype=8;whitelist=a"
+        } else {
+            "reth/eth0"
+        };
+        let serial = if LinkKey::Baudrate.read_by_the_build() {
+            "serial/s#baudrate=9600"
+        } else {
+            "serial/s"
+        };
         for (written, expected) in [
             ("udp/a:1#tout=5;iface=lo", "udp/a:1#iface=lo;tout=5"),
-            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#tout=5;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=5"),
+            ("udp/a:1#x;iface=lo", "udp/a:1"),
             ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#tout=5"),
             ("udp/a:1?rel=1#join=x", "udp/a:1#join=x"),
             ("tcp/a:1#iface=lo;tout=5", "tcp/a:1"),
             ("tcp/a:1", "tcp/a:1"),
-            (
-                "reth/eth0#whitelist=a;ethtype=8",
-                "reth/eth0#ethtype=8;whitelist=a",
-            ),
+            ("reth/eth0#whitelist=a;ethtype=8", reth),
+            ("ws/a:1#tout=5", "ws/a:1#tout=5"),
+            ("ws/a:1#path=x;tout=5", "ws/a:1"),
+            ("serial/s#baudrate=9600;exclusive=false", serial),
         ] {
             assert_eq!(kept(written), expected, "{written}");
         }
-        let keys = Scheme::Udp.pico_config_keys().unwrap();
-        assert!(read_endpoint("udp/a:1#tout=5;iface")
-            .link_config(keys)
-            .is_malformed());
-        assert!(!read_endpoint("udp/a:1#rel=1;iface")
-            .link_config(keys)
-            .is_malformed());
-        assert!(!read_endpoint("udp/a:1").link_config(keys).is_malformed());
-    }
-
-    /// Every link's keys have room among the values a reading keeps.
-    #[test]
-    fn every_links_keys_fit_the_values_kept() {
-        for scheme in Scheme::NAMED {
-            let keys = scheme.pico_config_keys().unwrap_or_default();
-            assert!(keys.len() <= LINK_CONFIG_KEYS, "{scheme:?}");
-        }
+        assert!(malformed("udp/a:1#tout=5;iface"));
+        assert!(!malformed("udp/a:1#rel=1;iface"));
+        assert!(!malformed("udp/a:1"));
+        assert!(malformed("udp/a:1#;"));
+        assert!(malformed("udp/a:1?rel#iface=lo"));
+        assert!(read_endpoint("vsock/2:7447?rel").metadata_unread());
+        assert!(!read_endpoint("vsock/2:7447?rel=1#x").metadata_unread());
+        assert!(!read_endpoint("vsock/2:7447#x").metadata_unread());
+        assert!(!read_endpoint("vsock/2:7447?").metadata_unread());
+        assert!(!malformed("udp/a:1?rel=1#iface=lo"));
+        let read = pico_read("udp/a:1#tout=5;iface=lo;join=g");
+        assert_eq!(
+            (
+                read.words.get(LinkKey::Iface),
+                read.words.get(LinkKey::Join),
+                read.words.get(LinkKey::Ttl)
+            ),
+            (Some("lo"), Some("g"), None)
+        );
     }
 
     /// Each scheme a link is named by is read to its tag and written back by its name, and a name
@@ -681,51 +673,96 @@ mod tests {
         }
     }
 
-    /// The config keys of zenoh-pico's links are listed for the three schemes whose links read
+    /// The config keys of zenoh-pico's links are listed for the six schemes whose links read
     /// keys, in their mapping's order, and for no other. Turned red by a key moved, added or left
     /// out, or a scheme given keys its pico link does not read.
     #[test]
     fn the_pico_config_keys_are_those_of_picos_mappings() {
-        assert_eq!(Scheme::Tcp.pico_config_keys(), Some(&["tout"][..]));
+        let names = |scheme: Scheme| {
+            scheme.pico_config_keys().map(|keys| {
+                keys.iter()
+                    .map(|key| key.name())
+                    .collect::<alloc::vec::Vec<_>>()
+            })
+        };
+        assert_eq!(names(Scheme::Tcp), Some(alloc::vec!["tout"]));
         assert_eq!(
-            Scheme::Udp.pico_config_keys(),
-            Some(&["iface", "tout", "join"][..])
+            names(Scheme::Udp),
+            Some(alloc::vec!["iface", "tout", "join"])
         );
         assert_eq!(
-            Scheme::Reth.pico_config_keys(),
-            Some(&["iface", "ethtype", "mapping", "whitelist"][..])
+            names(Scheme::Reth),
+            Some(alloc::vec!["iface", "ethtype", "mapping", "whitelist"])
+        );
+        assert_eq!(names(Scheme::Ws), Some(alloc::vec!["tout"]));
+        assert_eq!(names(Scheme::Serial), Some(alloc::vec!["baudrate"]));
+        assert_eq!(
+            names(Scheme::Tls),
+            Some(alloc::vec![
+                "root_ca_certificate",
+                "root_ca_certificate_base64",
+                "listen_private_key",
+                "listen_private_key_base64",
+                "listen_certificate",
+                "listen_certificate_base64",
+                "enable_mtls",
+                "connect_private_key",
+                "connect_private_key_base64",
+                "connect_certificate",
+                "connect_certificate_base64",
+                "verify_name_on_connect",
+            ])
         );
         for scheme in Scheme::NAMED
             .into_iter()
             .chain([Scheme::Unnamed, Scheme::Other])
-            .filter(|scheme| !matches!(scheme, Scheme::Tcp | Scheme::Udp | Scheme::Reth))
+            .filter(|scheme| {
+                !matches!(
+                    scheme,
+                    Scheme::Tcp
+                        | Scheme::Udp
+                        | Scheme::Reth
+                        | Scheme::Ws
+                        | Scheme::Serial
+                        | Scheme::Tls
+                )
+            })
         {
             assert_eq!(scheme.pico_config_keys(), None, "{scheme:?}");
         }
     }
 
-    /// A host is cut from its port at the address's last `:`, brackets and all, and an address
-    /// with no port a dial reaches names none. Turned red by a cut at the first `:`, brackets
-    /// taken off the host, or a port of 0 or past 65535 read as one.
+    /// A host is cut from its port at the address's last `:`, out of the brackets around it, a port
+    /// of 0 told where it is written in digits alone, and an address with no host or no port names
+    /// none. Turned red by a cut at the first `:`, brackets left on the host, or a port past 65535
+    /// read as one.
     #[test]
     fn a_host_is_cut_from_its_port_at_the_last_colon() {
         let host_port = |text| read_endpoint(text).host_port();
-        assert_eq!(host_port("tcp/1.2.3.4:7447"), Some(("1.2.3.4", 7447)));
-        assert_eq!(host_port("tcp/[::1]:7447"), Some(("[::1]", 7447)));
-        assert_eq!(host_port("tcp/[fe80::1%3]:1"), Some(("[fe80::1%3]", 1)));
-        assert_eq!(
-            host_port("udp/host.example:65535"),
-            Some(("host.example", 65535))
-        );
-        assert_eq!(host_port("tcp/:7447"), Some(("", 7447)));
-        // The port is the address's: a tail is no part of it.
-        assert_eq!(host_port("tcp/h:7447#tout=5"), Some(("h", 7447)));
+        for (text, host, port) in [
+            ("tcp/1.2.3.4:7447", "1.2.3.4", 7447),
+            ("tcp/[::1]:7447", "::1", 7447),
+            ("tcp/[fe80::1%3]:1", "fe80::1%3", 1),
+            ("udp/host.example:65535", "host.example", 65535),
+            ("tcp/a:b:7447", "a:b", 7447),
+            ("tcp/[:7447", "[", 7447),
+            ("tcp/h:007447", "h", 7447),
+            ("tcp/127.0.0.1:0", "127.0.0.1", 0),
+            ("udp/[::]:00", "::", 0),
+            // The port is the address's: a tail is no part of it.
+            ("tcp/h:7447#tout=5", "h", 7447),
+        ] {
+            assert_eq!(host_port(text), Some((host, port)), "{text}");
+        }
         for none in [
             "tcp/host",
             "tcp/host:",
-            "tcp/host:0",
+            "tcp/:7447",
+            "tcp/[]:7447",
             "tcp/host:65536",
+            "tcp/host:99999999999999999999",
             "tcp/host:7x",
+            "tcp/host:7447 ",
             "tcp/host:-1",
             "tcp/[::1]",
             "no-scheme",
@@ -733,6 +770,71 @@ mod tests {
         ] {
             assert_eq!(host_port(none), None, "{none}");
         }
+    }
+
+    /// An address's parts tell whether its host was written in brackets, which the reader of a
+    /// socket address tells the family by. Turned red by a host whose brackets are told where they
+    /// were not both written.
+    #[test]
+    fn an_addresses_parts_tell_a_host_written_in_brackets() {
+        let parts = |text| read_endpoint(text).address_parts();
+        assert_eq!(parts("tcp/[::1]:7447"), Some(("::1", true, 7447)));
+        assert_eq!(parts("tcp/1.2.3.4:7447"), Some(("1.2.3.4", false, 7447)));
+        assert_eq!(parts("tcp/[:7447"), Some(("[", false, 7447)));
+        assert_eq!(parts("tcp/::1]:7447"), Some(("::1]", false, 7447)));
+        assert_eq!(parts("tcp/[]:7447"), None);
+    }
+
+    /// Under zenoh-pico's rule a port is read as its `strtoul` reads it, white space and one `+`
+    /// before the digits read past, and a 0 so written is no port the system chooses; under zenoh's
+    /// it is digits alone. Turned red by a lead the build's rule does not read past, or by a 0
+    /// behind one told as a port of 0.
+    #[test]
+    fn a_port_is_read_past_what_the_builds_rule_reads_past() {
+        let host_port = |text| read_endpoint(text).host_port();
+        let pico = PairRule::OF_THE_BUILD == PairRule::PICO;
+        for text in [
+            "tcp/h: 7447",
+            "tcp/h:\x0b7447",
+            "tcp/h:+7447",
+            "tcp/h:\t +7447",
+        ] {
+            assert_eq!(host_port(text), pico.then_some(("h", 7447)), "{text}");
+        }
+        for none in [
+            "tcp/h: 0",
+            "tcp/h:+0",
+            "tcp/h:-0",
+            "tcp/h:+",
+            "tcp/h: ",
+            "tcp/h:+ 7447",
+            "tcp/h:++7447",
+        ] {
+            assert_eq!(host_port(none), None, "{none}");
+        }
+    }
+
+    /// A `tls/` endpoint's config is read with zenoh-pico's `tls/` keys as every link's is: up to
+    /// the first key the link does not know, and written back in the order of its link's mapping.
+    /// Turned red by a key of the list left out.
+    #[test]
+    #[cfg(feature = "carries-tls-material-at-link")]
+    fn a_tls_config_is_read_with_picos_tls_keys() {
+        let text = "tls/127.0.0.1:7447#enable_mtls=1;root_ca_certificate_base64=AA;verify_name_on_connect=0;iface=lo;listen_certificate=x";
+        let read = pico_read(text);
+        assert!(!read.malformed);
+        assert_eq!(read.words.get(LinkKey::EnableMtls), Some("1"));
+        assert_eq!(read.words.get(LinkKey::RootCaCertificateBase64), Some("AA"));
+        assert_eq!(read.words.get(LinkKey::VerifyNameOnConnect), Some("0"));
+        assert_eq!(
+            read.words.get(LinkKey::ListenCertificate),
+            None,
+            "past an unknown key"
+        );
+        assert_eq!(
+            kept(text),
+            "tls/127.0.0.1:7447#root_ca_certificate_base64=AA;enable_mtls=1;verify_name_on_connect=0"
+        );
     }
 
     /// An endpoint read is written back as it was written, into a growing sink and a fixed one
@@ -814,8 +916,9 @@ mod tests {
     /// with no value written, or a separator written with no pair after it.
     #[test]
     fn the_pairs_a_link_keeps_are_written_in_its_keys_order() {
-        let keys = ["iface", "tout", "join"];
-        let write = |separator: &str, values: &[Option<&str>]| {
+        let keys = [LinkKey::Iface, LinkKey::Tout, LinkKey::Join];
+        let write = |separator: &str, config: &str| {
+            let read = read_link_config(config, LinkKeys::of(&keys), PairRule::PICO);
             let mut out: FixedText<64> = FixedText::new();
             EndpointText {
                 scheme: "",
@@ -824,27 +927,24 @@ mod tests {
                 config: ConfigText::Pairs {
                     separator,
                     keys: &keys,
-                    values,
+                    words: &read.words,
                 },
             }
             .write(&mut out);
             alloc::string::String::from(out.finish().expect("64 bytes hold the text"))
         };
-        let values = [Some("lo"), None, Some("239.0.0.1")];
+        let config = "join=239.0.0.1;iface=lo";
         assert_eq!(
-            write("#", &values),
+            write("#", config),
             "udp/224.0.0.224:7447#iface=lo;join=239.0.0.1"
         );
         assert_eq!(
-            write("", &values),
+            write("", config),
             "udp/224.0.0.224:7447iface=lo;join=239.0.0.1"
         );
-        assert_eq!(
-            write("#", &[None, Some("10")]),
-            "udp/224.0.0.224:7447#tout=10"
-        );
-        assert_eq!(write("#", &[None, None, None]), "udp/224.0.0.224:7447");
-        assert_eq!(write("#", &[]), "udp/224.0.0.224:7447");
+        assert_eq!(write("#", "tout=10"), "udp/224.0.0.224:7447#tout=10");
+        assert_eq!(write("#", "x=1"), "udp/224.0.0.224:7447");
+        assert_eq!(write("#", ""), "udp/224.0.0.224:7447");
     }
 
     /// A socket's address is written after its scheme as `Display` writes it, an IPv6 one with

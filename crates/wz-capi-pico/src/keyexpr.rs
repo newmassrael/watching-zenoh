@@ -127,6 +127,41 @@ pub(crate) unsafe fn with_sent_key<R>(
     canonized_then(key, send)
 }
 
+/// The dialect whose canonical form of the key `ke` lends an entity is declared on, whose text
+/// `key` the caller read and judged: `None` for a text in canon form, which is declared as it
+/// is, the dialect of the session's keys for one that is not, kept in that form where the session
+/// keeps its keys and named by no declaration of the caller's, which covers the text as given, and
+/// `Z_EINVAL` where the text has no form within the bound, which no router delivers. A key a
+/// constructor proved canon ([`PROVEN_CANON`]) is not walked again, as [`with_sent_key`] reads it.
+///
+/// # Safety
+/// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
+#[inline]
+pub(crate) unsafe fn declared_form(
+    ke: *const z_loaned_keyexpr_t,
+    key: &str,
+) -> Result<Option<KeyexprDialect>, ZResult> {
+    // SAFETY: the caller's: `ke` is a live loan.
+    let judged = unsafe { proof_of(ke) } & PROVEN_CANON != 0;
+    if judged || judge_canon(key, false).is_ok() {
+        return Ok(None);
+    }
+    form_within_bound(key)
+}
+
+/// [`declared_form`] of a text not in canon form: measured, not written, so the declaration's frame
+/// holds no room for the form.
+#[cold]
+#[inline(never)]
+fn form_within_bound(key: &str) -> Result<Option<KeyexprDialect>, ZResult> {
+    match wz_session_core::keyexpr_canon::canon_len(key, KeyexprDialect::Pico) {
+        Ok(len) if len <= wz_session_core::caps::MAX_KEYEXPR_BYTES => {
+            Ok(Some(KeyexprDialect::Pico))
+        }
+        _ => Err(Z_EINVAL),
+    }
+}
+
 /// [`with_sent_key`]'s rewriting: `key`'s canon form, in a room of the bound on this frame alone,
 /// handed to `send`, so the frame of a send of a key in canon form holds no room.
 #[cold]
@@ -4124,6 +4159,8 @@ mod arena_key_tests {
             schema: None,
             links: wz_session_core::link_restriction::EntityLinks::ANY,
             node: None,
+            plain: None,
+            canon: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared

@@ -911,6 +911,19 @@ of `deploy/upstream_parity.json` takes `rows` from `rows.json` unchanged and its
   derivation (M2) takes the planes the wz image actually links, read from the image's own
   declaration, and the pico image is built with exactly those. Single-threaded and
   multi-threaded pico are both measured and the stronger one is the reference.
+- A `udp/` unicast endpoint's `#iface=` is a key of the zenoh-pico preset's contract that wz does
+  not carry yet. zenoh-pico reads it with the link's other keys and places the link's socket on
+  that interface when it opens the link
+  (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+  `const char *iface = _z_str_intmap_get(&self->_endpoint._config, UDP_CONFIG_IFACE_KEY);`,
+  `vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+  `_Z_SET_IF_OK(ret, _z_udp_posix_configure_interface(*sock, endpoint, iface));`), and answers
+  `_Z_ERR_TRANSPORT_OPEN_FAILED` only where that fails. The engine refuses every such endpoint
+  (`crates/wz-runtime-coop/src/locator_text.rs` @
+  `if read.words.get(LinkKey::Iface).is_some() {`), and `z_open` answers it with the same code
+  for an interface that exists. It is a required feature of the preset: an image that leaves it
+  off stays at 0 bytes, and the test that pays it opens a `udp/` link on a named interface and
+  reads that the link's datagrams leave by it.
 
 ## 7. Where a preset departs from its original by decision
 
@@ -1081,7 +1094,7 @@ Interest a peer sends on each new link (a pico peer sends none), the Close a ses
 writes on its links (pico writes none) and the initial `DeclareFinal` over a peer's first
 transport (pico pushes nothing to it) follow the same dialect.
 
-| pico | a key of a scouting locator's config or metadata that a scout does not read (`Z_CONFIG_MULTICAST_LOCATOR_KEY`) | the config is read with a UDP link's keys `iface`, `tout` and `join` and the read ends at the first other key, keeping what came before it, so a key written after it is dropped unread (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`); the metadata is read with no key at all, so any is accepted and kept nowhere (`vendor/zenoh-pico/src/link/endpoint.c` @ `z_result_t ret = _z_str_intmap_from_strn(strint, p_start, 0, NULL, p_len);`) | `iface`, `tout` and `join` are read with the meaning each has for zenoh-pico's scout: `iface` is the interface the Scout leaves by, the last one standing; `tout` bounds no read, since a window waits by readiness as pico's scout does; `join` joins nothing, a scout's link being a unicast one. Any other key, of the config or the metadata, is refused by its name, and `z_scout` and a `z_open` that scouts answer it with `Z_EINVAL` (`parse_multicast_locator` in `crates/wz-session-core/src/scouting_host.rs`) | a scout that searches somewhere the caller did not ask about is worse than an error, and a key dropped unread asks for something nobody does | `a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other` (`crates/wz-session-core/src/scouting_host/tests.rs`), `a_scout_takes_picos_locator_keys_and_refuses_any_other` (`crates/wz-capi-pico/src/scout.rs`) |
+| pico | a key of a scouting locator's config or metadata that a scout does not read (`Z_CONFIG_MULTICAST_LOCATOR_KEY`) | the config is read with a UDP link's keys `iface`, `tout` and `join` and the read ends at the first other key, keeping what came before it, so a key written after it is dropped unread (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`); the metadata is read with no key at all, so any is accepted and kept nowhere (`vendor/zenoh-pico/src/link/endpoint.c` @ `z_result_t ret = _z_str_intmap_from_strn(strint, p_start, 0, NULL, p_len);`) | `iface`, `tout` and `join` are read with the meaning each has for zenoh-pico's scout: `iface` is the interface the Scout leaves by, the last one standing; `tout` bounds no read, since a window waits by readiness as pico's scout does; `join` joins nothing, a scout's link being a unicast one. Any other key, of the config or the metadata, is refused by its name in the log (`parse_multicast_locator` in `crates/wz-session-core/src/scouting_host.rs`), and the scout finds nobody: `z_scout` answers `Z_OK` with no Hello and a `z_open` that scouts answers `_Z_ERR_SCOUT_NO_RESULTS`, the codes zenoh-pico answers for a scout whose locator opens no link | a scout that searches somewhere the caller did not ask about is worse than one that finds nobody, and a key dropped unread asks for something nobody does | `a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other` (`crates/wz-session-core/src/scouting_host/tests.rs`), `a_scout_takes_picos_locator_keys_and_refuses_any_other` (`crates/wz-capi-pico/src/scout.rs`) |
 
 Why the same-port row departs (owner, 2026-12-01). A group link's receiver binds the wildcard of
 its family on the group's port, in the originals and in wz, since not every host binds a

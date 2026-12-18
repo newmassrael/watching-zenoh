@@ -9156,6 +9156,486 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6272": {
+      "decision_summary": "Defect fixes from unlanded branches, each defect confirmed still on main by reading: gravestone config answers Z_EINVAL as zenoh-c; C headers in ASCII with a gate; heap refuses a second give of a free chunk; a router relays a non-canon literal under its canon form; a coop group link is let go also when its stop tells no peer.",
+      "changes_bullets": [
+        "wz-capi-c take_config; C headers + scripts/lib/c_header_ascii_gate.py (holds tool_memory first) + run-ci leg; wz-heap free list CAS on the held mark, capi-pico pools keep a refused place; wz-session-core encoded_push relays under canon key; GroupHost::write_close becomes end_link(Option<close>) with group_step test expectation moved."
+      ],
+      "verification_bullets": [
+        "Named tests each ran 1+ and passed (wz-capi-c, wz-heap model+commit-rows, wz-capi-pico, wz-session-core two forms, wz-capi-coop group+app-transport). clippy -D warnings --all-targets rc 0 in 8 crate forms. 14 static gates rc 0; c_header_ascii_gate --selftest and --check rc 0; tool_memory_gate, prose_feature_gate and facade_forward_gate run by the preflight only. Header C compile and size images not built."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "crates/wz-capi-pico/link/run-text.ld placement line for GroupHost write_close is stale after the end_link rename; its generator needs a built library and a callgrind trace."
+      ]
+    },
+    "Round 6273": {
+      "decision_summary": "Structural replacement TB-PUT: hold a reply run rest only where a chain lends, and read a held reply payload without the alloc gate. Judged by c9 against the merge-base: pdef -1,776, api 0, nostd 0, RAM 0.",
+      "changes_bullets": [
+        "crates/wz-session-core: the reply writer holds a run rest only where a chain lends; RunRef payload read no longer goes through the alloc gate (fixes the RunRef::to_vec alloc red)."
+      ],
+      "verification_bullets": [
+        "size-verdict 57bbde93ed (identical tree to 30877c4edd) vs merge-base 7491eced1f: pdef -1776 (text -1696, data.rel.ro -80), api +0, nostd +0, RAM +0. Merge 82bdca0c02 re-made carrying only its conflict resolution; adaptation 2524863634 on its own. Lane ran its crate check, clippy and named tests through bx."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6274": {
+      "decision_summary": "Defect fix: register docs/size/steps/link-set-life.md as a [[document]] of the size register; size_register_gate --check failed on main.",
+      "changes_bullets": [
+        "deploy/size_register.toml gains the document row; docs/size/README.md written again by size_register_gate --write-view."
+      ],
+      "verification_bullets": [
+        "size_register_gate.py --check: FAIL on origin/main a99f0d82b9, ok on this commit. Docs only, no build."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6275": {
+      "decision_summary": "Defect fix: under link-lease=peers the keepalive paced by the adopted lease alone, so a peer advertising a longer lease slowed keepalives below what this side is held to; pace by min(adopted, own). The remaining red was the test world: its stand-in router kept its own 10 s lease as zenoh-pico does.",
+      "changes_bullets": [
+        "wz-session-core keepalive_interval_ms divides paced_lease_ms = min(adopted, own) under the Adopted rule; wz-capi-coop test stand-in gains lease_ms and Sim::stand_in_leasing, the held-input test uses a router of the session lease."
+      ],
+      "verification_bullets": [
+        "a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule (session-unicast,codec-open-body) ran 1 ok; reads_on_held_input_still_serve_what_falls_due (c3 form) ran 1 ok. clippy -D warnings rc 0: wz-session-core (that form), wz-capi-coop default and c3 form. 14 static gates rc 0; prose_feature_gate and facade_forward_gate run by the preflight. Image change is one min in keepalive_interval_ms; size not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6276": {
+      "decision_summary": "Docs and tooling from unlanded branches, picked with their Change-Ids: night_dispatch waits from the oldest unjudged landing; design notes of the CPU-thread lane and of the peer as pico. No image change.",
+      "changes_bullets": [
+        "scripts night_dispatch (wait from the oldest unjudged landing); docs design notes thr-cpu and pp-area. Stacks on item 2792 (tip 1b)."
+      ],
+      "verification_bullets": [
+        "night_dispatch --selftest 113/113 and --check rc 0; static gates rc 0; prose_feature_gate and facade_forward_gate run by the preflight. No build: no code under crates changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6277": {
+      "decision_summary": "Defect fix (test): a_join_states_the_width_its_policy_names selected JoinSnResolution::Default unconditionally, but fd58894f21 put join-sn-resolution under the zenoh-session-rules capability, so a build without it has only own in its domain.",
+      "changes_bullets": [
+        "wz-session-core multicast_join tests: own selected in every build; the default assertions run only where select accepts it; without carries-zenoh-session-rules the test asserts default is refused; the wide-width loop skips values outside the domain."
+      ],
+      "verification_bullets": [
+        "Reproduced on origin/main 585b67887c: session-multicast,codec-join,storage-profile FAILED (OutsideDomain Default), with carries-zenoh-session-rules ok. After: both forms 1 passed; clippy session-core --all-targets rc 0 in both; 14 static gates rc 0. Test only, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6278": {
+      "decision_summary": "Defect fix (tests): e0b2a9c614 (TB-PUT) moved PartsBody::Put and the attachment to ReplyRun, but six test files still built them with RunRef::of, so clippy --all-targets failed on main in the codec forms of wz-session-core and in wz-session-mcu and wz-admin tests.",
+      "changes_bullets": [
+        "Tests only: wz-session-core multicast_tx.rs and session_actions/bundle_tests.rs; wz-session-mcu group_drive/stage.rs, tests/admin_reply_fits.rs, tests/admin_open_query.rs; wz-admin tests/admin_reply_fits.rs: RunRef::of becomes ReplyRun::of."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0 in six forms (session-core codec form, mcu client-core, mcu client-core+codec-push+transport-multicast, mcu session-slot+adminspace, admin default and its required-features). Tests: session-core bundle_tests 98, multicast_tx 10; mcu 1+4+5; admin 3; all passed. No product code changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6279": {
+      "decision_summary": "Defect fix: register docs/size/steps/peer-as-pico.md (landed with item 2796) as a [[document]]; size_register_gate --check failed on main.",
+      "changes_bullets": [
+        "deploy/size_register.toml gains the document row; docs/size/README.md written again by --write-view."
+      ],
+      "verification_bullets": [
+        "size_register_gate.py --check: FAIL on origin/main, ok on this commit. Docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6280": {
+      "decision_summary": "Defect fix: pico_windows_package --selftest failed on main. b55f78097f made group-port-kept and multicast-loopback capabilities the release DLL carries without naming them in RELEASE_*; af372a5b46 made the wz-tls-mbedtls build script print rustc-env, which a links override cannot stand in for.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_package.py RELEASE_DOORS gains group-port-kept, RELEASE_BEHAVIOURS multicast-loopback; deploy/pico_host_ceiling.json rows; docs/release-proof-pico-windows.md 9.1; wz-tls-mbedtls build.rs builds cmake into OUT_DIR and prints no rustc-env, its tests find the library under OUT_DIR lib or lib64."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK, --check 228 cases OK; release_proof_ledger_gate --check rc 0; wz-tls-mbedtls vendored and vendored,psk named tests 1+1 passed; clippy wz-tls-mbedtls three forms rc 0; 14 static gates rc 0. Windows not measured: the new ceiling rows carry no reading."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows readings for the four new pico_host_ceiling rows."
+      ]
+    },
+    "Round 6281": {
+      "decision_summary": "Defect-fix bundle of the driver text lane (42 fixes, 8 features, 15 refactors) on the one endpoint reader, landed whole because the fixes stand on the reader refactor. Merged onto main: main connect-joins-group kept, the branch duplicate policy removed; udp iface and tls transport=dtls read by the one reader.",
+      "changes_bullets": [
+        "wz-session-core LinkKey::Transport and TLS PSK keys; wz-runtime-coop dtls_address_of_tls; wz-capi-coop row_text writes dtls/<address>, link-tls-psk turns on carries-tls-psk-at-link; wz-capi-pico LocatorTls reads the transport key; deploy/wz-config.toml and generated config; deploy/test-sets/shards/C1cn.txt; integration endpoint_link_table."
+      ],
+      "verification_bullets": [
+        "size-verdict 0bdd4cfb23 vs merge-base: api -198, pdef -1201, nostd -2635, RAM 0. Named tests all ran and passed: session-core 2 forms, runtime-coop, capi-coop default and link-dtls (8, 10), capi-pico default, link-dtls, link-tls-psk; wz-integration-tests check --tests and endpoint_link_table 4 passed. clippy -D warnings per crate and form rc 0; 14 static gates rc 0. The dtls leg of runtime-coop was not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "runtime-coop dtls leg (dtls_address_of_tls test) to run after landing."
+      ]
+    },
+    "Round 6282": {
+      "decision_summary": "Docs: map the links job by work, body and owner (links-map.md) against the 12-18 core-inline reading; names three unowned works (OPEN, TX, CLOSE).",
+      "changes_bullets": [
+        "docs/size/steps/links-map.md; deploy/size_register.toml [[document]] row; docs/size/README.md view."
+      ],
+      "verification_bullets": [
+        "Docs only. 14 static gates rc 0 (lane). size_register_gate --check fails only on peer-as-pico.md, the main red item 2799 fixes; links-map.md itself registers."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OPEN, TX, CLOSE structural lanes assigned by the coordinator."
+      ]
+    },
+    "Round 6283": {
+      "decision_summary": "Defect fix: on Linux a UDP unicast listener opened no session. 303c1b3180 made StreamFlow::admit return true for every link over a socket type whose CONNECTS is true, so an accepting link skipped binding.admit and never bound its peer to the first InitSyn source; 18 coop replay tests failed with HandshakeEnded(Unanswered).",
+      "changes_bullets": [
+        "wz-runtime-coop udp_link: DatagramPeer carries dialled, the admit shortcut applies to a dialled link alone; the kept_by debug_assert that a connecting type comes only by dial is removed; new test an_accepting_link_over_a_socket_type_that_connects_binds_its_peer_and_judges (red before, green after)."
+      ],
+      "verification_bullets": [
+        "Bisect of the first-parent chain: landing merge 43528121aa, cause 303c1b3180 (87edb24f09 before it fails 2). wz-runtime-coop udp_link::tests 46 passed (session-unicast,alloc); clippy wz-runtime-coop two forms rc 0; wz-capi-coop tests::replay 16 passed, 2 failed of a separate cause (201c460e53) which the same lane fixes next."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tests::replay two failures from 201c460e53: a face no longer standing still owes replays and lends its link."
+      ]
+    },
+    "Round 6284": {
+      "decision_summary": "Structural step RXD-R1 (answer the bound row from a peer bind) with three zenoh session rules under switches, and the sessions lane reading notes: delivery, row view by job, sessions map with DUES by executor, replay against pico push and answer.",
+      "changes_bullets": [
+        "wz-session-core: declaration-repeats-once, sourced-tokens, unknown-retraction-count switches (sources/features, deploy/wz-config.toml, generated config, docs/abi/pending); bound row answered from a peer bind; docs/size/steps deliver-one-hand-out, row-view-by-job, replay-one-walk, sessions-map; sessions-one-layer and win-peer rows; size_register rows."
+      ],
+      "verification_bullets": [
+        "size-verdict of the RXD-R1 tip against its merge-base: api -1840, nostd -640, RAM 0; pdef not read (bx debt 644, base and head built by different tools). Lane: clippy per crate and form rc 0, named tests passed, static gates rc 0. Merges onto origin/main cleanly (merge-tree rc 0)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef reading of RXD-R1 after bx debt 644; RXD-P1 103705c7e4 queued for measurement."
+      ]
+    },
+    "Round 6285": {
+      "decision_summary": "Defect fix (gate): the landing preflight asked size_register_gate --unfiled only of steps, so an item adding a docs/size file with no [[document]] row landed and turned main red twice on 12-18 (link-set-life.md, peer-as-pico.md). --unfiled now also refuses a file the item adds under docs/size that HEAD's register names as no document.",
+      "changes_bullets": [
+        "scripts/lib/size_register_gate.py: Git.added (diff-filter A of the range), stray_documents shared by unfiled() and the on-disk check, three selftest cases."
+      ],
+      "verification_bullets": [
+        "size_register_gate --selftest rc 0; 14 static gates rc 0. The preflight range is merge-base(main, head)..head, so a file main added and the item merged is in the base and is not blamed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6286": {
+      "decision_summary": "Structural replacement codec-tx, steps S4 to S7c on one branch: the session core sends every transport message by hand-written writers off its fields (S4 push writer, S5..S6, S7a Init/Open/Close, S7b Join and link-state OAM, S7c Frame and Fragment heads); the generated writer's extension list (ExtEntryParts) is no longer on any send path.",
+      "changes_bullets": [
+        "wz-session-core: byte_run, lent_layout, frame_encode, handshake encode, join and OAM writers; deleted bodies: TransportFrameHeaderWire and TransportFragmentHeaderWire write_printed_in on send, ExtEntryWire::write_printed_in<ExtEntryParts> through them, frame_encode qos_value and the Parts-shaped qos_entry, HANDSHAKE_CHAIN_MAX and the chain refusal; oracle tests (Init 144, Open 108, Frame head 108, Fragment head 864 combinations) against the generated writer bytes; register rows S7a, S7b, S7c."
+      ],
+      "verification_bullets": [
+        "Size of S4..S6 against its merge-base: api -7664, pdef -7584, nostd -6480, RAM 0. S7a..c measured after landing into their rows (structural steps land as ready). Lane on tip 86d54afac6: clippy -D warnings --all-targets session-core 5 forms rc 0; handshake_encode 16, multicast_join 30, frame_encode 34, lent_ 91, bundle_tests 98 passed; 14 static gates rc 0; stack_bound --contract OK."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S7a..S7c size reading into the register rows; stack depth reading of S7a (two chain arrays left the stack)."
+      ]
+    },
+    "Round 6287": {
+      "decision_summary": "Defect fix: runtime-coop built with dtls read a tls/ endpoint carrying psk keys with the pico rule unaware of them, stopped before transport=dtls, and dtls_address_of_tls gave None (a_tls_endpoint_of_the_dtls_transport red on main). Same root as a7b6a19009 in capi-coop link-tls-psk, left in the runtime-coop form.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/Cargo.toml: dtls turns on wz-session-core/carries-tls-psk-at-link, with its reason."
+      ],
+      "verification_bullets": [
+        "On main e88ed57b72: the test red before, 1 passed after (features dtls,fragment-pacing,udp-listen); clippy wz-runtime-coop that form --all-targets -D warnings rc 0; feature_public_surface_census, nondefault_feature_legs_gate, wz_config --check rc 0. Feature graph only: images without dtls unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6288": {
+      "decision_summary": "Docs: map the peer unicast job (+13,604 over pico) by work, body and owner (unicast-map.md); the large works are held by live lanes, the empty owners are the stopped WP-2 and the steps PR-2 and PF that have no branch.",
+      "changes_bullets": [
+        "docs/size/steps/unicast-map.md; deploy/size_register.toml [[document]] row."
+      ],
+      "verification_bullets": [
+        "Docs only. 14 static gates rc 0, pre-commit passed (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WP-2 listen reassigned by the coordinator."
+      ]
+    },
+    "Round 6289": {
+      "decision_summary": "Defect fix: since 201c460e53 a face that read Close no longer stands while its link stays Up draining the Close; replay counted that face as owing (told_every_link) and lent its link to new declarations, which failed whole with ExceedsCapacity. Two coop tests::replay red on main.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs: told_every_link counts a face that does not stand as owing nothing (the next link replays from the start); owes_changes requires face.facts(row) so no change is written to a face whose session is over."
+      ],
+      "verification_bullets": [
+        "Both tests red before, green after: tests/replay.rs a_replay_cut_short_by_a_lost_link_begins_again_on_the_next, changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands. coop tests::replay 18/18; listen,transport-multilink form 34; interest-answer..transport-multilink form 37; default form 125; clippy wz-capi-coop default and c-library-form rc 0; 16 static gates rc 0. Not run: router, group, told-at-once forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "router, group and told-at-once forms of the two replay conditions."
+      ]
+    },
+    "Round 6290": {
+      "decision_summary": "Defect fix: the size-ship action failed on main. Its copied sources lacked docs/abi, so ship_image could not read docs/abi/capi-pico/register.toml (zext_spi.h cannot be shipped: no register); and the build read rust-toolchain.toml, which the action did not declare, so bx applied nothing.",
+      "changes_bullets": [
+        "bx.toml [actions.size-ship]: docs/abi in the measured and peer source paths; scripts/toolchain/cc/pin.json and rust-toolchain.toml as inputs, as the other size actions declare the cc pin."
+      ],
+      "verification_bullets": [
+        "bx --product size-ship --at 781382ded7: made its products 8ea571d552a3 (rc 0) on pc6; at origin/main 3c696f0ff3 the same action failed with the register refusal, then with the undeclared input."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Re-measure bwland on ship once this lands."
+      ]
+    },
+    "Round 6291": {
+      "decision_summary": "Defect fix: after item 2801 main failed size_register_gate --check with step WS-2c on a branch and naming no change. The step landed with 2801 by f58b3b3619; file it.",
+      "changes_bullets": [
+        "deploy/size-steps/pending/WS-2c.toml: step WS-2c, change I032b7f9780c6c3428bad4c7143faa1509f3f0b40, commit f58b3b3619."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0 on the tip (FAIL on origin/main e88ed57b72). Data file only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6292": {
+      "decision_summary": "Docs and register: fold WP-2 into PF-2 (the table body one, region by pool policy) and PF-4 (accept one), with the completion-proof bytes of PF-2 step (2) read off the 12-18 line table: 3,106 / 0 / 2,594 B (api / client / peer).",
+      "changes_bullets": [
+        "deploy/size-steps/register PF-2, PF-4, WP-2 folded; docs/size/steps/peer-as-pico.md section 6 proof table."
+      ],
+      "verification_bullets": [
+        "Docs and register only. 14 static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RAM proof of PF-2 at the spike; E1 on-use peer case."
+      ]
+    },
+    "Round 6293": {
+      "decision_summary": "Defect fix (register red on main 4ef2afe75a): row pico-client-coop-nostd-on-use/transport/interest-replay lost 574 B with no step after WP-5 and S2-R1 were withdrawn. Accepted at the coordinator's delegated size verdict: the family interest-replay is won by wz (on-use client 3,721 against pico 5,824); the transport share is replay and Interest send that wz places in transport and pico in sessions. client (574) and peer (708) accepted on the same ground; api not accepted (RXD-P1 and the group lane reach it).",
+      "changes_bullets": [
+        "deploy/size_register.toml accept rows with their reason and numbers; docs/size/README.md view."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0 on the tip (FAIL on origin/main 4ef2afe75a); prose_dep_graph, reason_citation, row_table gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "api transport 1,268 and driver 208 of interest-replay to be read again when RXD-P1 lands."
+      ]
+    },
+    "Round 6294": {
+      "decision_summary": "Design note of the links TX cell (link-tx-ring.md section 6): one-batch form as one record and four bodies, other forms keep TxRegion; completion table deletes 3,935/3,322/3,340 against an estimated 850..1,150 added.",
+      "changes_bullets": [
+        "docs/size/steps/link-tx-ring.md section 6; register rows ltx-S5r owner perf-tx, ltx-T1, ltx-T2, ltx-T3."
+      ],
+      "verification_bullets": [
+        "Docs and register only; reason_citation rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "spike 7734439313 measured by the coordinator."
+      ]
+    },
+    "Round 6295": {
+      "decision_summary": "Structural replacement D5 (one filtered declaration) steps FD-2, DS-6 and D1-a: a filtered declaration keeps one row under the take that declares it; a publisher's plain way is read off its levels (PublisherQos::apply deleted); the engine writes a publisher's and a querier's key canon form into the key arena (canonized_then monomorphs of declare_publisher_into and declare_querier_into deleted). The advanced publisher keeps with_sent_key; put/get canonization is the door-query lane's.",
+      "changes_bullets": [
+        "wz-session-core keyexpr_canon canon_len, is_form_of, KeySpace::canon_key, BudgetKeys::canon_key, PlainPutParams::of_qos; wz-capi-port FilteredRequest canon; wz-capi-coop declare_row canon; wz-capi-pico declared_form, publisher and querier doors; register rows FD-2, DS-6, D1-a with pending records; design commits of doors-d1-1218 cherry-picked."
+      ],
+      "verification_bullets": [
+        "Lane, on committed content through bx: named tests session-core 6, capi-coop 1 and router 2, capi-pico 1 plus FD-2 checks (capi-pico, capi-core check rc 0); clippy --all-targets -D warnings of session-core, capi-coop, capi-pico, capi-port, wz-ext-pubsub rc 0; 14 static gates rc 0. Size measured per step by the coordinator into the rows (structural steps land as ready)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size of FD-2, DS-6, D1-a into their rows; advanced publisher canon form; put/get canon in the tx buffer after codec-tx S7."
+      ]
+    },
+    "Round 6296": {
+      "decision_summary": "Docs: map the sessions area rest cell by body and owner (sessions-rest-map.md): 17,288 is a stale reading; under main family patterns the cell is 3,362/721/849 against 0; misfiled bodies named; largest unowned work is faces tell and listener (connectivity 5,339 api against pico 100).",
+      "changes_bullets": [
+        "docs/size/steps/sessions-rest-map.md; size_register [[document]] row; README view. Stacked on 4762b1f38a (item 2813)."
+      ],
+      "verification_bullets": [
+        "Docs only. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "family pattern moves and two one-body-two-rows cases, by the same lane."
+      ]
+    },
+    "Round 6297": {
+      "decision_summary": "Structural replacement PF-2 step (1) preparation: every heap block is taken by wz_heap's own name (8bebfeb5e7 of the stalled pool lane, cherry-picked with its Change-Id), and a size case pico-peer-coop-on-use (peer with tables-on-use) for the E1 spike.",
+      "changes_bullets": [
+        "wz-heap and wz-session-core on_use: take_block and give_block private, Block re-exported alone (wz-runtime-tokio uses it); scripts capability_cost_gate pico-peer-coop-on-use case (NOSTD_FORM, require ON_USE_ROWS, budget of pico-peer-coop until its first reading)."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings rc 0: session-core default, capi-coop default, capi-pico default and peer+tables-on-use; 14 static gates rc 0. size_register --check fails only on main's own WS-2c and interest-replay rows (items 2811, 2813)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "first reading of pico-peer-coop-on-use by size_register --refresh; capability_cost_gate --selftest red on main is owned by the group lane."
+      ]
+    },
+    "Round 6298": {
+      "decision_summary": "Register: give the connectivity cell rows (OL-8f, OL-4b, OL-5, OL-8j) to a live lane; move the rest cell's misplaced bodies to their families by pattern; send_by_passes named by WP-4 alone.",
+      "changes_bullets": [
+        "deploy/size_register.toml family patterns (connectivity, scouting, tasks, declare, open-close, publish-tx, query); register rows OL-8f, OL-4b, OL-5, OL-8j owners and OL-8f families; OL-8d deletes; docs/size/win-design/sessions-one-layer.md owners; sessions-rest-map.md."
+      ],
+      "verification_bullets": [
+        "Every area of the three explain reports reclassified by old and new patterns: only the bodies the map names move. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "readings --refresh by the coordinator after landing."
+      ]
+    },
+    "Round 6299": {
+      "decision_summary": "Diet: read the rows owed a face a byte of bits at a time (besides-fold-1217, triaged).",
+      "changes_bullets": [
+        "wz-capi-coop: the owed-rows walk reads a byte of the bit set per step."
+      ],
+      "verification_bullets": [
+        "size-verdict 96312b53a5 against its merge-base: api -80, pdef -112, nostd 0, RAM 0. ship not measured (the size-ship action fails on main; item 2810 repairs it)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ship reading after 2810."
+      ]
+    },
+    "Round 6300": {
+      "decision_summary": "Design note close-P1: the pico preset closes as zenoh-pico does (no read to the peer end, no linger); the present drain becomes the named policy close-drain (zenoh and zenoh-c on, pico off). Estimate 130..260 B per image.",
+      "changes_bullets": [
+        "docs/size/steps/close-drain.md section 5; deploy/size-steps/register/close-P1.toml."
+      ],
+      "verification_bullets": [
+        "Docs and register only; 14 static gates rc 0, pre-commit passed (lane). Stacked on item 2817."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "close-P1 implementation with its tests."
+      ]
+    },
+    "Round 6301": {
+      "decision_summary": "Register: record what codec-tx S4 to S7c measured together into the S7a, S7b, S7c rows.",
+      "changes_bullets": [
+        "deploy/size-steps/register S7a, S7b, S7c comments."
+      ],
+      "verification_bullets": [
+        "size-verdict ebc5c4a84d against its merge-base: api -6840, pdef -6576, nostd -4464, RAM 0. size_register_gate --check ok (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6302": {
+      "decision_summary": "Defect fix: zenoh-c declared four group capabilities its binary carries as absent (abis core and pico only), so its conformance statement differed from its binary and capability_cost_gate --selftest failed on the shm-arm statement case. The binary is the truth: the four capabilities name ABI c.",
+      "changes_bullets": [
+        "deploy capability declarations of multicast-send-hold, group-own-source-filter, group-port-kept, multicast-loopback: abis core, pico, c; upstream_off zenoh and zenoh-c with the pinned 1.10.2 source as ground; wz-capi-c features of the same names, os-host turns them on; Kconfig.capabilities and items_generated.rs written again."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest rc 0 (coordinator; red on origin/main); the statement case unchanged and now stated; 15 static gates rc 0 including census, abi_register, wz_config --check; check wz-capi-c and wz-conformance-build rc 0; clippy wz-capi-c --all-targets rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "about ten more capabilities os-host turns on whose abis lack c: same treatment, and a gate refusing the mismatch."
+      ]
+    },
+    "Round 6303": {
+      "decision_summary": "Design note of the links OPEN cell (links-open.md, six parts) with rows lo-1 (E2 one bounded connect), lo-2 (E1 one claim once the socket is made), lo-3 (one datagram open, not started).",
+      "changes_bullets": [
+        "docs/size/steps/links-open.md; deploy/size-steps/register lo-1, lo-2, lo-3; size_register [[document]] row."
+      ],
+      "verification_bullets": [
+        "Docs and register only; size_register_gate --check rc 0, 14 static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "E1 and E2 measurements into lo-1 and lo-2."
+      ]
     }
   },
   "inventory_entries": {

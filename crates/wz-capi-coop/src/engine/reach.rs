@@ -247,11 +247,9 @@ impl RowPlaces {
     /// has no room for the block.
     fn take(_locked: &Locked, count: usize) -> Option<Self> {
         // A layout of no bytes takes no block.
-        let block = wz_session_core::on_use::take_block(
-            core::alloc::Layout::array::<GrownRow>(count).ok()?,
-            false,
-        )?
-        .cast::<GrownRow>();
+        let block =
+            wz_heap::take_block(core::alloc::Layout::array::<GrownRow>(count).ok()?, false)?
+                .cast::<GrownRow>();
         #[cfg(all(test, feature = "std"))]
         ROWS_TAKEN_HERE.with(|taken| taken.set(taken.get().saturating_add(1)));
         Some(Self {

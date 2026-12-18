@@ -32,6 +32,8 @@
 //! (`transport_unixsock-stream`) and vsock sockets on Linux (`transport_vsock`); a build without
 //! them refuses such an endpoint by its scheme.
 
+#[cfg(feature = "transport_tls")]
+use wz_capi_coop::secure_material::endpoint_tls;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_capi_coop::secure_material::{material_of, Material, MaterialRefused, Secure};
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
@@ -248,20 +250,33 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     #[cfg(feature = "transport_tls")]
     let links = {
         let timeout_ms = plan.accept.timeout_ms;
+        // Each `tls/` endpoint that stated material of its own is made of it, as zenoh makes each
+        // link of its endpoint's keys laid over the session's.
+        let tls = wz_platform::tls_material::SessionTls {
+            session: material.tls.clone().into_owned(),
+            endpoints: endpoint_tls(
+                &plan.connect,
+                &plan.listen,
+                &plan.endpoint_tls,
+                at_link,
+                CARRIED_SECURE,
+            )
+            .map_err(|refused| zerror!("{refused}"))?,
+        };
         let made = if at_link {
-            SecureChannel::from_config_at_link(
+            SecureChannel::from_session_at_link(
                 TcpDial::of_layer(plan.link_socket_buffers.tls())
                     .keeping_alive(plan.session_policy.tcp_keepalive()),
-                &material.tls,
+                &tls,
                 timeout_ms,
                 clock,
                 material.dials,
             )
         } else {
-            SecureChannel::from_config(
+            SecureChannel::from_session(
                 TcpDial::of_layer(plan.link_socket_buffers.tls())
                     .keeping_alive(plan.session_policy.tcp_keepalive()),
-                &material.tls,
+                &tls,
                 timeout_ms,
                 clock,
             )
@@ -356,8 +371,14 @@ const CARRIED_SECURE: &[Secure] =
 /// cannot be made refuses the open in upstream's words.
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 fn material(plan: &OpenPlan) -> ZResult<Material<'_>> {
-    material_of(&plan.tls, &plan.tls_unread, &plan.listen, CARRIED_SECURE)
-        .map_err(|refused| zerror!("{refused}").into())
+    material_of(
+        &plan.tls,
+        &plan.tls_unread,
+        &plan.listen,
+        &plan.endpoint_tls,
+        CARRIED_SECURE,
+    )
+    .map_err(|refused| zerror!("{refused}").into())
 }
 
 /// The refusal of the open for `refused`, in upstream's words where upstream's listener says
@@ -876,6 +897,45 @@ mod tests {
         let material = Material::issued("tls");
         meet_and_carry_over("tcp", &material);
         meet_and_carry_over("tls", &material);
+    }
+
+    /// A `tls/` endpoint whose `#` config states material of its own is made of it, laid over the
+    /// document's as zenoh lays an endpoint's keys over its link's
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `config.extend_from_iter(endpoint.config().iter());`): the listener presents the chain its
+    /// endpoint names and the dial verifies it by the root its endpoint names, each over a
+    /// document that names another issuer's, so the two meet only where each endpoint's own
+    /// material wins. Turned red by an open that refuses the keys (`crate::endpoint_tails`), or
+    /// links made of the document's material alone.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_tls_link_is_made_of_the_material_its_endpoint_states() {
+        let own = Material::issued("endpoint-own");
+        let other = Material::issued("endpoint-other");
+        let port = free_port();
+        let listen = format!(
+            r#""tls/127.0.0.1:{port}#listen_certificate_file={};listen_private_key_file={}""#,
+            own.path("chain.pem"),
+            own.path("key.pem"),
+        );
+        let connect = format!(
+            r#""tls/127.0.0.1:{port}#root_ca_certificate_file={}""#,
+            own.path("root.pem"),
+        );
+        let listener = crate::open(peer(&listen, "", &whole(&other)))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &connect, &whole(&other)))
+            .wait()
+            .expect("the dialling peer opens");
+        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
+        let payload = "over the endpoint's own material";
+        assert_eq!(
+            put_reaches(&dialler, &listener, payload).as_deref(),
+            Some(payload)
+        );
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
     }
 
     /// The same over a `quic/` link, whose TLS is made of the one `transport/link/tls` block.

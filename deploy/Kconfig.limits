@@ -535,7 +535,7 @@ config WZ_LIMIT_SCOUT_HELLO_LOCATORS
 config WZ_LIMIT_SCOUT_RECORD_BYTES
 	int "SCOUT_RECORD_BYTES"
 	range 0 65535
-	default WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES
+	default WZ_LIMIT_PICO_UNICAST_BATCH_BYTES
 	help
 	  The bytes one scouting window of the pico C ABI reads its datagrams into and
 	  records the Hellos it takes in, each kept where it was read, after the ones
@@ -545,7 +545,7 @@ config WZ_LIMIT_SCOUT_RECORD_BYTES
 	  than the bytes left is read cut short; a Hello cut so, or past
 	  MAX_SCOUT_HELLOS, is not recorded and the window counts it.
 	
-	  Its default is the value PICO_MULTICAST_BATCH_BYTES takes.
+	  Its default is the value PICO_UNICAST_BATCH_BYTES takes.
 
 config WZ_LIMIT_CONFIG_DOCUMENT_DEPTH
 	int "CONFIG_DOCUMENT_DEPTH"

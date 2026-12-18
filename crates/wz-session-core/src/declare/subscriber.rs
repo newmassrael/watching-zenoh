@@ -428,7 +428,7 @@ impl<P: Storage> RemoteSubscribers<P> {
     /// How many `UndeclSubscriber` named an id this peer's table does not hold: one the peer
     /// never declared, one it already withdrew, or one the table refused when it was declared.
     /// Each changed nothing and was told to no observer. Kept when the table is forgotten.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "storage-profile", feature = "unknown-retraction-count"))]
     pub fn unknown_undeclares(&self) -> u32 {
         self.0.unknown_undeclares(KIND)
     }
@@ -1437,6 +1437,7 @@ mod tests {
     /// upstream drops it; the same undeclaration once the id is held is told (the CONTROL), and a
     /// second one of it is counted again. Turned red by an `apply_undeclared` that dispatches
     /// whatever `unbind` returned, or one that does not count the miss.
+    #[cfg(feature = "unknown-retraction-count")]
     #[test]
     fn an_undeclaration_of_an_id_not_held_is_counted_and_told_to_no_one() {
         let mut reg = RemoteSubscriberRegistry::new();
@@ -1483,6 +1484,7 @@ mod tests {
     /// interest for it (a member of a multicast group does both). The application is told the
     /// keyexpr once, and told it is gone when the last declaration of it goes, under the id it
     /// was told it by, whichever id is withdrawn first.
+    #[cfg(feature = "declaration-repeats-once")]
     #[test]
     fn a_keyexpr_declared_twice_is_told_once_and_gone_when_the_last_goes() {
         let mut reg = RemoteSubscriberRegistry::new();

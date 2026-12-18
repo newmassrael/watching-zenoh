@@ -23,8 +23,6 @@
 //! - with `admin-space`, the session's ADMIN SPACE, which pico also keeps in the
 //!   session (`_admin_space_queryable_id`) and clears with it.
 
-#[cfg(feature = "admin-space")]
-use crate::prelude::String;
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "advanced")]
 use wz_node_time::node_clock::NodeHlcRef;
@@ -187,10 +185,10 @@ pub(crate) struct ExtParts<'a> {
     /// What the session runs of its config's `zext/e2e`.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
     pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
-    /// The locator the session was opened on, which its admin space reports as its transport's
-    /// link.
+    /// Which of the session's endpoints its one transport was opened on, which its admin space
+    /// reports as the transport's link.
     #[cfg(feature = "admin-space")]
-    pub(crate) transport_endpoint: Option<String>,
+    pub(crate) transport: crate::admin_space::TransportEnd,
 }
 
 impl PicoSessionExt {
@@ -228,7 +226,7 @@ impl PicoSessionExt {
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
             e2e,
             #[cfg(feature = "admin-space")]
-            transport_endpoint,
+            transport,
         } = parts;
         // Shared with the advanced plane's publishers, the last time given is a block of the heap;
         // a build without the plane holds it in the session's own state, or in the value the
@@ -336,7 +334,7 @@ impl PicoSessionExt {
             addr_of_mut!((*at).faces).write(crate::session::EngineHold::clone(engine));
             #[cfg(feature = "admin-space")]
             addr_of_mut!((*at).admin_space)
-                .write(crate::admin_space::AdminSpaceSlot::new(transport_endpoint));
+                .write(crate::admin_space::AdminSpaceSlot::new(transport));
             #[cfg(any(
                 feature = "get-to-peer",
                 feature = "publish-retry",
@@ -569,7 +567,7 @@ mod refused_tests {
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
                         #[cfg(feature = "admin-space")]
-                        transport_endpoint: None,
+                        transport: crate::admin_space::TransportEnd::Dial,
                     },
                 )
             }

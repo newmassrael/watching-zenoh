@@ -1375,7 +1375,13 @@ impl<const N: usize> JoinedPorts<N> {
         self.each(&mut |joined| {
             core::str::from_utf8(joined.endpoint())
                 .ok()
-                .and_then(|text| wz_session_core::group_locator::parse_group_locator(text).ok())
+                .and_then(|text| {
+                    wz_session_core::group_locator::parse_group_locator(
+                        text,
+                        wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+                    )
+                    .ok()
+                })
                 .is_some_and(|kept| {
                     kept.udp().is_some_and(|kept| {
                         kept.group() == group.group() && kept.iface() != group.iface()
@@ -1466,10 +1472,10 @@ mod tests {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_group_kept_on_another_interface_is_found_by_its_address_and_port() {
-        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+        use wz_session_core::group_locator::{parse_group_locator, PairRule, UdpGroup};
 
         let udp = |endpoint: &str| -> UdpGroup {
-            parse_group_locator(endpoint)
+            parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
                 .expect("a group endpoint")
                 .udp()
                 .expect("a UDP group")
@@ -1503,11 +1509,11 @@ mod tests {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_group_on_a_port_another_joined_group_is_on_is_refused_unless_told_apart() {
-        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+        use wz_session_core::group_locator::{parse_group_locator, PairRule, UdpGroup};
         use wz_session_core::transport_refusal::LinkOpenError;
 
         let udp = |endpoint: &str| -> UdpGroup {
-            parse_group_locator(endpoint)
+            parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
                 .expect("a group endpoint")
                 .udp()
                 .expect("a UDP group")
@@ -1555,11 +1561,11 @@ mod tests {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_full_table_of_joined_ports_refuses_a_first_join_and_keeps_its_group() {
-        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+        use wz_session_core::group_locator::{parse_group_locator, PairRule, UdpGroup};
         use wz_session_core::transport_refusal::LinkOpenError;
 
         let udp = |endpoint: &str| -> UdpGroup {
-            parse_group_locator(endpoint)
+            parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
                 .expect("a group endpoint")
                 .udp()
                 .expect("a UDP group")
@@ -1594,11 +1600,11 @@ mod tests {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn every_answer_of_the_joined_ports_leaves_them_kept() {
-        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+        use wz_session_core::group_locator::{parse_group_locator, PairRule, UdpGroup};
         use wz_session_core::transport_refusal::LinkOpenError;
 
         let udp = |endpoint: &str| -> UdpGroup {
-            parse_group_locator(endpoint)
+            parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
                 .expect("a group endpoint")
                 .udp()
                 .expect("a UDP group")
@@ -2393,9 +2399,11 @@ mod tests {
     ))]
     #[test]
     fn links_that_join_no_group_refuse_each_as_unsupported() {
-        let group =
-            wz_session_core::group_locator::parse_group_locator("udp/239.1.2.3:7447#iface=lo")
-                .expect("a group endpoint");
+        let group = wz_session_core::group_locator::parse_group_locator(
+            "udp/239.1.2.3:7447#iface=lo",
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group endpoint");
         for rx in [GroupBuffer::<ByteBuf>::Unsized, GroupBuffer::Sized(48)] {
             assert!(matches!(
                 NoGroups.join(&group, GroupOptions::default(), rx),

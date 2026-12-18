@@ -102,31 +102,12 @@ mod tests {
     #[cfg(feature = "peer")]
     #[cfg(feature = "link-tcp")]
     fn on_a_listening_session(with: impl FnOnce(*const z_loaned_session_t)) {
-        use crate::abi::z_owned_config_t;
-        use crate::config::{
-            z_config_default, z_config_loan_mut, z_config_move, zp_config_insert,
-            Z_CONFIG_LISTEN_KEY,
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
-        use crate::session::{z_session_drop, z_session_loan, z_session_move};
-        use crate::{z_open, z_owned_session_t};
-        // SAFETY: a config and a session of this frame; the open consumes the config, and the
-        // session is loaned while it is open and dropped once.
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is loaned while it is open and dropped once.
         unsafe {
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_LISTEN_KEY,
-                    c"tcp/127.0.0.1:0".as_ptr()
-                ),
-                Z_OK
-            );
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
             with(z_session_loan(&session));
             z_session_drop(z_session_move(&mut session));
         }

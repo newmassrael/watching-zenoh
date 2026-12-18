@@ -224,7 +224,7 @@ impl<Pl, const N: usize> Drop for Allocated<Pl, N> {
         for at in self.places.iter().flatten() {
             // SAFETY: the block was taken of `Pl`'s layout (`Self::place`) and is given back
             // once, here; the table that held a value in it dropped the value first.
-            unsafe { crate::on_use::give_block(at.cast::<u8>(), core::alloc::Layout::new::<Pl>()) };
+            unsafe { wz_heap::give_block(at.cast::<u8>(), core::alloc::Layout::new::<Pl>()) };
         }
     }
 }
@@ -252,7 +252,7 @@ unsafe impl<Pl, const N: usize> PlaceStore<Pl> for Allocated<Pl, N> {
             return Some(made);
         }
         // `Pl` has some bytes (`Self::counted`), so the policy's entry takes a block of it.
-        let made = crate::on_use::take_block(core::alloc::Layout::new::<Pl>(), false)?.cast::<Pl>();
+        let made = wz_heap::take_block(core::alloc::Layout::new::<Pl>(), false)?.cast::<Pl>();
         *place = Some(made);
         Some(made)
     }

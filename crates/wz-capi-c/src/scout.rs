@@ -797,8 +797,9 @@ mod tests {
 
     /// The plan is the group, the interface and the hop limit the config states, upstream's
     /// default group where it names none, and none (which `z_scout` refuses with `Z_EINVAL`) for
-    /// a zenoh-pico locator or a group with no port. The config is built through the C doors,
-    /// which take every one of these texts.
+    /// a zenoh-pico locator or a group with no port. The config is built through the C doors
+    /// where they take the text; the two they refuse (`ConfigState::refuses`) are held in a
+    /// state directly, which the plan refuses all the same.
     #[test]
     fn a_scout_plans_on_the_group_interface_and_hop_limit_its_config_states() {
         use std::net::IpAddr;
@@ -827,12 +828,21 @@ mod tests {
             group_of(Some("[ff05::231]:7493")),
             Some((ip("ff05::231"), 7493))
         );
+        let held = |text: &str| {
+            let mut state = crate::config::ConfigState::default();
+            state.insert_value(
+                "scouting/multicast/address",
+                wz_session_core::json5::Json5Value::String(String::from(text)),
+            );
+            scout_plan(&state, 3).map(|(plan, _)| (plan.group, plan.port))
+        };
+        assert_eq!(held("udp/224.0.0.231:7493"), None, "a zenoh-pico locator");
+        assert_eq!(held("224.0.0.231"), None, "a group with no port");
         assert_eq!(
-            group_of(Some("udp/224.0.0.231:7493")),
-            None,
-            "a zenoh-pico locator"
+            held("224.0.0.231:7493"),
+            Some((ip("224.0.0.231"), 7493)),
+            "CONTROL: a state holding a socket address plans on it"
         );
-        assert_eq!(group_of(Some("224.0.0.231")), None, "a group with no port");
 
         let (plan, _) = with_config(
             &[

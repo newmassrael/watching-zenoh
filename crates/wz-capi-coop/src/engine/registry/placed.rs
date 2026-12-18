@@ -378,6 +378,7 @@ mod tests {
             open_retry: wz_session_core::link_life::OpenRetry::Once,
             pace: wz_session_core::link_life::PaceRule::PICO,
             reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
+            holds_retried_endpoint: false,
         };
         // SAFETY: the row's face is written once, which makes it whole; it is dropped once, in
         // place, and the block goes back with the layout it was given with.
@@ -664,6 +665,7 @@ mod tests {
                 open_retry: wz_session_core::link_life::OpenRetry::Once,
                 pace: wz_session_core::link_life::PaceRule::PICO,
                 reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
+                holds_retried_endpoint: false,
             };
             // SAFETY: the row's set columns were made; its number and life are written once.
             unsafe {

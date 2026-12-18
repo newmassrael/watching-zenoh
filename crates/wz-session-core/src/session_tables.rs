@@ -1574,17 +1574,22 @@ impl core::fmt::Debug for KeyLoan {
 pub const FILTER_FACTS_WORDS: usize = 1;
 
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, as plain
-/// words: what each write of the entity is sent with (a publisher's QoS and the encoding it was
-/// declared with), written once as the entity is declared and read where they lie while the row
-/// stands, so the ABI keeps no record of the entity of its own. The core neither reads nor writes
-/// them, but zeroes them when the row is put; they hold nothing to let go of.
+/// words, read where they lie while the row stands, so the ABI keeps no record of the entity of
+/// its own: the entity's id, written as the row is put by the entity's one declaration
+/// ([`SessionTables::declare`]), zero for a filter declared apart from an entity. The core never
+/// reads them; they hold nothing to let go of.
 #[repr(transparent)]
 pub struct FilterFacts(core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>);
 
 impl FilterFacts {
     /// No fact written yet: every word zero.
     pub const fn zero() -> Self {
-        Self(core::cell::UnsafeCell::new([0; FILTER_FACTS_WORDS]))
+        Self::of(0)
+    }
+
+    /// The facts of the entity numbered `entity`.
+    const fn of(entity: EntityId) -> Self {
+        Self(core::cell::UnsafeCell::new([entity as usize]))
     }
 
     /// The words, where they lie.
@@ -2148,6 +2153,39 @@ pub struct PlainWay {
     /// names the entity's key and the QoS: `None` for a key no declaration names by an id.
     #[cfg(feature = "codec-push")]
     pub head: Option<crate::lent_push::PutHead>,
+}
+
+#[cfg(feature = "alloc")]
+impl PlainWay {
+    /// The way a write of an entity on `key` is sent the plain way from `params`, named by the
+    /// declaration `named`: the one making of a way, whether the entity's declaration keeps it as
+    /// its row is put ([`SessionTables::declare`]) or its entity states it again
+    /// ([`SessionTables::keep_write_filter_plain`]).
+    fn of(params: crate::publish_options::PlainPutParams, named: KeyexprRef, key: &str) -> Self {
+        // A key named by no declaration is named by its id in the build's key table on a link
+        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
+        // written for that id here, once, so a put planned for links that all name it so reads the
+        // table no more. The key whole has no head, so a link that names it whole is sent the
+        // plain Put, as without the table.
+        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
+        let named = match named.id {
+            0 => KeyexprRef::by_id(crate::static_key_ids::BUILT.id_of(key).unwrap_or(0)),
+            _ => named,
+        };
+        #[cfg(not(all(feature = "static-key-ids", feature = "codec-push")))]
+        let _ = key;
+        // A build with no Push codec writes no head, and reads nothing of the declaration.
+        #[cfg(not(feature = "codec-push"))]
+        let _ = named;
+        Self {
+            params,
+            #[cfg(feature = "codec-push")]
+            head: crate::lent_push::PutHead::new(
+                named.id,
+                params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
+            ),
+        }
+    }
 }
 
 /// A plain put of a write filter's way as its plan holds it ([`WriteFilterRow::planned_put`]):
@@ -3365,6 +3403,9 @@ pub struct Declared<K> {
     pub id: EntityId,
     /// Its key as the row keeps it, read where the row was put.
     pub key: RowKey,
+    /// The words its declaring ABI keeps the loan of its key in ([`KeyLoan`]), where they lie,
+    /// read where the row was put, so a door lends the key with no second look at the row.
+    pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
 impl<K> Declared<K> {
@@ -3375,6 +3416,7 @@ impl<K> Declared<K> {
             handle: self.handle.tag(),
             id: self.id,
             key: self.key,
+            loan: self.loan,
         }
     }
 }
@@ -3386,6 +3428,7 @@ impl<K: DeclaredKind> Declared<K> {
             row: DeclaredRow::of(self.handle),
             id: self.id,
             key: self.key,
+            loan: self.loan,
         }
     }
 }
@@ -3400,6 +3443,9 @@ pub struct DeclaredEntity {
     pub id: EntityId,
     /// Its key as the row keeps it, read where the row was put.
     pub key: RowKey,
+    /// The words its declaring ABI keeps the loan of its key in ([`KeyLoan`]), where they lie,
+    /// read where the row was put, so a door lends the key with no second look at the row.
+    pub loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
 /// An entity's key as its row keeps it: where its text lies, and the declaration the row holds
@@ -4220,14 +4266,18 @@ fn includes(superset: &str, subset: &str) -> bool {
 
 /// A key a table refused to keep, as the declaration's refusal.
 /// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
-/// on, whether the session's own entities and the peers' count, and the schema of its entity's
-/// encoding.
+/// on, whether the session's own entities and the peers' count, the schema of its entity's
+/// encoding, and what its row keeps of the entity from its put: its id (`0` for none) and the
+/// way a write of it that brings nothing of its own is sent plain (`None` for the general way).
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
     count_local: bool,
     count_peers: bool,
     schema: Option<&'a [u8]>,
+    entity: EntityId,
+    #[cfg(feature = "alloc")]
+    plain: Option<PlainWay>,
 }
 
 fn unkept(why: KeyUnkept) -> RegisterError {
@@ -4237,11 +4287,25 @@ fn unkept(why: KeyUnkept) -> RegisterError {
     }
 }
 
+/// A key whose canon form was not kept, refused as a key: a text with no form is held as no key
+/// of any length, so it is refused as one past the bound, and a form is refused as its key is.
+impl From<crate::bounded::CanonUnkept> for RegisterError {
+    fn from(why: crate::bounded::CanonUnkept) -> Self {
+        match why {
+            crate::bounded::CanonUnkept::Refused(_) => RegisterError::KeyexprTooLong,
+            crate::bounded::CanonUnkept::Unkept(why) => unkept(why),
+        }
+    }
+}
+
 /// What the row of a declaration says of its key: what the one insert of every kind reads off the
 /// row it wrote ([`EntityPlace::put`]), a write filter's as an entity's.
 trait KeyedRow {
     /// The key as the row keeps it, lent with its declaration ([`EntityKey::lent`]).
     fn row_key(&self) -> RowKey;
+
+    /// The words the declaring ABI keeps the loan of the key in ([`KeyLoan`]), where they lie.
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>;
 }
 
 /// A write filter's key is lent with the one declaration its row holds, the one it is named by.
@@ -4249,11 +4313,19 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
     fn row_key(&self) -> RowKey {
         RowKey::of(self.key.as_str(), self.own)
     }
+
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
 }
 
 impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
     fn row_key(&self) -> RowKey {
         self.key.lent()
+    }
+
+    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
     }
 }
 
@@ -4644,6 +4716,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
             handle,
             id,
             key: row.row_key(),
+            loan: row.loan_words(),
         };
         (declared, core::ptr::NonNull::from(row))
     }
@@ -4805,6 +4878,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             },
             id: declared.id,
             key: declared.key,
+            loan: declared.loan,
         })
     }
 }
@@ -5752,6 +5826,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     count_local,
                     count_peers,
                     schema,
+                    entity: 0,
+                    #[cfg(feature = "alloc")]
+                    plain: None,
                 };
                 return self
                     .put_entity_filter(filter, ask, form, links)
@@ -6293,6 +6370,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local: false,
             count_peers: true,
             schema: None,
+            entity: 0,
+            #[cfg(feature = "alloc")]
+            plain: None,
         };
         self.put_filter(
             filter,
@@ -6325,6 +6405,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             count_peers: true,
             schema: None,
+            entity: 0,
+            #[cfg(feature = "alloc")]
+            plain: None,
         };
         self.put_filter(ask, number, own, owner, RowLinks::ANY)
             .map(|declared| Watching {
@@ -6360,6 +6443,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             count_peers,
             schema,
+            entity,
+            #[cfg(feature = "alloc")]
+            plain,
         } = ask;
         #[cfg(not(any(
             feature = "carries-local-subscriber",
@@ -6430,7 +6516,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             owner,
             listeners: 0,
             loan: KeyLoan::zero(),
-            facts: FilterFacts::zero(),
+            facts: FilterFacts::of(entity),
             schema,
             #[cfg(feature = "filter-room")]
             room: FilterRoom::none(),
@@ -6444,7 +6530,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "alloc")]
             lifted: Cell::new(false),
             #[cfg(feature = "alloc")]
-            plain: Cell::new(None),
+            plain: Cell::new(plain),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
             planned: Cell::new(false),
         });
@@ -7018,36 +7104,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
-        // A key named by no declaration is named by its id in the build's key table on a link
-        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
-        // written for that id here, once, so a put planned for links that all name it so reads the
-        // table no more. The key whole has no head, so a link that names it whole is sent the
-        // plain Put, as without the table.
-        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
-        let plain = plain.map(|(params, key)| match key.id {
-            0 => (
-                params,
-                KeyexprRef::by_id(
-                    crate::static_key_ids::BUILT
-                        .id_of(row.key.as_str())
-                        .unwrap_or(0),
-                ),
-            ),
-            _ => (params, key),
-        });
-        row.plain.set(plain.map(|(params, key)| {
-            // A build with no Push codec writes no head, and reads nothing of the declaration.
-            #[cfg(not(feature = "codec-push"))]
-            let _ = key;
-            PlainWay {
-                params,
-                #[cfg(feature = "codec-push")]
-                head: crate::lent_push::PutHead::new(
-                    key.id,
-                    params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
-                ),
-            }
-        }));
+        row.plain
+            .set(plain.map(|(params, named)| PlainWay::of(params, named, row.key.as_str())));
     }
 
     /// The next write filter at or after `cursor` that has a listener and whose status changed,

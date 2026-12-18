@@ -269,7 +269,7 @@ pub(in crate::engine) fn lend_session<
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
     // Each look takes a cell of the table the plan has room for it in.
     #[cfg(feature = "lookup-walk")]
-    let mut lookup = look_up(config, lookup)?;
+    let lookup = look_up(config, lookup)?;
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"
@@ -365,12 +365,11 @@ pub(in crate::engine) fn lend_session<
     // The texts of the endpoints, each read and written once into the row the plan laid out for
     // it: the session names an endpoint by its row from here, and a text that has no row is
     // refused here, before anything is bound or dialled.
-    texts.write_into(&mut endpoints)?;
-    // The locators a lookup finds are read as the endpoints the ABI states are.
-    #[cfg(feature = "lookup-walk")]
-    if let Some(lookup) = lookup.as_mut() {
-        lookup.read_found_by(texts.reading);
-    }
+    texts.write_into(
+        &mut endpoints,
+        #[cfg(feature = "link-settings")]
+        config.batch_size,
+    )?;
     // The gossip's rows, each filled before the table is made over them.
     #[cfg(wz_gossip_rows)]
     let gossip = gossip.map(gossip::held::GossipRows::filled).transpose()?;

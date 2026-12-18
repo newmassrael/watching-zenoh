@@ -51,7 +51,7 @@ wz and zenoh-pico are bytes in the area (bodies); "over" is wz minus zenoh-pico.
 | REPLY a peer's query to the queryables, the replies sent | 8,336 (31) | 3,179 (16) | 5,157 | `engine::Session::hand_reply` 1,665, `engine::Session::reply_query` 1,385, `engine::registry::Dispatch::pin_request` 1,186 | `src/session/queryable.c` @ `_z_trigger_queryables` 1,658, `src/net/primitives.c` @ `_z_send_reply` 440, `include/net/query.h` @ `z_query_take_from_loaned` 298 |
 | SEND the send place: batch, frame, chain | 4,961 (55) | 0 (0) | 4,961 | `send_place::PlaceState::push_within` 1,733, `send_place::PlaceState::chain_from` 1,194, `send_place::PlaceState::send_batch` 368 | - (elsewhere about 5,816) |
 | REMOTE what a peer declares | 5,374 (11) | 2,044 (8) | 3,330 | `slot_observer::SlotObserverOf::dispatch_declare_record` 2,123, `engine::direct::DirectSink::declare` 1,499, `declare::remote::KindDecls::read_token_view` 711 | `src/session/interest.c` @ `_z_interest_process_declares` 672, `src/session/interest.c` @ `_z_interest_process_undeclares` 568, `src/session/liveliness.c` @ `_z_liveliness_process_remote_token_declare` 271 |
-| DUES periodic jobs and tickers | 3,094 (11) | 0 (0) | 3,094 | `engine::Session::session_turn` 1,467, `Timing::left_dues` 335, `engine::Session::stop_ticker` 326 | - (elsewhere about 870) |
+| DUES periodic jobs and tickers | 3,094 (11) | 0 (0) | 3,094 | `engine::Session::session_turn` 1,467, `Timing::left_dues` 335, `engine::Session::stop_ticker` 326 | - (elsewhere about 7,812: the executor, `_z_executor_*`, `_z_background_executor_*`, `z_sleep_*`) |
 | ADV advanced publisher and subscriber | 3,379 (35) | 992 (16) | 2,387 | `advanced::declare_subscriber_state` 572, `advanced_block::answer_cache` 415, `advanced_publisher::stamp_and_send` 369 | `include/session/weak_session.h` @ `_ze_advanced_subscriber_run_query` 138, `include/session/weak_session.h` @ `ze_advanced_publisher_delete` 122, `include/session/weak_session.h` @ `ze_advanced_publisher_put` 122 |
 | SCOUT a scout and the open's lookup | 4,272 (25) | 2,407 (10) | 1,865 | `scout_port::open` 840, `z_scout` 496, `scout_port::Scouting::step` 487 | `src/session/scout.c` @ `_z_scout_inner` 1,930, `src/session/scout.c` @ `_z_scout_process_hello` 228, `src/net/primitives.c` @ `_z_scout` 95 |
 | KEYS declared keys and wire expressions resolved | 3,883 (28) | 2,042 (18) | 1,841 | `session_tables::SessionTables::declare_keyexpr_on` 693, `session_tables::admit_key` 604, `wireexpr_resolve::resolve_rows` 501 | `src/session/resource.c` @ `_z_register_resource_inner` 583, `src/session/resource.c` @ `_z_get_keyexpr_from_wireexpr` 272, `src/net/primitives.c` @ `_z_declare_resource` 240 |
@@ -65,7 +65,8 @@ wz and zenoh-pico are bytes in the area (bodies); "over" is wz minus zenoh-pico.
 The jobs zenoh-pico does in another area: GROUP (`_z_multicast_handle_transport_message`,
 `_z_listen_udp_multicast`, `_z_join_encode` ...), TEXT (`_z_str_intmap_from_strn`,
 `_z_locator_from_string` ...), SEND (`_z_transport_tx_send_n_msg`, `_z_wbuf_write_bytes` ...),
-DUES (`_zp_unicast_keep_alive_task_fn` ...). Their figures above are by name over the whole image.
+DUES (`_z_executor_*`, `_z_background_executor_*`, `z_sleep_*`, in the language and driver areas,
+with the periodic queries 472 and 730). Their figures above are by name over the whole image.
 
 CONN is two areas on both sides: zenoh-pico's listeners and their history are in the doors area
 (`vendor/zenoh-pico/src/api/connectivity.c` @ `static void _z_connectivity_replay_link_history(`, 4,789 B by line
@@ -252,3 +253,61 @@ resolves are three paths, not one repeated, and the find that is repeated is the
 - The jobs are read by name; a body doing two works is counted in the one its name says (`call_pinned`
   under DELIVER holds 554 B of GET's work).
 - The peer and client images and the four-image verdict of any hypothesis above are not read.
+
+## 6. The owners by live lane, 2026-12-18 13:05
+
+Section 3 named owners by the register. This section names them by the lanes that are alive (a
+worktree or a commit within the last hours), asked by the coordinating session after OL-2d was
+withdrawn. The jobs and their bytes are section 2's, unchanged: every one of the 693 bodies is in
+one job (the 22 rows add up to 153,760 against 50,259, over by 103,501), read off the same line
+table (`40e52bfc6e`). The lanes are named by the coordinating session's keys where it gave one: GQ
+`perf-tx`, D5 the doors' half (`doors-struct-1218`), `one-drive`, G0 the multicast group
+(`group-one`), OC `session-open`, and `codec-rx` and `codec-tx`, whose work lies in the codec area
+and touches the sessions area only where a record kind is handed over (REMOTE, READ).
+
+| job | wz over | wz | zenoh-pico (same job) | live lane (its branch) | state |
+|---|---:|---:|---:|---|---|
+| DECL | 11,974 | 20,351 | 8,377 | `decl-table-1218` DT (`dt6-code-1218`); D5 (`doors-d5-1218`, a filtered entity's facts in its declaration) | owned |
+| OPEN | 10,784 | 13,894 | 3,110 | OC (`oc-1218`) | owned |
+| GROUP | 7,974 | 7,974 | 0 (about 11,867 elsewhere) | G0 (`g0o-w2`); `one-drive` (a group's row by the face's one look) | owned |
+| CONN | 7,866 | 8,862 | 996 (4,789 in the doors area) | `rx-deliver-1218`: RXD-C1 landed; by whole bodies about 1,650 over and no cause left (`conn-one-reader.md` section 6) | read, closed |
+| TEXT | 7,164 | 7,164 | 0 (about 6,267 elsewhere) | `ws-text-scout-1216` WS-2 (`ws2c-land-1218`) | owned |
+| GET | 7,085 | 15,345 | 8,260 | GQ (`get-one-1218`); `sz-get` F5 | owned |
+| PUT | 6,699 | 7,180 | 481 | `perf-tx-struct-1215` (`put-one-1218`); doors TB-PUT | owned |
+| REST | 5,816 | 5,883 | 67 | none: `ws-conn-1216` (OL-8j, OL-4b, OL-5) has no worktree, last commit 19 hours ago | **no owner** |
+| DELIVER | 5,344 | 8,586 | 3,242 | `rx-deliver-1218`: read, no replacement (the sample's path over by 1,502, the rest the other jobs' arms and attribution; `deliver-one-hand-out.md`), RXD-D1 deferred | read, closed |
+| READ | 5,242 | 6,560 | 1,318 | `l3-readturn` (`l3-wait-mut`, `l3-lease-pace`); `one-drive` (`one-drive-1218`) | owned |
+| REPLY | 5,157 | 8,336 | 3,179 | GQ-6; `sz-get` F5-6; the doors' query (`door-query-1218`) | owned |
+| SEND | 4,961 | 4,961 | 0 (about 5,816 elsewhere) | GQ's OL-8d1 (`ol8d1-s4`); `put-one-1218` | owned |
+| REMOTE | 3,330 | 5,374 | 2,044 | `rx-deliver-1218` RXD-R1 (api -1,840 with its switches, to land); `codec-rx` (`codec-rx-c3`, every record kind by one body) | owned |
+| DUES | 3,094 | 3,094 | 0 (about 7,812 elsewhere, the executor) | `one-drive` (the unit-receive lane's reading) | closed: under by job |
+| ADV | 2,387 | 3,379 | 992 | D5's ADV-1, ADV-2; `ws-adv-1216` | owned |
+| SCOUT | 1,865 | 4,272 | 2,407 | `preset-scout` (`preset-scout-ship-1217`, 24 hours) | weak |
+| KEYS | 1,841 | 3,883 | 2,042 | D5's KH; DT; `kxsize` | owned |
+| FILTER | 1,631 | 4,520 | 2,889 | D5 (`d5-engine-1218`); DT-5 | owned |
+| REPLAY | 1,623 | 7,778 | 6,155 | none: WP-5 (`l3-sessions-1215`) and S2-R1 (`size-request-sendchange-1215`) have no live branch | **no owner** |
+| FACES | 1,414 | 4,169 | 2,755 | `link-slots` WW-ROW (`ww-row-r6-spike`); `sz-get-1215` PR-1 | owned |
+| LIVE | 674 | 1,518 | 844 | none | no owner (small) |
+| ADMIN | -424 | 677 | 1,101 | - | under |
+
+The three largest jobs with no live owner, the next design targets:
+
+1. **REST, over by 5,816**: 124 small bodies of no job (`Session::walk_column` 342,
+   `ptr::drop_in_place` 221, `byte_run::ChainRun::of` 192 ...). Its rows (OL-8j "REST to its bound",
+   OL-4b fields not cells, OL-5 rows proven by their handle) are a dead lane's. A design reads the
+   bodies by what they do first: a small body is often a job's own piece the map could not name.
+2. **DUES, over by 3,094 in the area and under by job**: the session's periodic work and its tickers
+   (`Session::session_turn` 1,467, `Timing::left_dues` 335, `Session::stop_ticker` 326). zenoh-pico
+   does the same job in its executor, in the language and driver areas (`_z_executor_*`,
+   `_z_background_executor_*`, `z_sleep_*`, the periodic queries 472 and 730 among them): 7,812 api,
+   4,475 client, 4,475 peer, against wz's whole timer machine of about 3,953, 1,358 and 1,855. Closed
+   with no step, as the unit-receive lane read it; the coordinating session gave the job to the
+   `one-drive` lane.
+3. **REPLAY, over by 1,623**: interests and declarations told again (`replay::at_once::tell_rows`
+   1,244, `Replays::tell_groups_declared` 1,110, `GroupNotes::answer_owed` 1,100) against
+   zenoh-pico's `src/session/interest.c`. Next after it: SCOUT (1,865, a lane 24 hours quiet) and
+   LIVE (674, never owned).
+
+CONN and DELIVER were read and closed by this lane: each is over in the area by more than its job
+is over by whole bodies, zenoh-pico's share lying in other areas, and neither holds a cause of the
+replacement kind. They are not targets.

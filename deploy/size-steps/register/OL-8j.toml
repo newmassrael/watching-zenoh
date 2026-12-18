@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["rest"]
 cases = ["pico-api-coop-nostd"]
-owner = "ws-conn-1216"
+owner = "rx-deliver-1218"
 estimate = [1758, 1790]
 deletes = ["ResponseWriter::write_layout", "end_held", "end_with_links"]
-after = ["OL-2d"]
+after = ["OL-2a"]
+# Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
+# branch and no worktree.

@@ -43,6 +43,10 @@ use wz_session_core::text_out::{HeapText, TextOut};
 /// out here rather than cited to a `#define` that does not exist.
 pub(crate) const SESSION_ZID_KEY: &str = "id";
 
+/// `scouting/multicast/address`, the scouting group (`Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY`,
+/// `zenoh_constants.h:30`).
+const SCOUTING_ADDRESS_KEY: &str = "scouting/multicast/address";
+
 /// How a stored value was SPELLED in the json5 the caller wrote.
 ///
 /// The key/value store behind an owned config: THE DOCUMENT, held as its LEAF
@@ -370,14 +374,18 @@ impl ConfigState {
     ///
     /// Upstream's config is TYPED: a value is deserialised into the field it is
     /// for at the moment it is inserted, so a value the field cannot hold never
-    /// reaches a session. Measured on `libzenohc.so` 1.10.1 for the session `id`,
-    /// which is the one key checked here: it is a `ZenohId`, and the insert
+    /// reaches a session. Two keys are checked here. Measured on `libzenohc.so`
+    /// 1.10.1 for the session `id`: it is a `ZenohId`, and the insert
     /// refuses an empty string, `0`, a leading `0`, uppercase, a non-hex digit,
     /// more than sixteen bytes and a value that is neither a string nor `null`,
     /// while accepting an odd number of digits and a leading `+`. A `null` is
     /// accepted because it is how zenoh spells an id never given (measured on the
     /// same library: both doors answer `Z_OK`). What is refused is exactly what
-    /// [`ConfiguredZid::from_zenoh_text`] refuses, so the two are one rule.
+    /// [`ConfiguredZid::from_zenoh_text`] refuses, so the two are one rule. And
+    /// `scouting/multicast/address`, a socket address
+    /// (`commons/zenoh-config/src/lib.rs` @ `address: Option<SocketAddr>,`): a
+    /// value that is not one, a zenoh-pico locator or a group with no port among
+    /// them, is refused, and `null` is the address never given.
     ///
     /// The question is asked of the LEAVES the insert would write, by
     /// [`Self::try_insert_value`]'s own decomposition, so `insert("id", "\"01\"")` and
@@ -385,33 +393,37 @@ impl ConfigState {
     /// question and not a change to `try_insert_value`, which the reader's defaults
     /// and this module's tests call with values of their own.
     fn refuses(key: &str, value: &Json5Value) -> bool {
-        let names_an_id_zenoh_refuses = |path: &str, leaf: &Json5Value| {
-            path == SESSION_ZID_KEY
-                && match leaf {
-                    // `null` is how zenoh's own config spells an id it was never
-                    // given -- its default document opens `{"id":null,...}` -- and
-                    // both doors take it, so it names no identity to refuse. The
-                    // reader reads it the same way: a null is the absence of an
-                    // instruction, not one.
-                    Json5Value::Null => false,
-                    Json5Value::String(text) => ConfiguredZid::from_zenoh_text(text).is_none(),
-                    _ => true,
-                }
+        let names_an_id_zenoh_refuses = |leaf: &Json5Value| match leaf {
+            // `null` is how zenoh's own config spells an id it was never
+            // given -- its default document opens `{"id":null,...}` -- and
+            // both doors take it, so it names no identity to refuse. The
+            // reader reads it the same way: a null is the absence of an
+            // instruction, not one.
+            Json5Value::Null => false,
+            Json5Value::String(text) => ConfiguredZid::from_zenoh_text(text).is_none(),
+            _ => true,
         };
-        if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
-            // The one path refused is the id's, so a leaf is asked of only where `key`'s leaves
-            // would reach it.
-            SESSION_ZID_KEY
-                .strip_prefix(key)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|below| {
-                    any_leaf_at(value, below, &|leaf| {
-                        names_an_id_zenoh_refuses(SESSION_ZID_KEY, leaf)
-                    })
-                })
-        } else {
-            names_an_id_zenoh_refuses(key, value)
-        }
+        let names_no_socket_address = |leaf: &Json5Value| match leaf {
+            Json5Value::Null => false,
+            Json5Value::String(text) => text.parse::<std::net::SocketAddr>().is_err(),
+            _ => true,
+        };
+        // Both refusals capture nothing, so the table holds plain function pointers.
+        type LeafRefusal = fn(&Json5Value) -> bool;
+        let typed: [(&str, LeafRefusal); 2] = [
+            (SESSION_ZID_KEY, names_an_id_zenoh_refuses),
+            (SCOUTING_ADDRESS_KEY, names_no_socket_address),
+        ];
+        typed.iter().any(|(path, refused)| {
+            if matches!(value, Json5Value::Object(entries) if !entries.is_empty()) {
+                // A leaf is asked of only where `key`'s leaves would reach the typed path.
+                path.strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|below| any_leaf_at(value, below, refused))
+            } else {
+                *path == key && refused(value)
+            }
+        })
     }
 
     /// Render one key's value back in the json5 form the insert path accepts,
@@ -2135,6 +2147,66 @@ mod tests {
                 Z_OK,
                 "document holding `{value}`"
             );
+        }
+    }
+
+    /// `scouting/multicast/address` is a socket address in zenoh's config
+    /// (`commons/zenoh-config/src/lib.rs` @ `address: Option<SocketAddr>,`), so each door refuses
+    /// a value that is not one, a zenoh-pico locator or a group with no port among them, as it
+    /// refuses an id zenoh cannot type, and takes one that is, or `null`. Turned red by a door that
+    /// stores the value and leaves its refusal to the scout and the open (`ConfigState::refuses`).
+    #[test]
+    fn a_group_address_zenoh_cannot_type_is_refused_at_each_door() {
+        let refused = [
+            "\"udp/224.0.0.231:7493\"",
+            "\"224.0.0.231\"",
+            "\"\"",
+            "7446",
+            "true",
+        ];
+        let accepted = ["\"224.0.0.231:7493\"", "\"[ff05::231]:7493\"", "null"];
+        let key = std::ffi::CString::new(MULTICAST_ADDRESS_KEY).expect("no NUL");
+        let parent = std::ffi::CString::new("scouting/multicast").expect("no NUL");
+        for value in refused {
+            let v = std::ffi::CString::new(value).expect("no NUL");
+            // SAFETY: a config built through the C doors, and NUL-terminated strings.
+            let mut cfg = unsafe { config_of(&[]) };
+            let before = unsafe { get_text(&cfg, MULTICAST_ADDRESS_KEY) };
+            let rc = unsafe {
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), v.as_ptr())
+            };
+            assert_eq!(rc, Z_EGENERIC, "insert `{value}`");
+            let object =
+                std::ffi::CString::new(format!("{{\"address\":{value}}}")).expect("no NUL");
+            let rc = unsafe {
+                zc_config_insert_json5(
+                    z_config_loan_mut(&mut cfg),
+                    parent.as_ptr(),
+                    object.as_ptr(),
+                )
+            };
+            assert_eq!(rc, Z_EGENERIC, "insert of an object holding `{value}`");
+            assert_eq!(
+                unsafe { get_text(&cfg, MULTICAST_ADDRESS_KEY) },
+                before,
+                "the inserts of `{value}` were refused and must have stored nothing"
+            );
+            let document = std::ffi::CString::new(format!(
+                "{{\"scouting\":{{\"multicast\":{{\"address\":{value}}}}}}}"
+            ))
+            .expect("no NUL");
+            let mut owned: z_owned_config_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe { zc_config_from_str(&mut owned, document.as_ptr()) };
+            assert_eq!(rc, Z_EPARSE, "document holding `{value}`");
+        }
+        for value in accepted {
+            let v = std::ffi::CString::new(value).expect("no NUL");
+            // SAFETY: as above.
+            let mut cfg = unsafe { config_of(&[]) };
+            let rc = unsafe {
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), v.as_ptr())
+            };
+            assert_eq!(rc, Z_OK, "insert `{value}`");
         }
     }
 

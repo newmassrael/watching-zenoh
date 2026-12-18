@@ -89,6 +89,7 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
+use wz_session_core::keyexpr_canon::KeyexprDialect;
 #[cfg(all(feature = "publish-targets", feature = "push"))]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
@@ -6638,13 +6639,15 @@ fn hosted_as(
 /// filter's own declaration does not name its key, asked of the faces as `asks` says, and
 /// counting whose declarations its entity's `destination` says: the session's own where it
 /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
-/// alone. Its row keeps `schema`, the schema of the encoding its entity is declared with.
+/// alone. Its row keeps `schema`, the schema of the encoding its entity is declared with, and
+/// `plain`, how a write of its entity that brings nothing of its own is sent plain.
 fn filter_row<'k, C>(
     plane: FilterPlane,
     destination: Locality,
     name: InterestName<'k>,
     asks: Asking,
     schema: Option<&'k [u8]>,
+    plain: Option<wz_session_core::publish_options::PlainPutParams>,
 ) -> Option<RowAsk<'k, 'static, C>> {
     filter_built(plane, destination).then(|| RowAsk::WriteFilter {
         plane: plane_of(plane),
@@ -6653,6 +6656,7 @@ fn filter_row<'k, C>(
         name,
         asks,
         schema,
+        plain,
     })
 }
 
@@ -8940,6 +8944,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         open_retry: config.persistence.connect,
         pace: config.persistence.connect_pace,
         reconnect: config.reconnect,
+        holds_retried_endpoint: false,
     }
 }
 
@@ -15251,6 +15256,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = armed;
     }
 
+    /// Have the session's answering pass over every Scout from `askers` (`scout-answer`): the
+    /// addresses its own scouting asks by, whose Scouts the group carries back to it with no zid
+    /// to tell them by, as zenoh's autoconnect sends them. Empty once that scouting ended. A
+    /// session that answers no Scout, or is closed, has nothing to pass over.
+    #[cfg(feature = "scout-answer")]
+    pub(crate) fn answer_none_from(&self, askers: &[core::net::SocketAddr]) {
+        if let Some(mut core) = self.live() {
+            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
+                answer.pass_over(askers);
+            }
+        }
+    }
+
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
     /// or dialled: the config made, the key-wire form judged, the arena reserved and its tables
     /// lent, the zid decided; then the links lent their buffers and cells, the task and timer
@@ -15662,7 +15680,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's face's life, over the endpoints it dials. Its record is built where its
         // place lies, with the face table, inside the engine's state below.
         let dial_life = (
-            link_times(&config),
+            LinkTimes {
+                // A client's open holds the endpoint it retries where the session's policy says,
+                // as zenoh's client connect does; a peer and a router dial every endpoint.
+                holds_retried_endpoint: config.whatami == WhatAmI::Client
+                    && policy.client_connect_holds_endpoint(),
+                ..link_times(&config)
+            },
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup
@@ -17241,10 +17265,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The text of the endpoint the dial role's face is dialled to while its link is up, whose
-    /// handshake has completed: one the session's config states, or one its lookup found, which
-    /// the walk wrote in the same rows. `None` while that face has no link up.
-    pub fn dialled_text(&self) -> Option<String> {
+    /// `read` handed the text of the endpoint the session listens on at `at`, as its config
+    /// states it, under the session's lock; `None` past the last, and once the session is closed.
+    pub fn read_listen<R>(&self, at: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoints = &core.0.engine.transport.endpoints;
+        (at < endpoints.listens()).then(|| read(endpoints.listen_text(at)))
+    }
+
+    /// `read` handed the endpoint the session joined its group of the config's `row` by, as
+    /// written, under the session's lock; `None` for a row it joined none by, and once the
+    /// session is closed.
+    #[cfg(all(feature = "connectivity", feature = "group"))]
+    pub fn read_group<R>(&self, row: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoint = group::GroupEndpoints::endpoint(&core.0.engine.groups, row);
+        (!endpoint.is_empty()).then(|| read(endpoint))
+    }
+
+    /// `read` handed the text of the endpoint the dial role's face is dialled to while its link
+    /// is up, whose handshake has completed: one the session's config states, or one its lookup
+    /// found, which the walk wrote in the same rows. Lent where the rows hold it, under the
+    /// session's lock, so no copy of it is made; `None` while that face has no link up.
+    pub fn read_dialled<R>(&self, read: impl FnOnce(&str) -> R) -> Option<R> {
         use wz_session_core::link_life::LinkRole;
         let core = self.live()?;
         let row = core.0.faces.placed().find_map(|(_, place)| {
@@ -17252,7 +17295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (life.role() == LinkRole::Dial && place.face.facts(place.row).is_some())
                 .then(|| life.endpoint_row())
         })?;
-        Some(core.0.engine.transport.endpoints.dial_text(row).into())
+        Some(read(core.0.engine.transport.endpoints.dial_text(row)))
     }
 
     /// How many faces of the session `core` holds have a link that is up, whose handshake has
@@ -19695,7 +19738,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables take an entity's ask from the door's place into the row; what they refuse the
         // door lets go of, past the lock.
         entity: BuiltRow<'k, '_, Abi>,
-    ) -> Result<(Declared<EntityRow>, Made<'k>), DeclareRefusal> {
+        // The dialect whose canonical form of the key the entity is declared on, kept first under
+        // the take below; `None` for the key as `ask` names it.
+        canon: Option<KeyexprDialect>,
+    ) -> Result<(Declared<EntityRow>, Made<'static>), DeclareRefusal> {
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port, is refused at the entity, a key the session cannot hold at the key first, as the
         // key step reads the key before the entity.
@@ -19742,7 +19788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
-            |core, legs| -> Result<(Made<'k>, KeyView, EntityRow), DeclareRefusal> {
+            |core, legs| -> Result<(Made<'static>, KeyView, EntityRow), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
                 let exposed = exposed_by(&core.engine.policy);
                 // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -19750,6 +19796,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "open-plan")]
                 let mut stands_on: Option<(aggregation::Side, String)> = None;
                 ask.links = core.engine.entity_links(links);
+                // A key declared in its canon form is kept in that form first, under this take, and
+                // the entity is declared on the form the session keeps: its row, its own declaration
+                // and its Interest read the form, which this key holds until the take ends, the
+                // row holding it by then.
+                let form = match canon {
+                    // Refused at the key, as the key step refuses a key it cannot keep.
+                    Some(dialect) => {
+                        Some(core.keys.canon_key(ask.key(), dialect).map_err(|why| {
+                            DeclareRefusal::Key(unnamed(Unnamed::Table(why.into())))
+                        })?)
+                    }
+                    None => None,
+                };
+                let ask = match &form {
+                    Some(form) => ask.keyed(form.as_str(), self.longest_key),
+                    None => ask,
+                };
                 // What the tables write as the row beside its key. An entity's ask goes as the door
                 // made it: its row's callback is made of it by `make` where the tables write the row,
                 // and a refusal leaves it in the door's place whole, nothing made.
@@ -19919,7 +19982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
-                Ok((made, lent, entity_row(&core.app, row)))
+                Ok((made.past_take(), lent, entity_row(&core.app, row)))
             },
         );
         // The row it was made in and its id, and its key as the program is lent it and the word
@@ -23015,7 +23078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wire = announced_on.unwrap_or_default();
         let ask = self.order_of(keyexpr, stated, &wire, links);
         let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place))
+        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
             .map(|(declared, _)| declared)
     }
 
@@ -23023,7 +23086,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its write filter under one take of the session (`Self::declare_row`), in zenoh-pico's order
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_publisher`): the filter's row takes
     /// over the hold of its key's declaration, and its Interest is asked as the request's rule says
-    /// on the session's peers as that take finds them.
+    /// on the session's peers as that take finds them. The tables write the entity's id and its
+    /// plain way in the row as they put it, under that take, and name the words its key is lent
+    /// in; the let-go of the take publishes the verdicts the plain way is read by, as every filter
+    /// declared moves them.
     #[inline(never)]
     pub fn declare_filtered(
         &self,
@@ -23038,6 +23104,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             schema,
             links,
             node,
+            plain,
+            canon,
         } = request;
         let stated = KeyStated::Own {
             cut: wz_capi_port::OwnPrefix::Whole,
@@ -23064,10 +23132,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
             asks,
             schema,
+            // A filter addressed to one node below lets go of it: the plain way writes to every
+            // face (`SessionTables::address_write_filter`).
+            plain,
         ) else {
             return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
         };
-        let (declared, stepped) = self.declare_row(ask, links, filter)?;
+        let (declared, stepped) = self.declare_row(ask, links, filter, canon)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
@@ -23085,6 +23156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Every write names the key as the filter's own declaration does, holding nothing:
             // the filter's row holds the declaration, which covers the whole key.
             own: stepped.own.unwrap_or_default(),
+            loan: stepped.entity.loan,
         })
     }
 
@@ -23133,7 +23205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let ask = self.order_of(keyexpr, KeyStated::Given { retraction }, &wire, links);
         let mut place = built_ask(order, wire);
-        self.declare_row(ask, links, RowAsk::Listener(&mut place))
+        self.declare_row(ask, links, RowAsk::Listener(&mut place), None)
             .map(|(declared, _)| declared)
             .map_err(declined)
     }
@@ -23443,10 +23515,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let aggregate = ask.is_some_and(|ask| ask.aggregate);
         let name = named_by(wire, keyexpr, aggregate);
-        let Some(filter) = filter_row(plane, destination, name, asks, schema) else {
+        let Some(filter) = filter_row(plane, destination, name, asks, schema, None) else {
             return Err(Declined::NotBuilt);
         };
-        let (declared, _) = self.declare_row(order, links, filter).map_err(declined)?;
+        let (declared, _) = self
+            .declare_row(order, links, filter, None)
+            .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
             id: row_id_of(declared.id),

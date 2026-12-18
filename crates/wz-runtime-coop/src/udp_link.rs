@@ -3528,6 +3528,31 @@ mod tests {
         assert_eq!(judged.foreign().strays, 1, "CONTROL");
     }
 
+    /// An accepting link over a socket of a type whose dial connects is bound by its first
+    /// `InitSyn` and judges every source after it, as its socket is not connected: a stranger's
+    /// datagram is passed over and counted, and the peer's is taken. Turned red by an accepting
+    /// link that takes the type's connect for its own, which binds no peer, so its replies go
+    /// nowhere and no session opens on a listener of a stack that connects.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn an_accepting_link_over_a_socket_type_that_connects_binds_its_peer_and_judges() {
+        use crate::erased_socket::OneDatagram;
+        use crate::stream_link::StreamFlow;
+        let link =
+            StreamFlow::<OneDatagram<Connecting<true>>>::acceptor(Connecting::<true>::default());
+        queued_at(&link.held::<Connecting<true>>().0, SYN, PEER);
+        assert_eq!(received(&link).as_deref(), Some(SYN));
+        assert_eq!(link.peer(), Some(PEER), "the first InitSyn binds the link");
+        queued_at(&link.held::<Connecting<true>>().0, b"stray", STRANGER);
+        queued_at(&link.held::<Connecting<true>>().0, b"peer", PEER);
+        assert_eq!(received(&link).as_deref(), Some(&b"peer"[..]));
+        assert_eq!(
+            link.foreign().strays,
+            1,
+            "the stranger's datagram is counted"
+        );
+    }
+
     /// A datagram the test queues for the driver to receive: its bytes and its source.
     type Datagram = (Vec<u8>, SocketAddr);
     /// A datagram the driver sent: where it went and its bytes.

@@ -289,14 +289,14 @@ fn an_encoding_crosses_as_its_packed_id_and_schema_bytes() {
     assert_eq!(
         encoding_of_parts(Some((
             hint.packed_id,
-            hint.schema.as_deref().map(RunRef::of)
+            hint.schema.as_deref().map(ReplyRun::of)
         ))),
         typed
     );
 
     // A schema the packed id does not flag is not the encoding's.
     assert_eq!(
-        encoding_of_parts(Some((7 << 1, Some(RunRef::of(&schema))))),
+        encoding_of_parts(Some((7 << 1, Some(ReplyRun::of(&schema))))),
         Encoding::from(zenoh_protocol::core::Encoding {
             id: 7,
             schema: None
