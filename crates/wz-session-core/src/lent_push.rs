@@ -855,7 +855,7 @@ impl PutHead {
     pub(crate) fn write_to(
         &self,
         sink: &mut crate::tx_buf::TxSink<'_>,
-        value: &[u8],
+        value: &crate::byte_run::RunRef<'_>,
     ) -> Result<(), CodecError> {
         if sink.lay_rest(|room| self.lay(room, 0, value).ok()) {
             return Ok(());
@@ -1026,7 +1026,7 @@ mod tests {
     #[test]
     fn a_put_written_to_a_sink_is_its_heads_bytes_laid_or_not() {
         let head = PutHead::new(300, crate::sample::QosLevel::DEFAULT).expect("a declared id");
-        let payload = b"value";
+        let payload = &crate::byte_run::RunRef::of(b"value");
         let mut want = alloc::vec![1u8];
         head.write(
             &mut sce_forge_runtime::codec::VecSink::new(&mut want),
