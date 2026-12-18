@@ -626,12 +626,12 @@ replacement is judged when it is finished (owner, 2026-12-17).
 | OI-2 | the open writes what the config states, over the zero | the stores of zero, `None`, `false` and empty cells of the engine's place (about thirty fields of `Session::assemble`'s writes), each left as the take zeroed it (`bounded::left_empty`) under the pattern that names every field | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written) | 300 to 700 / 200 to 500 / 250 to 600 |
 | OI-3 | the close one walk of the image's rows, then one give (6.3) | `Tickers::take_all` and its second table: the waiting jobs go in the rows' walk | a close lets go of each waiting job once, after the lock (red when one is let go of under the lock or left past the close) | 50 to 250 / 0 / 0 |
 | OI-4 | the zid made once, in its wire form, at the door (6.4) | `wire_form`, `wire_zid` (into `WireZid::trimmed`), pico's trim at the door | a session announces the zid its config states as it is (red when the open writes it in a form of its own); a zid with a trailing zero is not in its wire form | 50 to 150 / 50 to 150 / 50 to 150 |
-| OI-6 | the door's open one call | `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested` as bodies of their own | the door's open tests as they read now (`wz-capi-pico` open and close) | 400 to 600 / 150 to 250 / 200 to 300 |
+| OI-6 | the door's open one call (6.5) | `requested`, `open_request`, `place_requested`, `open_on_coop`, `OpenRequest` and its drop, the second reading of the endpoint keys | the door's open tests as they read now (`wz-capi-pico` open and close) | 200 to 500 / 100 to 250 / 150 to 300 |
 
 OI-5 (an endpoint read where the config holds it) is withdrawn: the config holds no text of its
 endpoints (`OpenInput`); the texts are the ABI's, borrowed for the open alone, so the session
 copies them. Their write moves into OI-1's lend, before any part is written. OI-2 and OI-3 are read
-to the line, as OI-1 is in 6.1, in 6.2 and 6.3; OI-4 in 6.4.
+to the line, as OI-1 is in 6.1, in 6.2 and 6.3; OI-4 in 6.4, OI-6 in 6.5.
 
 ### 6.1 The open read to the line (2026-12-17)
 
@@ -759,6 +759,41 @@ whole symbols of the api case (explain report of 2026-12-17).
 So OI-4 deletes the configured zid's second trim and check and pico's trim at the door, about
 50 to 150 bytes in each case.
 
+### 6.5 The door read to the line (2026-12-18)
+
+Read in `z_open`, `requested`, `open_request`, `place_requested`, `place_session`,
+`open_on_coop`, `plan_open`, `open_before_links`, `open_session_handle` and
+`declaration_prologue` (`wz-capi-pico`, `session.rs`) at `e1d61aedbe`. Bytes are each body's
+share of the cell in the api case (explain report of 2026-12-17): the code of the open-close
+family it inlines.
+
+- **The door's open was four bodies and a carrier.** `z_open` called `place_requested`, which
+  took the config (`taken_config`) and read it in `open_request`, a frame of its own that
+  answered an `OpenRequest`: every value the reading made (the policy and the limits, the zid,
+  the persistence, the TLS material, the time base and the entropy cloned out of the config, the
+  groups, the key ids, the link statements, the entity sets, the `zext/e2e` table), the config
+  moved in beside them. `place_session` then read the config's two endpoint keys a second time
+  (`endpoint_keys`), as the reading's `OpenConfig` borrows the config and could not be carried
+  beside it, and moved each value out of the request into the engine's input. The plan's door and
+  `zext_open` took a third path (`open_on_coop`), which dropped the request between the place
+  and the links.
+- **One call (OI-6).** Every door that opens a session takes its config and calls `open_of`
+  once, which places the session (`place_session`) and then takes the steps past the place
+  (`open_placed`). `place_session` reads the config and assembles the engine in one frame: the
+  reading's values are its locals, handed to the engine's input where they lie; the endpoints are
+  the reading's, read once where the config holds them; the time base and the entropy are borrowed
+  from the config, which stands until the frame returns. Deleted: `requested`, `open_request`,
+  `place_requested`, `open_on_coop`, `OpenRequest` and its drop, `endpoint_keys` and the
+  second reading of the two keys, and the clones of the time base and the entropy.
+- **The frame still returns before any link is opened,** and the config's place goes back with
+  it, as the request's did.
+- **`open_session_handle` and `declaration_prologue`, stay.** They are the gets' and the
+  declarations' doors, not the open's: their share of the cell (9 B each in the api case) is the
+  session's closed mark, read where each is asked.
+
+So OI-6's estimate is the bodies and the copies it deletes: api 200 to 500, client 100 to 250,
+peer 150 to 300.
+
 ## 7. Folds and owners
 
 
@@ -824,6 +859,112 @@ images) take the typed region after OI-1, the ultimate structure there. OI-R2: a
 shapes reads each region as a table of constant offsets, with no bump and no refusal. One region
 at the largest for every kind is not taken: it adds RAM to every session, and no RAM increase is a
 condition of the verdict.
+
+### 8.1 OI-R read to the line (2026-12-18)
+
+Read in `lend_session` (`wz-capi-coop`, `engine/open/region.rs`), `Placer`
+(`wz-session-core`, `bounded.rs`, `placed.rs`), `ArenaPlan::put` and `put_table`,
+`TransportRows::lent_from`, `LinkRows::lent_from` and `AbiPlaces::lent_from` at `8a72dcbf34`;
+symbol bytes from the explain reports of 2026-12-17 (`abd85582c6`) **L**.
+
+**zenoh-pico at the same place.** Its session's resources are placed by the compiler: one
+`z_malloc` of the whole `_z_session_t` with one refusal, and each list head a store at a constant
+offset of it. Read from the objects of section 1 (api reference, x86-64, `-O3`), the lines that
+take the block or place a field of it; the compiler merges the other heads' stores into these:
+
+| body | line | bytes | source |
+|---|---:|---:|---|
+| `z_open` | 896 | 13 | `_z_session_t *s = (_z_session_t *)z_malloc(sizeof(_z_session_t));` |
+| `z_open` | 897 | 9 | `if (s == NULL) {` |
+| `z_open` | 898 | 10 | `_Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);` |
+| `z_open` | 904 | 8 | `z_free(s);` (the init refused) |
+| `z_open` | 911 | 8 | `z_free(s);` (the count refused) |
+| `_z_session_init` | 94 | 11 | `zn->_declaration_cache = NULL;` |
+| `_z_session_init` | 98 | 11 | `zn->_local_resources = NULL;` |
+| `_z_session_init` | 101 | 11 | `zn->_liveliness_subscriptions = NULL;` |
+| `_z_session_init` | 107 | 7 | `zn->_local_queryable = NULL;` |
+| `_z_session_init` | 121 | 11 | `zn->_write_filters = NULL;` |
+| `_z_session_init` | 140 | 7 | `_z_connectivity_transport_listener_intmap_init(...)` |
+| `_z_session_init` | 141 | 7 | `_z_connectivity_link_listener_intmap_init(...)` |
+| `_z_session_init` | `intmap.h` | 47 | the two maps' heads, inlined |
+
+160 B: one take, one refusal, and 7 to 11 B for each field, the immediate of a store. The rows
+are taken later, of the heap, at each list's element (`_z_list_push` 58, `_z_slist_push` 109,
+`_z_svec_append` 84 in the client reference), in the heap and the tables' families, not here.
+
+**wz at the same place.** The image is one take with one refusal too (`take_with_arena`). Then
+a placer bumps a cursor through the arena, table by table, and tests each span against what is
+left; the first short table is kept as the refusal and every later table is made empty, and
+`whole()` answers that refusal once, after them all. The plan counted every span and sized the
+arena to their sum before it was taken (`ArenaPlan::put`, `reserve`), so the test never fails
+for a plan that holds: it guards the plan against the lend, two walks of one layout. The bodies
+it costs **L**:
+
+| wz body | client | api | peer | at the end of OI-R |
+|---|---:|---:|---:|---|
+| `Placer::place` | 139 | 139 | 139 | deleted |
+| `Placer::place_rows` | 154 | 144 | 154 | deleted |
+| `Placer::cells_record` | 221 | 221 | 221 | deleted; `lay_record` on the laid span stays |
+| `Placer::short` | 21 | 21 | 21 | deleted |
+| `TransportRows::lent_from` | 422 | 502 | 422 | deleted; each table made at its offset |
+| the lend inlined in `assemble` (section 8) | 927 | 1,619 | 1,588 | the bumps and tests go |
+| `admit_region` | inlined | 191 | inlined | stays: the admission of the config |
+
+`admit_region` is not the placer's: it refuses a config the build laid out no region for (more
+endpoints, other limits), which no layout answers. `Placer::shortfall`, `Placer::whole`,
+`Placer::vacant` (`placed.rs`), `SessionArena::placer` and the lend's `ArenaRefused::Lend` of
+the placer go with it.
+
+**The structure: the plan lays each table at an offset, the lend reads it.** `ArenaPlan::put`
+already adds each table's span to `reserved` as it lays it out; it answers the offset it laid the
+table at, the sum before it, as an `At` (offset and span) only a plan's laying makes, and each
+layer keeps its tables' `At` beside their rows (`TransportRows`, `SessionRows`, `PlaceRows`,
+the ABI's `KindRows` places). The lend makes each table at the arena's base plus its offset, of
+the rows the plan counted: no cursor, no test, no refusal, and no order, since an offset does not
+depend on what was lent before it. What holds the soundness the test held: the offsets and the
+reserved bytes are one sum made once, so every `At` lies inside the arena the open takes of
+`reserved` bytes (a test reads every plan of every shape the tests lay out for it); each table's
+rows are under its ceiling where the plan counts them under the table's own const
+(`lent_to::<N>`), which refuses a config past it, and a table the plan counts under no ceiling
+of its type is given one in the step, so `place_rows`'s test of the ceiling has nothing left to
+refuse; and `Arena::byte_cells_bytes` of a table is at most the two
+spans `put_table` reserves for it, a const assertion beside it. Where the arena is not zero, the
+lend zeroes the spans of the tables it lays a record in, as `place` did.
+
+**One structure for both rows of section 8.** In a build of one shape the region is a constant
+and its offsets are read where they lie in it, so each table is made at the base plus an
+immediate: what a struct of the region's fields compiles to, the field offsets the compiler
+places, with no type to generate. A struct for that build alone would be a second lend beside the
+one the several-shape builds and the builds that lay their plan out at the open (`runtime-plan`)
+need, the old path beside the new that the verdict refuses. So OI-R1 is this replacement in every
+form, judged on the client; OI-R2 is what the several-shape builds then keep of each region, the
+offsets and the counts the lend reads, and no field only the walk reads (`len`, `refused`: a
+region's plan answered them when it was compiled). That the client's
+offsets are immediates is read in the step's measurement (no load of the region in the open's
+lend); where they are not, an open over a set of one region names it by the constant.
+
+**What the lend still bumps.** Where faces come and go (`wz_face_spans`) the open lends the
+peers' pools, the face table's sets and a program's link queues from the same arena after the
+placer, each through the arena's own bump and refusal. Their rows are the plan's too
+(`PeerAliasPool` to `PeerRowDirectory`, `FaceRows`, `ProgramLinkQueues`), so in OI-R1 each
+is made at its `At` as well, a lender that lends several spans inside its row doing so over that
+row's span alone. None of them is in the client.
+
+**Targets.** Client: -1,000 to -1,300 **R** (section 8's 1,600 less the stores left, about 10 B
+for each of its tables, as zenoh-pico's are). Api and peer are measured at OI-R1 and recorded;
+each region then holds 4 B more for each table, read from the region the open names, so their
+judgment is at OI-R2, -400 to -900 **R**. RAM: none in the three cases, whose plans are the
+regions' constants and whose arenas hold the same spans; a build that lays its plan out at the
+open (`runtime-plan`) holds the offsets in the open's frame, 4 B for each table, read by the stack
+bound in its step.
+
+**Steps.** OI-R1 is one step: the arena cannot be lent by a cursor and by offsets at once, so
+the plan's `At`, every lender (`LinkRows::lent_from`, the transport's, `HandlePlace`,
+`GossipRows`, `AbiPlaces::lent_from` of `wz-capi-port` and its implementations, the faces'
+and the listeners' rows, the groups', the rooms', the admission's, the runtime's span) and the
+deletion of `Placer` land together, with a test of the offsets of each lender and the test above
+of every plan. Its crates: `wz-session-core`, `wz-runtime-coop`, `wz-capi-port`,
+`wz-capi-coop`, `wz-capi-pico`.
 
 ## 9. What this note does not claim
 

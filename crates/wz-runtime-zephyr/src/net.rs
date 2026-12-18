@@ -820,6 +820,11 @@ impl DatagramSocket for ZephyrUdpSocket {
 
     type Net = ();
 
+    // zenoh-pico's Zephyr open of a unicast UDP link reads no interface of its endpoint
+    // (`vendor/zenoh-pico/src/link/transport/udp/udp_zephyr.c` @ `_ZP_UNUSED(iface);`), so a
+    // dial that names one binds as any other.
+    const PASSES_OVER_INTERFACE: bool = true;
+
     fn bind(_net: &(), at: SocketAddr) -> Result<Self, ZephyrNetError> {
         ZephyrUdpSocket::bind(at)
     }
@@ -1132,6 +1137,14 @@ impl<const RX: usize> Drop for ZephyrGroupTransport<RX> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dial over Zephyr's sockets passes over the NIC its endpoint names and binds as one that
+    /// names none, as zenoh-pico's Zephyr open does. Turned red (no build) by the constant set
+    /// otherwise on this platform's socket.
+    #[test]
+    fn a_dial_passes_over_the_nic_its_endpoint_names() {
+        const { assert!(<ZephyrUdpSocket as DatagramSocket>::PASSES_OVER_INTERFACE) };
+    }
 
     /// A member's own source is the board's address of the group's family on the group's port;
     /// a board with none, or with one of the other family only, names none. A member of another

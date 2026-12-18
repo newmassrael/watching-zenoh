@@ -2321,7 +2321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some((sent, _)) =
                 self.on_one_face(reached, |wire| leg.in_one_step(&wire.actions, windowed))
             {
-                #[cfg(test)]
+                #[cfg(all(test, feature = "std"))]
                 {
                     self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
                     self.takes.planned.fetch_add(1, Ordering::Relaxed);
@@ -3196,7 +3196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .then(|| leg.in_one_step(&alone.actions, false))
                         .flatten()
                     {
-                        #[cfg(test)]
+                        #[cfg(all(test, feature = "std"))]
                         {
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
                             self.takes.at_rest.fetch_add(1, Ordering::Relaxed);
@@ -3294,7 +3294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !(windowed && joins()) {
             return false;
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "std"))]
         {
             self.takes.planned.fetch_add(1, Ordering::Relaxed);
             self.takes.joined.fetch_add(1, Ordering::Relaxed);

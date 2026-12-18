@@ -477,6 +477,7 @@ wz-session-core:serde_format:::1940528c 0  # wz-session-core --features <2> serd
 wz-session-core:session_actions::bundle_tests::action_trace:::1b29a388 0  # wz-session-core --features <2> session_actions::bundle_tests::action_trace::
 wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept
 wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::chain_cut_without_a_stop_fragment::
+wz-session-core:session_actions::bundle_tests::egress_gate:::110940ba 0  # wz-session-core --features <11> session_actions::bundle_tests::egress_gate::
 wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 0  # wz-session-core --features <10> session_actions::bundle_tests::egress_gate::
 wz-session-core:session_actions::bundle_tests::egress_gate::overwrite:::095eebaf 0  # wz-session-core --features <10> session_actions::bundle_tests::egress_gate::overwrite::
 wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::expiry_without_a_run::

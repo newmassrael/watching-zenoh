@@ -1,10 +1,12 @@
-title = "the region of a one-shape build a type: each table a field the compiler places"
+title = "each table of the arena made at the offset its plan laid: no cursor and no refusal"
 design = "docs/size/steps/open-close-one-image.md"
-section = "8"
+section = "8.1"
 status = "not-started"
 families = ["open-close"]
-cases = ["pico-client-coop-nostd"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
+# The client's estimate; the api's and the peer's are measured here and judged at OI-R2
+# (section 8.1, "Targets").
 estimate = [1000, 1300]
-deletes = ["Placer::cells_record", "Placer::place_rows", "Placer::short", "TransportRows::lent_from"]
+deletes = ["Placer::place", "Placer::place_rows", "Placer::cells_record", "Placer::short", "Placer::shortfall", "Placer::whole", "Placer::vacant", "SessionArena::placer", "TransportRows::lent_from"]
 after = ["OI-1"]

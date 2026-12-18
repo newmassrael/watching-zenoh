@@ -535,6 +535,10 @@ pub enum LinkError {
     PcbExhausted,
     /// `udp_bind` returned a non-OK lwIP err_t.
     BindFailed(i8),
+    /// A socket was asked to bind out of a netif it cannot: lwIP lists none of the name, it or
+    /// its link is down, it holds no IPv4 address, or the stack is built to send no multicast
+    /// out of a chosen netif ([`LwipUdpSocket::bind_to_netif`]).
+    NoInterface,
     /// `udp_sendto` returned a non-OK lwIP err_t.
     SendFailed(i8),
     /// pbuf allocation failure on the TX path.
@@ -1258,6 +1262,45 @@ impl<const N: usize, const Q: usize> LwipUdpSocket<N, Q> {
         unsafe { lwip_sys::wz_lwip_udp_local_port(self.inner.pcb.as_ptr()) }
     }
 
+    /// Bind this socket, at the port it holds, to the IPv4 address of the netif lwIP names
+    /// `name` (its two letters and its number, `lo0`), and send its multicast out of that
+    /// netif, as zenoh-pico's lwIP open does to a unicast UDP socket whose endpoint names an
+    /// interface (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c` @
+    /// `static z_result_t _z_udp_lwip_configure_interface(`). Answers the address bound, in
+    /// lwIP's word.
+    ///
+    /// # Errors
+    ///
+    /// - [`LinkError::NoInterface`] where pico refuses the interface: no netif is named so, it
+    ///   or its link is down, it holds no IPv4 address, or the stack is built without multicast
+    ///   send options (`LWIP_MULTICAST_TX_OPTIONS`).
+    /// - [`LinkError::BindFailed`] if `udp_bind` refuses the address.
+    pub fn bind_to_netif(&mut self, name: &str) -> Result<u32, LinkError> {
+        // lwIP reads the name as a C string; one longer than the room a netif's name takes, or
+        // that a NUL would cut, names none.
+        let mut text = [0u8; lwip_sys::NETIF_NAMESIZE as usize];
+        if name.len() >= text.len() || name.as_bytes().contains(&0) {
+            return Err(LinkError::NoInterface);
+        }
+        text[..name.len()].copy_from_slice(name.as_bytes());
+        let mut bound = 0;
+        // SAFETY: the pcb is valid for the socket's life (removed in Drop), `text` is
+        // NUL-terminated and `bound` writable for the call, under the NO_SYS single-thread
+        // contract every caller of this crate is already bound by.
+        let answer = unsafe {
+            lwip_sys::wz_lwip_udp_bind_netif(
+                self.inner.pcb.as_ptr(),
+                text.as_ptr().cast(),
+                &mut bound,
+            )
+        };
+        match answer {
+            0 => Ok(bound),
+            1..=3 => Err(LinkError::NoInterface),
+            err => Err(LinkError::BindFailed(err as i8)),
+        }
+    }
+
     /// Send a datagram to `dst_addr:dst_port`. `dst_addr` is treated
     /// as already in network byte order (matching lwIP's
     /// `ip4_addr_t::addr` shape). For convenience constructors see
@@ -1653,6 +1696,34 @@ mod smoke {
         std::assert_eq!(names([127, 0, 0, 1]), ["lo0"]);
         std::assert!(names([192, 0, 2, 1]).is_empty());
         std::assert!(names([0, 0, 0, 0]).iter().any(|name| name == "lo0"));
+    }
+
+    /// A name lwIP lists no netif by, one longer than a netif's name takes, and the loop netif
+    /// with its link down are each refused as no interface, as zenoh-pico refuses them, and the
+    /// socket stays bound where it was: a datagram to it on the loopback still arrives. The loop
+    /// netif with its link up (the CONTROL) is bound, at its address. Turned red by a bind that
+    /// passes over a netif it cannot send by, or a refusal that leaves the socket unbound.
+    #[test]
+    fn a_socket_is_refused_a_netif_it_cannot_bind_out_of() {
+        let (_serial, link) = crate::lwip_test_link();
+        let port: u16 = 47_621;
+        let mut sock: LwipUdpSocket<64, 4> = crate::test_bind::bind(&link, port).expect("bind");
+        std::assert_eq!(sock.bind_to_netif("zz9"), Err(LinkError::NoInterface));
+        std::assert_eq!(sock.bind_to_netif("lo0lo0"), Err(LinkError::NoInterface));
+        set_all_netif_links(false);
+        let down = sock.bind_to_netif("lo0");
+        set_all_netif_links(true);
+        std::assert_eq!(down, Err(LinkError::NoInterface));
+
+        sock.send_to(ipv4_addr_loopback(), port, b"kept")
+            .expect("send");
+        link.poll_loopback();
+        std::assert_eq!(
+            sock.try_recv().expect("still bound").data.as_slice(),
+            b"kept"
+        );
+        std::assert_eq!(sock.bind_to_netif("lo0"), Ok(ipv4_addr_loopback()));
+        std::assert_eq!(sock.local_port(), port);
     }
 
     #[test]

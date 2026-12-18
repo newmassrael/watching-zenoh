@@ -49,7 +49,7 @@ use crate::atomic::{fence, AtomicU32, Ordering};
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
 use crate::dial::{Begun, BegunDial, DialStart};
-use crate::link_cells::{CountKind, FaceHeld, FaceParts, OneTask};
+use crate::link_cells::{CountKind, FaceParts, OneTask};
 #[cfg(feature = "dial-in-flight")]
 use crate::session_drive::DialBegun;
 use crate::session_drive::{
@@ -742,15 +742,20 @@ type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
 /// of them took, and no more room ([`FaceSite::KEEPS_READER_IN_PLACE`]).
 enum InPlace<P: WireParts> {
     /// The parts of the face's link.
-    Parts(FaceHeld<P>),
+    Parts(P),
     /// No parts: the reader of the row's links, where the row was told it or its last parts gave
     /// it.
     Gone(Option<core::task::Waker>),
 }
 
+// SAFETY: what keeps the parts from being `Send` is handles whose every other holder is a part of
+// the same parts and which they hand none of out (`FaceParts`), and the place's lock lets one
+// thread at a time reach them; a waker is `Send`.
+unsafe impl<P: WireParts> Send for InPlace<P> {}
+
 /// The parts the place `place` holds, if it holds any.
 #[inline(always)]
-fn parts_in<P: WireParts>(place: &mut InPlace<P>) -> Option<&mut FaceHeld<P>> {
+fn parts_in<P: WireParts>(place: &mut InPlace<P>) -> Option<&mut P> {
     match place {
         InPlace::Parts(held) => Some(held),
         InPlace::Gone(_) => None,
@@ -783,8 +788,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// what a build asserts of the parts it ships, so a place that keeps its reader grows no
     /// face's row.
     pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<InPlace<P>>()
-        == core::mem::size_of::<Option<FaceHeld<P>>>()
-        && core::mem::align_of::<InPlace<P>>() == core::mem::align_of::<Option<FaceHeld<P>>>();
+        == core::mem::size_of::<Option<P>>()
+        && core::mem::align_of::<InPlace<P>>() == core::mem::align_of::<Option<P>>();
 
     /// A place that holds no parts yet, with no change left to it.
     pub fn empty() -> Self {
@@ -802,7 +807,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// Put `parts` in the place, as the face's link is made, and answer the parts it held. What
     /// was left to the link the place held is not the new link's, nor is what it was read to be.
-    pub fn hold(&self, parts: FaceHeld<P>) -> Option<FaceHeld<P>> {
+    pub fn hold(&self, parts: P) -> Option<P> {
         self.place.with_place(|place| {
             self.next.clear(NEXT_CARRIED);
             self.facts.clear();
@@ -833,13 +838,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// holds it now: the placing of a form whose place no other thread holds, made under the one
     /// hold the take of the place is. The parts it held go where they lie, under the hold, and what
     /// was left to the place goes, as does what the last link was read to be.
-    pub fn fill(&self, make: impl FnOnce() -> FaceHeld<P>) {
+    pub fn fill(&self, make: impl FnOnce() -> P) {
         self.place.with_place(|place| self.fill_held(place, make));
     }
 
     /// Put the parts `make` makes in `place`, the place the caller holds ([`Self::fill`]).
     #[inline(always)]
-    fn fill_held(&self, place: &mut InPlace<P>, make: impl FnOnce() -> FaceHeld<P>) {
+    fn fill_held(&self, place: &mut InPlace<P>, make: impl FnOnce() -> P) {
         self.next.clear(NEXT_CARRIED);
         self.facts.clear();
         *place = InPlace::Parts(make());
@@ -847,7 +852,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
     /// the link go with it, and what was left to it; the place keeps the parts' reader.
-    pub fn take(&self) -> Option<FaceHeld<P>> {
+    pub fn take(&self) -> Option<P> {
         self.place.with_place(|place| {
             self.next.clear(NEXT_CARRIED);
             self.facts.clear();
@@ -859,12 +864,12 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// they gave where the place is told to wake one (`Self::TELLS`); `None` when it held none,
     /// the reader it kept left as it was.
     #[inline(always)]
-    fn parts_go(place: &mut InPlace<P>) -> Option<FaceHeld<P>> {
-        let InPlace::Parts(held) = place else {
+    fn parts_go(place: &mut InPlace<P>) -> Option<P> {
+        let InPlace::Parts(parts) = place else {
             return None;
         };
         let reader = if Self::TELLS {
-            held.lend(|parts| parts.reader().cloned())
+            parts.reader().cloned()
         } else {
             None
         };
@@ -877,14 +882,14 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Lend the parts to `f`, waiting for whatever holds the place now ([`PlaceLock::with_place`]),
     /// the change left to the place carried out as the lend takes it and as it lets go. `None`,
     /// with `f` not run, while the place holds no parts, or the change let them go.
-    pub fn lend<U>(&self, f: impl FnOnce(&mut FaceHeld<P>) -> U) -> Option<U> {
+    pub fn lend<U>(&self, f: impl FnOnce(&mut P) -> U) -> Option<U> {
         let mut held = self.taken();
         let answer = parts_in(&mut held).map(f);
         self.let_go(held);
         answer
     }
 
-    /// Tell the place's facts what a write through `held`, the parts lent from this site, begun
+    /// Tell the place's facts what a write through `parts`, the parts lent from this site, begun
     /// at `mark` ([`SiteFacts::write_mark`]), left: whether the link owes its stack a write now
     /// ([`SiteFacts::wrote`]). Every holder that may write the link tells it as it lets go;
     /// nothing is told while the read has the link's send half, as its step's tell follows
@@ -892,13 +897,12 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// ([`WireParts::reader`]), whose wait under way was made for input alone: it waits for the
     /// link's room from then on and writes the rest, which no other holder need ever come to do.
     #[inline]
-    pub fn tell_written(&self, mark: WriteMark, held: &mut FaceHeld<P>) {
-        let facts = &self.facts;
-        held.lend(|parts| tell_parts(parts, facts, mark));
+    pub fn tell_written(&self, mark: WriteMark, parts: &P) {
+        tell_parts(parts, &self.facts, mark);
     }
 
     /// [`Self::lend`] that waits for nothing ([`PlaceLock::try_with_place`]).
-    pub fn try_lend<U>(&self, f: impl FnOnce(&mut FaceHeld<P>) -> U) -> Lend<U> {
+    pub fn try_lend<U>(&self, f: impl FnOnce(&mut P) -> U) -> Lend<U> {
         let Some(mut held) = self.taken_if_free() else {
             // Whoever holds the place makes a change left to it as it lets go.
             return Lend::Held;
@@ -1110,7 +1114,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Carry out the change `next` on the parts `place` holds, if any.
     #[inline(always)]
     fn carry_out(&self, place: &mut InPlace<P>, next: u8) {
-        let Some(held) = parts_in(place) else {
+        let Some(parts) = parts_in(place) else {
             // A tell left while the place held no parts wakes the reader the place keeps: the
             // reader of its row's links, which a placing that found the place held waits on.
             if Self::TELLS && next & NEXT_TELL != 0 {
@@ -1121,11 +1125,11 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             return;
         };
         if next & NEXT_CLOSE != 0 {
-            close_held(held, &self.facts);
+            close_held(parts, &self.facts);
         }
         // Only a kind another thread's send holds is told (`Self::tell_reader_or_next`).
         if Self::TELLS && next & NEXT_TELL != 0 {
-            held.lend(|parts| wake_reader(parts));
+            wake_reader(parts);
         }
         if next & NEXT_EMPTY != 0 {
             self.facts.clear();
@@ -1193,7 +1197,7 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
     /// Put the parts `make` makes in the place, as the face's link is placed: the parts it held go
     /// where they lie, and what was left to the place goes, as does what the last link was read to
     /// be.
-    pub fn fill(&mut self, make: impl FnOnce() -> FaceHeld<P>) {
+    pub fn fill(&mut self, make: impl FnOnce() -> P) {
         let place: &mut InPlace<P> = &mut self.hold;
         self.site.fill_held(place, make);
     }
@@ -1212,16 +1216,10 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// A send on the link as a value ([`SiteSend`]): a hold of the parts that waits for whatever
     /// holds the place now and carries out the change left to the place as it takes it and as it
     /// drops, as a lend of them does. `None` while the place holds no parts.
-    ///
-    /// # Safety
-    ///
-    /// What [`FaceHeld::lend`]'s `Send` bounds keep is the caller's to keep while it holds the
-    /// send: no handle on a cell of the link made from the send part outlives the send, and no
-    /// handle made outside the parts is put into them.
     // Out of line, as the send's drop is: every operation's hold of a face and every leg of a
     // publish take the place through this one body.
     #[inline(never)]
-    pub unsafe fn hold_send(&self) -> Option<SiteSend<'_, K, P>> {
+    pub fn hold_send(&self) -> Option<SiteSend<'_, K, P>> {
         let mut held = self.place.hold_place();
         self.carry_next(&mut held);
         if parts_in(&mut held).is_none() {
@@ -1241,11 +1239,7 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// [`Self::hold_send`] that waits for nothing ([`PlaceLock::try_hold_place`]): the send,
     /// [`Lend::Empty`] while the place holds no parts, and [`Lend::Held`] while another thread
     /// holds the place or the calling thread is inside a hold of it.
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::hold_send`].
-    pub unsafe fn try_hold_send(&self) -> Lend<SiteSend<'_, K, P>> {
+    pub fn try_hold_send(&self) -> Lend<SiteSend<'_, K, P>> {
         let Some(mut held) = self.place.try_hold_place() else {
             return Lend::Held;
         };
@@ -1279,9 +1273,7 @@ impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
         let place: &mut InPlace<P> = &mut self.held;
-        // SAFETY: what a lend's `Send` bounds keep is the holder's to keep while it holds the send
-        // (`FaceSite::hold_send`'s contract).
-        parts_in(place).map(|parts| unsafe { parts.parts_mut() }.tx())
+        parts_in(place).map(SendParts::tx)
     }
 }
 
@@ -1301,21 +1293,19 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     }
 }
 
-/// Close the link of the parts `held` holds ([`FaceSite::carry_next`]). Out
+/// Close the link of `parts` ([`FaceSite::carry_next`]). Out
 /// of line and cold: a close is left only where the place was found held, so every hold of a site
 /// keeps inline only its look at the word.
 #[cold]
 #[inline(never)]
 // A close writes the link (it tells the peer), so what it left owed is told to the site's facts as
 // a send's is (`FaceSite::tell_written`).
-fn close_held<P: WireParts>(held: &mut FaceHeld<P>, facts: &SiteFacts) {
+fn close_held<P: WireParts>(parts: &P, facts: &SiteFacts) {
     let mark = facts.write_mark();
-    held.lend(move |parts| {
-        if let Some(link) = parts.link() {
-            link.close();
-        }
-        tell_parts(parts, facts, mark);
-    });
+    if let Some(link) = parts.link() {
+        link.close();
+    }
+    tell_parts(parts, facts, mark);
 }
 
 /// Tell `facts` what a write through `parts` begun at `mark` left ([`FaceSite::tell_written`]).
@@ -8926,8 +8916,7 @@ mod tests {
         assert_eq!(core::mem::size_of_val(&site.next), 0, "no word kept");
         assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
         {
-            // SAFETY: the test keeps no handle of the parts past a send.
-            let mut send = unsafe { site.hold_send() }.expect("a free place is held");
+            let mut send = site.hold_send().expect("a free place is held");
             send.tx()
                 .expect("the held parts' send part")
                 .fetch_add(10, Ordering::SeqCst);
@@ -8937,9 +8926,8 @@ mod tests {
         assert_eq!(ended.load(Ordering::SeqCst), 1, "the close told at once");
         assert!(holds_parts(&site), "CONTROL: a close lets no parts go");
         site.empty_or_next();
-        // SAFETY: as above.
         assert!(
-            unsafe { site.hold_send() }.is_none(),
+            site.hold_send().is_none(),
             "no send reaches the parts let go of"
         );
         assert_eq!(
@@ -9145,13 +9133,13 @@ mod tests {
 
     /// Parts holding an established wire that holds input, its aborts counted in `aborted` and
     /// its ends in `ended`.
-    fn held_parts(aborted: &Rc<Cell<u32>>, ended: &Ended) -> FaceHeld<ApartParts> {
+    fn held_parts(aborted: &Rc<Cell<u32>>, ended: &Ended) -> ApartParts {
         sent_parts(aborted, ended, &Ended::default())
     }
 
     /// [`held_parts`] whose send part is `sent`, the count a test's send adds to.
-    fn sent_parts(aborted: &Rc<Cell<u32>>, ended: &Ended, sent: &Ended) -> FaceHeld<ApartParts> {
-        let parts = ApartParts(
+    fn sent_parts(aborted: &Rc<Cell<u32>>, ended: &Ended, sent: &Ended) -> ApartParts {
+        ApartParts(
             Some(ApartWire {
                 holds: true,
                 owes: false,
@@ -9160,9 +9148,7 @@ mod tests {
                 ended: alloc::sync::Arc::clone(ended),
             }),
             alloc::sync::Arc::clone(sent),
-        );
-        // SAFETY: no handle on a cell of the parts lives outside them.
-        unsafe { FaceHeld::gathered(parts) }
+        )
     }
 
     /// Whether the place holds parts, read by a lend of it.
@@ -9196,10 +9182,7 @@ mod tests {
             at.close();
             at.close();
             site.empty_or_next();
-            (
-                ended.load(Ordering::SeqCst),
-                held.lend(|parts| parts.0.is_some()),
-            )
+            (ended.load(Ordering::SeqCst), held.0.is_some())
         });
         assert_eq!(
             inside,
@@ -9317,7 +9300,7 @@ mod tests {
             placing.fill(|| sent_parts(&aborted, &ended, &sent));
         }
         assert_eq!(
-            site.try_lend(|held| held.lend(|parts| parts.0.is_some())),
+            site.try_lend(|parts| parts.0.is_some()),
             Lend::Lent(true),
             "the parts the placing put in"
         );
@@ -9371,15 +9354,10 @@ mod tests {
     fn a_send_held_as_a_value_makes_what_was_left_as_it_drops() {
         let (aborted, ended, sent) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
-        // SAFETY: the test keeps no handle of the parts past a send.
-        assert!(
-            unsafe { site.hold_send() }.is_none(),
-            "an empty place holds no send"
-        );
+        assert!(site.hold_send().is_none(), "an empty place holds no send");
         assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
         {
-            // SAFETY: as above.
-            let mut send = unsafe { site.hold_send() }.expect("a free place is held");
+            let mut send = site.hold_send().expect("a free place is held");
             send.tx()
                 .expect("the held parts' send part")
                 .fetch_add(10, Ordering::SeqCst);
@@ -9398,17 +9376,12 @@ mod tests {
             !holds_parts(&site),
             "the parts let go of as the send let go"
         );
-        // SAFETY: as above.
-        assert!(
-            unsafe { site.hold_send() }.is_none(),
-            "and no send reaches them after"
-        );
+        assert!(site.hold_send().is_none(), "and no send reaches them after");
         assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
         // A let go left while another held the place, made by the next to take it.
         site.next.set(NEXT_EMPTY);
-        // SAFETY: as above.
         assert!(
-            matches!(unsafe { site.try_hold_send() }, Lend::Empty),
+            matches!(site.try_hold_send(), Lend::Empty),
             "a send that takes a place left to be let go of reaches no parts"
         );
         assert_eq!(sent.load(Ordering::SeqCst), 10, "and writes nothing");
@@ -9527,8 +9500,7 @@ mod tests {
         let at = placed.wire();
         assert_eq!(at.look(), WireLook::Quiet, "an empty place looks quiet");
         let parts = ApartParts(Some(wire(true, true)), Ended::default());
-        // SAFETY: no handle on a cell of the parts lives outside them.
-        assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+        assert!(site.hold(parts).is_none());
         assert_eq!(
             at.look(),
             WireLook::Quiet,
@@ -9870,9 +9842,9 @@ mod tests {
 
     /// The parts numbered `number`, counting their drops in `dropped`, made as a placement makes
     /// them.
-    fn numbered(number: u32, dropped: &Ended) -> impl FnOnce() -> FaceHeld<NumberedParts> {
+    fn numbered(number: u32, dropped: &Ended) -> impl FnOnce() -> NumberedParts {
         let dropped = Ended::clone(dropped);
-        move || FaceHeld::gather(move || NumberedParts { number, dropped })
+        move || NumberedParts { number, dropped }
     }
 
     /// Parts a placing makes in the place are the ones read from it, and the parts it held before
@@ -9883,8 +9855,7 @@ mod tests {
     fn parts_made_in_the_place_retire_the_last_once_and_are_the_ones_read() {
         let (first, second) = (Ended::default(), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, NumberedParts>::empty();
-        let number =
-            |site: &FaceSite<_, NumberedParts>| site.lend(|held| held.lend(|parts| parts.number));
+        let number = |site: &FaceSite<_, NumberedParts>| site.lend(|parts| parts.number);
         assert_eq!(number(&site), None, "CONTROL: an empty place lends nothing");
 
         site.hold_for_placing().fill(numbered(1, &first));
@@ -9964,13 +9935,9 @@ mod tests {
     #[test]
     fn parts_dropped_in_place_find_their_place_held() {
         let site = TryingSite::empty();
-        let trying = |found: &Ended| {
-            let parts = TryingParts {
-                site: &site,
-                found: Ended::clone(found),
-            };
-            // SAFETY: the parts hold no handle on a cell of a link.
-            unsafe { FaceHeld::gathered(parts) }
+        let trying = |found: &Ended| TryingParts {
+            site: &site,
+            found: Ended::clone(found),
         };
 
         let in_place = Ended::default();
@@ -10040,7 +10007,7 @@ mod tests {
     fn a_send_tells_its_place_what_it_left_owed_as_it_lets_go() {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         let owing = |owes| {
-            let parts = ApartParts(
+            ApartParts(
                 Some(ApartWire {
                     holds: false,
                     owes,
@@ -10049,9 +10016,7 @@ mod tests {
                     ended: Ended::default(),
                 }),
                 Ended::default(),
-            );
-            // SAFETY: no handle on a cell of the parts lives outside them.
-            unsafe { FaceHeld::gathered(parts) }
+            )
         };
         assert!(site.hold(owing(true)).is_none());
         assert!(
@@ -10059,8 +10024,7 @@ mod tests {
             "CONTROL: a link given to the place owes nothing yet"
         );
         {
-            // SAFETY: the test keeps no handle of the parts past the send.
-            let _send = unsafe { site.hold_send() }.expect("a free place is held");
+            let _send = site.hold_send().expect("a free place is held");
         }
         assert!(site.facts().owes_write(), "the write the send left owed");
         assert!(site.hold(owing(false)).is_some());
@@ -10070,8 +10034,7 @@ mod tests {
         );
         site.facts().wrote(site.facts().write_mark(), true);
         {
-            // SAFETY: as above.
-            let _send = unsafe { site.hold_send() }.expect("a free place is held");
+            let _send = site.hold_send().expect("a free place is held");
         }
         assert!(
             !site.facts().owes_write(),
@@ -10125,7 +10088,7 @@ mod tests {
         let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
         let wakes = || told.0.load(Ordering::SeqCst);
         let owing = |owes| {
-            let parts = ReadParts(
+            ReadParts(
                 ApartWire {
                     holds: false,
                     owes,
@@ -10135,13 +10098,10 @@ mod tests {
                 },
                 core::task::Waker::from(alloc::sync::Arc::clone(&told)),
                 Ended::default(),
-            );
-            // SAFETY: no handle on a cell of the parts lives outside them.
-            unsafe { FaceHeld::gathered(parts) }
+            )
         };
         let send = |before: u32| {
-            // SAFETY: the test keeps no handle of the parts past the send.
-            let held = unsafe { site.hold_send() }.expect("a free place is held");
+            let held = site.hold_send().expect("a free place is held");
             assert_eq!(wakes(), before, "nothing told before the send is over");
             drop(held);
         };
@@ -10187,13 +10147,10 @@ mod tests {
             core::task::Waker::from(alloc::sync::Arc::clone(&told)),
             Ended::default(),
         );
-        // SAFETY: no handle on a cell of the parts lives outside them.
-        assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+        assert!(site.hold(parts).is_none());
         {
-            // SAFETY: the test keeps no handle of the parts past the send.
-            let send = unsafe { site.hold_send() }.expect("a free place is held");
-            // SAFETY: as above.
-            let tried = unsafe { site.try_hold_send() };
+            let send = site.hold_send().expect("a free place is held");
+            let tried = site.try_hold_send();
             assert!(
                 matches!(tried, Lend::Held),
                 "CONTROL: a read that tries the place finds it held"
@@ -10211,16 +10168,15 @@ mod tests {
             "a tell left on a free place wakes the reader at once"
         );
         {
-            // SAFETY: as above.
-            let _send = unsafe { site.hold_send() }.expect("a free place is held");
+            let _send = site.hold_send().expect("a free place is held");
         }
         assert_eq!(wakes(), 2, "a tell made once is not made again");
     }
 
     /// Parts of a link whose reader `told` counts, held together.
     #[cfg(any(unix, windows))]
-    fn read_parts(told: &alloc::sync::Arc<WakeTally>) -> FaceHeld<ReadParts> {
-        let parts = ReadParts(
+    fn read_parts(told: &alloc::sync::Arc<WakeTally>) -> ReadParts {
+        ReadParts(
             ApartWire {
                 holds: false,
                 owes: false,
@@ -10230,9 +10186,7 @@ mod tests {
             },
             core::task::Waker::from(alloc::sync::Arc::clone(told)),
             Ended::default(),
-        );
-        // SAFETY: no handle on a cell of the parts lives outside them.
-        unsafe { FaceHeld::gathered(parts) }
+        )
     }
 
     /// A tell left while the place, which holds no parts, is held on this thread (as a send that
@@ -10282,8 +10236,7 @@ mod tests {
         );
         assert!(site.hold(read_parts(&told)).is_none());
         {
-            // SAFETY: the test keeps no handle of the parts past the send.
-            let send = unsafe { site.hold_send() }.expect("a free place is held");
+            let send = site.hold_send().expect("a free place is held");
             site.empty_or_next();
             assert!(site.holds_next(), "the let go left to the send");
             drop(send);
@@ -10343,8 +10296,7 @@ mod tests {
             }),
             Ended::default(),
         );
-        // SAFETY: no handle on a cell of the parts lives outside them.
-        assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+        assert!(site.hold(parts).is_none());
         assert!(site.lend(|_| ()).is_some());
         assert!(
             !site.facts().owes_write(),
@@ -10411,14 +10363,12 @@ mod tests {
             }),
             Ended::default(),
         );
-        // SAFETY: no handle on a cell of the parts lives outside them.
-        assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+        assert!(site.hold(parts).is_none());
         let facts = site.facts();
         // The read's step, begun while a send holds the place and writes the link, tells as the
         // send writes, and the send lets go having written every byte.
         let read_through = |tell: &dyn Fn(WriteMark)| {
-            // SAFETY: the test keeps no handle of the parts past the send.
-            let send = unsafe { site.hold_send() }.expect("a free place is held");
+            let send = site.hold_send().expect("a free place is held");
             sending.set(true);
             tell(facts.write_mark());
             sending.set(false);
@@ -10581,10 +10531,7 @@ mod tests {
     /// A row of a [`SiteFace`] that lives as long as the test's records, its place holding
     /// `parts` and its link ended by `end`.
     #[cfg(any(unix, windows))]
-    fn site_face_row(
-        parts: Option<FaceHeld<ApartParts>>,
-        end: &Rc<HeldEnd>,
-    ) -> &'static SiteFaceRow {
+    fn site_face_row(parts: Option<ApartParts>, end: &Rc<HeldEnd>) -> &'static SiteFaceRow {
         let site: &'static FaceSite<crate::sync::Shared, ApartParts> =
             Box::leak(Box::new(FaceSite::empty()));
         if let Some(parts) = parts {
@@ -15117,8 +15064,7 @@ mod tests {
                 let (taken, done) = (Parker::new(), Parker::new());
                 scope(|threads| {
                     threads.spawn(|| {
-                        // SAFETY: the test keeps no handle of the parts past the send.
-                        let mut send = unsafe { site.hold_send() }.expect("the place holds parts");
+                        let mut send = site.hold_send().expect("the place holds parts");
                         taken.unpark();
                         done.park();
                         if let Some(tx) = send.tx() {
@@ -15140,8 +15086,7 @@ mod tests {
                     1,
                     "the last parts written by the send that held them"
                 );
-                // SAFETY: as above.
-                let mut send = unsafe { site.hold_send() }.expect("the parts placed");
+                let mut send = site.hold_send().expect("the parts placed");
                 send.tx()
                     .expect("the placed parts' send part")
                     .fetch_add(1, Ordering::SeqCst);
@@ -15192,10 +15137,8 @@ mod tests {
                         core::task::Waker::from(alloc::sync::Arc::clone(&reader)),
                         Ended::default(),
                     );
-                    // SAFETY: no handle on a cell of the parts lives outside them.
-                    assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
-                    // SAFETY: the test keeps no handle of the parts past the send.
-                    let send = unsafe { site.hold_send() }.expect("the place holds parts");
+                    assert!(site.hold(parts).is_none());
+                    let send = site.hold_send().expect("the place holds parts");
                     let sleeps = Parker::new();
                     scope(|threads| {
                         let (reader, sleeps) = (&reader, &sleeps);
@@ -15239,16 +15182,11 @@ mod tests {
                     core::task::Waker::from(alloc::sync::Arc::clone(&reader)),
                     Ended::default(),
                 );
-                // SAFETY: no handle on a cell of the parts lives outside them.
-                assert!(site.hold(unsafe { FaceHeld::gathered(parts) }).is_none());
+                assert!(site.hold(parts).is_none());
                 drop(site.take());
                 scope(|threads| {
                     threads.spawn(|| {
-                        // SAFETY: the test keeps no handle of the parts past the send.
-                        assert!(
-                            unsafe { site.hold_send() }.is_none(),
-                            "the place holds no parts"
-                        );
+                        assert!(site.hold_send().is_none(), "the place holds no parts");
                     });
                     match site.try_hold_for_placing() {
                         Some(placing) => drop(placing),

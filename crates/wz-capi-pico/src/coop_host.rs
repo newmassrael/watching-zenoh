@@ -64,6 +64,7 @@ mod os_host {
     /// families are reached.
     pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
         Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
+            .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>()
     }
 
@@ -266,6 +267,7 @@ mod zephyr_host {
     /// kept alive as the session's `policy` states `tcp-keepalive`.
     pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
         Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
+            .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>()
     }
 

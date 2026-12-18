@@ -152,13 +152,18 @@ The peers family is WW-R1's and the read-turn lane's (`Session::place_link_sessi
    of a statechart; otherwise it waits for that, and lands with the restated properties and the
    two alterations in one commit.
 
-   It waits (read on SCE's origin/main `faeb18764bf`, 2026-12-18). SCE's ADR 0172 decides the
-   reading (D6, amended 2026-11-30): the model chooses each input anew as each turn opens and
-   `_x.now_ms` never below the last turn's, which is the moving `heard_ms` this step asks for, and
-   every lane's runtime samples the inputs and the clock (its steps 2 to 5 and 7). Its model
-   generator still refuses an input and `_x.now_ms` in a `sce-static` document by name: their
-   translation comes after ADR 0156's order steps 2a to 2c. E1 is built once that translation is in
-   SCE's pin; the restated properties are wz's and are written with it.
+   SCE's model is built for it (read on SCE's origin/main `0f085dd09f4`, 2026-12-18). ADR 0172
+   decides the reading (D6, amended 2026-11-30): the model chooses each input anew as each turn
+   opens and `_x.now_ms` never below the last turn's, which is the moving `heard_ms` this step asks
+   for. A document that declares `<sce:sampled data="_x.now_ms">` has its model take the instant as
+   the turn's input, a field chosen as each turn opens from the moments named and never below the
+   last (built 2026-12-08), and an input's values are named the same way (built 2026-12-07); a read
+   of either with nothing named is refused by name (`INPUT`, `INSTANT`,
+   `sce-build/src/formal/document_model.rs`). ADR 0156's order steps 2a and 2b are built
+   (`sce-codegen model` translates a `sce-static` document, its status amended 2026-12-17), 2c in
+   part: what is not translated yet is refused by name through the closed list `Construct`. E1's
+   code is written once wz's SCE pin is past that commit, with the restated properties, which are
+   wz's, and the two alterations in one commit.
 2. **E2, at the SCE pin move that compiles it.** The chart moves up beside the four documents it
    replaces, and in that one commit the four documents, their generated forms, the bodies of section
    3 and the hand reading of the deadlines are deleted (6.10 item 5: no image carries both).
