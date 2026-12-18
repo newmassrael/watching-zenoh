@@ -19,7 +19,7 @@
 //! (P3).
 
 use alloc::vec::Vec;
-use core::mem::{ManuallyDrop, MaybeUninit};
+use core::mem::ManuallyDrop;
 
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
@@ -27,14 +27,15 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Sto
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
-use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
+use wz_session_core::face_table::{self, FaceTable};
 use wz_session_core::link::LostCause;
 #[cfg(feature = "link-takeover")]
 use wz_session_core::link_admission::{held_link, TakesOver};
 #[cfg(feature = "listen")]
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
-use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
+use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole};
 use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::peer_row::{PeerParts, PeerRow};
 #[cfg(feature = "listen")]
 use wz_session_core::policy::{CrossingLinks, LinkTieOrder};
 #[cfg(feature = "listen")]
@@ -274,7 +275,7 @@ pub struct LinkLoss {
 }
 
 /// What the session's record of a face keeps of what the link placed at the face counts
-/// ([`FaceRecord::Placed`]), read with nothing of the link's place held: the reading the session
+/// ([`PeerParts::Placed`]), read with nothing of the link's place held: the reading the session
 /// retires a link it lets go of by (`resource-snapshot`), and what the link lost
 /// (`link-loss-count`).
 pub trait LinkCounts {
@@ -300,7 +301,7 @@ pub trait LinkCounts {
 /// `lifetime-counts` — what the link placed at a face, as `link` holds it, has counted so far,
 /// while it holds one that keeps a count.
 #[cfg(feature = "lifetime-counts")]
-fn totaled<W: LinkCounts, D, M>(link: &Link<W, D, M>) -> Option<LinkTotals> {
+fn totaled<W: LinkCounts, M>(link: &Link<W, M>) -> Option<LinkTotals> {
     link.placed().and_then(LinkCounts::link_totals)
 }
 
@@ -308,131 +309,103 @@ fn totaled<W: LinkCounts, D, M>(link: &Link<W, D, M>) -> Option<LinkTotals> {
 /// it holds one: a link counts from the moment it is put in, its handshake included, until it is
 /// let go of.
 #[cfg(feature = "resource-snapshot")]
-fn counted<W: LinkCounts, D, M>(link: &Link<W, D, M>) -> Option<BuildMessageReading> {
+fn counted<W: LinkCounts, M>(link: &Link<W, M>) -> Option<BuildMessageReading> {
     link.placed().map(LinkCounts::message_reading)
 }
 
-/// One face as the session keeps it: the face's number and its link, beside whatever else the
-/// session keeps of the face. The supervisor reads and replaces the link alone, and reads the
-/// link's wire off what the record keeps of it ([`PlacedWire`]).
-pub trait FaceRecord<N: CountKind = OneTask>: 'static {
-    /// What the face keeps of its link while the link is up or in its handshake: what the session
-    /// owns of it ([`PlacedLink`]), the link's parts lying apart from the session's state, or, for
-    /// a record whose link lies in it, the link's wire itself.
-    type Placed: LinkCounts + PlacedWire;
-
+/// What the supervisor reads of a face's row beside its fields ([`PeerRow`]): the engine's parts
+/// of the row, and what the engine says of a face that the row's fields do not. The supervisor
+/// reads and replaces the row's link alone, and reads the link's wire off what the row keeps of it
+/// ([`PlacedWire`]).
+pub trait PeerLink<N: CountKind = OneTask>:
+    PeerParts<
+        Placed: LinkCounts + PlacedWire,
+        Opened: Default,
+        Replay: Default,
+        Facts: Default,
+        Ingress: Default,
+        Lost: Default,
+    > + Sized
+{
     /// What the drive loop pumps for the face's link, which a dial under way makes, and how
     /// whatever reads the link shares it ([`SharedPump`]): a dial answers with the two handles
     /// on the link, and the sink's type is the one the pump names.
     type Pump: SharedPump<N>;
 
-    /// A dial under way of the face's link ([`SessionLinks::Dial`]).
-    type Dial: 'static;
-
-    /// The face's row of the session core, which its place holds beside the record: the face's
-    /// number and the life of its link lie there.
-    type Row: 'static;
-
-    /// What the face's watchers are still to be told of it, which its place holds beside the
-    /// record and the row.
-    type Told: 'static;
-
-    /// The number of the face, read off its row `row`.
-    fn id(&self, row: &Self::Row) -> Option<FaceId>;
-
-    /// The face's link.
-    fn link(&self) -> &Link<Self::Placed, Self::Dial, Self::Held>;
-
-    /// The face's link, to replace.
-    fn link_mut(&mut self) -> &mut Link<Self::Placed, Self::Dial, Self::Held>;
-
-    /// The life of the face's link, in its row `row`: where it stands, the one state of it the
-    /// session keeps.
-    fn life<'a>(&'a self, row: &'a Self::Row) -> Option<&'a UnicastLink>;
-
-    /// End the open's retry of the face's link, in its row `row` ([`UnicastLink::end_retry`]):
-    /// a setting beside the life's moves, which moves no count of them.
-    fn end_retry(&mut self, row: &mut Self::Row);
-
     /// What owns a link the face's dial made, as the face is handed it for its handshake: its two
     /// handles where the link lies in a cell of its own ([`OpenedLink`]), or what owns it in a
     /// place of the session's (`MadeHold::Made`).
-    type Made;
+    type MadeBy;
 
-    /// What the face's link holds of a link made for it whose handshake is not begun
-    /// ([`Link::Made`]): the link and what the record keeps of its endpoint. A record that keeps
-    /// no made link names `Infallible`.
-    type Held;
-
-    /// Hold `made`, the link the face's dial made, for its handshake, as the face's link
-    /// ([`Link::Made`]): made to the endpoint `named` names apart, or to the session's own its
-    /// life dials where it names none. A face whose link holds it reads as the dial made at its
-    /// next read while its life still dials ([`LinkSupervisor::read_face`]).
-    fn hold_made(&mut self, made: Self::Made, named: DialNamed);
+    /// Hold `made`, the link the face's dial made, in `row` for its handshake: made to the
+    /// endpoint `named` names apart, or to the session's own its life dials where it names none.
+    /// A face whose link holds it reads as the dial made at its next read while its life still
+    /// dials ([`LinkSupervisor::read_face`]).
+    fn hold_made(row: &mut PeerRow<Self>, made: Self::MadeBy, named: DialNamed);
 
     /// `link-loss-count` — what the face's link lost in its life ([`LinkLoss`]), handed as the
     /// face lets the link go ([`LinkSupervisor::put_link`], [`LinkSupervisor::put_dial`]): a
     /// face that dials again holds the link of each life in turn, each counting from zero, so what
     /// the face lost over them is what it was handed and what its link holds now. Provided as
-    /// keeping nothing, for a record that keeps no such count.
+    /// keeping nothing, for a row that keeps no such count.
     #[cfg(feature = "link-loss-count")]
-    fn life_lost(&mut self, loss: LinkLoss) {
-        let _ = loss;
+    fn life_lost(row: &mut PeerRow<Self>, loss: LinkLoss) {
+        let _ = (row, loss);
     }
 
     /// Whether the face holds the departure of its lost link untold to the session's watchers of
-    /// its faces, as its place's told mark `told` says: the dial role's face dials again only once
-    /// it does not, so its one place never holds the next arrival beside that departure. A record
+    /// its faces, as its row's told mark `told` says: the dial role's face dials again only once
+    /// it does not, so its one place never holds the next arrival beside that departure. A row
     /// whose faces nothing watches holds none, the provided answer.
     #[cfg(feature = "connectivity")]
-    fn owes_departure(&self, told: &Self::Told) -> bool {
+    fn owes_departure(told: &Self::Told) -> bool {
         let _ = told;
         false
     }
 
-    /// What a look at the face reads of the departure of its lost link
-    /// ([`UnicastLink::read_departure`]): the input that dials the dial role's face again.
-    #[cfg(feature = "connectivity")]
-    fn read_departure(&self, row: &Self::Row, told: &Self::Told) -> LinkInput {
-        self.life(row).map_or(LinkInput::Tick, |life| {
-            life.read_departure(|| self.owes_departure(told))
-        })
-    }
-
-    /// What the face keeps of its link while the link is established, whether or not the session's
-    /// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
-    /// over.
-    fn established(&self, row: &Self::Row) -> Option<&Self::Placed> {
-        if self
-            .life(row)
-            .is_some_and(|life| life.phase() == LinkPhase::Up)
-        {
-            self.link().placed()
-        } else {
-            None
-        }
-    }
-
     /// What the face keeps of its link while it is established: a face whose link the session's
-    /// sends go through. A record whose established link the sends do not go through, one that
-    /// carries another record's face, answers `None`; the provided answer is every established
+    /// sends go through. A row whose established link the sends do not go through, one that
+    /// carries another row's face, answers `None`; the provided answer is every established
     /// link's.
-    fn up(&self, row: &Self::Row) -> Option<&Self::Placed> {
-        self.established(row)
+    fn up(row: &PeerRow<Self>) -> Option<&Self::Placed> {
+        established(row)
     }
 
     /// The wire of the face's link while it is up ([`Self::up`]).
-    fn up_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
-        self.up(row).map(PlacedWire::wire)
-    }
-
-    /// The wire of the face's link while it is established ([`Self::established`]).
-    fn established_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
-        self.established(row).map(PlacedWire::wire)
+    fn up_wire(row: &PeerRow<Self>) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
+        Self::up(row).map(PlacedWire::wire)
     }
 }
 
-/// What a face's record keeps of its placed link ([`FaceRecord::Placed`]), read as the link's wire:
+/// What the row keeps of its link while the link is established, whether or not the session's
+/// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
+/// over.
+pub fn established<K: PeerParts>(row: &PeerRow<K>) -> Option<&K::Placed> {
+    if row.life.phase() == LinkPhase::Up {
+        row.link.placed()
+    } else {
+        None
+    }
+}
+
+/// The wire of the row's link while it is established ([`established`]).
+pub fn established_wire<K: PeerParts>(
+    row: &PeerRow<K>,
+) -> Option<<K::Placed as PlacedWire>::Wire<'_>>
+where
+    K::Placed: PlacedWire,
+{
+    established(row).map(PlacedWire::wire)
+}
+
+/// What a look at the face of `row` reads of the departure of its lost link
+/// ([`wz_session_core::link_life::UnicastLink::read_departure`]): the input that dials the dial role's face again.
+#[cfg(feature = "connectivity")]
+fn read_departure<K: PeerLink<N>, N: CountKind>(row: &PeerRow<K>) -> LinkInput {
+    row.life.read_departure(|| K::owes_departure(&row.told))
+}
+
+/// What a face's row keeps of its placed link ([`PeerParts::Placed`]), read as the link's wire:
 /// a view of the place of the row the link was placed from ([`PlacedLink`]), or, for a record whose
 /// link lies in it, the link itself. Read off the record alone, so a walk that reads its faces'
 /// links carries nothing of its own beside the walk.
@@ -2383,65 +2356,42 @@ impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
 }
 
 /// What a face holds for its link: nothing, a dial under way, or the link a dial made or a port
-/// gave. Where the link stands (dialled, in its handshake, up, waiting, standing by) is the face's
-/// life's alone ([`FaceRecord::life`]); this is the I/O that life asks for. A dial under way lies
-/// apart from the face, in the row of the dials its place of the faces' table holds ([`DialRow`]):
-/// a face has one dial at most, and its link is no larger than a handle on a link's place
-/// whatever it holds.
-pub enum Link<W, D, M = core::convert::Infallible> {
-    /// No link: not dialled yet, between two dials, waiting to dial again, or standing by.
-    Idle,
-    /// A dial under way, in its place's row, asked at each move of the face ([`Dial::answer`]).
-    Dialing(DialRow<D>),
-    /// A link made for the face whose handshake is not begun, as the record holds it
-    /// ([`FaceRecord::hold_made`]): the face's one owner of the link from its dial's answer to its
-    /// placing, let go of with any link put in its place. No send goes through it.
-    Made(M),
-    /// A link in its handshake or established, as the record keeps it: the session's sends go
-    /// through it once it is up.
-    Placed(W),
+/// gave, as its row holds it ([`PeerRow::link`]). A dial under way lies in the row's `dial`.
+pub use wz_session_core::peer_row::LinkStage as Link;
+
+/// Reading the wire of a link while it is in its handshake or up ([`PlacedWire`]).
+pub trait LinkWire {
+    /// The wire of the link, as a read borrows it.
+    type Wire<'w>: FaceWire
+    where
+        Self: 'w;
+
+    /// The wire of the link while it is in its handshake or up.
+    fn wire(&self) -> Option<Self::Wire<'_>>;
 }
 
-impl<W, D, M> Link<W, D, M> {
-    /// What the record keeps of the link while it is in its handshake or up.
-    pub fn placed(&self) -> Option<&W> {
-        match self {
-            Link::Placed(placed) => Some(placed),
-            _ => None,
-        }
-    }
-
-    /// The wire of the link while it is in its handshake or up ([`PlacedWire`]).
-    pub fn wire(&self) -> Option<W::Wire<'_>>
+impl<W: PlacedWire, M> LinkWire for Link<W, M> {
+    type Wire<'w>
+        = W::Wire<'w>
     where
-        W: PlacedWire,
-    {
+        Self: 'w;
+
+    fn wire(&self) -> Option<W::Wire<'_>> {
         self.placed().map(PlacedWire::wire)
     }
-
-    /// No link in place of a dial: whether the link was one. The dial lies in its place's row
-    /// and is let go of there (`Dial::let_go_in`), so the link lets go of nothing; any other
-    /// link is left as it is.
-    fn end_dialing(&mut self) -> bool {
-        let Link::Dialing(_) = self else {
-            return false;
-        };
-        *self = Link::Idle;
-        true
-    }
 }
 
-/// That a face's dial under way lies in the row of the dials its place of the faces' table holds
-/// ([`Link::Dialing`], `TablePlace::face_and_row_mut`). Only the supervisor makes one, as it
-/// writes a dial into the row ([`LinkSupervisor::put_dial`]), so a link that is a dial has one in
-/// its row; the dial's type is the row's.
-// A dial (its endpoint's text and the addresses its host resolved to) is far larger than a handle
-// on a link's place. Held in the place beside the face and not in its link, it takes the room it
-// took there, in the memory the table reserved, and the link is as large as a handle.
-pub struct DialRow<D>(core::marker::PhantomData<fn() -> D>);
+/// No link in place of a dial: whether the link was one. The dial lies in its row
+/// (`Dial::let_go_in`), so the link lets go of nothing; any other link is left as it is.
+fn end_dialing<W, M>(link: &mut Link<W, M>) -> bool {
+    let Link::Dialing = link else {
+        return false;
+    };
+    *link = Link::Idle;
+    true
+}
 
-/// The row of the dials at one place of the faces' table (`TablePlace::face_and_row`): the
-/// dial under way of the face at that place, or none.
+/// The dial under way of the face of a row ([`PeerRow::dial`]), or none.
 pub type DialPlace<D> = Option<Dial<D>>;
 
 /// The texts of the endpoints a session dials and listens on, each written once when the session
@@ -3195,12 +3145,11 @@ pub type OwingWaits = BoundedVec<
 >;
 
 /// The faces of a session by their places, as the session core's table of its faces holds them:
-/// each place's record of its face ([`TablePlace`]) beside the face's row and what its watchers
-/// are still to be told, the dial role's face at the first place, never taken out, and each face
-/// taken beside it at a place it keeps until it is taken out. The supervisor is behaviour over
-/// this table and holds no face of its own: each of its methods that reads or changes a face is
-/// handed the table.
-pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
+/// each place a face's row ([`PeerRow`]), the dial role's face at the first place, never taken
+/// out, and each face taken beside it at a place it keeps until it is taken out. The supervisor is
+/// behaviour over this table and holds no face of its own: each of its methods that reads or
+/// changes a face is handed the table.
+pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     /// Whether the table holds faces beside the dial role's. One that does not holds that face
     /// alone; what differs by it is said by the provided methods below, each known when compiled.
     const TAKES: bool;
@@ -3243,261 +3192,88 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
         Self::TAKES
     }
 
-    /// The stack's dial each place's row of the dials holds while the face at it dials
-    /// ([`SessionLinks::Dial`]).
-    type Dial;
-
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
 
     /// The kind of face place `at` holds, `None` for a free place or one past the places: what
-    /// says a place is a group's, which holds no face record.
+    /// says a place is a group's, whose row holds no face.
     fn kind(&self, at: usize) -> Option<face_table::FaceKind>;
 
-    /// The face at place `at`, while one holds it.
-    fn face(&self, at: usize) -> Option<&F>;
+    /// The row at place `at`, while it holds a face.
+    fn face(&self, at: usize) -> Option<&PeerRow<K>>;
 
-    /// The face at place `at`, while one holds it, to change.
-    fn face_mut(&mut self, at: usize) -> Option<&mut F>;
+    /// The row at place `at`, while it holds a face, to change.
+    fn face_mut(&mut self, at: usize) -> Option<&mut PeerRow<K>>;
 
-    /// The face at place `at`, while one holds it, with the rest of its place.
-    fn place(&self, at: usize) -> Option<PlaceRef<'_, F, Self::Dial, N>>;
-
-    /// [`Self::place`], to change the face and the rest of its place, each borrowed apart.
-    fn place_mut(&mut self, at: usize) -> Option<PlaceMut<'_, F, Self::Dial, N>>;
-
-    /// Each face with its place and the rest of its place, in the order of their places.
-    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, PlaceRef<'a, F, Self::Dial, N>)>
+    /// Each row that holds a face, with its place, in the order of their places.
+    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerRow<K>)>
     where
-        F: 'a,
-        Self::Dial: 'a;
+        K: 'a;
 
-    /// Each face with its place, in the order of their places.
-    fn placed_faces<'a>(&'a self) -> impl Iterator<Item = (usize, &'a F)>
+    /// The rows that hold a face in the order of their places, the dial role's first.
+    fn faces<'a>(&'a self) -> impl Iterator<Item = &'a PeerRow<K>>
     where
-        F: 'a,
-        Self::Dial: 'a,
+        K: 'a,
     {
-        self.placed().map(|(at, place)| (at, place.face))
+        self.placed().map(|(_, row)| row)
     }
 
-    /// The faces in the order of their places, the dial role's first.
-    fn faces<'a>(&'a self) -> impl Iterator<Item = &'a F>
+    /// [`Self::placed`], to change each row.
+    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerRow<K>)>
     where
-        F: 'a,
-        Self::Dial: 'a,
-    {
-        self.placed().map(|(_, place)| place.face)
-    }
+        K: 'a;
 
-    /// [`Self::placed`], to change each face and the rest of its place.
-    fn placed_mut<'a>(
-        &'a mut self,
-    ) -> impl Iterator<Item = (usize, PlaceMut<'a, F, Self::Dial, N>)>
-    where
-        F: 'a,
-        Self::Dial: 'a;
+    /// The row at place `at`, held by the session and free of a face, to make a face in where it
+    /// lies; `None` at the dial role's place, at a place a face holds, at a group's place, at a
+    /// place the session holds no row at, and past the table.
+    fn vacant(&mut self, at: usize) -> Option<&mut PeerRow<K>>;
 
-    /// The place `at`, held by the session and free of a face, to put a face in or build one in
-    /// where it lies; `None` at the dial role's place, at a place a face holds, at a group's place,
-    /// at a place the session holds no row at, and past the table.
-    fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>>;
-
-    /// Drop the face at `at` where it lies, and its dial, the place's row staying the session's:
-    /// whether one was there. The dial role's is never dropped.
+    /// Let go of the face at `at` where it lies, its link and its dial, the place's row staying
+    /// the session's: whether one was there. The dial role's is never let go of.
     fn free(&mut self, at: usize) -> bool;
 
     /// Let place `at` go, the face it holds with it, as the close of that face's life ends it:
     /// what the end of the session's links leaves of each place but the dial role's, which stays.
     fn let_go_place(&mut self, at: usize);
 
-    /// The faces the table holds beside one of its places ([`Self::split_face`]).
-    type Beside<'a>: Iterator<Item = &'a F> + Clone
+    /// The rows that hold a face beside one of the places ([`Self::split_face`]).
+    type Beside<'a>: Iterator<Item = &'a PeerRow<K>> + Clone
     where
         Self: 'a,
-        F: 'a;
+        K: 'a;
 
-    /// The face at place `at`, while one holds it, to change, with every other face the table
-    /// holds, to read: what a face's own part is written by while the other faces' parts are read.
-    fn split_face(&mut self, at: usize) -> Option<(&mut F, Self::Beside<'_>)>;
+    /// The row at place `at`, while it holds a face, to change, with every other row that holds
+    /// one, to read: what a face's own part is written by while the other faces' parts are read.
+    fn split_face(&mut self, at: usize) -> Option<(&mut PeerRow<K>, Self::Beside<'_>)>;
 }
 
-/// A held place of a face table, read: the face, its row, what its watchers are still to be told
-/// and its row of the dials, each a field of the one place.
-pub struct PlaceRef<'a, F: FaceRecord<N>, D, N: CountKind = OneTask> {
-    /// The face's record.
-    pub face: &'a F,
-    /// The face's row.
-    pub row: &'a F::Row,
-    /// What the face's watchers are still to be told of it.
-    pub told: &'a F::Told,
-    /// What the face's life left of its link.
-    pub up: &'a FaceUp,
-    /// The dial under way of the face, while it dials.
-    pub dials: &'a DialPlace<D>,
+/// Let go of the face `row` holds where it lies, its link and its dial, the row staying the
+/// session's: whether it held one. The next face made in the row holds no link, no dial and none
+/// of what the engine kept of the face before it.
+// Out of line: a face is let go of where it lies (`FacePlaces::free`) through this one body.
+#[inline(never)]
+fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerRow<K>) -> bool {
+    // The next face at the place holds no dial.
+    row.dial = None;
+    if !core::mem::take(&mut row.held) {
+        return false;
+    }
+    row.link = Link::Idle;
+    row.replay = Default::default();
+    row.facts = Default::default();
+    row.ingress = Default::default();
+    row.opened = Default::default();
+    row.lost = Default::default();
+    true
 }
 
-/// A held place of a face table, to change: [`PlaceRef`]'s fields, each borrowed apart.
-pub struct PlaceMut<'a, F: FaceRecord<N>, D, N: CountKind = OneTask> {
-    /// The face's record.
-    pub face: &'a mut F,
-    /// The face's row.
-    pub row: &'a mut F::Row,
-    /// What the face's watchers are still to be told of it.
-    pub told: &'a mut F::Told,
-    /// What the face's life left of its link.
-    pub up: &'a mut FaceUp,
-    /// The dial under way of the face, while it dials.
-    pub dials: &'a mut DialPlace<D>,
+/// The rows of the session core's table beside one of its places that hold a face
+/// ([`FacePlaces::split_face`]).
+pub struct BesideFaces<'a, K: PeerParts, S> {
+    beside: face_table::Beside<'a, PeerRow<K>, S>,
 }
 
-/// The record column of a place of the session core's face table: a face or none, in storage the
-/// face is built in where it lies, so a face whose largest part is built in place
-/// ([`VacantPlace::fill`]) is moved by nothing, and the place's row of the dials, which holds a dial
-/// only while the face at the place dials. The first place holds the dial role's face from the
-/// table's making to its drop.
-pub struct TablePlace<F, D> {
-    held: bool,
-    face: MaybeUninit<F>,
-    row: DialPlace<D>,
-}
-
-impl<F, D> TablePlace<F, D> {
-    /// A place no face holds: what the column of a place taken for a face still being built
-    /// holds.
-    pub fn free() -> Self {
-        Self {
-            held: false,
-            face: MaybeUninit::uninit(),
-            row: None,
-        }
-    }
-
-    /// Write at `place` a place that holds the face `make` builds where it lies: the dial role's,
-    /// written as its place is.
-    ///
-    /// # Safety
-    /// `place` is aligned and valid for writes of a place, and reached by nothing else during the
-    /// call; `make` writes a whole face into the place it is handed.
-    pub unsafe fn write_holding(place: *mut Self, make: impl FnOnce(&mut MaybeUninit<F>)) {
-        // SAFETY: the caller's contract, for each field, each written once; `held` is set last,
-        // once `make` wrote the face whole.
-        unsafe {
-            core::ptr::addr_of_mut!((*place).row).write(None);
-            make(&mut *core::ptr::addr_of_mut!((*place).face));
-            core::ptr::addr_of_mut!((*place).held).write(true);
-        }
-    }
-
-    /// Whether the place holds a face.
-    pub fn holds(&self) -> bool {
-        self.held
-    }
-
-    /// The face the place holds.
-    pub fn get(&self) -> Option<&F> {
-        // SAFETY: `held` is set only once the face is written whole (`write_holding`,
-        // `VacantPlace::put`, `VacantPlace::fill`), and cleared only where it is dropped.
-        self.held.then(|| unsafe { self.face.assume_init_ref() })
-    }
-
-    /// The face the place holds, to change.
-    pub fn get_mut(&mut self) -> Option<&mut F> {
-        if !self.held {
-            return None;
-        }
-        // SAFETY: as `get`.
-        Some(unsafe { self.face.assume_init_mut() })
-    }
-
-    /// The face the place holds, with the place's row of the dials.
-    fn face_and_row(&self) -> Option<(&F, &DialPlace<D>)> {
-        Some((self.get()?, &self.row))
-    }
-
-    /// The face the place holds, with the place's row of the dials, to change.
-    fn face_and_row_mut(&mut self) -> Option<(&mut F, &mut DialPlace<D>)> {
-        if !self.held {
-            return None;
-        }
-        // SAFETY: as `get`.
-        Some((unsafe { self.face.assume_init_mut() }, &mut self.row))
-    }
-
-    /// The place, to put a face in or build one in where it lies, while it holds none.
-    fn vacant(&mut self) -> Option<VacantPlace<'_, F>> {
-        if self.held {
-            return None;
-        }
-        Some(VacantPlace {
-            held: &mut self.held,
-            face: &mut self.face,
-        })
-    }
-
-    /// Drop the face the place holds, where it lies, and its dial: whether a face was there.
-    // Out of line: a face is taken out where it lies (`FacePlaces::free`, the table's drop)
-    // through this one body, whose drop of the face is the face's whole record.
-    #[inline(never)]
-    fn clear(&mut self) -> bool {
-        // The next face at the place holds no dial.
-        Dial::let_go_in(&mut self.row);
-        if !core::mem::take(&mut self.held) {
-            return false;
-        }
-        // SAFETY: `held` was set, so the face is whole (`get`); it is cleared before the drop,
-        // so the face is dropped once.
-        unsafe { self.face.assume_init_drop() };
-        true
-    }
-}
-
-impl<F, D> Drop for TablePlace<F, D> {
-    fn drop(&mut self) {
-        self.clear();
-    }
-}
-
-/// A free place of a face table ([`FacePlaces::vacant`]), to put a face in or build one in where
-/// it lies. A place left with no face stays free.
-pub struct VacantPlace<'a, F> {
-    held: &'a mut bool,
-    face: &'a mut MaybeUninit<F>,
-}
-
-impl<'a, F> VacantPlace<'a, F> {
-    /// Put `face` in the place.
-    pub fn put(self, face: F) -> &'a mut F {
-        let face = self.face.write(face);
-        *self.held = true;
-        face
-    }
-
-    /// Build a face in the place with `make`, which writes it whole where it lies and lends it,
-    /// so no caller moves it. `None`, the place left free, when `make` lends a face it did not
-    /// build in the place it was given: safe code lends the place only once it has written it.
-    pub fn fill(self, make: impl FnOnce(&mut MaybeUninit<F>) -> &mut F) -> Option<&'a mut F> {
-        let at: *const F = self.face.as_ptr();
-        let made = make(self.face);
-        if !core::ptr::eq(made, at) {
-            return None;
-        }
-        *self.held = true;
-        Some(made)
-    }
-}
-
-/// A place of the session core's face table whose record column is a [`TablePlace`].
-type CorePlace<F, D, N> =
-    CoreFacePlace<<F as FaceRecord<N>>::Row, <F as FaceRecord<N>>::Told, TablePlace<F, D>>;
-
-/// The faces the session core's table holds beside one of its places, each read off its record
-/// column ([`FacePlaces::split_face`]).
-pub struct BesideFaces<'a, F: FaceRecord<N>, D, N: CountKind, S> {
-    beside: face_table::Beside<'a, CorePlace<F, D, N>, S>,
-}
-
-impl<F: FaceRecord<N>, D, N: CountKind, S> Clone for BesideFaces<'_, F, D, N, S> {
+impl<K: PeerParts, S> Clone for BesideFaces<'_, K, S> {
     fn clone(&self) -> Self {
         Self {
             beside: self.beside.clone(),
@@ -3505,114 +3281,66 @@ impl<F: FaceRecord<N>, D, N: CountKind, S> Clone for BesideFaces<'_, F, D, N, S>
     }
 }
 
-impl<'a, F, D, N, S> Iterator for BesideFaces<'a, F, D, N, S>
+impl<'a, K, S> Iterator for BesideFaces<'a, K, S>
 where
-    F: FaceRecord<N>,
-    N: CountKind,
-    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+    K: PeerParts,
+    S: face_table::PlaceStore<PeerRow<K>>,
 {
-    type Item = &'a F;
+    type Item = &'a PeerRow<K>;
 
     // Out of line, as `Placed::next` is.
     #[inline(never)]
-    fn next(&mut self) -> Option<&'a F> {
-        self.beside.find_map(face_of)
+    fn next(&mut self) -> Option<&'a PeerRow<K>> {
+        self.beside.find(|row| row.held)
     }
 }
 
-/// The held places of the session core's table that hold a face, each read with the rest of its
-/// place ([`FacePlaces::placed`]).
-struct Placed<'a, F: FaceRecord<N>, D, N: CountKind, S> {
-    held: face_table::Held<'a, CorePlace<F, D, N>, S>,
+/// The held places of the session core's table whose row holds a face ([`FacePlaces::placed`]).
+struct Placed<'a, K: PeerParts, S> {
+    held: face_table::Held<'a, PeerRow<K>, S>,
 }
 
-impl<'a, F, D, N, S> Iterator for Placed<'a, F, D, N, S>
+impl<'a, K, S> Iterator for Placed<'a, K, S>
 where
-    F: FaceRecord<N>,
-    N: CountKind,
-    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+    K: PeerParts,
+    S: face_table::PlaceStore<PeerRow<K>>,
 {
-    type Item = (usize, PlaceRef<'a, F, D, N>);
+    type Item = (usize, &'a PeerRow<K>);
 
-    // Out of line: every walk of the faces steps through this one body, which passes over a place
+    // Out of line: every walk of the faces steps through this one body, which passes over a row
     // that holds no face, so no caller carries a filter of its own over the table's walk.
     #[inline(never)]
     fn next(&mut self) -> Option<Self::Item> {
-        self.held
-            .find_map(|(at, place)| Some((at, place_ref(place)?)))
+        self.held.find(|(_, row)| row.held)
     }
 }
 
-/// [`Placed`], to change each face and the rest of its place ([`FacePlaces::placed_mut`]).
-struct PlacedMut<'a, F: FaceRecord<N>, D, N: CountKind, S> {
-    held: face_table::HeldMut<'a, CorePlace<F, D, N>, S>,
+/// [`Placed`], to change each row ([`FacePlaces::placed_mut`]).
+struct PlacedMut<'a, K: PeerParts, S> {
+    held: face_table::HeldMut<'a, PeerRow<K>, S>,
 }
 
-impl<'a, F, D, N, S> Iterator for PlacedMut<'a, F, D, N, S>
+impl<'a, K, S> Iterator for PlacedMut<'a, K, S>
 where
-    F: FaceRecord<N>,
-    N: CountKind,
-    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+    K: PeerParts,
+    S: face_table::PlaceStore<PeerRow<K>>,
 {
-    type Item = (usize, PlaceMut<'a, F, D, N>);
+    type Item = (usize, &'a mut PeerRow<K>);
 
     // Out of line, as `Placed::next` is.
     #[inline(never)]
     fn next(&mut self) -> Option<Self::Item> {
-        self.held
-            .find_map(|(at, place)| Some((at, place_mut(place)?)))
+        self.held.find(|(_, row)| row.held)
     }
 }
 
-/// A held face of a place of the session core's table, read: `None` while the place holds a row
-/// and no face.
-fn place_ref<F: FaceRecord<N>, D, N: CountKind>(
-    place: &CorePlace<F, D, N>,
-) -> Option<PlaceRef<'_, F, D, N>> {
-    let (face, dials) = place.record.face_and_row()?;
-    Some(PlaceRef {
-        face,
-        row: &place.row,
-        told: &place.told,
-        up: &place.up,
-        dials,
-    })
-}
-
-/// [`place_ref`], to change: the place borrowed once and its fields apart.
-fn place_mut<F: FaceRecord<N>, D, N: CountKind>(
-    place: &mut CorePlace<F, D, N>,
-) -> Option<PlaceMut<'_, F, D, N>> {
-    let CoreFacePlace {
-        row,
-        told,
-        up,
-        record,
-    } = place;
-    let (face, dials) = record.face_and_row_mut()?;
-    Some(PlaceMut {
-        face,
-        row,
-        told,
-        up,
-        dials,
-    })
-}
-
-/// The face a place of the session core's table holds, read off its record column.
-fn face_of<F: FaceRecord<N>, D, N: CountKind>(place: &CorePlace<F, D, N>) -> Option<&F> {
-    place.record.get()
-}
-
-impl<F, D, N, S, const P: usize, M> FacePlaces<F, N> for FaceTable<CorePlace<F, D, N>, S, P, M>
+impl<K, N, S, const P: usize, M> FacePlaces<K, N> for FaceTable<PeerRow<K>, S, P, M>
 where
-    F: FaceRecord<N>,
+    K: PeerLink<N>,
     N: CountKind,
-    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+    S: face_table::PlaceStore<PeerRow<K>>,
 {
     const TAKES: bool = P > 1;
-
-    type Dial = D;
 
     fn places(&self) -> usize {
         FaceTable::places(self)
@@ -3622,76 +3350,67 @@ where
         FaceTable::kind(self, at)
     }
 
-    fn face(&self, at: usize) -> Option<&F> {
-        FaceTable::get(self, at)?.record.get()
+    fn face(&self, at: usize) -> Option<&PeerRow<K>> {
+        FaceTable::get(self, at).filter(|row| row.held)
     }
 
-    fn face_mut(&mut self, at: usize) -> Option<&mut F> {
-        FaceTable::get_mut(self, at)?.record.get_mut()
+    fn face_mut(&mut self, at: usize) -> Option<&mut PeerRow<K>> {
+        FaceTable::get_mut(self, at).filter(|row| row.held)
     }
 
-    fn place(&self, at: usize) -> Option<PlaceRef<'_, F, D, N>> {
-        place_ref(FaceTable::get(self, at)?)
-    }
-
-    fn place_mut(&mut self, at: usize) -> Option<PlaceMut<'_, F, D, N>> {
-        place_mut(FaceTable::get_mut(self, at)?)
-    }
-
-    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, PlaceRef<'a, F, D, N>)>
+    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerRow<K>)>
     where
-        F: 'a,
-        D: 'a,
+        K: 'a,
     {
         Placed {
             held: self.held_places(),
         }
     }
 
-    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, PlaceMut<'a, F, D, N>)>
+    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerRow<K>)>
     where
-        F: 'a,
-        D: 'a,
+        K: 'a,
     {
         PlacedMut {
             held: self.held_places_mut(),
         }
     }
 
-    fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
-        // A group's place holds no face record, and no face is put where a group lies.
+    fn vacant(&mut self, at: usize) -> Option<&mut PeerRow<K>> {
+        // A group's row holds no face, and no face is made where a group lies.
         if at == 0 || FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
             return None;
         }
-        FaceTable::get_mut(self, at)?.record.vacant()
+        FaceTable::get_mut(self, at).filter(|row| !row.held)
     }
 
     fn free(&mut self, at: usize) -> bool {
         if at == 0 {
             return false;
         }
-        FaceTable::get_mut(self, at).is_some_and(|place| place.record.clear())
+        FaceTable::get_mut(self, at).is_some_and(clear::<K, N>)
     }
 
     fn let_go_place(&mut self, at: usize) {
-        // The place goes whole, its face's value dropped where it lies by the one body the table
-        // lets a place go through, rather than its record first and the place after. A table of
-        // the dial role's face alone has no other place to let go of.
-        if Self::TAKES {
+        // The place goes whole, its row dropped where it lies by the one body the table lets a
+        // place go through. A table of the dial role's face alone has no other place to let go of.
+        if <Self as FacePlaces<K, N>>::TAKES {
             FaceTable::let_go(self, at);
         }
     }
 
     type Beside<'a>
-        = BesideFaces<'a, F, D, N, S>
+        = BesideFaces<'a, K, S>
     where
         Self: 'a,
-        F: 'a;
+        K: 'a;
 
-    fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut F, Self::Beside<'a>)> {
-        let (place, beside) = FaceTable::split_mut(self, at)?;
-        let face = place.record.get_mut()?;
-        Some((face, BesideFaces { beside }))
+    fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut PeerRow<K>, Self::Beside<'a>)> {
+        let (row, beside) = FaceTable::split_mut(self, at)?;
+        if !row.held {
+            return None;
+        }
+        Some((row, BesideFaces { beside }))
     }
 }
 
@@ -3703,10 +3422,10 @@ fn count_port(moves: &mut u32, ports: &mut u32) {
     *ports = ports.wrapping_add(1);
 }
 
-/// A session's faces, dials and ports over the network `L`, each face kept as the session's
-/// record `F` at a place of its own in the table `P`. The first place is the dial role's face's,
+/// A session's faces, dials and ports over the network `L`, each face kept as a row of the parts
+/// `K` at a place of its own in the table `P`. The first place is the dial role's face's,
 /// which is never taken out.
-pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Storage = OnUse> {
+pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Storage = OnUse> {
     links: L,
     /// The ports the session listens on, one row for each endpoint the configuration lists, of
     /// the storage `S` of the session's own state ([`ListenRows`]): never grown. Whether they are
@@ -3771,7 +3490,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// The record each face is kept as, which the session's table of its faces holds and each
     /// method that reads a face is handed ([`FacePlaces`]), and how its links' handles are counted
     /// (`N`), which a build without `listen` names in no field: the supervisor names both.
-    records: core::marker::PhantomData<fn() -> (F, N)>,
+    records: core::marker::PhantomData<fn() -> (K, N)>,
     /// The storage of the ports' rows (`S`), which a build without `listen` names in no field.
     storage: core::marker::PhantomData<fn() -> S>,
     /// `resource-snapshot` — what the links let go of had counted when they went, retired in the
@@ -3786,8 +3505,8 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     retired_totals: LinkTotals,
 }
 
-impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
-    LinkSupervisor<L, F, N, OnUse>
+impl<L: SessionLinks<N>, K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>, N: CountKind>
+    LinkSupervisor<L, K, N, OnUse>
 {
     /// Hold a row for each of the `rows` ports a session whose tables take their memory on use
     /// lists, before it listens on the first; until then the build's bound,
@@ -3802,10 +3521,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
 impl<
         L: SessionLinks<N>,
-        F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>,
+        K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
         N: CountKind,
         S: SeqsGrow,
-    > LinkSupervisor<L, F, N, S>
+    > LinkSupervisor<L, K, N, S>
 {
     /// The supervisor of a session's faces over `links`. The faces are the session's table's,
     /// handed to each method that reads them; the ports' rows are none lent, or, where the tables
@@ -3883,35 +3602,23 @@ impl<
 
     /// The face at place `at` of `faces`, while one holds it, to change what the session keeps of
     /// it: counted as a reach of a face ([`Self::moves`]).
-    pub fn face_mut<'a, P: FacePlaces<F, N>>(
+    pub fn face_mut<'a, P: FacePlaces<K, N>>(
         &mut self,
         faces: &'a mut P,
         at: usize,
-    ) -> Option<&'a mut F> {
+    ) -> Option<&'a mut PeerRow<K>> {
         self.moved();
         faces.face_mut(at)
     }
 
-    /// The place `at` of `faces`, while a face holds it, its face and the rest of the place each
-    /// borrowed apart, to change: counted as a reach of a face ([`Self::moves`]).
-    pub fn place_mut<'a, P: FacePlaces<F, N>>(
-        &mut self,
-        faces: &'a mut P,
-        at: usize,
-    ) -> Option<PlaceMut<'a, F, P::Dial, N>> {
-        self.moved();
-        faces.place_mut(at)
-    }
-
     /// The faces of `faces` with their places, to change what the session keeps of each: counted
     /// as a reach of a face ([`Self::moves`]).
-    pub fn faces_mut<'a, P: FacePlaces<F, N>>(
+    pub fn faces_mut<'a, P: FacePlaces<K, N>>(
         &mut self,
         faces: &'a mut P,
-    ) -> impl Iterator<Item = (usize, PlaceMut<'a, F, P::Dial, N>)>
+    ) -> impl Iterator<Item = (usize, &'a mut PeerRow<K>)>
     where
-        F: 'a,
-        P::Dial: 'a,
+        K: 'a,
     {
         self.moved();
         faces.placed_mut()
@@ -3919,7 +3626,7 @@ impl<
 
     /// `faces`, for a walk that names a face by its place and changes what the session keeps of
     /// it: counted as a reach of a face ([`Self::moves`]).
-    pub fn places_mut<'a, P: FacePlaces<F, N>>(&mut self, faces: &'a mut P) -> &'a mut P {
+    pub fn places_mut<'a, P: FacePlaces<K, N>>(&mut self, faces: &'a mut P) -> &'a mut P {
         self.moved();
         faces
     }
@@ -4002,12 +3709,9 @@ impl<
     /// subtracting two readings. Asked under the lock the links are let go of under, a link that
     /// goes is in the retired total or among the links held, never in both or in neither.
     #[cfg(feature = "resource-snapshot")]
-    pub fn message_reading<P: FacePlaces<F, N>>(&self, faces: &P) -> BuildMessageReading {
-        self.receive_ledger.total(
-            faces
-                .placed()
-                .filter_map(|(_, place)| counted(place.face.link())),
-        )
+    pub fn message_reading<P: FacePlaces<K, N>>(&self, faces: &P) -> BuildMessageReading {
+        self.receive_ledger
+            .total(faces.placed().filter_map(|(_, place)| counted(&place.link)))
     }
 
     /// `lifetime-counts` — what the faces' links have counted since the session began, those
@@ -4015,10 +3719,10 @@ impl<
     /// let go of under, a link that goes is in the retired totals or among the links held, never
     /// in both or in neither.
     #[cfg(feature = "lifetime-counts")]
-    pub fn link_totals<P: FacePlaces<F, N>>(&self, faces: &P) -> LinkTotals {
+    pub fn link_totals<P: FacePlaces<K, N>>(&self, faces: &P) -> LinkTotals {
         let mut totals = self.retired_totals;
         for (_, place) in faces.placed() {
-            if let Some(live) = totaled(place.face.link()) {
+            if let Some(live) = totaled(&place.link) {
                 totals.absorb(&live);
             }
         }
@@ -4086,49 +3790,34 @@ impl<
         self.next_face = self.next_face.saturating_add(1);
     }
 
-    /// Put `face` at the free place `at` of `faces`, which it keeps until it is dropped; handed
-    /// back at the dial role's place, at a place another face holds, and past the table.
-    pub fn place_face<P: FacePlaces<F, N>>(
-        &mut self,
-        faces: &mut P,
-        at: usize,
-        face: F,
-    ) -> Result<(), F> {
-        match self.vacant_place(faces, at) {
-            Some(place) => {
-                place.put(face);
-                Ok(())
-            }
-            None => Err(face),
-        }
-    }
-
-    /// The free place `at` of `faces`, to build a face in where it lies ([`VacantPlace::fill`]),
-    /// which it keeps until it is dropped; `None` at the dial role's place, at a place another
-    /// face holds, and past the table.
-    pub fn vacant_place<'a, P: FacePlaces<F, N>>(
+    /// The row at the free place `at` of `faces`, holding a face from then until the face is
+    /// dropped, no link and no dial in it, to make the face in where it lies; `None` at the dial
+    /// role's place, at a place another face holds, and past the table.
+    pub fn hold_place<'a, P: FacePlaces<K, N>>(
         &mut self,
         faces: &'a mut P,
         at: usize,
-    ) -> Option<VacantPlace<'a, F>> {
+    ) -> Option<&'a mut PeerRow<K>> {
         self.moved();
         self.regenerated();
-        faces.vacant(at)
+        let row = faces.vacant(at)?;
+        row.held = true;
+        Some(row)
     }
 
     /// Drop the face at `at` of `faces` where it lies, its place free of a face from then, its row
     /// the session's to let go of after: the number it was known by. The dial role's, at the
     /// first, is never dropped. No other face moves.
-    pub fn drop_face<P: FacePlaces<F, N>>(&mut self, faces: &mut P, at: usize) -> Option<FaceId> {
+    pub fn drop_face<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize) -> Option<FaceId> {
         self.moved();
         self.regenerated();
-        let place = faces.place(at)?;
-        let id = place.face.id(place.row)?;
+        let place = faces.face(at)?;
+        let id = place.id;
         // Read before the face goes, and retired only if it went: the dial role's never does.
         #[cfg(feature = "resource-snapshot")]
-        let gone = counted(place.face.link());
+        let gone = counted(&place.link);
         #[cfg(feature = "lifetime-counts")]
-        let gone_totals = totaled(place.face.link());
+        let gone_totals = totaled(&place.link);
         // The face's dial, if it dialled, goes with it from its place's row.
         let freed = faces.free(at);
         #[cfg(feature = "resource-snapshot")]
@@ -4150,11 +3839,11 @@ impl<
     /// endpoint.
     // Always inlined: the dial's one body is `crate::dial::begin`, out of line and cold.
     #[inline(always)]
-    pub fn begin_dial<H: MadeHold<L::Body, N, Made = F::Made>>(
+    pub fn begin_dial<H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &self,
         peer: DialPeer<'_>,
         hold: &mut H,
-    ) -> Result<BegunDial<L, F::Made, N>, Refusal> {
+    ) -> Result<BegunDial<L, K::MadeBy, N>, Refusal> {
         crate::dial::begin_in::<N, L, H>(peer, &self.links, hold)
     }
 
@@ -4162,12 +3851,12 @@ impl<
     /// (`SessionLinks::begin_dial_on`, `link-settings`).
     #[cfg(feature = "link-settings")]
     #[inline(always)]
-    pub fn begin_dial_on<H: MadeHold<L::Body, N, Made = F::Made>>(
+    pub fn begin_dial_on<H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &self,
         peer: DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
         hold: &mut H,
-    ) -> Result<BegunDial<L, F::Made, N>, Refusal> {
+    ) -> Result<BegunDial<L, K::MadeBy, N>, Refusal> {
         let links = &self.links;
         crate::dial::held::<N, L, H>(links, hold, |place| {
             links.begin_dial_on(peer, carrier, place)
@@ -4593,30 +4282,23 @@ impl<
     // Never inlined: a look's handshake end, its loss, its take-out and its close each put a link
     // through this one body.
     #[inline(never)]
-    pub fn put_link<P: FacePlaces<F, N, Dial = L::Dial>>(
+    pub fn put_link<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        link: Link<F::Placed, L::Dial, F::Held>,
+        link: Link<K::Placed, K::Made>,
     ) {
         if let Some(place) = self.relink(faces, at, link) {
-            Dial::let_go_in(place.dials);
+            Dial::let_go_in(&mut place.dial);
         }
     }
 
     /// Give the face at `at` the dial `dial`, under way, in place of the link it holds, which is
     /// let go of: the dial is written into the face's place's row of the dials, where its link
     /// says it lies. A dial for a face past the table is let go of.
-    pub fn put_dial<P: FacePlaces<F, N, Dial = L::Dial>>(
-        &mut self,
-        faces: &mut P,
-        at: usize,
-        dial: Dial<L::Dial>,
-    ) {
-        if let Some(place) =
-            self.relink(faces, at, Link::Dialing(DialRow(core::marker::PhantomData)))
-        {
-            *place.dials = Some(dial);
+    pub fn put_dial<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize, dial: Dial<L::Dial>) {
+        if let Some(place) = self.relink(faces, at, Link::Dialing) {
+            place.dial = Some(dial);
         }
     }
 
@@ -4626,49 +4308,45 @@ impl<
     // of line its body is larger than the calls would save. The dial is written by the caller,
     // from its own frame, so it is moved through no call.
     #[inline(always)]
-    fn relink<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
+    fn relink<'a, P: FacePlaces<K, N>>(
         &mut self,
         faces: &'a mut P,
         at: usize,
-        link: Link<F::Placed, L::Dial, F::Held>,
-    ) -> Option<PlaceMut<'a, F, L::Dial, N>> {
+        link: Link<K::Placed, K::Made>,
+    ) -> Option<&'a mut PeerRow<K>> {
         self.regenerated();
         self.moved();
-        let mut place = faces.place_mut(at)?;
-        self.link_in(&mut place, link);
+        let place = faces.face_mut(at)?;
+        self.link_in(place, link);
         Some(place)
     }
 
     /// Write `link` in `place`, in place of the one it held, which is let go of.
     #[inline(always)]
-    fn link_in(
-        &mut self,
-        place: &mut PlaceMut<'_, F, L::Dial, N>,
-        link: Link<F::Placed, L::Dial, F::Held>,
-    ) {
+    fn link_in(&mut self, place: &mut PeerRow<K>, link: Link<K::Placed, K::Made>) {
         #[cfg(feature = "resource-snapshot")]
-        if let Some(gone) = counted(place.face.link()) {
+        if let Some(gone) = counted(&place.link) {
             self.receive_ledger.retire(&gone);
         }
         #[cfg(feature = "lifetime-counts")]
-        if let Some(gone) = totaled(place.face.link()) {
+        if let Some(gone) = totaled(&place.link) {
             self.retired_totals.absorb(&gone);
         }
         #[cfg(feature = "link-loss-count")]
-        if let Some(loss) = place.face.link().placed().and_then(LinkCounts::link_loss) {
-            place.face.life_lost(loss);
+        if let Some(loss) = place.link.placed().and_then(LinkCounts::link_loss) {
+            K::life_lost(place, loss);
         }
-        *place.face.link_mut() = link;
+        place.link = link;
     }
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
     /// face that holds no dial and for one past the table.
-    pub fn face_dial<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
+    pub fn face_dial<'a, P: FacePlaces<K, N>>(
         &self,
         faces: &'a P,
         at: usize,
     ) -> Option<&'a Dial<L::Dial>> {
-        faces.place(at)?.dials.as_ref()
+        faces.face(at)?.dial.as_ref()
     }
 
     /// Whether the dial a face's row of the dials `dials` holds is answered between the session's
@@ -4687,18 +4365,18 @@ impl<
     /// it is, and for one past the table. Out of line: a dial that answered and one that failed
     /// are each ended here.
     #[inline(never)]
-    pub fn end_dial<P: FacePlaces<F, N, Dial = L::Dial>>(
+    pub fn end_dial<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
         row: usize,
     ) -> Option<DialEndpoint> {
         self.moved();
-        let PlaceMut { face, dials, .. } = faces.place_mut(at)?;
-        if !face.link_mut().end_dialing() {
+        let place = faces.face_mut(at)?;
+        if !end_dialing(&mut place.link) {
             return None;
         }
-        Dial::end_in(dials, row)
+        Dial::end_in(&mut place.dial, row)
     }
 
     /// Put the dial `begun` of one of the session's endpoints in the face at `at`, in place of the
@@ -4708,15 +4386,11 @@ impl<
     /// is let go of, and reads as under way. The time the dial is given up at is its face's
     /// life's, read once the ask returned, so a host whose ask blocks (a refused loopback connect
     /// on Windows) does not spend the dial's time on it.
-    pub fn ask_dial<
-        P: FacePlaces<F, N, Dial = L::Dial>,
-        Q: Storage,
-        H: MadeHold<L::Body, N, Made = F::Made>,
-    >(
+    pub fn ask_dial<P: FacePlaces<K, N>, Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        begun: BegunDial<L, F::Made, N>,
+        begun: BegunDial<L, K::MadeBy, N>,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> LinkInput {
@@ -4732,16 +4406,16 @@ impl<
         };
         // The dial is written into the place the link it takes the place of is let go of from,
         // and asked there.
-        let dialing = Link::Dialing(DialRow(core::marker::PhantomData));
+        let dialing = Link::Dialing;
         let Some(place) = self.relink(faces, at, dialing) else {
             return LinkInput::DialPending;
         };
-        *place.dials = Some(Dial::begun(Begun {
+        place.dial = Some(Dial::begun(Begun {
             pending,
             #[cfg(feature = "dial-in-flight")]
             walk: begun.walk,
         }));
-        let answered = self.answer_dial(place.face, place.row, place.up, place.dials, texts, hold);
+        let answered = self.answer_dial(place, texts, hold);
         answered.unwrap_or(LinkInput::DialPending)
     }
 
@@ -4750,12 +4424,12 @@ impl<
     /// life takes, the dial under way. A link the stack made as the dial
     /// began is held by the face, and that read answers the dial made ([`Self::read_face`]), so
     /// the life is told the made link by the look that carries out what it asks.
-    pub fn put_begun<P: FacePlaces<F, N, Dial = L::Dial>>(
+    pub fn put_begun<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
         named: DialNamed,
-        begun: BegunDial<L, F::Made, N>,
+        begun: BegunDial<L, K::MadeBy, N>,
     ) -> LinkInput {
         match begun.pending {
             DialStart::Made(opened) => {
@@ -4779,18 +4453,18 @@ impl<
     /// of the link it held: whether a face held it. A link for a face past the table is let go of.
     // Out of line: the dial role's dial and a face added each hold a link made at once here.
     #[inline(never)]
-    fn hold_dialled<P: FacePlaces<F, N, Dial = L::Dial>>(
+    fn hold_dialled<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        made: F::Made,
+        made: K::MadeBy,
         named: DialNamed,
     ) -> bool {
         let Some(place) = self.relink(faces, at, Link::Idle) else {
             return false;
         };
-        Dial::let_go_in(place.dials);
-        place.face.hold_made(made, named);
+        Dial::let_go_in(&mut place.dial);
+        K::hold_made(place, made, named);
         true
     }
 
@@ -4804,7 +4478,7 @@ impl<
     /// Whether a face other than `id` holds the node `zid` or brings a link to it up: its link is
     /// up or in its handshake, and reaches that node, each face's number read off its row in
     /// `rows`.
-    pub fn node_is_held<P: FacePlaces<F, N>>(&self, faces: &P, zid: &[u8], id: FaceId) -> bool {
+    pub fn node_is_held<P: FacePlaces<K, N>>(&self, faces: &P, zid: &[u8], id: FaceId) -> bool {
         // Where the session takes faces off a port, the scan the judging of two links asks too.
         #[cfg(feature = "listen")]
         {
@@ -4814,12 +4488,7 @@ impl<
         #[cfg(not(feature = "listen"))]
         {
             faces.placed().any(|(_, place)| {
-                place.face.id(place.row) != Some(id)
-                    && place
-                        .face
-                        .link()
-                        .wire()
-                        .is_some_and(|wire| wire.reaches(zid))
+                place.id != id && place.link.wire().is_some_and(|wire| wire.reaches(zid))
             })
         }
     }
@@ -4838,11 +4507,7 @@ impl<
     // Always inlined: an engine reads its faces in one place, its look at a face's life, which
     // this is the body of.
     #[inline(always)]
-    pub fn read_face<
-        P: FacePlaces<F, N, Dial = L::Dial>,
-        Q: Storage,
-        H: MadeHold<L::Body, N, Made = F::Made>,
-    >(
+    pub fn read_face<P: FacePlaces<K, N>, Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
         faces: &mut P,
         at: usize,
@@ -4851,33 +4516,18 @@ impl<
         hold: &mut H,
     ) -> FaceRead {
         let role = P::role_at(at);
-        let Some(PlaceMut {
-            face,
-            row: face_row,
-            told,
-            up,
-            dials,
-        }) = faces.place_mut(at)
-        else {
+        let Some(place) = faces.face_mut(at) else {
             return FaceRead {
                 role,
                 input: LinkInput::Tick,
                 closed_by_peer: false,
             };
         };
-        #[cfg(not(feature = "connectivity"))]
-        let _ = told;
-        let Some(life) = face.life(face_row) else {
-            return FaceRead {
-                role,
-                input: LinkInput::Tick,
-                closed_by_peer: false,
-            };
-        };
+        let life = &place.life;
         // What the node's reading asks: the face's number, and whether the dial role's face stands
         // by.
         #[cfg(feature = "listen")]
-        let (id, phase) = (face.id(face_row).unwrap_or_default(), life.phase());
+        let (id, phase) = (place.id, life.phase());
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
         // A face that holds no link reads the departure of the one it lost, which the dial role's
@@ -4887,7 +4537,7 @@ impl<
         // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
         // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
         let mut refused = false;
-        let read = face.link().wire().map(|wire| {
+        let read = place.link.wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
             refused = read.over
                 && !life.rests_when_unreached()
@@ -4901,12 +4551,12 @@ impl<
             read
         });
         if refused {
-            face.end_retry(face_row);
+            place.life.end_retry();
         }
-        // A place's row holds a dial only while its face's link is that dial, which has no wire
+        // A row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
-            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts, hold) {
+            if let Some(input) = self.answer_dial(place, texts, hold) {
                 return FaceRead {
                     role,
                     input,
@@ -4915,10 +4565,8 @@ impl<
             }
             // A link made as its dial began, held for its handshake while its life still dials
             // (`Self::put_begun`), is the dial's answer.
-            let dialing = face
-                .life(face_row)
-                .is_some_and(|life| matches!(life.phase(), LinkPhase::Dialing { .. }));
-            if dialing && matches!(face.link(), Link::Made(_)) {
+            let dialing = matches!(place.life.phase(), LinkPhase::Dialing { .. });
+            if dialing && matches!(place.link, Link::Made(_)) {
                 return FaceRead {
                     role,
                     input: LinkInput::DialMade,
@@ -4930,7 +4578,7 @@ impl<
             Some(read) => read,
             #[cfg(feature = "connectivity")]
             None => LinkRead {
-                input: face.read_departure(face_row, told),
+                input: read_departure::<K, N>(place),
                 over: false,
             },
             #[cfg(not(feature = "connectivity"))]
@@ -4947,52 +4595,47 @@ impl<
         }
     }
 
-    /// Ask the dial under way in `dials`, the row of the dials of the place of `face` (its row
-    /// `row`, what its life left of its link `up`), once over these links ([`Dial::answer_on`]),
-    /// where it lies, and place what the network answered: the link it made held in the face's
-    /// record for its handshake ([`FaceRecord::hold_made`]), or why it refused kept in the face's
-    /// place ([`FaceUp::keep`]), named by the endpoint the dial reached, the session's own its
-    /// face's life dials unless the dial names one apart; the dial let go of and the face holding
-    /// no link. The input its life takes; `None` while the network has not answered, and for a
-    /// face that holds no dial or no life. `texts` are the session's endpoints, which
+    /// Ask the dial under way in `row` once over these links ([`Dial::answer_on`]), where it lies,
+    /// and place what the network answered: the link it made held in the row for its handshake
+    /// ([`PeerLink::hold_made`]), or why it refused kept in the row
+    /// ([`wz_session_core::face_table::FaceUp::keep`]), named by
+    /// the endpoint the dial reached, the session's own its face's life dials unless the dial names
+    /// one apart; the dial let go of and the face holding no link. The input its life takes;
+    /// `None` while the network has not answered, and for a row that holds no dial. `texts` are the session's endpoints, which
     /// a refused address's next is begun as an address of. Out of line and cold: a dial asked as
     /// it is put and one under way at a read of its face take their answer in this one body, and
     /// no read once a link is made reaches it.
     #[cold]
     #[inline(never)]
-    fn answer_dial<Q: Storage, H: MadeHold<L::Body, N, Made = F::Made>>(
+    fn answer_dial<Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
-        face: &mut F,
-        row: &mut F::Row,
-        up: &mut FaceUp,
-        dials: &mut DialPlace<L::Dial>,
+        row: &mut PeerRow<K>,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> Option<LinkInput> {
         // The faces lie apart from the links, so that a refused address can begin its host's next
         // on the links while its face is held.
         let links = &self.links;
-        // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
-        let endpoint_row = face.life(row)?.endpoint_row();
-        let dial = dials.as_mut()?;
+        let endpoint_row = row.life.endpoint_row();
+        let dial = row.dial.as_mut()?;
         let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts)?;
         // Taken from the dial in hand, not looked up in the row again: a second look would keep
         // a path, never taken, that lets go of the answer.
         let endpoint = dial.take_endpoint(endpoint_row);
-        Dial::let_go_in(dials);
-        face.link_mut().end_dialing();
+        Dial::let_go_in(&mut row.dial);
+        end_dialing(&mut row.link);
         let input = match answer {
             Ok(opened) => {
-                face.hold_made(opened, endpoint.into_named());
+                K::hold_made(row, opened, endpoint.into_named());
                 LinkInput::DialMade
             }
             Err(refused) => {
                 let why = Refusal::Link(refused);
-                up.keep(EndpointAt::from(&endpoint), why);
+                row.up.keep(EndpointAt::from(&endpoint), why);
                 // A refusal no retry answers ends the open's retry, where a link of these links'
                 // kind can meet one at all.
                 if N::MEMORY_REFUSES && !why.retries() {
-                    face.end_retry(row);
+                    row.life.end_retry();
                 }
                 LinkInput::DialRefused
             }
@@ -5055,7 +4698,7 @@ impl<
     /// `// Peer will be dropped thanks to the error`).
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
-    fn read_node<P: FacePlaces<F, N>>(
+    fn read_node<P: FacePlaces<K, N>>(
         &mut self,
         faces: &P,
         at: usize,
@@ -5068,7 +4711,7 @@ impl<
         if !P::shares_nodes() {
             return input;
         }
-        let own = faces.face(at).and_then(|face| face.link().wire());
+        let own = faces.face(at).and_then(|face| face.link.wire());
         #[cfg(not(feature = "link-settings"))]
         let keeps_each = self.keeps_each_link();
         // A link whose endpoint states its own crossing is read by it, the session's otherwise.
@@ -5176,7 +4819,7 @@ impl<
                                 self.unreached = false;
                             }
                             if let Some(wire) =
-                                faces.face(rival_at).and_then(|face| face.link().wire())
+                                faces.face(rival_at).and_then(|face| face.link.wire())
                             {
                                 wire.end();
                             }
@@ -5208,7 +4851,7 @@ impl<
     /// ran the multilink extension beside a new one that ran it too (`joins`) is a link of the
     /// same session, and stands. Whether one was ended.
     #[cfg(feature = "link-takeover")]
-    fn take_over<P: FacePlaces<F, N>>(
+    fn take_over<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         zid: &[u8],
@@ -5218,10 +4861,10 @@ impl<
     ) -> bool {
         let mut took = false;
         for (_, place) in faces.placed() {
-            if place.face.id(place.row) == Some(id) {
+            if Some(place.id) == Some(id) {
                 continue;
             }
-            let Some(wire) = place.face.link().wire() else {
+            let Some(wire) = place.link.wire() else {
                 continue;
             };
             if !wire.reaches(zid) {
@@ -5242,11 +4885,10 @@ impl<
 
     /// Whether the face at `at` holds a link its life brought up.
     #[cfg(feature = "listen")]
-    fn is_up<P: FacePlaces<F, N>>(faces: &P, at: usize) -> bool {
+    fn is_up<P: FacePlaces<K, N>>(faces: &P, at: usize) -> bool {
         faces
-            .place(at)
-            .and_then(|place| place.face.life(place.row))
-            .is_some_and(|life| life.phase() == LinkPhase::Up)
+            .face(at)
+            .is_some_and(|place| place.life.phase() == LinkPhase::Up)
     }
 
     /// The place of a face other than `id` whose link reaches the node `zid`, up or in its
@@ -5258,7 +4900,7 @@ impl<
     /// handshake. Out of line: one scan of the faces for every question about a node.
     #[cfg(feature = "listen")]
     #[inline(never)]
-    fn link_to_node<P: FacePlaces<F, N>>(
+    fn link_to_node<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         zid: &[u8],
@@ -5267,10 +4909,10 @@ impl<
         asked: NodeLinks,
     ) -> Option<(usize, bool)> {
         faces.placed().find_map(|(place_at, place)| {
-            if place.face.id(place.row) == Some(id) {
+            if Some(place.id) == Some(id) {
                 return None;
             }
-            let wire = place.face.link().wire()?;
+            let wire = place.link.wire()?;
             if !wire.reaches(zid) {
                 return None;
             }
@@ -5304,13 +4946,13 @@ impl<
     /// The node the link of the face at `at`, numbered `id`, reached, when another face holds
     /// that node or brings a link to it up: what the dial role's face stands by for once its
     /// handshake is over. Read before the link's task is ended.
-    pub fn held_node<P: FacePlaces<F, N>>(
+    pub fn held_node<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         at: usize,
         id: FaceId,
     ) -> Option<SessionZid> {
-        let node = faces.face(at)?.link().wire()?.node()?;
+        let node = faces.face(at)?.link.wire()?.node()?;
         if !self.node_is_held(faces, node.as_slice(), id) {
             return None;
         }
@@ -5322,7 +4964,7 @@ impl<
     /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
     /// its task's end included. The link's task is told to end once it is read, and the face holds
     /// no link after. A face that holds no link ended with it.
-    pub fn end_handshake<P: FacePlaces<F, N, Dial = L::Dial>>(
+    pub fn end_handshake<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
@@ -5331,7 +4973,7 @@ impl<
         // Read before the link is let go. Its task is ended and its link let go of through the
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
-        let (closed, loss) = match faces.face(at).and_then(|face| face.link().wire()) {
+        let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
             Some(wire) => (wire.close_reason(), loss),
             None => (None, HandshakeLoss::LinkLost),
         };
@@ -5344,8 +4986,8 @@ impl<
     /// Out of line: a face's poll, the bring-up of a link and the end of a handshake end a link in
     /// several places.
     #[inline(never)]
-    pub fn abort_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) {
-        if let Some(wire) = faces.face(at).and_then(|face| face.link().wire()) {
+    pub fn abort_link<P: FacePlaces<K, N>>(&self, faces: &P, at: usize) {
+        if let Some(wire) = faces.face(at).and_then(|face| face.link.wire()) {
             wire.abort();
         }
     }
@@ -5354,12 +4996,9 @@ impl<
     /// a link whose stack has room by now gives back the outbound slot its frame held, and its
     /// session offer the batches it keeps behind that frame: the failure of the first link whose
     /// stack failed its write ([`FaceWire::write_owed_now`]), every link written all the same.
-    pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) -> Result<(), LostCause> {
+    pub fn write_owed_now<P: FacePlaces<K, N>>(&self, faces: &P) -> Result<(), LostCause> {
         let mut wrote = Ok(());
-        for wire in faces
-            .placed()
-            .filter_map(|(_, place)| place.face.link().wire())
-        {
+        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
             wrote = wrote.and(wire.write_owed_now());
         }
         wrote
@@ -5367,14 +5006,14 @@ impl<
 
     /// What each face's link that owes its stack the rest of a frame names to wait on, the dial
     /// role's first. A link whose stack gives no wait is not among them.
-    fn owing<'f, P: FacePlaces<F, N>>(&self, faces: &'f P) -> impl Iterator<Item = WaitOn> + 'f
+    fn owing<'f, P: FacePlaces<K, N>>(&self, faces: &'f P) -> impl Iterator<Item = WaitOn> + 'f
     where
-        F: 'f,
+        K: 'f,
         N: 'f,
     {
         faces
             .placed()
-            .filter_map(|(_, place)| place.face.link().wire())
+            .filter_map(|(_, place)| place.link.wire())
             .filter(|wire| wire.owes_write())
             .filter_map(|wire| wire.input_wait())
     }
@@ -5382,24 +5021,24 @@ impl<
     /// What a publish that waits for an outbound slot waits on where its look is one link's: the
     /// first face's link that owes its stack the rest of a frame, the write after the wait
     /// looking at every link.
-    pub fn first_owing<P: FacePlaces<F, N>>(&self, faces: &P) -> Option<WaitOn> {
+    pub fn first_owing<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<WaitOn> {
         self.owing(faces).next()
     }
 
     /// The first face's link that owes its stack the rest of a frame, with what its stack names to
     /// wait on for it (`None` where it names nothing), or `None` where no link owes: what a wait
     /// that ends only once every link wrote all it was handed reads, in one walk of the faces.
-    pub fn first_owed<P: FacePlaces<F, N>>(&self, faces: &P) -> Option<Option<WaitOn>> {
+    pub fn first_owed<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<Option<WaitOn>> {
         faces
             .placed()
-            .filter_map(|(_, place)| place.face.link().wire())
+            .filter_map(|(_, place)| place.link.wire())
             .find(|wire| wire.owes_write())
             .map(|wire| wire.input_wait())
     }
 
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room. A link whose stack gives no wait is not in it.
-    pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
+    pub fn owing_waits<P: FacePlaces<K, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
         for on in self.owing(faces) {
             // A link keeps the rest it owes in its own slot, so more may owe than the room holds:
@@ -5412,11 +5051,11 @@ impl<
     }
 
     /// Let go of every dial under way, whose connection is then not made, and of every port.
-    pub fn end_dials_and_ports<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P) {
+    pub fn end_dials_and_ports<P: FacePlaces<K, N>>(&mut self, faces: &mut P) {
         self.port_moved();
         for (_, place) in faces.placed_mut() {
-            if place.face.link_mut().end_dialing() {
-                Dial::let_go_in(place.dials);
+            if end_dialing(&mut place.link) {
+                Dial::let_go_in(&mut place.dial);
             }
         }
         #[cfg(feature = "listen")]
@@ -5447,7 +5086,7 @@ impl<
     /// for nothing and writes nothing. Each face's life is closed after, by its owner, which lets
     /// go of what the close asks ([`Self::put_link`]); the dial role's face stays, with no
     /// link and no redial, and the others go ([`FacePlaces::let_go_place`]).
-    pub fn tell_end<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
+    pub fn tell_end<P: FacePlaces<K, N>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
         drain: CloseDrain<'_, W>,
@@ -5456,15 +5095,14 @@ impl<
         self.port_moved();
         #[cfg(feature = "listen")]
         self.ports.edit().rows().clear();
-        for (_, place) in faces.placed_mut() {
-            let PlaceMut { face, .. } = place;
+        for (_, face) in faces.placed_mut() {
             // A link made for the face and never placed has no peer to tell: it goes with the
             // dial that made it.
-            if matches!(face.link(), Link::Made(_)) {
-                *face.link_mut() = Link::Idle;
+            if matches!(face.link, Link::Made(_)) {
+                face.link = Link::Idle;
             }
             if P::closes_side_by_side() {
-                if let Some(wire) = face.link().wire() {
+                if let Some(wire) = face.link.wire() {
                     wire.tell_close();
                 }
             }
@@ -5474,7 +5112,7 @@ impl<
         }
         // A link the drain ended is told nothing again.
         for face in faces.faces() {
-            if let Some(wire) = face.link().wire() {
+            if let Some(wire) = face.link.wire() {
                 wire.close();
                 wire.abort();
             }
@@ -5498,7 +5136,7 @@ impl<
     /// runs timers of its own (QUIC's) bounds the wait by the next of them, which its next turn
     /// runs. Out of line, one body for every caller of a link supervisor.
     #[inline(never)]
-    fn drain_closes<P: FacePlaces<F, N>, W: LinkWaits>(faces: &P, drain: CloseDrain<'_, W>) {
+    fn drain_closes<P: FacePlaces<K, N>, W: LinkWaits>(faces: &P, drain: CloseDrain<'_, W>) {
         let CloseDrain { waits, sleep_us } = drain;
         let mut clock = CloseClock::default();
         loop {
@@ -5507,10 +5145,7 @@ impl<
             let mut first_due = None::<u64>;
             #[cfg(wz_link_steps)]
             let mut step_us = None::<u64>;
-            for wire in faces
-                .placed()
-                .filter_map(|(_, place)| place.face.link().wire())
-            {
+            for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
                 let turn = wire.close_turn(now);
                 match turn {
                     CloseTurn::Owes { due_us } | CloseTurn::Reads { due_us } => {
@@ -5569,7 +5204,10 @@ mod tests {
     use alloc::rc::Rc;
     use alloc::vec;
     use core::cell::Cell;
+    use core::mem::MaybeUninit;
     use core::sync::atomic::Ordering;
+    use wz_session_core::face_table::FaceUp;
+    use wz_session_core::link_life::{FaceLife, UnicastLink};
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
@@ -5674,34 +5312,90 @@ mod tests {
         }
     }
 
-    type TestLink = Link<TestWire, Answer>;
+    type TestLink = Link<TestWire>;
 
-    /// What a place of these tests' face tables holds: the face's record, no row and no told mark
-    /// beside it, as the tests' faces keep their own number and life.
-    type TestPlace<F, D> =
-        CoreFacePlace<<F as FaceRecord>::Row, <F as FaceRecord>::Told, TablePlace<F, D>>;
+    /// What a test's face is made of: the number, the link and the life of its row, and what its
+    /// links lost, which the test writes in the row as its face is put there. The rest of a
+    /// test's row is empty: no session's half, no told mark, nothing of an engine's.
+    trait Seed:
+        PeerLink<
+        MadeBy = OpenedLink<OwnedHeapLink>,
+        Row = (),
+        Told = (),
+        Dial = Dial<Answer>,
+        Opened = (),
+        Replay = (),
+        Facts = (),
+        Ingress = (),
+    >
+    {
+        /// The face's number, its link, its life and what its links lost.
+        fn seed(
+            self,
+        ) -> (
+            FaceId,
+            Link<Self::Placed, Self::Made>,
+            UnicastLink,
+            Self::Lost,
+        );
 
-    /// The face table of these tests: the session core's, its places in memory the test leaks.
-    type TestTable<F, D, const NP: usize = 8> =
-        FaceTable<TestPlace<F, D>, face_table::Strided<TestPlace<F, D>>, NP>;
+        /// Make the face `self` in `row`, which holds it from then.
+        fn seed_into(self, row: &mut PeerRow<Self>) {
+            let (id, link, life, lost) = self.seed();
+            row.id = id;
+            row.life = FaceLife::from(life);
+            row.link = link;
+            row.lost = lost;
+            row.held = true;
+        }
+    }
 
-    /// The faces a test table holds beside one of its places.
-    type TestBeside<'a, F, D, const NP: usize> = <TestTable<F, D, NP> as FacePlaces<F>>::Beside<'a>;
+    /// Write at `at` a test's row holding `face`, or none.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a row, and reached by nothing else.
+    unsafe fn write_row<F: Seed>(at: *mut PeerRow<F>, face: Option<F>) {
+        let held = face.is_some();
+        let (id, link, life, lost) = match face {
+            Some(face) => face.seed(),
+            None => (0, Link::Idle, idle_life(), F::Lost::default()),
+        };
+        // SAFETY: the caller's contract; each field is written once through a pointer to it.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).id).write(id);
+            core::ptr::addr_of_mut!((*at).life).write(FaceLife::from(life));
+            core::ptr::addr_of_mut!((*at).row).write(());
+            core::ptr::addr_of_mut!((*at).told).write(());
+            core::ptr::addr_of_mut!((*at).up).write(FaceUp::default());
+            core::ptr::addr_of_mut!((*at).held).write(held);
+            core::ptr::addr_of_mut!((*at).dial).write(None);
+            core::ptr::addr_of_mut!((*at).link).write(link);
+            core::ptr::addr_of_mut!((*at).replay).write(());
+            core::ptr::addr_of_mut!((*at).facts).write(());
+            core::ptr::addr_of_mut!((*at).ingress).write(());
+            core::ptr::addr_of_mut!((*at).opened).write(());
+            core::ptr::addr_of_mut!((*at).lost).write(lost);
+        }
+    }
+
+    /// The face table of these tests: the session core's, its rows in memory the test leaks.
+    type TestTable<F, const NP: usize = 8> =
+        FaceTable<PeerRow<F>, face_table::Strided<PeerRow<F>>, NP>;
+
+    /// The rows a test table holds beside one of its places.
+    type TestBeside<'a, F, const NP: usize> = <TestTable<F, NP> as FacePlaces<F>>::Beside<'a>;
 
     /// A table of `places` places, the session holding each, the dial role's at the first holding
     /// `dial` and every other free of a face.
-    fn table<F: FaceRecord<Row = (), Told = ()>, D: 'static, const NP: usize>(
-        dial: F,
-        places: usize,
-    ) -> TestTable<F, D, NP> {
-        let leaked: &'static mut [MaybeUninit<TestPlace<F, D>>] =
+    fn table<F: Seed, const NP: usize>(dial: F, places: usize) -> TestTable<F, NP> {
+        let leaked: &'static mut [MaybeUninit<PeerRow<F>>] =
             Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
-        // SAFETY: the places are a leaked array, each aligned for a place and a place's size apart,
+        // SAFETY: the places are a leaked array, each aligned for a row and a row's size apart,
         // reached by the table alone and never given back.
-        let store: face_table::Strided<TestPlace<F, D>> = unsafe {
+        let store: face_table::Strided<PeerRow<F>> = unsafe {
             face_table::Strided::over(
                 core::ptr::NonNull::from(leaked).cast::<u8>(),
-                core::mem::size_of::<TestPlace<F, D>>(),
+                core::mem::size_of::<PeerRow<F>>(),
                 places,
             )
         };
@@ -5714,22 +5408,9 @@ mod tests {
                 face_table::FaceKind::Taken
             };
             let face = if at == 0 { dial.take() } else { None };
-            // SAFETY: the maker writes the place whole: its row, its told mark and its record.
-            let made = unsafe {
-                table.take(at, kind, |place, _| {
-                    let place = place.as_mut_ptr();
-                    core::ptr::addr_of_mut!((*place).row).write(());
-                    core::ptr::addr_of_mut!((*place).told).write(());
-                    core::ptr::addr_of_mut!((*place).up).write(FaceUp::default());
-                    let record = core::ptr::addr_of_mut!((*place).record);
-                    match face {
-                        Some(face) => TablePlace::write_holding(record, |at| {
-                            at.write(face);
-                        }),
-                        None => record.write(TablePlace::free()),
-                    }
-                })
-            };
+            // SAFETY: the maker writes the row whole.
+            let made =
+                unsafe { table.take(at, kind, |place, _| write_row(place.as_mut_ptr(), face)) };
             assert!(made.is_some(), "the table has the place");
         }
         table
@@ -5747,45 +5428,23 @@ mod tests {
         assert!(WaitRoom::reserved(usize::MAX).is_none());
     }
 
-    /// The faces of these tests over the network `L`: the supervisor and the table it is handed,
-    /// each method the supervisor's own over that table, so a test reads as it would of a
-    /// supervisor that held its faces.
-    /// A test's record of a face, whose life the test moves itself, with no census: a session's
-    /// records hold their lives in their rows, which move them only with the census
-    /// (`FaceLife::input`).
+    /// A test's life of a face, which the test moves itself, with no census: a session's rows
+    /// move their lives only with the census (`FaceLife::input`).
     trait TestLife {
         fn test_life(&mut self) -> &mut UnicastLink;
     }
 
-    impl TestLife for TestFace {
+    impl<K: PeerParts> TestLife for PeerRow<K> {
         fn test_life(&mut self) -> &mut UnicastLink {
-            &mut self.life
+            self.life.unicast_mut()
         }
     }
 
-    impl TestLife for ApartFace {
-        fn test_life(&mut self) -> &mut UnicastLink {
-            &mut self.life
-        }
-    }
-
-    impl TestLife for DrainFace {
-        fn test_life(&mut self) -> &mut UnicastLink {
-            &mut self.life
-        }
-    }
-
-    impl TestLife for SiteFace {
-        fn test_life(&mut self) -> &mut UnicastLink {
-            &mut self.life
-        }
-    }
-
-    struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8> {
+    struct Supervised<L: SessionLinks, F: Seed = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
         /// The reader's buffer of waits, which each wait is gathered in.
         room: WaitRoom,
-        table: TestTable<F, L::Dial, NP>,
+        table: TestTable<F, NP>,
         /// The session's endpoints, none written: a dial these tests ask reaches an endpoint of
         /// no text.
         texts: EndpointTexts<OnUse>,
@@ -5797,16 +5456,10 @@ mod tests {
 
     impl<L, F, const NP: usize> Supervised<L, F, NP>
     where
-        L: SessionLinks,
-        F: FaceRecord<
-                Pump = L::Pump,
-                Dial = L::Dial,
-                Row = (),
-                Told = (),
-                Made = OpenedLink<L::Pump>,
-            > + TestLife,
+        L: SessionLinks<Pump = OwnedHeapLink, Dial = Answer>,
+        F: Seed + PeerLink<Pump = L::Pump>,
     {
-        /// The faces, each link's wire read off its record.
+        /// The faces, each link's wire read off its row.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
             Some(Self {
                 links: LinkSupervisor::new(links),
@@ -5823,41 +5476,39 @@ mod tests {
         }
 
         fn takes_faces(&self) -> bool {
-            <TestTable<F, L::Dial, NP> as FacePlaces<F>>::TAKES
+            <TestTable<F, NP> as FacePlaces<F>>::TAKES
         }
 
-        fn face(&self, at: usize) -> Option<&F> {
+        fn face(&self, at: usize) -> Option<&PeerRow<F>> {
             FacePlaces::face(&self.table, at)
         }
 
-        fn face_mut(&mut self, at: usize) -> Option<&mut F> {
+        fn face_mut(&mut self, at: usize) -> Option<&mut PeerRow<F>> {
             self.links.face_mut(&mut self.table, at)
         }
 
-        fn faces(&self) -> impl Iterator<Item = &F> {
-            self.table.placed().map(|(_, place)| place.face)
+        fn faces(&self) -> impl Iterator<Item = &PeerRow<F>> {
+            self.table.placed().map(|(_, row)| row)
         }
 
-        fn faces_mut(&mut self) -> impl Iterator<Item = &mut F> {
-            self.links
-                .faces_mut(&mut self.table)
-                .map(|(_, place)| place.face)
+        fn faces_mut(&mut self) -> impl Iterator<Item = &mut PeerRow<F>> {
+            self.links.faces_mut(&mut self.table).map(|(_, row)| row)
         }
 
-        fn placed(&self) -> impl Iterator<Item = (usize, &F)> {
-            self.table.placed().map(|(at, place)| (at, place.face))
+        fn placed(&self) -> impl Iterator<Item = (usize, &PeerRow<F>)> {
+            self.table.placed()
         }
 
-        fn record_mut(&mut self, at: usize) -> Option<&mut F> {
+        fn record_mut(&mut self, at: usize) -> Option<&mut PeerRow<F>> {
             FacePlaces::face_mut(&mut self.table, at)
         }
 
-        fn split_record(&mut self, at: usize) -> Option<(&mut F, TestBeside<'_, F, L::Dial, NP>)> {
+        fn split_record(&mut self, at: usize) -> Option<(&mut PeerRow<F>, TestBeside<'_, F, NP>)> {
             FacePlaces::split_face(&mut self.table, at)
         }
 
-        fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut F)> {
-            FacePlaces::placed_mut(&mut self.table).map(|(at, place)| (at, place.face))
+        fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut PeerRow<F>)> {
+            FacePlaces::placed_mut(&mut self.table)
         }
 
         fn free_place(&self) -> Option<usize> {
@@ -5923,14 +5574,20 @@ mod tests {
         }
 
         fn place_face(&mut self, at: usize, face: F) -> Result<(), F> {
-            self.links.place_face(&mut self.table, at, face)
+            match self.links.hold_place(&mut self.table, at) {
+                Some(row) => {
+                    face.seed_into(row);
+                    Ok(())
+                }
+                None => Err(face),
+            }
         }
 
         fn drop_face(&mut self, _: &(), at: usize) -> Option<FaceId> {
             self.links.drop_face(&mut self.table, at)
         }
 
-        fn put_link(&mut self, at: usize, link: Link<F::Placed, L::Dial, F::Held>) {
+        fn put_link(&mut self, at: usize, link: Link<F::Placed, F::Made>) {
             self.links.put_link(&mut self.table, at, link);
         }
 
@@ -5965,7 +5622,7 @@ mod tests {
 
         /// Why the last endpoint the face at `at` tried came to no link, as its place keeps it.
         fn refusal(&self, at: usize) -> Option<TransportRefusal> {
-            FacePlaces::place(&self.table, at).and_then(|place| place.up.refusal.clone())
+            FacePlaces::face(&self.table, at).and_then(|row| row.up.refusal.clone())
         }
 
         fn establish(&mut self, at: usize) {
@@ -5980,24 +5637,16 @@ mod tests {
 
         /// Whether a face's link holds input, as its handle reads it.
         fn holds_input(&self) -> bool {
-            self.table.placed().any(|(_, place)| {
-                place
-                    .face
-                    .link()
-                    .wire()
-                    .is_some_and(|wire| wire.holds_input())
-            })
+            self.table
+                .placed()
+                .any(|(_, place)| place.link.wire().is_some_and(|wire| wire.holds_input()))
         }
 
         /// Whether a face's link owes its stack a write, as its handle reads it.
         fn owes_write(&self) -> bool {
-            self.table.placed().any(|(_, place)| {
-                place
-                    .face
-                    .link()
-                    .wire()
-                    .is_some_and(|wire| wire.owes_write())
-            })
+            self.table
+                .placed()
+                .any(|(_, place)| place.link.wire().is_some_and(|wire| wire.owes_write()))
         }
 
         fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
@@ -6015,7 +5664,7 @@ mod tests {
             input: LinkInput,
             over: bool,
         ) -> LinkInput {
-            let role = <TestTable<F, L::Dial, NP> as FacePlaces<F>>::role_at(at);
+            let role = <TestTable<F, NP> as FacePlaces<F>>::role_at(at);
             self.links
                 .read_node(&self.table, at, id, role, phase, LinkRead { input, over })
         }
@@ -6088,8 +5737,7 @@ mod tests {
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
             self.links.tell_end(&mut self.table, drain);
             for at in 0..FacePlaces::<F>::places(&self.table) {
-                if let Some(PlaceMut { face, .. }) = FacePlaces::<F>::place_mut(&mut self.table, at)
-                {
+                if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {
                     let _ = face.test_life().input(LinkInput::Close, 0);
                 }
                 self.links.put_link(&mut self.table, at, Link::Idle);
@@ -6470,41 +6118,33 @@ mod tests {
         faces: &mut Supervised<L>,
         life: UnicastLink,
     ) {
-        faces.face_mut(0).expect("the dial role's face").life = life;
+        faces.face_mut(0).expect("the dial role's face").life = FaceLife::from(life);
     }
 
-    impl FaceRecord for TestFace {
-        type Placed = TestWire;
-        type Pump = OwnedHeapLink;
-        type Dial = Answer;
+    impl PeerParts for TestFace {
         type Row = ();
         type Told = ();
+        type Placed = TestWire;
+        type Made = core::convert::Infallible;
+        type Dial = Dial<Answer>;
+        type Opened = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+    }
 
-        fn id(&self, _: &()) -> Option<FaceId> {
-            Some(self.id)
+    impl PeerLink for TestFace {
+        type Pump = OwnedHeapLink;
+        type MadeBy = OpenedLink<OwnedHeapLink>;
+
+        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+    }
+
+    impl Seed for TestFace {
+        fn seed(self) -> (FaceId, Link<TestWire>, UnicastLink, ()) {
+            (self.id, self.link, self.life, ())
         }
-
-        fn link(&self) -> &TestLink {
-            &self.link
-        }
-
-        fn link_mut(&mut self) -> &mut TestLink {
-            &mut self.link
-        }
-
-        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
-            Some(&self.life)
-        }
-
-        fn end_retry(&mut self, _: &mut ()) {
-            self.life.end_retry();
-        }
-
-        type Made = OpenedLink<Self::Pump>;
-
-        type Held = core::convert::Infallible;
-
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// A link that reads nothing, holding input or not.
@@ -8158,42 +7798,34 @@ mod tests {
 
     struct ApartFace {
         id: FaceId,
-        link: Link<ApartWire, Answer>,
+        link: Link<ApartWire>,
         life: UnicastLink,
     }
 
-    impl FaceRecord for ApartFace {
-        type Placed = ApartWire;
-        type Pump = OwnedHeapLink;
-        type Dial = Answer;
+    impl PeerParts for ApartFace {
         type Row = ();
         type Told = ();
+        type Placed = ApartWire;
+        type Made = core::convert::Infallible;
+        type Dial = Dial<Answer>;
+        type Opened = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+    }
 
-        fn id(&self, _: &()) -> Option<FaceId> {
-            Some(self.id)
+    impl PeerLink for ApartFace {
+        type Pump = OwnedHeapLink;
+        type MadeBy = OpenedLink<OwnedHeapLink>;
+
+        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+    }
+
+    impl Seed for ApartFace {
+        fn seed(self) -> (FaceId, Link<ApartWire>, UnicastLink, ()) {
+            (self.id, self.link, self.life, ())
         }
-
-        fn link(&self) -> &Link<ApartWire, Answer> {
-            &self.link
-        }
-
-        fn link_mut(&mut self) -> &mut Link<ApartWire, Answer> {
-            &mut self.link
-        }
-
-        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
-            Some(&self.life)
-        }
-
-        fn end_retry(&mut self, _: &mut ()) {
-            self.life.end_retry();
-        }
-
-        type Made = OpenedLink<Self::Pump>;
-
-        type Held = core::convert::Infallible;
-
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// A face whose link is held as a handle of the record's own kind, not as the link's parts,
@@ -8433,42 +8065,34 @@ mod tests {
 
     struct DrainFace {
         id: FaceId,
-        link: Link<DrainWire, Answer>,
+        link: Link<DrainWire>,
         life: UnicastLink,
     }
 
-    impl FaceRecord for DrainFace {
-        type Placed = DrainWire;
-        type Pump = OwnedHeapLink;
-        type Dial = Answer;
+    impl PeerParts for DrainFace {
         type Row = ();
         type Told = ();
+        type Placed = DrainWire;
+        type Made = core::convert::Infallible;
+        type Dial = Dial<Answer>;
+        type Opened = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+    }
 
-        fn id(&self, _: &()) -> Option<FaceId> {
-            Some(self.id)
+    impl PeerLink for DrainFace {
+        type Pump = OwnedHeapLink;
+        type MadeBy = OpenedLink<OwnedHeapLink>;
+
+        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+    }
+
+    impl Seed for DrainFace {
+        fn seed(self) -> (FaceId, Link<DrainWire>, UnicastLink, ()) {
+            (self.id, self.link, self.life, ())
         }
-
-        fn link(&self) -> &Link<DrainWire, Answer> {
-            &self.link
-        }
-
-        fn link_mut(&mut self) -> &mut Link<DrainWire, Answer> {
-            &mut self.link
-        }
-
-        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
-            Some(&self.life)
-        }
-
-        fn end_retry(&mut self, _: &mut ()) {
-            self.life.end_retry();
-        }
-
-        type Made = OpenedLink<Self::Pump>;
-
-        type Held = core::convert::Infallible;
-
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// The waits of a stack each of whose waits finds room, each counted a tick of the close's
@@ -10533,7 +10157,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     struct SiteFace {
         id: FaceId,
-        link: Link<PlacedLink<SiteFaceRow>, Answer>,
+        link: Link<PlacedLink<SiteFaceRow>>,
         life: UnicastLink,
     }
 
@@ -10556,44 +10180,39 @@ mod tests {
 
     /// The link a [`SiteFace`]'s record keeps, placed from `row`.
     #[cfg(any(unix, windows))]
-    fn placed_from(row: &'static SiteFaceRow) -> Link<PlacedLink<SiteFaceRow>, Answer> {
+    fn placed_from(row: &'static SiteFaceRow) -> Link<PlacedLink<SiteFaceRow>> {
         // SAFETY: the row is never let go of, so it outlives every read of the link.
         Link::Placed(unsafe { PlacedLink::new(row, None, None) })
     }
 
     #[cfg(any(unix, windows))]
-    impl FaceRecord for SiteFace {
-        type Placed = PlacedLink<SiteFaceRow>;
-        type Pump = OwnedHeapLink;
-        type Dial = Answer;
+    #[cfg(any(unix, windows))]
+    impl PeerParts for SiteFace {
         type Row = ();
         type Told = ();
+        type Placed = PlacedLink<SiteFaceRow>;
+        type Made = core::convert::Infallible;
+        type Dial = Dial<Answer>;
+        type Opened = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+    }
 
-        fn id(&self, _: &()) -> Option<FaceId> {
-            Some(self.id)
+    #[cfg(any(unix, windows))]
+    impl PeerLink for SiteFace {
+        type Pump = OwnedHeapLink;
+        type MadeBy = OpenedLink<OwnedHeapLink>;
+
+        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+    }
+
+    #[cfg(any(unix, windows))]
+    impl Seed for SiteFace {
+        fn seed(self) -> (FaceId, Link<PlacedLink<SiteFaceRow>>, UnicastLink, ()) {
+            (self.id, self.link, self.life, ())
         }
-
-        fn link(&self) -> &Link<Self::Placed, Answer> {
-            &self.link
-        }
-
-        fn link_mut(&mut self) -> &mut Link<Self::Placed, Answer> {
-            &mut self.link
-        }
-
-        fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
-            Some(&self.life)
-        }
-
-        fn end_retry(&mut self, _: &mut ()) {
-            self.life.end_retry();
-        }
-
-        type Made = OpenedLink<Self::Pump>;
-
-        type Held = core::convert::Infallible;
-
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// A link placed again at a face's place is read through the row it was placed from, and the
@@ -10615,7 +10234,7 @@ mod tests {
         let mut faces: Supervised<Net, SiteFace> =
             Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
         let face = faces.face(0).expect("the dial role's face");
-        let wire = face.link().wire().expect("a link is placed");
+        let wire = face.link.wire().expect("a link is placed");
         assert!(
             Rc::ptr_eq(&wire.end(), &first_end),
             "CONTROL: the first link reads its row"
@@ -10734,7 +10353,7 @@ mod tests {
         );
 
         faces.end_faces(&mut ());
-        assert!(faces.faces().all(|face| face.link().placed().is_none()));
+        assert!(faces.faces().all(|face| face.link.placed().is_none()));
         assert_eq!(
             faces.message_reading().messages,
             11,
@@ -10840,53 +10459,41 @@ mod tests {
     #[cfg(feature = "lifetime-counts")]
     struct LossFace {
         face: TestFace,
-        /// What the face was handed of the links it let go of (`FaceRecord::life_lost`).
+        /// What the face was handed of the links it let go of (`PeerLink::life_lost`).
         lost: u64,
     }
 
     #[cfg(feature = "lifetime-counts")]
-    impl TestLife for LossFace {
-        fn test_life(&mut self) -> &mut UnicastLink {
-            &mut self.face.life
+    #[cfg(feature = "lifetime-counts")]
+    impl PeerParts for LossFace {
+        type Row = ();
+        type Told = ();
+        type Placed = TestWire;
+        type Made = core::convert::Infallible;
+        type Dial = Dial<Answer>;
+        type Opened = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = u64;
+    }
+
+    #[cfg(feature = "lifetime-counts")]
+    impl PeerLink for LossFace {
+        type Pump = OwnedHeapLink;
+        type MadeBy = OpenedLink<OwnedHeapLink>;
+
+        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+
+        fn life_lost(row: &mut PeerRow<Self>, loss: LinkLoss) {
+            row.lost += loss.messages_this_life;
         }
     }
 
     #[cfg(feature = "lifetime-counts")]
-    impl FaceRecord for LossFace {
-        type Placed = TestWire;
-        type Pump = OwnedHeapLink;
-        type Dial = Answer;
-        type Row = ();
-        type Told = ();
-
-        fn id(&self, row: &()) -> Option<FaceId> {
-            self.face.id(row)
-        }
-
-        fn link(&self) -> &TestLink {
-            &self.face.link
-        }
-
-        fn link_mut(&mut self) -> &mut TestLink {
-            &mut self.face.link
-        }
-
-        fn life<'a>(&'a self, row: &'a ()) -> Option<&'a UnicastLink> {
-            self.face.life(row)
-        }
-
-        fn end_retry(&mut self, row: &mut ()) {
-            self.face.end_retry(row);
-        }
-
-        type Made = OpenedLink<Self::Pump>;
-
-        type Held = core::convert::Infallible;
-
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
-
-        fn life_lost(&mut self, loss: LinkLoss) {
-            self.lost += loss.messages_this_life;
+    impl Seed for LossFace {
+        fn seed(self) -> (FaceId, TestLink, UnicastLink, u64) {
+            (self.face.id, self.face.link, self.face.life, self.lost)
         }
     }
 
@@ -11086,7 +10693,7 @@ mod tests {
             (LinkOpenError::NoMemory, Retry::Once),
         ] {
             let face = faces.face_mut(0).expect("the dial role's face");
-            face.life = life_as(LinkRole::Dial, Retry::Endless, &[LinkInput::Open]);
+            face.life = FaceLife::from(life_as(LinkRole::Dial, Retry::Endless, &[LinkInput::Open]));
             faces.put_dial(0, dialing(Some(Err(refused))));
             assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialRefused);
             assert_eq!(
@@ -11099,13 +10706,13 @@ mod tests {
             let face = faces.face_mut(0).expect("the dial role's face");
             assert_eq!(face.life.retry_left(0), left, "{refused:?}");
         }
-        faces.face_mut(0).expect("the dial role's face").life = idle_life();
+        faces.face_mut(0).expect("the dial role's face").life = FaceLife::from(idle_life());
 
         // The dial role's life is walked to its handshake, as the session's carrying out does.
         let face = faces.face_mut(0).expect("the dial role's face");
-        let _ = face.life.input(LinkInput::Open, 0);
-        let _ = face.life.input(LinkInput::DialMade, 0);
-        let _ = face.life.input(LinkInput::HandshakeBegun, 0);
+        let _ = face.test_life().input(LinkInput::Open, 0);
+        let _ = face.test_life().input(LinkInput::DialMade, 0);
+        let _ = face.test_life().input(LinkInput::HandshakeBegun, 0);
         faces.put_link(
             0,
             Link::Placed(wire(&local, session(true, None), false, true)),
@@ -11114,7 +10721,7 @@ mod tests {
         assert_eq!(read.input, LinkInput::Established, "before its end");
 
         let face = faces.face_mut(0).expect("the dial role's face");
-        let _ = face.life.input(LinkInput::Established, 0);
+        let _ = face.test_life().input(LinkInput::Established, 0);
         assert_eq!(face.life.phase(), LinkPhase::Up);
         let read = faces.read_face(&(), 0, 0);
         assert_eq!(
@@ -11177,48 +10784,41 @@ mod tests {
     /// for its handshake.
     struct Keeping {
         face: TestFace,
-        link: Link<TestWire, Answer, OpenedLink<OwnedHeapLink>>,
+        link: Link<TestWire, OpenedLink<OwnedHeapLink>>,
     }
 
-    impl FaceRecord for Keeping {
-        type Placed = TestWire;
-        type Pump = OwnedHeapLink;
-        type Dial = Answer;
+    impl PeerParts for Keeping {
         type Row = ();
         type Told = ();
+        type Placed = TestWire;
+        type Made = OpenedLink<OwnedHeapLink>;
+        type Dial = Dial<Answer>;
+        type Opened = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+    }
 
-        fn id(&self, row: &()) -> Option<FaceId> {
-            self.face.id(row)
-        }
+    impl PeerLink for Keeping {
+        type Pump = OwnedHeapLink;
+        type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn link(&self) -> &Link<TestWire, Answer, OpenedLink<OwnedHeapLink>> {
-            &self.link
-        }
-
-        fn link_mut(&mut self) -> &mut Link<TestWire, Answer, OpenedLink<OwnedHeapLink>> {
-            &mut self.link
-        }
-
-        fn life<'a>(&'a self, row: &'a ()) -> Option<&'a UnicastLink> {
-            self.face.life(row)
-        }
-
-        fn end_retry(&mut self, row: &mut ()) {
-            self.face.end_retry(row);
-        }
-
-        type Made = OpenedLink<Self::Pump>;
-
-        type Held = OpenedLink<Self::Pump>;
-
-        fn hold_made(&mut self, made: Self::Made, _: DialNamed) {
-            self.link = Link::Made(made);
+        fn hold_made(row: &mut PeerRow<Self>, made: Self::MadeBy, _: DialNamed) {
+            row.link = Link::Made(made);
         }
     }
 
-    impl TestLife for Keeping {
-        fn test_life(&mut self) -> &mut UnicastLink {
-            &mut self.face.life
+    impl Seed for Keeping {
+        fn seed(
+            self,
+        ) -> (
+            FaceId,
+            Link<TestWire, OpenedLink<OwnedHeapLink>>,
+            UnicastLink,
+            (),
+        ) {
+            (self.face.id, self.link, self.face.life, ())
         }
     }
 
@@ -11482,7 +11082,7 @@ mod tests {
         let answered = faces.ask_dial(0, Begun::alone(Answer(None, Some(asks.clone()))));
         assert_eq!(answered, LinkInput::DialPending, "the dial is under way");
         assert_eq!(asks.get(), 1, "asked once");
-        assert!(matches!(dial(&faces).link, Link::Dialing(_)));
+        assert!(matches!(dial(&faces).link, Link::Dialing));
         assert!(
             faces.face_dial(0).is_some(),
             "the face holds the dial under way"
@@ -11546,7 +11146,7 @@ mod tests {
         );
 
         // The face's life dials its second endpoint: the first refused at once.
-        let life = &mut faces.face_mut(0).expect("the dial role's face").life;
+        let life = faces.face_mut(0).expect("the dial role's face").test_life();
         life.input(LinkInput::Open, 0);
         life.input(LinkInput::DialRefused, 0);
         let refused = Answer(Some(Err(LinkOpenError::Refused)), Some(asks.clone()));
@@ -11583,7 +11183,7 @@ mod tests {
     /// goes: the stack's dial is let go of with the face, and a link put in over a dial lets it go
     /// as well; a dial given to a face past the table is let go of at once. CONTROL: the dial
     /// role's row holds no dial of the other face. Turned red by a dropped face whose dial stays in
-    /// its place's row (`TablePlace::clear`), or a link put over a dial that leaves the dial there
+    /// its place's row (`clear`), or a link put over a dial that leaves the dial there
     /// (`LinkSupervisor::put_link`).
     #[test]
     fn a_faces_dial_row_is_emptied_when_the_face_goes() {
@@ -11748,7 +11348,7 @@ mod tests {
             let read =
                 faces.read_dial_node(&(), at, id, handshaking, LinkInput::Established, false);
             if read == LinkInput::Established {
-                faces.face_mut(at).expect("the face").life = up_life();
+                faces.face_mut(at).expect("the face").life = FaceLife::from(up_life());
             }
             read
         };
@@ -11836,7 +11436,7 @@ mod tests {
                 let first =
                     faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Established, false);
                 assert_eq!(first, LinkInput::Established, "the first link up is kept");
-                faces.face_mut(0).expect("the dial role's face").life = up_life();
+                faces.face_mut(0).expect("the dial role's face").life = FaceLife::from(up_life());
                 faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false)
             };
         let (tie, keep) = (CrossingLinks::TieByZid, CrossingLinks::KeepEach);
@@ -11923,11 +11523,11 @@ mod tests {
             (0, 0),
             "neither link's peer is told an end"
         );
-        faces.face_mut(1).expect("the taken face").life = up_life();
+        faces.face_mut(1).expect("the taken face").life = FaceLife::from(up_life());
         let cut = faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Ended, true);
         assert_eq!(cut, LinkInput::HeldElsewhere, "the cut handshake stands by");
         let face = faces.face_mut(0).expect("the dial role's face");
-        assert!(face.life.input(cut, 0).end_handshake().is_some());
+        assert!(face.test_life().input(cut, 0).end_handshake().is_some());
         assert_eq!(face.life.phase(), LinkPhase::Held);
         faces.put_link(0, Link::Idle);
         assert_eq!(
@@ -12018,7 +11618,7 @@ mod tests {
             "read off the face alike"
         );
         let face = faces.face_mut(0).expect("the dial role's face");
-        let held = face.life.input(read.input, 0);
+        let held = face.test_life().input(read.input, 0);
         assert!(held.end_handshake().is_some() && held.dial().is_none());
         assert_eq!(face.life.phase(), LinkPhase::Held);
         faces.put_link(0, Link::Idle);
@@ -12474,10 +12074,7 @@ mod tests {
         // session was ended.
         let up = |faces: &mut Supervised<Net>, held_told: &Rc<Cell<u32>>| {
             let input = faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false);
-            let held = dial(faces)
-                .link()
-                .wire()
-                .expect("the held link stays placed");
+            let held = dial(faces).link.wire().expect("the held link stays placed");
             (input, held_told.get(), held.finished())
         };
 
@@ -12552,7 +12149,11 @@ mod tests {
         let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::HeldElsewhere);
         let face = faces.face_mut(0).expect("the dial role's face");
-        assert!(face.life.input(read.input, 0).end_handshake().is_some());
+        assert!(face
+            .test_life()
+            .input(read.input, 0)
+            .end_handshake()
+            .is_some());
         assert_eq!(face.life.phase(), LinkPhase::Held);
         faces.put_link(0, Link::Idle);
         assert_eq!(
@@ -12710,7 +12311,7 @@ mod tests {
             let again = faces
                 .face_mut(2)
                 .expect("the added face")
-                .life
+                .test_life()
                 .input(read.input, 0);
             assert!(
                 again.backs_off() && !again.removes(),
@@ -12728,7 +12329,7 @@ mod tests {
             let gone = faces
                 .face_mut(2)
                 .expect("the added face")
-                .life
+                .test_life()
                 .input(read.input, 0);
             assert!(
                 gone.removes(),
@@ -12836,7 +12437,7 @@ mod tests {
                 "admitting {admits:?}: cut beside a link in its handshake"
             );
             let face = faces.face_mut(0).expect("the dial role's face");
-            let held = face.life.input(read.input, 0);
+            let held = face.test_life().input(read.input, 0);
             assert_eq!(
                 held.end_handshake(),
                 Some(1),
@@ -12861,7 +12462,7 @@ mod tests {
             let _ = faces
                 .face_mut(1)
                 .expect("the taken face")
-                .life
+                .test_life()
                 .input(LinkInput::Established, 0);
             assert_eq!(
                 faces.read_face(&(), 0, 0).input,
@@ -12903,7 +12504,7 @@ mod tests {
             "admitting {admits:?}: cut beside a link in its handshake"
         );
         let face = faces.face_mut(0).expect("the dial role's face");
-        let _ = face.life.input(read.input, 0);
+        let _ = face.test_life().input(read.input, 0);
         assert_eq!(face.life.phase(), LinkPhase::Held);
         faces.put_link(0, Link::Idle);
         faces
@@ -12946,7 +12547,7 @@ mod tests {
             assert!(faces.drop_face(&(), 1).is_some());
             let read = faces.read_face(&(), 0, NOW_US);
             let face = faces.face_mut(0).expect("the dial role's face");
-            let answered = face.life.input(read.input, NOW_US);
+            let answered = face.test_life().input(read.input, NOW_US);
             (answered, face.life.phase())
         };
         let at_the_first = || {
@@ -13058,7 +12659,7 @@ mod tests {
     }
 
     /// The dial role's face, at the first place.
-    fn dial(faces: &Supervised<Net>) -> &TestFace {
+    fn dial(faces: &Supervised<Net>) -> &PeerRow<TestFace> {
         faces
             .face(0)
             .expect("the dial role's face holds the first place")
@@ -15019,28 +14620,28 @@ mod tests {
         }
     }
 
-    /// A face is built where its place lies, at a place the session holds and no face does: the
-    /// face a maker writes in its place is the one the place holds, and a place freed of its face
-    /// takes the next. The dial role's place is never vacant nor freed, and a place past the table
-    /// lends nothing.
+    /// A face is made in its row where the row lies, at a place the session holds and no face
+    /// does: the row lent is the place's own, and a row freed of its face takes the next, freed of
+    /// its link and its dial. The dial role's place is never vacant nor freed, and a place past the
+    /// table lends nothing.
     ///
     /// # Control
     ///
     /// A `vacant` that lent a held place, the dial role's or one past the table reds the `None`s; a
-    /// `free` that freed the dial role's reds its `false`; a `fill` that moved the face in reds the
-    /// address comparison.
+    /// `free` that freed the dial role's reds its `false`; a `vacant` that lent a row apart from
+    /// the place reds the address comparison; a `free` that left the link reds its `Idle`.
     #[test]
     fn a_face_is_built_where_its_place_lies_and_freed_there() {
-        let mut table: TestTable<TestFace, Answer> = table(face_numbered(100), 3);
-        let mut handed: *const TestFace = core::ptr::null();
-        let made = FacePlaces::vacant(&mut table, 1).and_then(|place| {
-            place.fill(|slot| {
-                let face = slot.write(face_numbered(1));
-                handed = face;
-                face
-            })
+        let mut table: TestTable<TestFace> = table(face_numbered(100), 3);
+        let place: *const PeerRow<TestFace> =
+            FaceTable::get(&table, 1).expect("the session holds the place");
+        let made = FacePlaces::vacant(&mut table, 1).map(|row| {
+            face_numbered(1).seed_into(row);
+            row.link = Link::Dialing;
+            row.dial = Some(Dial::new(Answer(None, None)));
+            row as *const PeerRow<TestFace>
         });
-        assert_eq!(made.map(|face| face as *const TestFace), Some(handed));
+        assert_eq!(made, Some(place));
         assert!(FacePlaces::vacant(&mut table, 1).is_none(), "a held place");
         assert!(
             FacePlaces::vacant(&mut table, 0).is_none(),
@@ -15056,6 +14657,12 @@ mod tests {
             FacePlaces::face(&table, 1).is_none(),
             "the place is free of a face"
         );
+        let freed = FaceTable::get(&table, 1).expect("the session keeps the row");
+        assert!(
+            matches!(freed.link, Link::Idle),
+            "the link goes with the face"
+        );
+        assert!(freed.dial.is_none(), "and so does the dial");
         assert!(
             FacePlaces::vacant(&mut table, 1).is_some(),
             "and takes the next"
@@ -15072,16 +14679,12 @@ mod tests {
     /// group's `None`; a `kind` read off anything but the table's column reds the group's kind.
     #[test]
     fn a_groups_place_is_read_as_a_group_and_lent_to_no_face() {
-        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 3);
+        let mut table: TestTable<TestFace> = table(face_numbered(10), 3);
         assert!(table.let_go(2), "the taken place goes");
-        // SAFETY: the maker writes the place whole: its row, its told mark and a free record.
+        // SAFETY: the maker writes the row whole, holding no face.
         let made = unsafe {
             table.take(2, face_table::FaceKind::Group, |place, _| {
-                let place = place.as_mut_ptr();
-                core::ptr::addr_of_mut!((*place).row).write(());
-                core::ptr::addr_of_mut!((*place).told).write(());
-                core::ptr::addr_of_mut!((*place).up).write(FaceUp::default());
-                core::ptr::addr_of_mut!((*place).record).write(TablePlace::free());
+                write_row::<TestFace>(place.as_mut_ptr(), None)
             })
         };
         assert!(made.is_some(), "the group takes the place");
@@ -15116,9 +14719,10 @@ mod tests {
     /// (`Placed::next`, `PlacedMut::next`, `BesideFaces::next`) reds each list.
     #[test]
     fn the_walks_of_the_faces_pass_over_a_place_with_no_face() {
-        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 4);
+        let mut table: TestTable<TestFace> = table(face_numbered(10), 4);
         for (at, id) in [(1, 11), (3, 13)] {
-            let put = FacePlaces::vacant(&mut table, at).map(|place| place.put(face_numbered(id)));
+            let put =
+                FacePlaces::vacant(&mut table, at).map(|place| face_numbered(id).seed_into(place));
             assert!(put.is_some(), "place {at} is free");
         }
         assert_eq!(
@@ -15127,12 +14731,12 @@ mod tests {
             "CONTROL: place 2 is held"
         );
         let read: Vec<(usize, FaceId)> = FacePlaces::placed(&table)
-            .map(|(at, place)| (at, place.face.id))
+            .map(|(at, place)| (at, place.id))
             .collect();
         assert_eq!(read, [(0, 10), (1, 11), (3, 13)], "to read");
         let changed: Vec<usize> = FacePlaces::placed_mut(&mut table)
             .map(|(at, place)| {
-                place.face.id += 100;
+                place.id += 100;
                 at
             })
             .collect();
@@ -15160,9 +14764,10 @@ mod tests {
     /// A split that read the face it lends, or a free place, reds the ids beside it.
     #[test]
     fn a_split_face_is_changed_while_the_faces_beside_it_are_read() {
-        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 4);
+        let mut table: TestTable<TestFace> = table(face_numbered(10), 4);
         for (at, id) in [(1, 11), (3, 13)] {
-            let put = FacePlaces::vacant(&mut table, at).map(|place| place.put(face_numbered(id)));
+            let put =
+                FacePlaces::vacant(&mut table, at).map(|place| face_numbered(id).seed_into(place));
             assert!(put.is_some(), "place {at} is free");
         }
         let (face, beside) = FacePlaces::split_face(&mut table, 1).expect("place 1 holds a face");
@@ -15185,31 +14790,31 @@ mod tests {
     ///
     /// # Control
     ///
-    /// The dial role's dial stays through every other place's change; a `TablePlace::clear` that
+    /// The dial role's dial stays through every other place's change; a `clear` that
     /// left the row as it was reds the next face's empty row.
     #[test]
     fn a_places_row_of_the_dials_goes_with_its_face() {
-        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 3);
-        let put = FacePlaces::vacant(&mut table, 1).map(|place| place.put(face_numbered(11)));
+        let mut table: TestTable<TestFace> = table(face_numbered(10), 3);
+        let put = FacePlaces::vacant(&mut table, 1).map(|place| face_numbered(11).seed_into(place));
         assert!(put.is_some());
         for at in 0..2 {
-            let place = FacePlaces::place_mut(&mut table, at).expect("a held place");
-            assert!(place.dials.is_none(), "a face is put with no dial");
-            *place.dials = Some(dialing(None));
+            let place = FacePlaces::face_mut(&mut table, at).expect("a held place");
+            assert!(place.dial.is_none(), "a face is put with no dial");
+            place.dial = Some(dialing(None));
         }
         assert!(
-            FacePlaces::place(&table, 2).is_none(),
+            FacePlaces::face(&table, 2).is_none(),
             "a free place lends no row"
         );
         assert!(FacePlaces::free(&mut table, 1));
-        let put = FacePlaces::vacant(&mut table, 1).map(|place| place.put(face_numbered(12)));
+        let put = FacePlaces::vacant(&mut table, 1).map(|place| face_numbered(12).seed_into(place));
         assert!(put.is_some());
         assert!(
-            FacePlaces::place(&table, 1).is_some_and(|place| place.dials.is_none()),
+            FacePlaces::face(&table, 1).is_some_and(|place| place.dial.is_none()),
             "the next face at the place holds no dial"
         );
-        if let Some(place) = FacePlaces::place_mut(&mut table, 1) {
-            *place.dials = Some(dialing(None));
+        if let Some(place) = FacePlaces::face_mut(&mut table, 1) {
+            place.dial = Some(dialing(None));
         }
         for at in 0..FacePlaces::places(&table) {
             FacePlaces::let_go_place(&mut table, at);
@@ -15221,7 +14826,7 @@ mod tests {
             "and their places with them"
         );
         assert!(
-            FacePlaces::place(&table, 0).is_some_and(|place| place.dials.is_some()),
+            FacePlaces::face(&table, 0).is_some_and(|place| place.dial.is_some()),
             "CONTROL: the dial role's dial stays"
         );
     }
@@ -15230,9 +14835,9 @@ mod tests {
     /// place in that role. Turned red by a table of one place that answered it takes faces.
     #[test]
     fn a_table_of_one_place_takes_no_face_beside_the_dial_role() {
-        let mut one: TestTable<TestFace, Answer, 1> = table(face_numbered(10), 1);
-        const { assert!(!<TestTable<TestFace, Answer, 1> as FacePlaces<TestFace>>::TAKES) };
-        const { assert!(<TestTable<TestFace, Answer> as FacePlaces<TestFace>>::TAKES) };
+        let mut one: TestTable<TestFace, 1> = table(face_numbered(10), 1);
+        const { assert!(!<TestTable<TestFace, 1> as FacePlaces<TestFace>>::TAKES) };
+        const { assert!(<TestTable<TestFace> as FacePlaces<TestFace>>::TAKES) };
         assert!(
             FacePlaces::vacant(&mut one, 1).is_none(),
             "no place past the first"
@@ -15305,29 +14910,18 @@ mod tests {
         assert_eq!(faces.free_place(), Some(1));
     }
 
-    /// A face's link is as large whatever its stack's dial: a dial under way lies in its place's
-    /// row of the dials, and the link only says so. Turned red by a `Link::Dialing` that holds
-    /// the dial.
-    #[test]
-    fn a_link_is_as_large_whatever_its_dial() {
-        assert_eq!(
-            core::mem::size_of::<Link<u64, [u8; 512]>>(),
-            core::mem::size_of::<Link<u64, ()>>()
-        );
-    }
-
     /// A link ends its dialing only where it is a dial: a dial's link turns to no link, and a
     /// wire and no link are left as they are. Turned red by an `end_dialing` that idles every
     /// link, or that reads no link as a dial.
     #[test]
     fn only_a_dials_link_ends_its_dialing() {
-        let mut link: Link<u8, ()> = Link::Dialing(DialRow(core::marker::PhantomData));
-        assert!(link.end_dialing(), "a dial's link");
+        let mut link: Link<u8, ()> = Link::Dialing;
+        assert!(end_dialing(&mut link), "a dial's link");
         assert!(matches!(link, Link::Idle));
-        assert!(!link.end_dialing(), "no link is no dial");
+        assert!(!end_dialing(&mut link), "no link is no dial");
         assert!(matches!(link, Link::Idle));
         let mut placed: Link<u8, ()> = Link::Placed(7);
-        assert!(!placed.end_dialing(), "a placed link is no dial");
+        assert!(!end_dialing(&mut placed), "a placed link is no dial");
         assert!(matches!(placed, Link::Placed(7)), "and is left as it is");
     }
 

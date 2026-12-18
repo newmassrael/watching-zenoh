@@ -2058,6 +2058,23 @@ impl LifeCensus {
 #[repr(transparent)]
 pub struct FaceLife(UnicastLink);
 
+/// A face's life made of `life` as it stands, with no census beside it: what a test of a table of
+/// faces gives a face.
+#[cfg(feature = "test-doors")]
+impl From<UnicastLink> for FaceLife {
+    fn from(life: UnicastLink) -> Self {
+        Self(life)
+    }
+}
+
+#[cfg(feature = "test-doors")]
+impl FaceLife {
+    /// The life, to move with no census: what a test of a table of faces moves a face's life by.
+    pub fn unicast_mut(&mut self) -> &mut UnicastLink {
+        &mut self.0
+    }
+}
+
 impl core::ops::Deref for FaceLife {
     type Target = UnicastLink;
 

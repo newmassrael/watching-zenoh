@@ -18,7 +18,11 @@ impl Drop for Row {
     }
 }
 
-type Place = FacePlace<Row, u8>;
+/// A place's value in the table's tests: a row, and a count its tests move.
+struct Place {
+    row: Row,
+    told: u8,
+}
 
 /// One block of an arena's memory, aligned as an arena's spans start.
 #[derive(Clone, Copy)]
@@ -63,14 +67,12 @@ fn put<S: PlaceStore<Place>, const N: usize>(
     let taken = unsafe {
         table.take(at, kind, |place, _| {
             ran = true;
-            place.write(FacePlace {
+            place.write(Place {
                 row: Row {
                     tag,
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
-                up: FaceUp::default(),
-                record: (),
             });
         })
     }
@@ -312,11 +314,9 @@ fn a_full_table_refuses_a_face_and_leaves_its_parts_with_the_caller() {
             // SAFETY: the maker writes the place whole.
             unsafe {
                 table.take(at, FaceKind::Taken, |place, _| {
-                    place.write(FacePlace {
+                    place.write(Place {
                         row: parts.take().expect("the parts are handed once"),
                         told: 0,
-                        up: FaceUp::default(),
-                        record: (),
                     });
                 })
             }
@@ -453,14 +453,12 @@ fn a_place_made_ahead_is_filled_with_no_memory() {
         // SAFETY: the place was made by this table and no face took it; the maker writes it whole.
         let filled = unsafe {
             table.fill(made, FaceKind::Dial, |at, _| {
-                at.write(FacePlace {
+                at.write(Place {
                     row: Row {
                         tag: 7,
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
-                    up: FaceUp::default(),
-                    record: (),
                 });
             })
         };
@@ -571,14 +569,12 @@ fn a_take_is_handed_the_tables_maker() {
         let made = unsafe {
             table.take(at, FaceKind::Taken, |place, made: &mut u32| {
                 *made += 1;
-                place.write(FacePlace {
+                place.write(Place {
                     row: Row {
                         tag: *made,
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
-                    up: FaceUp::default(),
-                    record: (),
                 });
             })
         };
@@ -600,14 +596,12 @@ fn put_group<S: PlaceStore<Place>, const N: usize>(
     // SAFETY: the maker writes the place whole.
     let made = unsafe {
         table.take(at, FaceKind::Group, |place, _| {
-            place.write(FacePlace {
+            place.write(Place {
                 row: Row {
                     tag: 0,
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
-                up: FaceUp::default(),
-                record: (),
             });
         })
     };

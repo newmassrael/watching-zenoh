@@ -2,9 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's table of faces: one place for each face the session may hold at once, each place
-//! holding the face's value (its row of the session core and the column of what its watchers are
-//! still to be told, [`FacePlace`]) and, beside it, the kind of face the place holds
-//! ([`FaceKind`]), `None` for a free place.
+//! holding the face's value (a peer's row, `crate::peer_row::PeerRow`, in a session's engine)
+//! and, beside it, the kind of face the place holds ([`FaceKind`]), `None` for a free place.
 //!
 //! A face's value is many kilobytes and is written where it lies, never moved: a place is handed
 //! to its maker uninitialised ([`FaceTable::take`]) and the value is dropped where it lies when
@@ -42,22 +41,6 @@ pub enum FaceKind {
     Attached,
     /// A group the session joined, whose members are the rows of its member table.
     Group,
-}
-
-/// The value one place of the face table holds: the face's row of the session core `R`, what
-/// the face's watchers are still to be told of it `T`, what the face's life left of its link
-/// ([`FaceUp`]), and the record its engine keeps of the face's link `Rec` (none where the table
-/// keeps no record).
-pub struct FacePlace<R, T, Rec = ()> {
-    /// The face's row.
-    pub row: R,
-    /// The face's arrival and departure its watchers are not told yet.
-    pub told: T,
-    /// What the face's life left of its link, written by the look at the life.
-    pub up: FaceUp,
-    /// The engine's record of the face's link and its dial: the place's own, so a reach of the
-    /// place borrows the record and the row apart.
-    pub record: Rec,
 }
 
 /// What a face's life left of its link, kept in the face's place under the session's lock: whether
