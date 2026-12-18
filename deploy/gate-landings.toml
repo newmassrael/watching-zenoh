@@ -15,6 +15,7 @@
 "c_header_ascii_gate.py" = "6272"
 "capi_headers.py" = "5043"
 "capi_manual.py" = "4979"
+"capi_pico_differential.py" = "6416"
 "cc_manifest.py" = "6367"
 "change-gates.sh" = "5687"
 "config_reader_source.py" = "4974"
