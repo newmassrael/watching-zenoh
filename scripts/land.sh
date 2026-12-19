@@ -45,7 +45,10 @@
 #      gate 0m makes the item's own merges again, some seconds for each whose generated files are
 #      derived, once in this clone),
 #      and one that changes what the generator of out/** reads where no run of the generator took
-#      it: the integrator derives out/**, so an item carries its sources alone;
+#      it: the integrator derives out/**, so an item carries its sources alone. Last it has the fleet compile
+#      the crates the item meets `origin/main` and the items ahead in, at their merge: one that does not
+#      compile there refuses the item and names the side it does not fit with, and a compile that could
+#      not be made submits nothing either. An item that meets none compiles nothing;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
@@ -80,9 +83,10 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
-# not ended in the seconds it is given (`GATE_SECS`, `MERGE_GATE_SECS` for each merge of the item,
-# `MERGE_SECS`) is said and refuses nothing. Nothing here reads the store,
+# the hook's gates that judge a commit, and tests nothing; the one thing it compiles, and in the fleet,
+# is the crates two changes meet in, which neither author could compile together. A gate that has
+# not ended in the seconds it is given (`GATE_SECS`, `MERGE_GATE_SECS` for each merge of the item) is
+# said and refuses nothing. Nothing here reads the store,
 # builds a tool or reads the upstream checkout: those judge the candidate, which only the
 # integrator holds, and a judgment of the author's tree here would be the same judgment made
 # twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is

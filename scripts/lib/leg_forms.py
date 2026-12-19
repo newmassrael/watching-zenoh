@@ -874,16 +874,24 @@ def log_of(name: str, logs: dict[str, str]) -> str:
     return ""
 
 
-def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
-    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet."""
+def bx_run(root: Path, tip: str, units: list[dict], within: float | None = None) -> Ran:
+    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet; a call that did not
+    end `within` seconds is ended and measured nothing."""
     with tempfile.TemporaryDirectory(prefix="wz-land-forms-") as work:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
         argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
                 "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
                 *(json.dumps(u, sort_keys=True) for u in units)]
         try:
-            status = subprocess.run(argv, cwd=root, check=False,
-                                    env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
+            with subprocess.Popen(argv, cwd=root, env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}) as call:
+                try:
+                    status = call.wait(within)
+                except subprocess.TimeoutExpired:
+                    # Asked and not killed, so bx takes back what it started on a machine.
+                    call.terminate()
+                    call.wait()
+                    print(f"land-forms: bx did not end in {within:.0f} s", file=sys.stderr)
+                    return Ran(2, {}, {})
         except OSError as err:
             print(f"land-forms: bx did not start: {err}", file=sys.stderr)
             return Ran(2, {}, {})

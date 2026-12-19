@@ -138,7 +138,11 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   generated files are derived again, once in a clone); and a conflict with an
   open item ahead of it, the items stacked in the queue's order. It names the paths, the other
   side's commits on them and how to land, and submits nothing (exit 1). It
-  reads git's objects for seconds and is no lane. It refuses too an item that
+  reads git's objects for seconds and is no lane. It then compiles in the fleet
+  the crates the item meets main and the items ahead in, at their merge, and
+  refuses the item where one does not compile, naming the side it does not fit
+  with; an item that meets none compiles nothing, and a compile that could not be
+  made submits nothing. It refuses too an item that
   changes nothing, round descriptors aside, that main and the open items do not
   hold already, and names the items that hold it; a round of the ledger alone
   says `--ledger-only` (docs/design/land-submit-side.md, 8). `--land-after <item>` passes

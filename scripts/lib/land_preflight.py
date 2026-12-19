@@ -81,8 +81,18 @@ before submission: nothing of them has to wait for the integrator.
      and the change it names can land in two items, so neither item's range (gate `size`) holds both
      and only the merge does; an item ahead that changes the register is merged for it whatever paths
      it changes. A check not made in `GATE_SECS` is said and refuses nothing.
+  9. whether the crates the item meets main and the items ahead in (`meeting`) compile at that last merge,
+     tests and all, in their default features (`_judge_compile`, the set of gate 1l, `bx --checks
+     land-forms`). A change of a function and a use of it as it was merge without a conflict, each green
+     alone, and the integrator learns it of a whole batch. An item ahead whose crates the item's meet is
+     merged for it whatever paths it changes. No such crate: nothing is compiled, and one line says so. A
+     crate that does not compile refuses the item, with what it does not fit with: the item alone, main,
+     or the first item ahead whose tip breaks it. What could not be compiled is not judged (exit 2), and
+     is no pass. A use under a feature that is off by default is gate 1l's to find, and two items submitted
+     at once are the integrator's to put together.
 
-Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
+Nothing here waits without an end, and 9 alone compiles, last, in the fleet, for `COMPILE_SECS` a call: an
+item anything above refuses is not compiled. The gates of 5 run side by side, beside the rest, and
 are ended `GATE_SECS` after they started, gate 0m, which makes the item's merges again,
 `MERGE_GATE_SECS` later for each of them (a merge it passed once is not made again: its
 `KEPT_MERGES`). The merges of 1 and 2 are ended `MERGE_SECS` after the first started. What was ended is
@@ -92,8 +102,9 @@ kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`).
 part are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
-and is gone when the judgment is made. No lane or build runs (owner decision 2026-12-05, no lane
-before a landing): the tests that run are the arms of gate `arms`, which their modules declare build
+and is gone when the judgment is made, but for the commits 9 has compiled, which bx reads from the clone's
+own store (`_keep_objects`). No lane runs (owner decision 2026-12-05, no lane before a landing; 9 is a
+compile check of the crates two changes meet in, as gate 1l is of a change's forms): the tests that run are the arms of gate `arms`, which their modules declare build
 nothing and end in seconds. The integrator's derive
 actions (the round it files, ABI numbers, test records, the generated Rust), which write after the
 merge, are not made here, so a conflict in what they write is not seen.
@@ -112,14 +123,16 @@ judges the same before it submits.
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
-with main or with an item ahead, or a gate of the hook refuses), a new round would file a round
-twice, or the item has nothing of its own (4); 2 usage, git failed, or the queue was not read, so
-what its items hold is not known.
+with main or with an item ahead, a crate that does not compile with them (9), or a gate of the hook
+refuses), a new round would file a round twice, or the item has nothing of its own (4); 2 usage, git
+failed, the crates of 9 could not be compiled, or the queue was not read, so what its items hold is not
+known.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import os
@@ -137,10 +150,13 @@ from typing import IO, Callable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import lane_graph  # noqa: E402
+import leg_forms  # noqa: E402
 from git_tree import (  # noqa: E402
     FIXTURE_COMMIT_ENV,
     Fixture,
     GitError,
+    GitTree,
     clean_env,
     git,
     repo_env,
@@ -179,13 +195,17 @@ PATHS_SHOWN = 4
 #: How many of its last lines a gate that refuses is told by.
 GATE_LINES_SHOWN = 20
 #: How many seconds the gates, which run side by side, and the merges are each given. What has not
-#: ended by then is said and refuses nothing: the integrator judges it again.
+#: ended by then is said and refuses nothing: the integrator judges it again. A merge that was not made
+#: leaves the compile of the merged tree unjudged, which holds the item, so the merges have room: those of
+#: 38 items took 11 s (2026-12-20).
 GATE_SECS = 15.0
-MERGE_SECS = 15.0
+MERGE_SECS = 60.0
 #: The seconds more gate 0m is given for each merge of the item. One whose generated files are derived
 #: again took 11 to 14 s on a workstation of 32 CPUs at a load of 22 (2026-12-13), and an item that is
 #: returned for a merge holds the queue for longer than any item's merges take to read.
 MERGE_GATE_SECS = 30.0
+#: The seconds one compile of the merged tree is given in the fleet.
+COMPILE_SECS = 1800.0
 #: What runs a gate of tools/wz-verify, and the action of bx.toml that makes its binary in the fleet.
 WZ_VERIFY = "scripts/wz-verify.sh"
 WZ_VERIFY_ACTION = "[actions.wz-verify]"
@@ -431,6 +451,15 @@ class Report:
     candidate: str = ""
     #: what the size register's check finds of that merge and not of the tip (`size_at`)
     sized: list[str] = field(default_factory=list)
+    #: the items ahead merged in order, each with the tip its merge made
+    tips: list[tuple[Queued, str]] = field(default_factory=list)
+    #: whether a merge of the queue's was not made, so `candidate` lacks an item ahead
+    partial: bool = False
+    #: the crates that do not compile at that merge (`_judge_compile`): each one's form, the compiler's
+    #: first error and what it does not fit with
+    broken: list[tuple[leg_forms.Form, str, str]] = field(default_factory=list)
+    #: why the crates of that merge were not compiled, where they had to be
+    uncompiled: str = ""
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
@@ -438,7 +467,7 @@ class Report:
 
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
-                    or self.unread or self.ungenerated or self.sized)
+                    or self.unread or self.ungenerated or self.sized or self.broken)
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -515,8 +544,18 @@ class Report:
             out.append("  to land it: the register and the change it names land in two items, and only their "
                        "merge holds both: file what it names in a commit of this item (deploy/size-steps/"
                        "pending, size_register_gate.py \"Landing\"), or land after the item that holds the row")
+        for form, error, beside in self.broken:
+            out.append(f"  DOES NOT COMPILE {beside}: {form.package}")
+            out += [f"      {error or 'the compiler printed no error; its output is above'}",
+                    f"      command, on the merged tree: {form.command()}"]
+        if self.broken:
+            out.append("  to land it: git merges the two and the compiler refuses what it makes: merge the side "
+                       "named, adapt this item to it in a commit of its own after the merge, and land again")
+        if self.uncompiled:
+            out.append(f"  NOT JUDGED: whether it compiles with what lands before it: {self.uncompiled}")
+            out.append("  it is not submitted unjudged: land it again when that is over")
         out += [f"  {note}" for note in self.notes]
-        if not self.refused() and not self.nothing and not self.unmerged:
+        if not (self.refused() or self.nothing or self.unmerged or self.uncompiled):
             out.append(f"  ok: merges onto {self.name} without conflict; {len(self.stacked)} item(s) ahead in the "
                        f"queue stacked in order and {len(self.apart)} that change none of its paths, none "
                        "conflicts with it")
@@ -655,6 +694,7 @@ def _preflight_merges(root: Path, report: Report, asked: str, queue: list[Queued
         with stages.of("queue's merges"):
             _stack(root, report, queue, left, ledger_only, merge)
     except TookTooLong:
+        report.partial = True
         report.notes.append(f"not every item ahead was merged in {within:.0f} s, so a conflict with one was not "
                             "looked for: the integrator merges them")
 
@@ -697,6 +737,130 @@ def size_at(root: Path, commit: str, onto: str, within: float = GATE_SECS) -> tu
     return [], unjudged + (said[-1] if said else f"it ended {done.returncode}")
 
 
+#: The packages of each workspace, by its root: their keys in its graph.
+Crates = dict[str, set[str]]
+#: What compiles forms at a commit of the clone (`leg_forms.bx_run`).
+Compiler = Callable[[Path, str, list[dict]], leg_forms.Ran]
+
+
+def packages_of(spaces: dict[str, lane_graph.Workspace], paths: set[str]) -> Crates:
+    """The local packages whose Rust or manifest is among `paths`; what is generated under
+    out/<package>/ is compiled by that package."""
+    out: Crates = {}
+    for path in paths:
+        parts = path.split("/")
+        if not (path.endswith(".rs") or parts[-1] == "Cargo.toml"):
+            continue
+        held = lane_graph.resolve(spaces, parts[1]) if parts[0] == "out" and len(parts) > 2 else []
+        for at, key in held or lane_graph.owners(spaces, path):
+            out.setdefault(at, set()).add(key)
+    return out
+
+
+def meeting(spaces: dict[str, lane_graph.Workspace], mine: Crates, theirs: Crates) -> list[leg_forms.Form]:
+    """The plain form of each package two changes meet in: one both change, and one that either changes and
+    that builds on one the other changes (a use the one adds of what the other takes away shares no
+    package with it). One that neither changes uses what it used when each was compiled alone, so it is
+    not asked."""
+    out: list[leg_forms.Form] = []
+    for at in sorted(set(mine) & set(theirs)):
+        ws, a, b = spaces[at], mine[at], theirs[at]
+        met = {k for k in a if lane_graph.closure(ws, [k]) & b} | {k for k in b if lane_graph.closure(ws, [k]) & a}
+        out += [leg_forms.Form(at, k, ws.packages[k].name, ()) for k in sorted(met) if ws.packages[k].member]
+    return out
+
+
+def _keep_objects(root: Path, commit: str, have: list[str]) -> None:
+    """Write `commit`, which `scratch_objects` holds, and what it has beyond `have` into the clone's own
+    store: bx judges a commit of the clone, and takes no other store from its caller. No ref names
+    them, so `git gc` removes them."""
+    asked = "".join([f"{commit}\n", *(f"^{rev}\n" for rev in have)]).encode("ascii")
+    packed = subprocess.run(["git", "-C", str(root), "pack-objects", "--revs", "--stdout", "-q"], input=asked,
+                            capture_output=True, env=repo_env(root), check=False)
+    done = packed if packed.returncode else subprocess.run(
+        ["git", "-C", str(root), "unpack-objects", "-q"], input=packed.stdout, capture_output=True,
+        env=clean_env(), check=False)
+    if done.returncode:
+        raise GitError(f"the merged commit could not be written: {done.stderr.decode('utf-8', 'replace').strip()}")
+
+
+def _judge_compile(root: Path, report: Report, run: Compiler, within: float = MERGE_SECS) -> None:
+    """The packages the item meets main and the items ahead in (`meeting`), compiled by `run` at the
+    report's last merge, with each that does not compile told by what it does not fit with: the item
+    alone, main, or the first item ahead whose tip breaks it. What was not compiled, or does not
+    compile without the item either, is `uncompiled`, which is no pass."""
+    head, onto = report.head, report.onto
+    land = checkout_land_merges(root)
+
+    def commit_of(tree: str, tip: str) -> str:
+        return git(root, "commit-tree", tree, "-p", tip, "-p", head, "-m", "candidate",
+                   env=TRIAL_COMMIT_ENV).decode("ascii").strip()
+
+    def breaks(commit: str, forms: list[leg_forms.Form]) -> tuple[list[tuple[leg_forms.Form, str]], str]:
+        """Those of `forms` that do not compile at `commit`, each with its first error, and why not all of
+        them were judged. A package the commit does not have breaks nothing there."""
+        spaces = lane_graph.workspaces(GitTree(root, commit))
+        forms = [f for f in forms if f.root in spaces and spaces[f.root].find(f.package)]
+        if not forms:
+            return [], ""
+        _keep_objects(root, commit, [report.base, head, *(item.commit for item, _ in report.tips)])
+        ran = run(root, commit, [leg_forms.unit(f) for f in forms])
+        broke = [(f, error) for _, f, error in leg_forms.failed([(0, f, 0) for f in forms], ran)]
+        return broke, "" if broke or ran.status == 0 else f"bx compiled not all of it (it ended {ran.status})"
+
+    if report.unmerged or report.partial:
+        if packages_of(lane_graph.workspaces(GitTree(root, head)), _touched(root, report.base, head)):
+            report.uncompiled = "not every merge it lands on was made in time"
+        return
+    candidate = commit_of(report.candidate, onto)
+    tree = GitTree(root, candidate)
+    spaces = lane_graph.workspaces(tree)
+    unread = {at: why for at, why in lane_graph.broken(tree).items()
+              if at not in lane_graph.broken(GitTree(root, onto))}
+    if unread:
+        report.uncompiled = "; ".join(why for _, why in sorted(unread.items()))
+        return
+    forms = meeting(spaces, packages_of(spaces, _touched(root, onto, head)),
+                    packages_of(spaces, _touched(root, head, onto)))
+    if not forms:
+        report.notes.append(f"nothing compiled: no crate it changes meets one that {report.name} gained since it "
+                            f"left or an item ahead changes")
+        return
+    broke, report.uncompiled = breaks(candidate, forms)
+    if not broke:
+        if not report.uncompiled:
+            report.notes.append(f"compiles with what lands before it, in their default features: "
+                                f"{_some([f.package for f in forms])}")
+        return
+    errors = dict(broke)
+    without, unsaid = breaks(onto, list(errors))
+    if unsaid:
+        report.uncompiled = (f"{_some([f.package for f in errors])} does not compile there ({broke[0][1]}), and "
+                             f"whether it does without this item is not known: {unsaid}")
+        return
+    if without:
+        report.uncompiled = (f"{_some([f.package for f, _ in without])} does not compile on {onto[:12]} either, "
+                             f"{report.name} with the {len(report.tips)} item(s) ahead: {without[0][1]}")
+    left = [f for f in errors if f not in dict(without)]
+
+    def told(forms: list[leg_forms.Form], beside: str) -> None:
+        report.broken += [(f, errors[f], beside) for f in forms]
+        left[:] = [f for f in left if f not in forms]
+
+    told([f for f, _ in breaks(head, left)[0]], f"on its own, at {head[:12]}")
+    sides = [(f"with {report.name}", report.base)] + [(f"with {item.name()} ahead", tip) for item, tip in report.tips]
+    for beside, tip in sides[:-1]:
+        if not left:
+            return
+        try:
+            merged, conflicted = _merge(root, land, tip, head, within)
+        except TookTooLong:
+            continue
+        if not conflicted:
+            told([f for f, _ in breaks(commit_of(merged, tip), left)[0]], beside)
+    told(list(left), sides[-1][0])
+
+
 def _derives(root: Path, base: str) -> list[tuple[list[str], list[str]]]:
     """What every landing on `base` writes and from what, as its bx.toml says; nothing where it says
     nothing that reads so."""
@@ -710,14 +874,16 @@ def _derives(root: Path, base: str) -> list[tuple[list[str], list[str]]]:
 
 def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], ledger_only: bool,
            merge: Callable[[str, str], tuple[str, set[str]]]) -> None:
-    """The items of `queue` that change a path the report's item changes, or the size register,
-    merged by `merge` in order onto its base, and the item onto the tip they make: its conflicts
+    """The items of `queue` that change a path the report's item changes, a crate one of its crates meets
+    (`meeting`), or the size register, merged by `merge` in order onto its base, and the item onto the tip they make: its conflicts
     there, each named with the first item ahead whose tip it is on, and what of it is left its own
-    (`left`, what is on the base). An item that changes none of those paths moves nothing this asks
+    (`left`, what is on the base). An item that changes none of those moves nothing this asks
     of the tip; one that changes the register moves what the register judges of the item."""
     base, head = report.base, report.head
     mine = _touched(root, base, head)
-    tips: list[tuple[Queued, str]] = []
+    spaces = lane_graph.workspaces(GitTree(root, base)) if queue else {}
+    crates = packages_of(spaces, mine)
+    tips = report.tips
     tip = base
     for item in queue:
         if not _has_commit(root, item.commit):
@@ -727,7 +893,8 @@ def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], led
         if _is_ancestor(root, item.commit, tip):
             continue
         theirs = _touched(root, base, item.commit)
-        if not mine & theirs and not any(p.startswith(SIZE_PATHS) for p in theirs):
+        if not (mine & theirs or any(p.startswith(SIZE_PATHS) for p in theirs)
+                or meeting(spaces, crates, packages_of(spaces, theirs))):
             report.apart.append(item)
             continue
         tree, theirs = merge(tip, item.commit)
@@ -1082,7 +1249,8 @@ def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | N
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
-              reader: str | None = None, clock: Callable[[], float] = still) -> int:
+              reader: str | None = None, clock: Callable[[], float] = still,
+              compiler: Compiler | None = None) -> int:
     stages = Stages(clock)
     notes: list[str] = []
     queue: list[Queued] | None = None
@@ -1101,20 +1269,26 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
         if queue:
             with stages.of("fetch"):
                 fetch_items(root, queue)
-        report = preflight(root, base, head, queue, None, new_round, ledger_only, stages)
-        if new_round:
-            report.rounds = uncarried_rounds(root, head, queue)
-        if report.declares is not None:
-            with stages.of("declaration"):
-                report.unread, unjudged = declaration_refusal(report.declares, reader)
-            notes += [unjudged] if unjudged else []
-        if not (report.refused() or report.nothing or ledger_only):
-            with stages.of("generated code"):
-                report.ungenerated, unasked = ungenerated(root, base, head, reader, bx)
-            notes += [unasked] if unasked else []
-        if not (report.refused() or report.nothing):
-            report.gates, unrun = started.told(stages)
-            notes += unrun
+        # One scope for the merges and what reads them last.
+        with scratch_objects(root):
+            report = preflight(root, base, head, queue, None, new_round, ledger_only, stages)
+            if new_round:
+                report.rounds = uncarried_rounds(root, head, queue)
+            if report.declares is not None:
+                with stages.of("declaration"):
+                    report.unread, unjudged = declaration_refusal(report.declares, reader)
+                notes += [unjudged] if unjudged else []
+            if not (report.refused() or report.nothing or ledger_only):
+                with stages.of("generated code"):
+                    report.ungenerated, unasked = ungenerated(root, base, head, reader, bx)
+                notes += [unasked] if unasked else []
+            if not (report.refused() or report.nothing):
+                report.gates, unrun = started.told(stages)
+                notes += unrun
+            # Last, since it is minutes: an item refused above, or one not judged against the queue, is not compiled.
+            if not (report.refused() or report.nothing or ledger_only or queue is None):
+                with stages.of("compile"):
+                    _judge_compile(root, report, compiler or functools.partial(leg_forms.bx_run, within=COMPILE_SECS))
     except GitError as err:
         print(f"land preflight: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -1123,7 +1297,7 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
             started.end()
     report.notes += notes
     print(stages.line())
-    stream = sys.stderr if report.refused() else sys.stdout
+    stream = sys.stderr if report.refused() or report.uncompiled else sys.stdout
     for line in report.lines():
         print(line, file=stream)
     if report.refused():
@@ -1132,7 +1306,134 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
         print("land preflight: what the queue's open items hold is not known, so whether this one has "
               "anything of its own is not", file=sys.stderr)
         return EXIT_USAGE
-    return EXIT_OK
+    return EXIT_USAGE if report.uncompiled else EXIT_OK
+
+
+#: A workspace in small: `engine` builds on `core`, `tool` on neither.
+COMPILE_FIXTURE: dict[str, str | None] = {
+    "Cargo.toml": '[workspace]\nmembers = ["core", "engine", "tool"]\n',
+    "Cargo.lock": ('version = 3\n\n[[package]]\nname = "core"\nversion = "0.1.0"\n\n'
+                   '[[package]]\nname = "engine"\nversion = "0.1.0"\ndependencies = [\n "core",\n]\n\n'
+                   '[[package]]\nname = "tool"\nversion = "0.1.0"\n'),
+    "core/Cargo.toml": '[package]\nname = "core"\nversion = "0.1.0"\n',
+    "core/src/lib.rs": "pub fn read() {}\n",
+    "engine/Cargo.toml": '[package]\nname = "engine"\nversion = "0.1.0"\n\n[dependencies]\ncore = { path = "../core" }\n',
+    "engine/src/lib.rs": "pub fn run() {}\n",
+    "tool/Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n',
+    "tool/src/lib.rs": "pub fn plain() {}\n",
+}
+
+
+def compile_arms(expect: Callable[..., None]) -> None:
+    """The compile of the merged tree, over a workspace whose crates rustc itself compiles: a change of
+    `core` and a use of it in `engine`, each green alone, that git merges and no compiler takes."""
+    with Fixture() as fx:
+        root = fx.root
+        ran: list[tuple[str, list[str]]] = []
+
+        def rustc(_root: Path, commit: str, units: list[dict]) -> leg_forms.Ran:
+            """In the fleet's place: each unit's crate compiled from `commit` as the clone's own store holds it."""
+            names = [unit["argv"][unit["argv"].index("-p") + 1] for unit in units]
+            ran.append((commit, names))
+            results, logs = {}, {}
+            core = 0, ""
+            with tempfile.TemporaryDirectory(prefix="wz-land-compile-") as made:
+                for crate in dict.fromkeys(["core", *names]):
+                    source = subprocess.run(["git", "-C", str(root), "cat-file", "blob", f"{commit}:{crate}/src/lib.rs"],
+                                            capture_output=True, env=clean_env(), check=True).stdout
+                    Path(made, f"{crate}.rs").write_bytes(source)
+                    done = subprocess.run(
+                        ["rustc", "--edition", "2021", "--crate-type", "lib", "--emit", "metadata", "--crate-name",
+                         f"fx_{crate}", "-L", made, f"{crate}.rs"], cwd=made, capture_output=True, text=True, check=False)
+                    got = done.returncode, done.stderr
+                    if crate == "core":
+                        core = got
+                    elif crate == "engine" and core[0]:
+                        # cargo stops at what a crate builds on.
+                        got = core
+                    for unit in (u for u, name in zip(units, names) if name == crate):
+                        results[unit["name"]] = {"name": unit["name"], "exit": got[0]}
+                        logs[f"m-{unit['name']}.log"] = got[1]
+            return leg_forms.Ran(int(any(r["exit"] for r in results.values())), results, logs)
+
+        def unmade(_root: Path, commit: str, units: list[dict]) -> leg_forms.Ran:
+            ran.append((commit, [unit["name"] for unit in units]))
+            return leg_forms.Ran(2, {}, {})
+
+        def at(rev: str, files: dict[str, str | None]) -> str:
+            git(root, "reset", "-q", "--hard", rev)
+            return fx.commit(files)
+
+        def check(head: str, base: str, queue: list[Queued], compiler: Compiler = rustc) -> tuple[int, str]:
+            said = root / ".git" / "fx-queue.json"
+            said.write_text(json.dumps({"order": [i.seq for i in queue], "items": [
+                {"seq": i.seq, "id": i.id, "commit": i.commit, "branch": i.branch, "state": "open"} for i in queue]}),
+                encoding="utf-8")
+            bx = root / ".git" / "fx-bx-queue"
+            bx.write_text(f'#!/bin/sh\ncat "{said}"\n', encoding="utf-8")
+            bx.chmod(0o755)
+            ran.clear()
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                return run_check(root, str(bx), False, False, head, base, (), compiler=compiler), out.getvalue()
+
+        uses = "extern crate fx_core as core;\n"
+        start = fx.commit(COMPILE_FIXTURE)
+        main = at(start, {"README": "main\n"})
+        # The one takes an argument core's function had none of, the other calls it as it was.
+        takes = at(main, {"core/src/lib.rs": "pub fn read(_bound: u8) {}\n"})
+        calls = at(main, {"engine/src/lib.rs": uses + "pub fn run() {\n    core::read();\n}\n"})
+        fits = at(main, {"engine/src/lib.rs": "pub fn run() {}\npub fn stop() {}\n"})
+        apart = at(main, {"tool/src/lib.rs": "pub fn plain() {}\npub fn other() {}\n"})
+        other = at(main, {"core/src/lib.rs": "// core\npub fn read() {}\n"})
+        wrong = at(main, {"core/src/lib.rs": "pub fn read() -> u8 {}\n"})
+        alone = at(main, {"engine/src/lib.rs": "pub fn run() -> u8 {}\n"})
+        units = [leg_forms.unit(leg_forms.Form("", "", name, ())) for name in ("core", "engine")]
+        expect("CONTROL: each of the two changes compiles alone",
+               rustc(root, takes, units).status == 0 and rustc(root, calls, units).status == 0)
+
+        ahead = [Queued(6, "id6", other, "b6"), Queued(7, "id7", takes, "b7")]
+        rc, said = check(calls, main, ahead[1:])
+        # Red when what git merges and no compiler takes is submitted, or when the items share no path
+        # and so are never put together.
+        expect("two changes that each compile and do not together refuse the later, and the other is named",
+               rc == EXIT_FAIL and "DOES NOT COMPILE with item 7 (id7, b7) ahead: engine" in said
+               and "error[E0061]" in said and "-p engine" in said and "ok:" not in said, (rc, said))
+        rc, said = check(calls, main, [Queued(8, "id8", at(other, {"README": "x\n"}), "b8"),
+                                       Queued(9, "id9", at(takes, {"README": "y\n"}), "b9")])
+        # Red when the first item ahead is named whatever breaks it. Item 9 conflicts with 8 and is left out.
+        expect("an item the queue would return is not what it is compiled with", rc == EXIT_OK
+               and "compiles with what lands before it" in said, (rc, said))
+        rc, said = check(calls, main, [Queued(5, "id5", at(main, {"engine/Cargo.toml": COMPILE_FIXTURE["engine/Cargo.toml"]
+                                                                  + "\n[features]\nx = []\n"}), "b5"), ahead[1]])
+        expect("of two items ahead the one whose tip breaks it is named",
+               rc == EXIT_FAIL and "with item 7 (id7, b7) ahead" in said and "item 5" not in said, (rc, said))
+        rc, said = check(calls, takes, [])
+        expect("what main gained since the item left is compiled with it, and main named",
+               rc == EXIT_FAIL and f"DOES NOT COMPILE with {takes}: engine" in said, (rc, said))
+        rc, said = check(fits, main, ahead[1:])
+        expect("CONTROL: two changes that fit pass, and the crates compiled are said",
+               rc == EXIT_OK and len(ran) == 1 and "compiles with what lands before it" in said and "engine" in said,
+               (rc, ran, said))
+        rc, said = check(apart, main, ahead[1:])
+        # Red when an item is made to wait for a compile that can say nothing of it.
+        expect("an item whose crates meet no other's compiles nothing, and says so in a line",
+               rc == EXIT_OK and ran == [] and said.count("nothing compiled: ") == 1, (rc, ran, said))
+        rc, said = check(fits, main, ahead[1:], unmade)
+        # Red when a compile no machine made reads as a pass.
+        expect("a compile that could not be made is not judged, which is neither a pass nor a refusal",
+               rc == EXIT_USAGE and "NOT JUDGED" in said and "ok:" not in said and len(ran) == 1, (rc, ran, said))
+        rc, said = check(alone, main, ahead[1:])
+        expect("an item that does not compile on its own is told so, and no other is named",
+               rc == EXIT_FAIL and f"DOES NOT COMPILE on its own, at {alone[:12]}: engine" in said
+               and "item 7" not in said, (rc, said))
+        rc, said = check(fits, main, [Queued(4, "id4", wrong, "b4")])
+        # Red when an item is refused for what an item ahead broke, or passes over it.
+        expect("a crate that does not compile without the item either is not judged, and is said",
+               rc == EXIT_USAGE and "engine does not compile on " in said and "either" in said
+               and "DOES NOT COMPILE" not in said, (rc, said))
+        report = preflight(root, main, calls, ahead[1:], {}, within=0.0)
+        _judge_compile(root, report, rustc)
+        expect("an item whose merges were not made in time is not judged", report.uncompiled != "", report.lines())
 
 
 def land_script_arms(expect: Callable[..., None]) -> None:
@@ -1979,6 +2280,7 @@ def selftest() -> int:
                                             for ln in held_round.lines()),
                held_round.lines())
 
+    compile_arms(expect)
     land_script_arms(expect)
 
     doc = {"order": [4, 2], "items": [

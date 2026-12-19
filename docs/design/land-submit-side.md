@@ -11,7 +11,7 @@ the work; cost is not the measure, the lasting structure is.
 | # | Step | What runs here | Cost | Done again by the integrator |
 |---|---|---|---|---|
 | 1 | dirty tree refused, `git fetch origin main` | git | seconds | no |
-| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the item's own merges, each of which a clone makes again once | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
+| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the item's own merges, each of which a clone makes again once | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, and builds nothing here: the crates the item meets the others in compile in the fleet (section 8) | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
 | 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`emit`) |
 | 4 | `file-round.sh --check` | `round_descriptor.py emit`; `append-round.sh --check-only`: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
 | 5 | `git commit` of the descriptor | pre-commit: schema pin, identity, the home-path delta of the staged blob, removed-module callers, `runci_plan.py --check --tree ':'` (passes untouched with no plan input staged), and `validate_once.py`; commit-msg | the new file changes the checkout, so `validate_once` misses its key and runs `mnemosyne-cli validate-workspace` (19-69 s, its docstring) | the pre-push hook's SSOT gate validates the candidate |
@@ -217,6 +217,18 @@ warned. The item that lands such a file passes, so it is refused before it is su
 item changes bx.toml, the preflight gives the file the merge makes to `bx-fleet decl validate`, the
 integrator's own parse in the installed release. An item that leaves bx.toml alone is not asked,
 whatever main's says, and one that repairs main's passes.
+
+**The crates two changes meet in are compiled together** (`_judge_compile`). Git merges a change of a
+function and a use of it as it was, each of which compiled alone, and the integrator learns that the
+two do not compile only with a whole batch judged. Both commits are in the clone before the second is
+submitted. The preflight therefore has the fleet compile, at the last merge it made, each crate that the
+item or the other side (main since the item left it, and the items ahead) changes and that builds on a
+crate the two change between them, its tests too, in its default features: the units of gate 1l. A
+crate neither changes uses what it used when each change was compiled, and is not asked. A crate that
+does not compile is compiled again at the tip without the item, at the item alone, on main, and on the
+tip of each item ahead, until the side that breaks it is known; that is said, and the item is not
+submitted. A compile that could not be made is no pass: nothing is submitted. What it leaves to the
+integrator is a use under a feature that is off by default, and two items submitted at once.
 
 **A refusal ends the hook in 1** (`scripts/lib/push-verdict.sh`, held by `push_verdict_gate.py`).
 The integrator reads the hook's status as 0 passed, 1 refused, 2 or more not judged (bx RFC 0024,
