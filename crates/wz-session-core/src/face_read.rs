@@ -97,13 +97,25 @@ const SEND_TELL_BIT: u64 = 0b1_0000;
 // The tell lies in the same word as the table's other mark, apart from every bit of it.
 const _: () = assert!(SEND_TELL_BIT & (OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
 
+/// The bit of the marks word a read sets on the table's first row when it sorted input of a `udp/`
+/// link off the socket the link shares with its port, for a row the pass's walk had passed
+/// ([`FaceMarks::leave_sort_tell`], [`FaceMarks::take_sort_tell`]): the pass turns that row
+/// before it ends. Set and cleared by any thread with no lock held, as the send lock's tell is.
+const SORT_TELL_BIT: u64 = 0b100_0000;
+
+// The tell lies in the same word as the table's other marks, apart from every bit of them.
+const _: () =
+    assert!(SORT_TELL_BIT & (SEND_TELL_BIT | OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
+
 /// The bit of the marks word set once the row it lies in is made whole ([`FaceMarks::made`]): a
 /// row laid in zeroed memory reads its word zero, unmade and holding nothing, until its maker sets
 /// it, so a table whose rows lie in such memory keeps no column of its own saying which are made.
 const MADE_BIT: u64 = 0b10_0000;
 
 // Every other mark keeps its bits apart from the made bit.
-const _: () = assert!(MADE_BIT & (SEND_TELL_BIT | OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
+const _: () = assert!(
+    MADE_BIT & (SORT_TELL_BIT | SEND_TELL_BIT | OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0
+);
 
 /// The marks a walk of a table of faces reads off each row with no lock held: the row's kind and
 /// whether its face rests (a face the read passes over: no pump, no dial, no life to look at, no
@@ -190,40 +202,61 @@ impl<W: WordCell> FaceMarks<W> {
     /// and returns. With no lock held; `SeqCst`, as the read's next try of the lock is ordered
     /// after it by a fence of its own.
     pub fn leave_send_tell(&self) {
-        let mut word = self.marks.load(Ordering::SeqCst);
-        while word & SEND_TELL_BIT == 0 {
-            match self.marks.compare_exchange(
-                word,
-                word | SEND_TELL_BIT,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return,
-                Err(now) => word = now,
-            }
-        }
+        self.leave_tell(SEND_TELL_BIT);
     }
 
     /// Take the send lock's tell off the table's first row: whether this call cleared it, which
     /// one caller alone does for each tell left. One load where none is left.
     #[inline(always)]
     pub fn take_send_tell(&self) -> bool {
-        let word = self.marks.load(Ordering::SeqCst);
-        word & SEND_TELL_BIT != 0 && self.clear_send_tell(word)
+        self.take_tell(SEND_TELL_BIT)
     }
 
-    /// Clear the send lock's tell, the word read as `word` with it set: whether this call cleared
-    /// it. Out of line: only a let go after a read found the lock held reaches it.
+    /// Leave a tell on the table's first row that a read sorted input of a `udp/` link for a row
+    /// the pass's walk had passed ([`SORT_TELL_BIT`]). With no lock held.
+    pub fn leave_sort_tell(&self) {
+        self.leave_tell(SORT_TELL_BIT);
+    }
+
+    /// Take the tell of input sorted behind the pass's walk off the table's first row: whether
+    /// this call cleared it. One load where none is left.
+    #[inline(always)]
+    pub fn take_sort_tell(&self) -> bool {
+        self.take_tell(SORT_TELL_BIT)
+    }
+
+    /// Set `bit`, a tell any thread leaves with no lock held, the word's other bits kept.
+    #[inline(always)]
+    fn leave_tell(&self, bit: u64) {
+        let mut word = self.marks.load(Ordering::SeqCst);
+        while word & bit == 0 {
+            match self
+                .marks
+                .compare_exchange(word, word | bit, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return,
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// Take the tell `bit`: whether this call cleared it. One load where none is left.
+    #[inline(always)]
+    fn take_tell(&self, bit: u64) -> bool {
+        let word = self.marks.load(Ordering::SeqCst);
+        word & bit != 0 && self.clear_tell(word, bit)
+    }
+
+    /// Clear the tell `bit`, the word read as `word` with it set: whether this call cleared it.
+    /// Out of line: only a tell left reaches it.
     #[cold]
     #[inline(never)]
-    fn clear_send_tell(&self, mut word: u64) -> bool {
-        while word & SEND_TELL_BIT != 0 {
-            match self.marks.compare_exchange(
-                word,
-                word & !SEND_TELL_BIT,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
+    fn clear_tell(&self, mut word: u64, bit: u64) -> bool {
+        while word & bit != 0 {
+            match self
+                .marks
+                .compare_exchange(word, word & !bit, Ordering::SeqCst, Ordering::SeqCst)
+            {
                 Ok(_) => return true,
                 Err(now) => word = now,
             }
@@ -369,6 +402,42 @@ mod tests {
         );
         row.set_kind(RowKind::Free);
         assert!(row.made(), "a face let go of leaves its row made");
+    }
+
+    fn sort_tell_keeps_apart<W: WordCell>() {
+        let dial = FaceMarks::<W>::new(RowKind::Face, true);
+        assert!(!dial.take_sort_tell(), "no sort is told on a new table");
+        dial.leave_sort_tell();
+        dial.leave_sort_tell();
+        assert!(
+            !dial.take_send_tell(),
+            "a sort's tell is not the send lock's"
+        );
+        dial.leave_send_tell();
+        dial.set_owes_parts(true);
+        dial.set_rests(false);
+        assert!(
+            dial.take_sort_tell(),
+            "the marks and the tell written beside it keep it"
+        );
+        assert!(!dial.take_sort_tell(), "a sort's tell is taken once");
+        assert!(
+            dial.take_send_tell()
+                && dial.owes_parts()
+                && !dial.rests()
+                && dial.kind() == RowKind::Face,
+            "the take leaves the send lock's tell and the row's marks"
+        );
+    }
+
+    /// The tell of input sorted behind a pass's walk is a bit of the table's first row apart from
+    /// the send lock's tell and the row's marks, left twice and taken once. Turned red by a sort
+    /// tell that shares a bit with another mark (`SORT_TELL_BIT`), or a take that clears the word.
+    #[test]
+    fn a_sorts_tell_is_apart_from_the_send_tell_and_the_rows_marks() {
+        sort_tell_keeps_apart::<Cell<u64>>();
+        #[cfg(target_has_atomic = "64")]
+        sort_tell_keeps_apart::<core::sync::atomic::AtomicU64>();
     }
 
     /// A row's made mark is a bit of its marks word apart from every other: a zero word reads

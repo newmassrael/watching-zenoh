@@ -239,6 +239,17 @@ fn in_quiet_wait(session: &Engine) -> bool {
     begun > session.takes.quiet_waits_ended.load(Ordering::Acquire)
 }
 
+/// Wait for the pass of `session`'s read task that handed the last sample heard to end, so what
+/// that pass counted is read whole: a sample is handed inside its face's step, before the step
+/// counts what it took (`Takes::pump_reads`), so a count read at the sample alone may miss it.
+/// The pass under way when this is called ends it, or, ended already, the next one does.
+fn until_pass_ended(session: &Engine) {
+    let ended = session.takes.passes_ended.load(Ordering::Acquire);
+    until("the pass that handed the last sample to end", || {
+        session.takes.passes_ended.load(Ordering::Acquire) > ended
+    });
+}
+
 /// How many KeepAlives the faces of `session` sent.
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn keep_alives(session: &Engine) -> usize {
@@ -382,6 +393,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
         put(&peers[n % 2]);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
@@ -432,6 +444,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
@@ -522,6 +535,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
@@ -688,6 +702,7 @@ fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
+    until_pass_ended(&listener);
     let seat = listener.takes.seat_waits.load(Ordering::SeqCst) - seat;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     (seat, takes)
@@ -923,6 +938,84 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     arrival
 }
 
+/// A `udp/` listener whose walk steps a face whose read takes another face's datagram off the
+/// socket they share, after the walk turned that other face, turns it again before the pass ends:
+/// the datagram is heard in that pass and no wait after it is bounded at nothing. The walk is held
+/// after its turn of the first client's face while the first client puts, and the pass asks no
+/// port, so the second face's read alone takes that put off the socket. CONTROL: a sort landed
+/// behind the walk while it was under way. Turned red by a pass that turns again only what its
+/// ports sorted, or nothing (`Session::turn_sorted`, `Session::tell_sorted_behind`): the face
+/// then holds the datagram into the next wait, which is bounded at nothing.
+// The seat's walk of the faces, which no read makes where the team's threads own the faces
+// (`owners`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_datagram_sorted_behind_the_walk_is_read_in_its_pass() {
+    let (listener, endpoint) = listening(|config| {
+        config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
+        config.max_faces = 2;
+        config.idle_wait_ms = 10_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
+        )
+        .expect("the listener declares the subscriber");
+    let first = client(&endpoint, 0xc1);
+    until("the first client's face", || listener.faces_up() == 1);
+    until_known(&first);
+    let second = client(&endpoint, 0xc2);
+    until("the second client's face", || listener.faces_up() == 2);
+    until_known(&second);
+    for peer in [&first, &second] {
+        let before = heard.load(Ordering::SeqCst);
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > before);
+    }
+    until("both faces found quiet", || listener.quiet_faces() == 2);
+    until("CONTROL: the quiet read waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let takes = &listener.takes;
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (from, polls, behind) = (
+        heard.load(Ordering::SeqCst),
+        read(&takes.quiet_zero_waits),
+        read(&takes.sorts_behind_walk),
+    );
+    takes.ports_kept_out.store(true, Ordering::SeqCst);
+    takes.walk_holds.store(true, Ordering::SeqCst);
+    put(&second);
+    until("the walk held after the first face's turn", || {
+        takes.walk_held.load(Ordering::SeqCst)
+    });
+    put(&first);
+    takes.walk_holds.store(false, Ordering::SeqCst);
+    until("both puts heard", || {
+        heard.load(Ordering::SeqCst) >= from + 2
+    });
+    until("the listener's read waiting for a time", || {
+        in_quiet_wait(&listener) && takes.quiet_wait_bound_us.load(Ordering::SeqCst) > 0
+    });
+    takes.ports_kept_out.store(false, Ordering::SeqCst);
+    let behind = read(&takes.sorts_behind_walk) - behind;
+    let polls = read(&takes.quiet_zero_waits) - polls;
+    drop(second);
+    drop(first);
+    assert!(behind > 0, "CONTROL: no sort landed behind the walk");
+    assert_eq!(polls, 0, "quiet waits bounded at nothing after the sort");
+}
+
 /// The read task's stop ends a quiet read within one wait bound of the session: the read's
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
@@ -1099,6 +1192,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
             "CONTROL: get {n} answered"
         );
     }
+    until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     assert!(
         turns * 4 < GETS,
