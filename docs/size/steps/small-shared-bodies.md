@@ -33,10 +33,14 @@ where a body could be taken out.
 | `MulticastPeerId::from_wire` | the clamped copy of an identity | -160 |
 
 Instructions are read from one run of `host-peer-admin` each, an empty call's taken off, by the
-coordinating session. Measured and dropped: `has_bare_flag` out of line (+16), the drop of a callback's parts out of line
-(+796), an outbound message's kind told by one constructor (+0), and `QosLevels::of_bits` out of line
-(-240, and 36 instructions more in each put) and `ByteBuf::piece_bufs` asking a lent chain's mark
-alone (-112, and 25 instructions more in `lend_runs` at each reply a get is handed, 111 to 136).
+coordinating session. Measured and dropped:
+
+- `has_bare_flag` out of line: +16;
+- the drop of a callback's parts out of line: +796;
+- an outbound message's kind told by one constructor: +0;
+- `QosLevels::of_bits` out of line: -240, and 36 instructions more in each put;
+- `ByteBuf::piece_bufs` asking a lent chain's mark alone: -112, and 25 instructions more in
+  `lend_runs` at each reply a get is handed (111 to 136).
 
 ## 3. SB-1: three bodies
 
@@ -47,11 +51,26 @@ alone (-112, and 25 instructions more in `lend_runs` at each reply a get is hand
 - `first_interface_in` and `MulticastPeerId::from_wire` are out of line, neither on the path of a
   put, a get or a received sample.
 
-## 4. Held: three bodies on a message's path
+Counted against its parent `f02d751022`: a put 2,394.7 and 2,394.7, a sample received 3,500.5 to
+3,502.8, a get sent 13,680.7 to 13,638.9, a get answered 11,636.2 to 11,614.2.
 
-`BlockRows::get`, the arena's `remove` and `FacePlaces::face` are not in SB-1. A tip that held them
-with SB-1 and `piece_bufs` answered a get in 53 instructions more than its own parent (11,636.2 to
-11,689.4). Each is to be counted against the commit it was made on before it is taken.
+## 4. Closed: three bodies on a message's path
+
+`BlockRows::get`, the arena's `remove` and `FacePlaces::face` out of line each take bytes back and
+each cost instructions, counted against the commit they were made on (`0d886102a7`):
+
+| | api | a get sent | a get answered | a sample received | a put |
+|---|---:|---:|---:|---:|---:|
+| `0d886102a7` | | 13,679.9 | 11,508.8 | 3,534.6 | 2,393.4 |
+| `BlockRows::get` | -856 | +25 | +29 | -17 | +2 |
+| the arena's `remove` | -368 | -1 | +12 | +16 | +1 |
+| `FacePlaces::face` | -272 | -4 | +15 | +13 | +0 |
+
+Nor does `BlockRows::get` pay with its frequent sites left in line. Its symbols fall by 651 B where
+every turn or wait passes (`seat_wait` 266, `pump` 192, `session_turn` 96, `look` 50, `walk_dues`
+47) and by 221 B in the rest (`settle_groups` 87, `open_links` 63, `leave_group_rows` 46,
+`batch_door` 15, `let_go_links` 10), less the 41 B of the body itself. The read of one row by its
+place is out of line already (`RowStore::row`); what is left in line is the walks.
 
 The slot map's `find_row` is one body already and judges a generation and a state, which a face's
 row has not, so `BlockRows::get` has no body to share with it.
