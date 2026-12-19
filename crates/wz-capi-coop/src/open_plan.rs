@@ -28,6 +28,7 @@ use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
+use crate::open_source::Counted;
 use crate::{
     ClockMovesWord, CoopConfig, DialSet, InitialFinal, LeaseBesideRead, OpenPersistence, OpenRetry,
     PaceRule, Reconnect,
@@ -191,8 +192,9 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
 /// under, and what the session applies itself above its links, which the ABI that publishes
 /// through it reads.
 pub struct PlannedOpen {
-    /// The config the engine opens the session from.
-    pub config: CoopConfig,
+    /// The config the engine opens the session from, which counts the texts [`engine_texts`]
+    /// makes of the plan's endpoints.
+    pub config: CoopConfig<Counted>,
     /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
     pub policy: SessionPolicy,
     /// What the session applies itself above its links (`OpenPlan::session`).
@@ -410,7 +412,7 @@ impl PlannedOpen {
         )
         .filter(|_| redials);
         let config = CoopConfig {
-            endpoints: engine_texts(plan.connect),
+            endpoints: engine_count(&plan.connect),
             dial_set,
             persistence: OpenPersistence {
                 connect: retry_of(connect.policy.budget),
@@ -441,7 +443,7 @@ impl PlannedOpen {
             reconnect: reconnect.map_or(Reconnect::AT_ONCE, |(_, pace)| pace),
             dial_from,
             idle_wait_ms: choices.idle_wait_ms,
-            listen: engine_texts(plan.listen),
+            listen: engine_count(&plan.listen),
             accept_pending,
             max_faces,
             groups: plan.groups,
@@ -781,13 +783,24 @@ impl EndpointsPhase {
     }
 }
 
-/// The texts of `endpoints` the engine is handed, each as [`crate::endpoint_tails::engine_text`]
-/// makes it: the open read the rest.
-fn engine_texts(endpoints: Vec<String>) -> Vec<String> {
+/// The texts of `endpoints` (a plan's `connect` or `listen`) the engine is handed, each as
+/// [`crate::endpoint_tails::engine_text`] makes it: the open read the rest. The ABI makes them of
+/// the plan before [`PlannedOpen::of`] takes it and hands the open views of them
+/// ([`crate::open_source::OpenInput::of`]), so no type of this engine keeps them.
+pub fn engine_texts(endpoints: &[String]) -> Vec<String> {
     endpoints
         .iter()
         .map(|endpoint| crate::endpoint_tails::engine_text(endpoint).into_owned())
         .collect()
+}
+
+/// The count of the texts [`engine_texts`] makes of `endpoints`.
+fn engine_count(endpoints: &[String]) -> Counted {
+    endpoints
+        .iter()
+        .fold(Counted::default(), |counted, endpoint| {
+            counted.and([crate::endpoint_tails::engine_text(endpoint).as_ref()])
+        })
 }
 
 /// The first wait between the rounds of a session that dials its lost endpoints again, from the
@@ -919,6 +932,19 @@ mod tests {
     fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
         let plan = plan(document, mode, connect).expect("a document this engine reads");
         PlannedOpen::of(plan, choices()).expect("a plan this engine opens")
+    }
+
+    /// [`opened`], with the texts the ABI hands the open of the endpoints it dials and of those it
+    /// listens on ([`engine_texts`]).
+    fn opened_with_texts(
+        document: &str,
+        mode: Option<&str>,
+        connect: &[&str],
+    ) -> (PlannedOpen, Vec<String>, Vec<String>) {
+        let plan = plan(document, mode, connect).expect("a document this engine reads");
+        let (dial, listen) = (engine_texts(&plan.connect), engine_texts(&plan.listen));
+        let open = PlannedOpen::of(plan, choices()).expect("a plan this engine opens");
+        (open, dial, listen)
     }
 
     const ROUTER: &[&str] = &["tcp/127.0.0.1:7447"];
@@ -1284,13 +1310,13 @@ mod tests {
     fn the_retry_tail_an_endpoint_states_is_its_links_over_the_connects_pace() {
         let document = r#"{ mode: "client", connect: { timeout_ms: 2500 } }"#;
         let tailed = "tcp/127.0.0.1:7447#retry_period_init_ms=250";
-        let open = opened(document, Some("client"), &[tailed]);
+        let (open, dial, _) = opened_with_texts(document, Some("client"), &[tailed]);
         let plain = opened(document, Some("client"), ROUTER);
         assert_eq!(
             open.config.persistence.connect_pace,
             plain.config.persistence.connect_pace
         );
-        assert_eq!(open.config.endpoints, [tailed]);
+        assert_eq!(dial, [tailed]);
         let link =
             wz_session_core::link_settings::LinkSettings::default().with_endpoint_config(tailed);
         let pace = open.config.persistence.connect_pace.of_endpoint(&link);
@@ -1328,17 +1354,14 @@ mod tests {
     #[test]
     fn an_endpoints_config_is_read_by_the_open_and_a_key_its_links_drop_refuses_it() {
         let client = r#"{ mode: "client" }"#;
-        let plain = opened(client, Some("client"), ROUTER);
-        assert_eq!(plain.config.endpoints, ["tcp/127.0.0.1:7447"], "CONTROL");
-        let tailed = opened(
+        let (_, plain, _) = opened_with_texts(client, Some("client"), ROUTER);
+        assert_eq!(plain, ["tcp/127.0.0.1:7447"], "CONTROL");
+        let (_, tailed, _) = opened_with_texts(
             client,
             Some("client"),
             &["tcp/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true"],
         );
-        assert_eq!(
-            tailed.config.endpoints,
-            ["tcp/127.0.0.1:7447#so_rcvbuf=65536"]
-        );
+        assert_eq!(tailed, ["tcp/127.0.0.1:7447#so_rcvbuf=65536"]);
         let refused = |connect: &[&str]| {
             let plan = plan(client, Some("client"), connect).expect("a document this engine reads");
             PlannedOpen::of(plan, choices()).err()
@@ -1371,7 +1394,8 @@ mod tests {
                 Original::ZenohC,
             )
             .expect("a document this engine reads");
-            PlannedOpen::of(plan, choices()).map(|open| open.config.listen)
+            let texts = engine_texts(&plan.listen);
+            PlannedOpen::of(plan, choices()).map(|_| texts)
         };
         assert_eq!(
             listened("tcp/127.0.0.1:0#so_sndbuf=4096;exit_on_failure=true"),
@@ -1386,17 +1410,15 @@ mod tests {
 
     #[test]
     fn a_clients_endpoints_are_alternatives_dialled_once_and_required() {
-        let open = opened(
+        let (open, dial, listen) = opened_with_texts(
             r#"{ mode: "client" }"#,
             Some("client"),
             &["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"],
         );
         let config = &open.config;
         assert_eq!(config.whatami, WhatAmI::Client);
-        assert_eq!(
-            config.endpoints,
-            ["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"]
-        );
+        assert_eq!(dial, ["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448"]);
+        assert_eq!(config.endpoints.count, 2);
         assert_eq!(config.dial_set, DialSet::FirstAnswering);
         assert_eq!(config.persistence.connect, OpenRetry::Once);
         assert!(
@@ -1407,7 +1429,8 @@ mod tests {
             config.max_faces, 0,
             "a client holds its dial role's face alone"
         );
-        assert!(config.listen.is_empty());
+        assert!(listen.is_empty());
+        assert_eq!(config.listen.count, 0);
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
         assert_eq!(
             config.initial_final,
@@ -1650,7 +1673,7 @@ mod tests {
         #[cfg(feature = "lookup-walk")]
         {
             let once = once.expect("a plan this engine opens").config;
-            assert!(once.endpoints.is_empty());
+            assert_eq!(once.endpoints.count, 0);
             assert_eq!(once.max_faces, 0, "the walk's link is the dial role's");
             assert_eq!(
                 once.redial_ms, None,
@@ -2424,12 +2447,13 @@ mod tests {
         assert_eq!(dialling.config.dial_set, DialSet::Every);
         assert_eq!(dialling.config.max_faces, 2.min(admitted));
 
-        let listening = opened(
+        let (listening, _, listen) = opened_with_texts(
             r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] } }"#,
             Some("peer"),
             ROUTER,
         );
-        assert_eq!(listening.config.listen, ["tcp/127.0.0.1:0"]);
+        assert_eq!(listen, ["tcp/127.0.0.1:0"]);
+        assert_eq!(listening.config.listen.count, 1);
         assert_eq!(
             listening.config.max_faces,
             admitted.saturating_sub(1),

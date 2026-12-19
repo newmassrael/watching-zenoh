@@ -28,8 +28,11 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use libfuzzer_sys::fuzz_target;
-use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
-use wz_capi_coop::{CoopConfig, Session};
+use wz_capi_coop::arena::{
+    admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
+};
+use wz_capi_coop::open_source::{Counted, OpenInput};
+use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
 use wz_capi_port::{
     EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
@@ -161,11 +164,14 @@ impl SessionDatagramLink for Fed {
     }
 }
 
-/// A client that dials the far end and waits for nothing: no listener, no redial, no idle wait,
-/// so a read returns as soon as its link has nothing more.
-fn config() -> CoopConfig {
+/// The far end the client dials.
+const FAR_END: &str = "udp/127.0.0.1:7447";
+
+/// A client that dials the far end ([`FAR_END`], handed with the config) and waits for nothing:
+/// no listener, no redial, no idle wait, so a read returns as soon as its link has nothing more.
+fn config() -> CoopConfig<Counted> {
     CoopConfig {
-        endpoints: vec!["udp/127.0.0.1:7447".to_owned()],
+        endpoints: Counted::default(),
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
@@ -186,7 +192,7 @@ fn config() -> CoopConfig {
         reconnect: wz_capi_coop::Reconnect::AT_ONCE,
         dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 0,
-        listen: Vec::new(),
+        listen: Counted::default(),
         accept_pending: admitted_handshakes(&SessionLimits::defaults())
             .expect("the build admits its own value"),
         max_faces: admitted_faces(&SessionLimits::defaults())
@@ -228,7 +234,20 @@ fuzz_target!(|data: &[u8]| {
     reset_clock();
     let queue: Queue = Rc::default();
     queue.borrow_mut().extend(handshake_replies());
-    let Ok(engine) = Engine::open(Links(queue.clone()), Clock, Counting(0), config()) else {
+    let opened = Engine::assemble(
+        Links(queue.clone()),
+        Clock,
+        Counting(0),
+        OpenInput::of(config(), &[FAR_END], &[]),
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        OpenStorage {
+            memory: &AllocatorMemory,
+            plan: PlanFrom::config(),
+        },
+    )
+    .and_then(Engine::open_assembled);
+    let Ok(engine) = opened else {
         panic!("the far end's handshake opens the engine: the harness is wrong when it does not");
     };
     assert!(

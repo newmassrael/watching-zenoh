@@ -1310,6 +1310,9 @@ fn open_planned(
     // The socket buffers the document states for each stream kind, which the `tcp/` dial and the
     // dial under the `tls/` channel are made of below.
     let link_socket_buffers = plan.link_socket_buffers;
+    // The texts the open is handed views of, made of the plan before its factory takes it.
+    let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
+    let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
     let PlannedOpen {
         config,
         policy,
@@ -1459,45 +1462,33 @@ fn open_planned(
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
     // and resident only as the session writes it, so the tables a peer's bounds lay out for links
     // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    // A session the application drives is taken only as far as its first dial is begun: its steps
+    // complete the handshake (`wz_capi_coop::OpenUntil::DialBegun`).
+    #[cfg(feature = "config-drive")]
+    let until = if app_driven {
+        wz_capi_coop::OpenUntil::DialBegun
+    } else {
+        wz_capi_coop::OpenUntil::LinkUp
+    };
     #[cfg(not(feature = "config-drive"))]
-    let engine = Session::open_in(
+    let until = wz_capi_coop::OpenUntil::LinkUp;
+    // The open reads the endpoints' texts as views of the plan's, which outlive it.
+    let dial_views: Vec<&str> = dial_texts.iter().map(String::as_str).collect();
+    let listen_views: Vec<&str> = listen_texts.iter().map(String::as_str).collect();
+    let engine = Session::assemble(
         links,
         clock,
         host::entropy(),
-        config,
+        wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views),
         policy,
         key_ids,
-        &HostPages,
+        wz_capi_coop::arena::OpenStorage {
+            memory: &HostPages,
+            plan: wz_capi_coop::arena::PlanFrom::config(),
+        },
     )
+    .and_then(|engine| Session::open_assembled_until(engine, until))
     .map_err(NotOpened::Engine)?;
-    // The same open, taken only as far as its first dial is begun for a session the application
-    // drives: its steps complete the handshake (`wz_capi_coop::OpenUntil::DialBegun`).
-    #[cfg(feature = "config-drive")]
-    let engine = {
-        use wz_capi_coop::open_source::OpenSource;
-        let until = if app_driven {
-            wz_capi_coop::OpenUntil::DialBegun
-        } else {
-            wz_capi_coop::OpenUntil::LinkUp
-        };
-        (|| config)
-            .open_with(|input| {
-                Session::assemble(
-                    links,
-                    clock,
-                    host::entropy(),
-                    input,
-                    policy,
-                    key_ids,
-                    wz_capi_coop::arena::OpenStorage {
-                        memory: &HostPages,
-                        plan: wz_capi_coop::arena::PlanFrom::config(),
-                    },
-                )
-            })
-            .and_then(|engine| Session::open_assembled_until(engine, until))
-            .map_err(NotOpened::Engine)?
-    };
     let drive = Session::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, before
     // the program can declare anything.

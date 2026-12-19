@@ -20,8 +20,9 @@ use wz_session_core::session_init_params::TxQueueConf;
 
 use super::arena::plan_over;
 use super::{host_links, Engine, HostLinks, LOOPBACK};
-use crate::arena::{AllocatorMemory, ArenaMemory};
+use crate::arena::{AllocatorMemory, ArenaMemory, OpenStorage, PlanFrom};
 use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
+use crate::open_source::OpenInput;
 use crate::OpenKeyIds;
 
 /// zenoh's document as the parity run's peers state it: a peer that scouts no multicast group.
@@ -160,8 +161,8 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
             "peer that {name}: {} faces, {} pending, {} dials, {} listens, batch {}: {} B",
             config.max_faces,
             config.accept_pending,
-            config.endpoints.len(),
-            config.listen.len(),
+            connect.len(),
+            listen.len(),
             config.batch_size,
             plan.reserved_bytes().unwrap_or(usize::MAX)
         );
@@ -184,17 +185,22 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         ("the allocator", &AllocatorMemory),
     ];
     for (name, memory) in memories {
-        let PlannedOpen { config, policy, .. } = planned(&[], &["tcp/127.0.0.1:0"]);
+        let listen = ["tcp/127.0.0.1:0"];
+        let PlannedOpen { config, policy, .. } = planned(&[], &listen);
         let before = resident_kib();
-        let engine = Engine::open_in(
+        let engine = Engine::assemble(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            config,
+            OpenInput::of(config, &[], &listen),
             policy,
             OpenKeyIds::none(),
-            memory,
+            OpenStorage {
+                memory,
+                plan: PlanFrom::config(),
+            },
         )
+        .and_then(Engine::open_assembled)
         .expect("the session opens");
         let after = resident_kib();
         std::println!(
