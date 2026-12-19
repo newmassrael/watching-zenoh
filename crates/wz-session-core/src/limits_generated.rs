@@ -64,6 +64,20 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     }
 }
 
+/// How many of `flags` are set.
+const fn count_set(flags: &[bool]) -> usize {
+    let mut count: usize = 0;
+    let mut rest = flags;
+    while let [flag, tail @ ..] = rest {
+        if *flag {
+            // At most `flags.len()`, so the sum never meets the bound.
+            count = count.saturating_add(1);
+        }
+        rest = tail;
+    }
+    count
+}
+
 /// `MAX_KEYEXPR_BYTES`: The longest key expression, in bytes, a session stores: a
 /// subscription's pattern, or a key a peer declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,23 +125,27 @@ pub type KeyArenaBytesHeld = Limited<KeyArenaBytes, { KeyArenaBytes::HELD }>;
 /// `OPEN_COMMITTED_ROWS`: The rows of each table of a session whose memory is committed at
 /// its open (commit-rows): a declaration or a get that takes one of them never finds the
 /// system out of memory.
+#[cfg(feature = "commit-rows")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenCommittedRows;
 
+#[cfg(feature = "commit-rows")]
 impl LimitSpec for OpenCommittedRows {
     type Value = Quota;
     const LIMIT: &'static str = "OPEN_COMMITTED_ROWS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "commit-rows");
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
     const DEFAULT: Quota = Quota::from_build(caps::OPEN_COMMITTED_ROWS, false);
 }
 
+#[cfg(feature = "commit-rows")]
 const _: LimitDomain = OpenCommittedRows::DOMAIN;
 
 /// How `OPEN_COMMITTED_ROWS` is held: in no byte when its domain is one value.
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+#[cfg(feature = "commit-rows")]
 pub type OpenCommittedRowsHeld = Limited<OpenCommittedRows, { OpenCommittedRows::HELD }>;
 
 /// `MAX_SUBSCRIPTIONS`: The subscribers a session holds at once.
@@ -605,23 +623,27 @@ pub type MaxInboundSubInterestsHeld =
 /// one stands north of keeps of its peer under the south-on-interest value of
 /// key-declaration-demand: one for each publisher, querier and liveliness subscriber the
 /// peer holds, as a zenoh session asks for key expressions with each.
+#[cfg(feature = "keyexpr-declare-on-interest")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxInboundKeyInterests;
 
+#[cfg(feature = "keyexpr-declare-on-interest")]
 impl LimitSpec for MaxInboundKeyInterests {
     type Value = Quota;
     const LIMIT: &'static str = "MAX_INBOUND_KEY_INTERESTS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
-    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "keyexpr-declare-on-interest");
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::from_build(caps::MAX_INBOUND_KEY_INTERESTS, false);
 }
 
+#[cfg(feature = "keyexpr-declare-on-interest")]
 const _: LimitDomain = MaxInboundKeyInterests::DOMAIN;
 
 /// How `MAX_INBOUND_KEY_INTERESTS` is held: in no byte when its domain is one value.
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+#[cfg(feature = "keyexpr-declare-on-interest")]
 pub type MaxInboundKeyInterestsHeld =
     Limited<MaxInboundKeyInterests, { MaxInboundKeyInterests::HELD }>;
 
@@ -1232,24 +1254,28 @@ pub type TxNoProgressWindowUsHeld = Limited<TxNoProgressWindowUs, { TxNoProgress
 /// `TX_EXPIRY_CLOSE_AFTER`: How many blocking messages in a row may find no room within
 /// their deadline before the session is closed as unresponsive, when the
 /// tx-expiry-keeps-session policy is on.
+#[cfg(feature = "tx-expiry-run")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxExpiryCloseAfter;
 
+#[cfg(feature = "tx-expiry-run")]
 impl LimitSpec for TxExpiryCloseAfter {
     type Value = Quota;
     const LIMIT: &'static str = "TX_EXPIRY_CLOSE_AFTER";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
-    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "tx-expiry-run");
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_bound_within(Self::CAPACITY, 65535, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::from_build(caps::TX_EXPIRY_CLOSE_AFTER, true);
 }
 
+#[cfg(feature = "tx-expiry-run")]
 const _: LimitDomain = TxExpiryCloseAfter::DOMAIN;
 
 /// How `TX_EXPIRY_CLOSE_AFTER` is held: in no byte when its domain is one value.
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+#[cfg(feature = "tx-expiry-run")]
 pub type TxExpiryCloseAfterHeld = Limited<TxExpiryCloseAfter, { TxExpiryCloseAfter::HELD }>;
 
 /// `DATAGRAM_FRAGMENT_BURST`: How many fragments of a message a UDP link's writer writes in
@@ -1484,64 +1510,76 @@ pub type AppLinkQueueBytesHeld = Limited<AppLinkQueueBytes, { AppLinkQueueBytes:
 /// `SERIALIZE_QUOTA_BYTES`: The most bytes the storage of one serializer takes under the
 /// quota the process's runtime limits state (`Quota::held_to`): a value a serializer writes
 /// whose encoding would pass what is left is refused whole, before a byte of it is written.
+#[cfg(feature = "serialize-quota")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SerializeQuotaBytes;
 
+#[cfg(feature = "serialize-quota")]
 impl LimitSpec for SerializeQuotaBytes {
     type Value = usize;
     const LIMIT: &'static str = "SERIALIZE_QUOTA_BYTES";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "serialize-quota");
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: usize = caps::SERIALIZE_QUOTA_BYTES;
 }
 
+#[cfg(feature = "serialize-quota")]
 const _: LimitDomain = SerializeQuotaBytes::DOMAIN;
 
 /// How `SERIALIZE_QUOTA_BYTES` is held: in no byte when its domain is one value.
+#[cfg(feature = "serialize-quota")]
 pub type SerializeQuotaBytesHeld = Limited<SerializeQuotaBytes, { SerializeQuotaBytes::HELD }>;
 
 /// `EVENT_RING_SLOTS`: How many event records the node's event ring holds.
+#[cfg(feature = "event-ring")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventRingSlots;
 
+#[cfg(feature = "event-ring")]
 impl LimitSpec for EventRingSlots {
     type Value = usize;
     const LIMIT: &'static str = "EVENT_RING_SLOTS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "event-ring");
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = Some(caps::EVENT_RING_SLOTS);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 1073741823, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: usize = caps::EVENT_RING_SLOTS;
 }
 
+#[cfg(feature = "event-ring")]
 const _: LimitDomain = EventRingSlots::DOMAIN;
 
 /// How `EVENT_RING_SLOTS` is held: in no byte when its domain is one value.
+#[cfg(feature = "event-ring")]
 pub type EventRingSlotsHeld = Limited<EventRingSlots, { EventRingSlots::HELD }>;
 
 /// `CLOCK_SOURCES`: How many clock sources an application can register with the node at
 /// once, when the clock-source capability is on.
+#[cfg(feature = "clock-source")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSources;
 
+#[cfg(feature = "clock-source")]
 impl LimitSpec for ClockSources {
     type Value = Quota;
     const LIMIT: &'static str = "CLOCK_SOURCES";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "clock-source");
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = Some(caps::CLOCK_SOURCES);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::CLOCK_SOURCES);
 }
 
+#[cfg(feature = "clock-source")]
 const _: LimitDomain = ClockSources::DOMAIN;
 
 /// How `CLOCK_SOURCES` is held: in no byte when its domain is one value.
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+#[cfg(feature = "clock-source")]
 pub type ClockSourcesHeld = Limited<ClockSources, { ClockSources::HELD }>;
 
 /// `E2E_SENDER_SLOTS`: How many senders one receiving judge of end-to-end protected frames
@@ -2158,6 +2196,7 @@ impl SessionLimits {
         };
         limits.keep(&MaxKeyexprBytesHeld::build_default());
         limits.keep(&KeyArenaBytesHeld::build_default());
+        #[cfg(feature = "commit-rows")]
         limits.keep(&OpenCommittedRowsHeld::build_default());
         limits.keep(&MaxSubscriptionsHeld::build_default());
         limits.keep(&MatchMemoSlotsHeld::build_default());
@@ -2181,6 +2220,7 @@ impl SessionLimits {
         limits.keep(&MaxDeclaredKeyexprsHeld::build_default());
         limits.keep(&MaxPendingLivelinessGetsHeld::build_default());
         limits.keep(&MaxInboundSubInterestsHeld::build_default());
+        #[cfg(feature = "keyexpr-declare-on-interest")]
         limits.keep(&MaxInboundKeyInterestsHeld::build_default());
         limits.keep(&MaxPeerKeyexprAliasesHeld::build_default());
         limits.keep(&MaxSharedKeyIdsHeld::build_default());
@@ -2206,6 +2246,7 @@ impl SessionLimits {
         limits.keep(&SessionMaxInboundSubInterestsHeld::build_default());
         limits.keep(&QuerierMaxPendingQueriesHeld::build_default());
         limits.keep(&TxNoProgressWindowUsHeld::build_default());
+        #[cfg(feature = "tx-expiry-run")]
         limits.keep(&TxExpiryCloseAfterHeld::build_default());
         limits.keep(&DatagramFragmentBurstHeld::build_default());
         limits.keep(&DatagramFragmentGapUsHeld::build_default());
@@ -2291,17 +2332,20 @@ impl SessionLimits {
     }
 
     /// `OPEN_COMMITTED_ROWS` as this snapshot holds it.
+    #[cfg(feature = "commit-rows")]
     pub const fn open_committed_rows(&self) -> Quota {
         self.open_committed_rows_held().get()
     }
 
     /// `OPEN_COMMITTED_ROWS` as the snapshot keeps it, for the table the bound limits to keep
     /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    #[cfg(feature = "commit-rows")]
     pub const fn open_committed_rows_held(&self) -> OpenCommittedRowsHeld {
         self.limit()
     }
 
     /// Selects `OPEN_COMMITTED_ROWS`, when the build's domain holds `value`.
+    #[cfg(feature = "commit-rows")]
     pub fn select_open_committed_rows(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&OpenCommittedRowsHeld::select(value)?);
         Ok(())
@@ -2706,17 +2750,20 @@ impl SessionLimits {
     }
 
     /// `MAX_INBOUND_KEY_INTERESTS` as this snapshot holds it.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
     pub const fn max_inbound_key_interests(&self) -> Quota {
         self.max_inbound_key_interests_held().get()
     }
 
     /// `MAX_INBOUND_KEY_INTERESTS` as the snapshot keeps it, for the table the bound limits to keep
     /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
     pub const fn max_inbound_key_interests_held(&self) -> MaxInboundKeyInterestsHeld {
         self.limit()
     }
 
     /// Selects `MAX_INBOUND_KEY_INTERESTS`, when the build's domain holds `value`.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
     pub fn select_max_inbound_key_interests(
         &mut self,
         value: Quota,
@@ -3166,17 +3213,20 @@ impl SessionLimits {
     }
 
     /// `TX_EXPIRY_CLOSE_AFTER` as this snapshot holds it.
+    #[cfg(feature = "tx-expiry-run")]
     pub const fn tx_expiry_close_after(&self) -> Quota {
         self.tx_expiry_close_after_held().get()
     }
 
     /// `TX_EXPIRY_CLOSE_AFTER` as the snapshot keeps it, for the table the bound limits to keep
     /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    #[cfg(feature = "tx-expiry-run")]
     pub const fn tx_expiry_close_after_held(&self) -> TxExpiryCloseAfterHeld {
         self.limit()
     }
 
     /// Selects `TX_EXPIRY_CLOSE_AFTER`, when the build's domain holds `value`.
+    #[cfg(feature = "tx-expiry-run")]
     pub fn select_tx_expiry_close_after(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&TxExpiryCloseAfterHeld::select(value)?);
         Ok(())
@@ -3714,14 +3764,23 @@ unsafe impl LimitField<SessionLimits> for KeyArenaBytes {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+#[cfg(feature = "commit-rows")]
 unsafe impl LimitField<SessionLimits> for OpenCommittedRows {
     const WORD: usize = word_after::<KeyArenaBytes, SessionLimits>();
 }
 
+/// The word after those of `OPEN_COMMITTED_ROWS` in [`SessionLimits`]: after the words it
+/// keeps where the build has commit-rows, and the word it would keep its value in where it
+/// does not.
+#[cfg(feature = "commit-rows")]
+const OPEN_COMMITTED_ROWS_WORD_END: usize = word_after::<OpenCommittedRows, SessionLimits>();
+#[cfg(not(feature = "commit-rows"))]
+const OPEN_COMMITTED_ROWS_WORD_END: usize = word_after::<KeyArenaBytes, SessionLimits>();
+
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for MaxSubscriptions {
-    const WORD: usize = word_after::<OpenCommittedRows, SessionLimits>();
+    const WORD: usize = OPEN_COMMITTED_ROWS_WORD_END;
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3852,14 +3911,25 @@ unsafe impl LimitField<SessionLimits> for MaxInboundSubInterests {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+#[cfg(feature = "keyexpr-declare-on-interest")]
 unsafe impl LimitField<SessionLimits> for MaxInboundKeyInterests {
     const WORD: usize = word_after::<MaxInboundSubInterests, SessionLimits>();
 }
 
+/// The word after those of `MAX_INBOUND_KEY_INTERESTS` in [`SessionLimits`]: after the
+/// words it keeps where the build has keyexpr-declare-on-interest, and the word it would
+/// keep its value in where it does not.
+#[cfg(feature = "keyexpr-declare-on-interest")]
+const MAX_INBOUND_KEY_INTERESTS_WORD_END: usize =
+    word_after::<MaxInboundKeyInterests, SessionLimits>();
+#[cfg(not(feature = "keyexpr-declare-on-interest"))]
+const MAX_INBOUND_KEY_INTERESTS_WORD_END: usize =
+    word_after::<MaxInboundSubInterests, SessionLimits>();
+
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for MaxPeerKeyexprAliases {
-    const WORD: usize = word_after::<MaxInboundKeyInterests, SessionLimits>();
+    const WORD: usize = MAX_INBOUND_KEY_INTERESTS_WORD_END;
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -4002,14 +4072,23 @@ unsafe impl LimitField<SessionLimits> for TxNoProgressWindowUs {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+#[cfg(feature = "tx-expiry-run")]
 unsafe impl LimitField<SessionLimits> for TxExpiryCloseAfter {
     const WORD: usize = word_after::<TxNoProgressWindowUs, SessionLimits>();
 }
 
+/// The word after those of `TX_EXPIRY_CLOSE_AFTER` in [`SessionLimits`]: after the words it
+/// keeps where the build has tx-expiry-run, and the word it would keep its value in where
+/// it does not.
+#[cfg(feature = "tx-expiry-run")]
+const TX_EXPIRY_CLOSE_AFTER_WORD_END: usize = word_after::<TxExpiryCloseAfter, SessionLimits>();
+#[cfg(not(feature = "tx-expiry-run"))]
+const TX_EXPIRY_CLOSE_AFTER_WORD_END: usize = word_after::<TxNoProgressWindowUs, SessionLimits>();
+
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for DatagramFragmentBurst {
-    const WORD: usize = word_after::<TxExpiryCloseAfter, SessionLimits>();
+    const WORD: usize = TX_EXPIRY_CLOSE_AFTER_WORD_END;
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -4162,8 +4241,16 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
     const WORD: usize = word_after::<PicoAcceptTimeoutMs, SessionLimits>();
 }
 
+/// Whether the build has the capability of each limit of [`SESSION_LIMITS`] that belongs to one,
+/// in its order: a limit the build does not have is not there.
+const SESSION_LIMIT_CAPABILITIES: [bool; 3] = [
+    cfg!(feature = "commit-rows"),
+    cfg!(feature = "keyexpr-declare-on-interest"),
+    cfg!(feature = "tx-expiry-run"),
+];
+
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 77;
+pub const SESSION_LIMIT_COUNT: usize = 74 + count_set(&SESSION_LIMIT_CAPABILITIES);
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4171,6 +4258,7 @@ pub const SESSION_LIMIT_COUNT: usize = 77;
 pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_KEYEXPR_BYTES",
     "KEY_ARENA_BYTES",
+    #[cfg(feature = "commit-rows")]
     "OPEN_COMMITTED_ROWS",
     "MAX_SUBSCRIPTIONS",
     "MATCH_MEMO_SLOTS",
@@ -4194,6 +4282,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_DECLARED_KEYEXPRS",
     "MAX_PENDING_LIVELINESS_GETS",
     "MAX_INBOUND_SUB_INTERESTS",
+    #[cfg(feature = "keyexpr-declare-on-interest")]
     "MAX_INBOUND_KEY_INTERESTS",
     "MAX_PEER_KEYEXPR_ALIASES",
     "MAX_SHARED_KEY_IDS",
@@ -4219,6 +4308,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "SESSION_MAX_INBOUND_SUB_INTERESTS",
     "QUERIER_MAX_PENDING_QUERIES",
     "TX_NO_PROGRESS_WINDOW_US",
+    #[cfg(feature = "tx-expiry-run")]
     "TX_EXPIRY_CLOSE_AFTER",
     "DATAGRAM_FRAGMENT_BURST",
     "DATAGRAM_FRAGMENT_GAP_US",
@@ -4253,6 +4343,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
 pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxKeyexprBytes>(),
     LimitEntry::of::<KeyArenaBytes>(),
+    #[cfg(feature = "commit-rows")]
     LimitEntry::of::<OpenCommittedRows>(),
     LimitEntry::of::<MaxSubscriptions>(),
     LimitEntry::of::<MatchMemoSlots>(),
@@ -4276,6 +4367,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxDeclaredKeyexprs>(),
     LimitEntry::of::<MaxPendingLivelinessGets>(),
     LimitEntry::of::<MaxInboundSubInterests>(),
+    #[cfg(feature = "keyexpr-declare-on-interest")]
     LimitEntry::of::<MaxInboundKeyInterests>(),
     LimitEntry::of::<MaxPeerKeyexprAliases>(),
     LimitEntry::of::<MaxSharedKeyIds>(),
@@ -4301,6 +4393,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<SessionMaxInboundSubInterests>(),
     LimitEntry::of::<QuerierMaxPendingQueries>(),
     LimitEntry::of::<TxNoProgressWindowUs>(),
+    #[cfg(feature = "tx-expiry-run")]
     LimitEntry::of::<TxExpiryCloseAfter>(),
     LimitEntry::of::<DatagramFragmentBurst>(),
     LimitEntry::of::<DatagramFragmentGapUs>(),
@@ -4363,8 +4456,11 @@ impl RuntimeLimits {
         limits.keep(&SnapshotHistogramBucketsHeld::build_default());
         limits.keep(&SupervisionCheckpointsHeld::build_default());
         limits.keep(&E2eSupervisedStreamsHeld::build_default());
+        #[cfg(feature = "serialize-quota")]
         limits.keep(&SerializeQuotaBytesHeld::build_default());
+        #[cfg(feature = "event-ring")]
         limits.keep(&EventRingSlotsHeld::build_default());
+        #[cfg(feature = "clock-source")]
         limits.keep(&ClockSourcesHeld::build_default());
         limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&MessageCatalogEntriesHeld::build_default());
@@ -4544,51 +4640,60 @@ impl RuntimeLimits {
     }
 
     /// `SERIALIZE_QUOTA_BYTES` as this snapshot holds it.
+    #[cfg(feature = "serialize-quota")]
     pub const fn serialize_quota_bytes(&self) -> usize {
         self.serialize_quota_bytes_held().get()
     }
 
     /// `SERIALIZE_QUOTA_BYTES` as the snapshot keeps it, for a machine that keeps the value beside
     /// its own state: in no byte where the build allows one value.
+    #[cfg(feature = "serialize-quota")]
     pub const fn serialize_quota_bytes_held(&self) -> SerializeQuotaBytesHeld {
         self.limit()
     }
 
     /// Selects `SERIALIZE_QUOTA_BYTES`, when the build's domain holds `value`.
+    #[cfg(feature = "serialize-quota")]
     pub fn select_serialize_quota_bytes(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
         self.keep(&SerializeQuotaBytesHeld::select(value)?);
         Ok(())
     }
 
     /// `EVENT_RING_SLOTS` as this snapshot holds it.
+    #[cfg(feature = "event-ring")]
     pub const fn event_ring_slots(&self) -> usize {
         self.event_ring_slots_held().get()
     }
 
     /// `EVENT_RING_SLOTS` as the snapshot keeps it, for a machine that keeps the value beside
     /// its own state: in no byte where the build allows one value.
+    #[cfg(feature = "event-ring")]
     pub const fn event_ring_slots_held(&self) -> EventRingSlotsHeld {
         self.limit()
     }
 
     /// Selects `EVENT_RING_SLOTS`, when the build's domain holds `value`.
+    #[cfg(feature = "event-ring")]
     pub fn select_event_ring_slots(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
         self.keep(&EventRingSlotsHeld::select(value)?);
         Ok(())
     }
 
     /// `CLOCK_SOURCES` as this snapshot holds it.
+    #[cfg(feature = "clock-source")]
     pub const fn clock_sources(&self) -> Quota {
         self.clock_sources_held().get()
     }
 
     /// `CLOCK_SOURCES` as the snapshot keeps it, for the table the bound limits to keep
     /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    #[cfg(feature = "clock-source")]
     pub const fn clock_sources_held(&self) -> ClockSourcesHeld {
         self.limit()
     }
 
     /// Selects `CLOCK_SOURCES`, when the build's domain holds `value`.
+    #[cfg(feature = "clock-source")]
     pub fn select_clock_sources(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&ClockSourcesHeld::select(value)?);
         Ok(())
@@ -4769,26 +4874,53 @@ unsafe impl LimitField<RuntimeLimits> for E2eSupervisedStreams {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+#[cfg(feature = "serialize-quota")]
 unsafe impl LimitField<RuntimeLimits> for SerializeQuotaBytes {
     const WORD: usize = word_after::<E2eSupervisedStreams, RuntimeLimits>();
 }
 
-// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for EventRingSlots {
-    const WORD: usize = word_after::<SerializeQuotaBytes, RuntimeLimits>();
-}
+/// The word after those of `SERIALIZE_QUOTA_BYTES` in [`RuntimeLimits`]: after the words it
+/// keeps where the build has serialize-quota, and the word it would keep its value in where
+/// it does not.
+#[cfg(feature = "serialize-quota")]
+const SERIALIZE_QUOTA_BYTES_WORD_END: usize = word_after::<SerializeQuotaBytes, RuntimeLimits>();
+#[cfg(not(feature = "serialize-quota"))]
+const SERIALIZE_QUOTA_BYTES_WORD_END: usize = word_after::<E2eSupervisedStreams, RuntimeLimits>();
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for ClockSources {
-    const WORD: usize = word_after::<EventRingSlots, RuntimeLimits>();
+#[cfg(feature = "event-ring")]
+unsafe impl LimitField<RuntimeLimits> for EventRingSlots {
+    const WORD: usize = SERIALIZE_QUOTA_BYTES_WORD_END;
 }
+
+/// The word after those of `EVENT_RING_SLOTS` in [`RuntimeLimits`]: after the words it
+/// keeps where the build has event-ring, and the word it would keep its value in where it
+/// does not.
+#[cfg(feature = "event-ring")]
+const EVENT_RING_SLOTS_WORD_END: usize = word_after::<EventRingSlots, RuntimeLimits>();
+#[cfg(not(feature = "event-ring"))]
+const EVENT_RING_SLOTS_WORD_END: usize = SERIALIZE_QUOTA_BYTES_WORD_END;
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+#[cfg(feature = "clock-source")]
+unsafe impl LimitField<RuntimeLimits> for ClockSources {
+    const WORD: usize = EVENT_RING_SLOTS_WORD_END;
+}
+
+/// The word after those of `CLOCK_SOURCES` in [`RuntimeLimits`]: after the words it keeps
+/// where the build has clock-source, and the word it would keep its value in where it does
+/// not.
+#[cfg(feature = "clock-source")]
+const CLOCK_SOURCES_WORD_END: usize = word_after::<ClockSources, RuntimeLimits>();
+#[cfg(not(feature = "clock-source"))]
+const CLOCK_SOURCES_WORD_END: usize = EVENT_RING_SLOTS_WORD_END;
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
 unsafe impl LimitField<RuntimeLimits> for E2eSenderSlots {
-    const WORD: usize = word_after::<ClockSources, RuntimeLimits>();
+    const WORD: usize = CLOCK_SOURCES_WORD_END;
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
@@ -4821,8 +4953,16 @@ unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
     const WORD: usize = word_after::<InstancesPerMessage, RuntimeLimits>();
 }
 
+/// Whether the build has the capability of each limit of [`RUNTIME_LIMITS`] that belongs to one,
+/// in its order: a limit the build does not have is not there.
+const RUNTIME_LIMIT_CAPABILITIES: [bool; 3] = [
+    cfg!(feature = "serialize-quota"),
+    cfg!(feature = "event-ring"),
+    cfg!(feature = "clock-source"),
+];
+
 /// How many limits [`RuntimeLimits`] holds: the length of [`RUNTIME_LIMITS`].
-pub const RUNTIME_LIMIT_COUNT: usize = 17;
+pub const RUNTIME_LIMIT_COUNT: usize = 14 + count_set(&RUNTIME_LIMIT_CAPABILITIES);
 
 /// The id of every limit of [`RuntimeLimits`], in the order of [`RUNTIME_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4836,8 +4976,11 @@ pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
     "SNAPSHOT_HISTOGRAM_BUCKETS",
     "SUPERVISION_CHECKPOINTS",
     "E2E_SUPERVISED_STREAMS",
+    #[cfg(feature = "serialize-quota")]
     "SERIALIZE_QUOTA_BYTES",
+    #[cfg(feature = "event-ring")]
     "EVENT_RING_SLOTS",
+    #[cfg(feature = "clock-source")]
     "CLOCK_SOURCES",
     "E2E_SENDER_SLOTS",
     "MESSAGE_CATALOG_ENTRIES",
@@ -4858,8 +5001,11 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
     LimitEntry::of::<SnapshotHistogramBuckets>(),
     LimitEntry::of::<SupervisionCheckpoints>(),
     LimitEntry::of::<E2eSupervisedStreams>(),
+    #[cfg(feature = "serialize-quota")]
     LimitEntry::of::<SerializeQuotaBytes>(),
+    #[cfg(feature = "event-ring")]
     LimitEntry::of::<EventRingSlots>(),
+    #[cfg(feature = "clock-source")]
     LimitEntry::of::<ClockSources>(),
     LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<MessageCatalogEntries>(),

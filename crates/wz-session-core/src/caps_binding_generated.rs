@@ -35,6 +35,7 @@ pub const KEY_ARENA_BYTES: LimitBinding = LimitBinding {
 };
 
 /// Where [`super::OPEN_COMMITTED_ROWS`] is bound.
+#[cfg(feature = "commit-rows")]
 pub const OPEN_COMMITTED_ROWS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
@@ -623,6 +624,7 @@ pub const MAX_INBOUND_SUB_INTERESTS: LimitBinding = LimitBinding {
 };
 
 /// Where [`super::MAX_INBOUND_KEY_INTERESTS`] is bound.
+#[cfg(feature = "keyexpr-declare-on-interest")]
 pub const MAX_INBOUND_KEY_INTERESTS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Remote),
@@ -1259,6 +1261,7 @@ pub const TX_NO_PROGRESS_WINDOW_US: LimitBinding = LimitBinding {
 };
 
 /// Where [`super::TX_EXPIRY_CLOSE_AFTER`] is bound.
+#[cfg(feature = "tx-expiry-run")]
 pub const TX_EXPIRY_CLOSE_AFTER: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Remote),
@@ -1415,6 +1418,7 @@ pub const APP_LINK_QUEUE_BYTES: LimitBinding = LimitBinding {
 };
 
 /// Where [`super::SERIALIZE_QUOTA_BYTES`] is bound.
+#[cfg(feature = "serialize-quota")]
 pub const SERIALIZE_QUOTA_BYTES: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
@@ -1427,6 +1431,7 @@ pub const SERIALIZE_QUOTA_BYTES: LimitBinding = LimitBinding {
 };
 
 /// Where [`super::EVENT_RING_SLOTS`] is bound.
+#[cfg(feature = "event-ring")]
 pub const EVENT_RING_SLOTS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
@@ -1475,6 +1480,7 @@ pub const LOG_MESSAGE_BYTES: LimitBinding = LimitBinding {
 };
 
 /// Where [`super::CLOCK_SOURCES`] is bound.
+#[cfg(feature = "clock-source")]
 pub const CLOCK_SOURCES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
