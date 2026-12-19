@@ -8,10 +8,10 @@
 //! A face's value is many kilobytes and is written where it lies, never moved: a place is handed
 //! to its maker uninitialised ([`FaceTable::take`]) and the value is dropped where it lies when
 //! the face goes ([`FaceTable::let_go`]). Where the places lie is the store's
-//! ([`PlaceStore`]): places a stride apart, in spans of the session's arena or in an array of a
-//! region the build lays out, written by nothing until a face first takes the place, so a place no
-//! face takes leaves its pages untouched ([`Strided::over`]); or an allocation of its own made at
-//! the place's first use, where the session's tables take their memory on use (`Allocated`).
+//! ([`PlaceStore`]): in a session's engine each place is the locked part of its peer's row
+//! (`crate::peer_row::RowPlaces`), wherever the row lies; or places a stride apart, written by
+//! nothing until a face first takes the place, so a place no face takes leaves its pages untouched
+//! ([`Strided::over`]).
 //! The table's places fall in two ranges ([`PeerRanges`]): the links' first, from the dial role's,
 //! then the groups', each range a store of its own whose places hold its kind of row, so a link's
 //! row holds nothing of a group and a group's nothing of a link.
@@ -25,8 +25,6 @@ use core::net::SocketAddr;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::PlacedRows;
-#[cfg(feature = "alloc")]
-use crate::bounded::{BoundedVec, OnUse};
 use crate::session_zid::SessionZid;
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::WhatAmI;
@@ -242,94 +240,6 @@ unsafe impl<Pl> PlaceStore<Pl> for Strided<Pl> {
     }
 }
 
-/// Places each made at its first use in an allocation of its own and kept until the store is
-/// dropped: where the session's tables take their memory on use. At most `N`, the build's bound;
-/// the column of where each place lies is taken at the first place made, so a store of the bound
-/// that made none is all zero bytes.
-#[cfg(feature = "alloc")]
-pub struct Allocated<Pl, const N: usize> {
-    places: BoundedVec<Option<NonNull<Pl>>, N, OnUse>,
-}
-
-// SAFETY: the store holds no value, only the allocations the places lie in, which it gives back.
-#[cfg(feature = "alloc")]
-unsafe impl<Pl: Send, const N: usize> Send for Allocated<Pl, N> {}
-// SAFETY: as `Send`.
-#[cfg(feature = "alloc")]
-unsafe impl<Pl: Sync, const N: usize> Sync for Allocated<Pl, N> {}
-
-// SAFETY: zero bytes are a column of the build's bound that took no rows (`ZeroEmpty` of the
-// on-use `BoundedVec`): no place made, so nothing to give back.
-#[cfg(feature = "alloc")]
-unsafe impl<Pl, const N: usize> crate::bounded::ZeroEmpty for Allocated<Pl, N> {}
-
-#[cfg(feature = "alloc")]
-impl<Pl, const N: usize> Allocated<Pl, N> {
-    /// `places` places, held to the build's `N`, none made and no memory taken.
-    pub const fn counted(places: usize) -> Self {
-        const {
-            assert!(
-                core::mem::size_of::<Pl>() != 0,
-                "a place of its own holds some bytes"
-            )
-        };
-        Self {
-            places: BoundedVec::counted(places),
-        }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl<Pl, const N: usize> Drop for Allocated<Pl, N> {
-    fn drop(&mut self) {
-        for at in self.places.iter().flatten() {
-            // SAFETY: the block was taken of `Pl`'s layout (`Self::place`) and is given back
-            // once, here; the table that held a value in it dropped the value first.
-            unsafe { wz_heap::give_block(at.cast::<u8>(), core::alloc::Layout::new::<Pl>()) };
-        }
-    }
-}
-
-// SAFETY: each place is an allocation of `Pl`'s layout of its own, made once and kept, unmoved,
-// until the store is dropped.
-#[cfg(feature = "alloc")]
-unsafe impl<Pl, const N: usize> PlaceStore<Pl> for Allocated<Pl, N> {
-    fn places(&self) -> usize {
-        self.places.count()
-    }
-
-    fn place(&mut self, at: usize) -> Option<NonNull<Pl>> {
-        if at >= self.places.count() {
-            return None;
-        }
-        // The column's first value takes every row; the rest of its count is filled behind it, so
-        // a place's row is found by its index. A refused column leaves it empty and the place
-        // unmade.
-        if !self.places.holds_rows() {
-            while self.places.push(None).is_ok() {}
-        }
-        let place = self.places.get_mut(at)?;
-        if let Some(made) = *place {
-            return Some(made);
-        }
-        // `Pl` has some bytes (`Self::counted`), so the policy's entry takes a block of it.
-        let made = wz_heap::take_block(core::alloc::Layout::new::<Pl>(), false)?.cast::<Pl>();
-        *place = Some(made);
-        Some(made)
-    }
-
-    fn made(&self, at: usize) -> Option<NonNull<Pl>> {
-        self.places.get(at).copied().flatten()
-    }
-}
-
-/// A place of a face table made and held by no face ([`FaceTable::make_place`]): what
-/// [`FaceTable::fill`] fills. Not `Copy`, so it fills one face.
-pub struct MadePlace<Pl> {
-    at: usize,
-    place: NonNull<Pl>,
-}
-
 /// The table of the session's faces: at most `N` places, the links' range of the store `S`, each
 /// holding a link's value `Pl` while its kind is set, then the groups' range of the store `G`, each
 /// holding a group's value `GPl` while its kind is set ([`PeerRanges`]); `M`, what makes the value
@@ -454,18 +364,6 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         (1..self.places()).find(|&at| self.kind(at).is_none())
     }
 
-    /// Make place `at` now, where the store makes its places at their first use: the place,
-    /// which [`Self::fill`] fills with nothing to refuse, or `None` past the places or where the
-    /// store has no room to make it. What lets a caller that cannot refuse when it takes a place
-    /// refuse before then.
-    pub fn make_place(&mut self, at: usize) -> Option<MadePlace<Pl>> {
-        if at >= self.kinds.room() {
-            return None;
-        }
-        let place = self.store.place(at)?;
-        Some(MadePlace { at, place })
-    }
-
     /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
     /// the table's maker, and lend the value: `None`, with `make` not run, for a place held or
     /// past the places, or one the store has no room to make.
@@ -478,28 +376,10 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         kind: FaceKind,
         make: impl FnOnce(&mut MaybeUninit<Pl>, &mut M),
     ) -> Option<&mut Pl> {
-        if self.kind(at).is_some() {
+        if self.kind(at).is_some() || at >= self.kinds.room() {
             return None;
         }
-        let made = self.make_place(at)?;
-        // SAFETY: the place was made by this table now and holds no face; the caller's contract.
-        Some(unsafe { self.fill(made, kind, make) })
-    }
-
-    /// Take the place `made` for a face of `kind`, its value written there by `make`, handed the
-    /// table's maker, and lend the value: the place is made, so nothing here refuses or asks the
-    /// store for memory.
-    ///
-    /// # Safety
-    /// `made` was made by this table's [`Self::make_place`] and no face took its place since, and
-    /// `make` writes the place it is handed whole.
-    pub unsafe fn fill(
-        &mut self,
-        made: MadePlace<Pl>,
-        kind: FaceKind,
-        make: impl FnOnce(&mut MaybeUninit<Pl>, &mut M),
-    ) -> &mut Pl {
-        let MadePlace { at, place } = made;
+        let place = self.store.place(at)?;
         // SAFETY: the store's contract: the place is valid for writes of a `Pl`, aligned, and no
         // value lies there (no face took it), so it is handed out as uninitialised.
         make(
@@ -511,7 +391,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
             *slot = Some(kind);
         }
         // SAFETY: the caller's contract: `make` wrote the value whole; it is borrowed as the table.
-        unsafe { &mut *place.as_ptr() }
+        Some(unsafe { &mut *place.as_ptr() })
     }
 
     /// The value of the face place `at` holds. Out of line, as each lookup below: every reach of a
@@ -540,6 +420,24 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
             return false;
         }
         self.release(at)
+    }
+
+    /// Every face and group goes, the dial role's too: each value is dropped where it lies, as the
+    /// table's drop does. What a session lets go of before the rows its places lie in go.
+    pub fn let_go_all(&mut self) {
+        // To the last place held, not to `N`: one walk whatever the capacity.
+        for at in 0..self.kinds.len() {
+            self.release(at);
+        }
+    }
+
+    /// Lay the links' range over the places of `store` in place of the store's it was over, while
+    /// no place is held: the store it was over, or `store` handed back where a place is held.
+    pub fn replace_store(&mut self, store: S) -> Result<S, S> {
+        if self.kinds.iter().any(Option::is_some) {
+            return Err(store);
+        }
+        Ok(core::mem::replace(&mut self.store, store))
     }
 
     /// The face of place `at` goes, whatever its kind: what `Self::let_go` does for every place
@@ -601,6 +499,12 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         }
         // SAFETY: `make` wrote the value whole (the caller's contract); borrowed as the table.
         Some(unsafe { &mut *place.as_ptr() })
+    }
+
+    /// The store of the groups' range, which reaches a group's whole row where its places are the
+    /// rows' locked parts (`crate::peer_row::RowPlaces::row`).
+    pub fn group_store(&self) -> &G {
+        &self.groups
     }
 
     /// The value the `group`th place of the groups' range holds.
@@ -793,11 +697,8 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>> Drop
     for FaceTable<Pl, S, N, M, GPl, G>
 {
     fn drop(&mut self) {
-        // To the last place held, not to `N`: one walk whatever the capacity. The dial role's
-        // place goes here and nowhere else.
-        for at in 0..self.kinds.len() {
-            self.release(at);
-        }
+        // The dial role's place goes here, or where the session lets every face go first.
+        self.let_go_all();
     }
 }
 

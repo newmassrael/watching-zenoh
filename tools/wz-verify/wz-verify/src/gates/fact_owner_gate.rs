@@ -148,7 +148,7 @@ pub const SELFTEST_READS: Reads = Reads {
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
 /// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
-const REPAY_CEILING: usize = 153;
+const REPAY_CEILING: usize = 152;
 
 /// The prefixes of the crates the register must place, above L3 or outside it.
 const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];

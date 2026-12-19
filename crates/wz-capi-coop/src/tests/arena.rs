@@ -4807,10 +4807,9 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
 
 /// Where the arena lends the tables, the session's table of faces is lent a block for each place of
 /// the table, the dial role's among them, each of the bytes of the engine's block: the face's row,
-/// its told column and the engine's record of the face, then the face's read slot and send place
-/// (`direct::FaceSlots`), a group's among them. Turned red by a plan that lays out no such row
-/// (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of another count than the places
-/// or of other bytes than the engine's block, or by a block with no room for the read slot.
+/// whose locked part is the face's place (`direct::FaceSlots`), a group's among them. Turned red by
+/// a plan that lays out no such row (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of
+/// another count than the places or of other bytes than the engine's block.
 #[cfg(wz_face_spans)]
 #[test]
 fn the_face_table_is_lent_the_engines_place_for_each_place() {
@@ -4824,12 +4823,6 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
-    const {
-        assert!(
-            SimEngine::FACE_ROW_AT < SimEngine::FACE_ROW_BYTES,
-            "the block holds the face's read slot past its place"
-        )
-    };
 }
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every
