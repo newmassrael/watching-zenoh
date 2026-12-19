@@ -1203,8 +1203,8 @@ fn ways(engine: &IpEngine) -> usize {
     engine.takes.ways.load(Ordering::SeqCst)
 }
 
-/// A publisher's bare put is asked for as prepared before its way is read: the plan a take found
-/// standing says what its filter's word would, so a prepared put reads no word. Where every face
+/// A publisher's bare put is asked for as prepared before its way is read: the put a take kept
+/// says what its filter's word would, so a prepared put reads no word. Where every face
 /// shares the send lock a put of a row no put is kept for takes no lock to learn so, as a put held
 /// back takes none (`HeldPuts::marked`).
 /// CONTROL: the put that keeps those after it reads it once, and every put reaches the router. Turned red by a build that reads a put's way before it asks for the prepared put

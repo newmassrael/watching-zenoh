@@ -1332,7 +1332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
-        // A bare put whose plan a take found standing is sent as that take prepared it, under each
+        // A bare put a take of its filter's kept is sent as that take sent it, under each
         // face's own place alone or under the send lock every face shares (`Self::put_prepared`),
         // asked for before the put's way: one its filter holds back, or that is not plain, has no
         // prepared put. A plain put is the links' alone: one a subscriber of the session wants is
@@ -2171,11 +2171,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The put `put`'s plan prepared (`HeldPuts`), `None` where none stands: for a put by
+    /// The put a take of `put`'s filter kept (`HeldPuts`), `None` where none stands: for a put by
     /// options, one that brings its facts, one of a session that joins a group, whose bare puts no
-    /// plan writes (`Self::put_prepared_group` sends those that go to its groups alone), and one
-    /// whose plan no take found standing since the last hold that moved what it stands on. What a
-    /// plan stands on, a row's way and node and the verdicts move only under the session's lock,
+    /// take keeps here (`Self::put_prepared_group` sends those that go to its groups alone), and one
+    /// no take kept since the last hold that moved what it stands on (`Self::keep_plan`). What it
+    /// stands on, a row's way and node and the verdicts move only under the session's lock,
     /// whose hold forgets every prepared put before it lets go
     /// (`Declarations::publish_verdicts`), so a put that reads one is sent as a take begun then
     /// would have sent it.
@@ -2228,9 +2228,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// `put`'s legs sent as its plan prepared them (`Self::prepared_of`), with nothing of the
-    /// session taken but the place each leg is sent under: its key, head and facts what the take
-    /// that found the plan standing wrote, its faces those it reached, sent as a take's legs are
+    /// `put`'s legs sent as a take kept them (`Self::prepared_of`), with nothing of the
+    /// session taken but the place each leg is sent under: its key, head and facts what that take
+    /// wrote, its faces those it reached, sent as a take's legs are
     /// (`Self::send_prepared`), as zenoh-pico's put takes no lock but its transmit lock. A put of
     /// a session that sends it to its groups alone is sent them so (`Self::put_prepared_group`),
     /// its one kept put read once whichever of the two it is. `None` where none stands; a take
