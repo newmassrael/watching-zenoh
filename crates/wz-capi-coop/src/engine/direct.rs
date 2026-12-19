@@ -14314,7 +14314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // row and not made again while the row lives.
                 #[cfg(wz_runtime_room_promises)]
                 promises: Some(unsafe {
-                    wz_session_core::promise_word::PromiseLend::new(&face.promises)
+                    wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
                 }),
                 // Every send of the link's session resolves it through the face's gate, which the
                 // drop of the last link retired.
