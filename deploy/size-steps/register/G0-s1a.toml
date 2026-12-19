@@ -1,7 +1,9 @@
 title = "a group's send part placed once by the open, its look one body under one take"
 design = "docs/size/steps/group-one-face.md"
 section = "2.8"
-status = "not-started"
+status = "branch"
+branch = "group-join-open-1219"
+change = "Idb7f718b0f52aeb7d7b396155684c67f081cea11"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-join-open-1219"
@@ -11,5 +13,9 @@ owner = "group-join-open-1219"
 # group_life 5,793 B inclusive at 31acbd12b3, of it group_last 751, group_after 467,
 # place_group_tx 387 and group_first 235.
 estimate = [400, 1400]
+# By subtraction, not measured alone: the tip's delta against its merge base less the deltas of
+# the two steps under it, the answer-resume switch and one-drive's 2a, the latter read against an
+# older base of main. pico-default -384.
+measured = ["pico-api-coop-nostd=-576", "pico-client-coop-nostd=+0"]
 deletes = ["Session::group_life", "Session::group_first", "Session::group_moves", "Session::group_after", "Session::group_last", "DirectFace::seat_group_tx"]
 after = ["G0-f6"]
