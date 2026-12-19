@@ -173,8 +173,8 @@ struct BlockHead {
 /// The bytes of a block's head, after which its contents lie aligned to 16.
 pub(crate) const HEAD: usize = core::mem::size_of::<BlockHead>();
 
-/// The low bits of an arena block's [`BlockHead::room`], the arena's own; a receive buffer's room
-/// is its size, which no arena marks.
+/// The low bits of a block's [`BlockHead::room`], the arena's own; a receive buffer's room is a
+/// whole number of heads (`wz_session_core::byte_cells::CellHead`), so they are clear there.
 const ARENA_BITS: usize = wz_heap::tlsf::GRANULE - 1;
 
 // The arena's block is read as a block's: its head is one, its size word the head's second, and the
@@ -220,7 +220,6 @@ fn take_block(bytes: usize, kind: usize) -> Option<(NonNull<u8>, usize)> {
     match block_tests::BLOCKS.get() {
         block_tests::Blocks::Pools => {}
         block_tests::Blocks::Refused => return None,
-        block_tests::Blocks::Own => return block_tests::own_block(bytes, kind),
         block_tests::Blocks::Arena => return block_tests::arena_block(bytes, kind),
     }
     crate::process_pool::take_block(bytes, kind)
@@ -236,12 +235,9 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     let given = crate::process_pool::give_back(at);
     #[cfg(test)]
     if !given {
-        // SAFETY: a block no pool holds is one a test's own arena or own blocks took, of `bytes`
-        // bytes.
-        if !unsafe { block_tests::give_back_to_arena(at) } {
-            // SAFETY: as above.
-            unsafe { block_tests::give_back_own(at, bytes) };
-        }
+        // SAFETY: a block no pool holds is one a test's own arena took.
+        let in_arena = unsafe { block_tests::give_back_to_arena(at) };
+        debug_assert!(in_arena, "a test's block goes back to its own arena");
         return;
     }
     debug_assert!(given, "a payload block goes back to the pool it lies in");
@@ -470,9 +466,7 @@ impl Block {
 
     /// The bytes of the block after its head.
     fn room(&self) -> usize {
-        let word = self.room_word();
-        let arena = if word & RECEIVE != 0 { 0 } else { ARENA_BITS };
-        word & !(ALIAS | RECEIVE | TABLE | arena)
+        self.room_word() & !(ALIAS | RECEIVE | TABLE | ARENA_BITS)
     }
 
     /// A chain's table with room for at least `pieces` pieces, holding none, this its one holder;
@@ -671,9 +665,6 @@ const WORD: usize = core::mem::size_of::<usize>();
 
 /// The bytes of a piece in a table: a payload of one piece.
 const PIECE: usize = core::mem::size_of::<ByteBuf>();
-
-/// The most pieces a payload is made of (`PAYLOAD_CHAIN_PIECES`).
-const MOST_PIECES: usize = wz_session_core::caps::PAYLOAD_CHAIN_PIECES;
 
 // SAFETY: a lent payload's bytes are its lender's, valid and unchanged for as long as the payload
 // lives (`ByteBuf::lent`); nothing writes through `start` but the one holder of an own block
@@ -1156,9 +1147,7 @@ impl ByteBuf {
             .is_some_and(|table| table.is_unique() && table.capacity() >= want);
         if !ready {
             let (have, size) = (self.piece_bufs().len(), self.size());
-            let table = Block::table_for(want.max(have.saturating_mul(2).min(MOST_PIECES)))
-                .or_else(|| Block::table_for(want))
-                .ok_or(NoRoom)?;
+            let table = Block::table_for(want.max(have.saturating_mul(2))).ok_or(NoRoom)?;
             let (at, count) = (table.pieces_at(), table.count_word());
             match self.table() {
                 // SAFETY: the old table is this holder's alone, so its pieces are moved, and the
@@ -1197,14 +1186,6 @@ impl ByteBuf {
         self.block.as_ref().ok_or(NoRoom)
     }
 
-    /// Leave out the first `n` bytes of a payload of one piece, at most its length: the piece a
-    /// writer's gather took them from keeps those after them where they lie.
-    fn advance(&mut self, n: usize) {
-        let n = n.min(self.size());
-        self.start = NonNull::new(self.start.as_ptr().wrapping_add(n)).unwrap_or(self.start);
-        self.extent = self.extent.wrapping_sub(n);
-    }
-
     /// Write `bytes` at the end of a payload of one piece, in the room of its block.
     ///
     /// # Safety
@@ -1220,9 +1201,6 @@ impl ByteBuf {
     }
 }
 
-/// The most bytes a block of the payload pools holds: the room of the largest pool's blocks.
-const LARGEST_ROOM: usize = crate::process_pool::LARGEST_BLOCK.saturating_sub(HEAD);
-
 /// The room of a writer's last piece once it is not the writer's to fill: no byte was written into
 /// one yet, or an append came after it ([`ChainWriter::room`]).
 const CLOSED: usize = usize::MAX;
@@ -1234,12 +1212,10 @@ const CLOSED: usize = usize::MAX;
 /// Its pieces are cut where zenoh-pico cuts its slices: the first write after an empty writer or an
 /// append is a piece of exactly its bytes (`_z_bytes_writer_init_cache`), and a write past the
 /// last piece's room opens one of twice that piece's length (`_z_bytes_writer_ensure_cache`); the
-/// block under a piece may hold more, the cut is the promise. No cut is longer than the largest
-/// block of the payload pools holds, where zenoh-pico's heap holds any. A write that would need a
-/// piece past [`MOST_PIECES`] first makes the pieces fuller, a block at a time
-/// ([`ChainWriter::make_room`]), so a writer holds that many blocks of the largest room whatever
-/// its cuts were, and is refused only past them or where the pools have no block. No byte written
-/// into a piece is copied otherwise.
+/// block under a piece may hold more, the cut is the promise. A cut is of any length, and its
+/// pieces of any number, as zenoh-pico's slices are: a write is refused only where the payload
+/// arena has no free block for the next cut, never one cut shorter. No byte written into a piece
+/// is copied.
 ///
 /// The chain first: a writer lies in the words of the program's struct, whose first word, the
 /// chain's start, says whether it holds one (`crate::serde::WriterState`).
@@ -1274,30 +1250,22 @@ impl ChainWriter {
         self.chain
     }
 
-    /// The length a piece opened after one whose cut promised `full` bytes is cut to, the next
-    /// of a table that holds `held` pieces with `left` bytes still to write: zenoh-pico's cut,
-    /// exactly the bytes left after a piece that is not the writer's, else twice the last; every
-    /// byte left for the last piece a table holds; and no more than the largest block of the pools
-    /// holds, where zenoh-pico's heap would hold a longer one. `None` past what a length counts.
-    fn cut(full: Option<usize>, held: usize, left: usize) -> Option<usize> {
-        let cut = match full {
-            None => left,
-            Some(full) => full.checked_mul(2)?,
-        };
-        let cut = if held.wrapping_add(1) >= MOST_PIECES {
-            cut.max(left)
-        } else {
-            cut
-        };
-        Some(cut.clamp(1, LARGEST_ROOM))
+    /// The length a piece opened after one whose cut promised `full` bytes is cut to, with `left`
+    /// bytes still to write: zenoh-pico's cut, exactly the bytes left after a piece that is not the
+    /// writer's, else twice the last. `None` past what a length counts.
+    fn cut(full: Option<usize>, left: usize) -> Option<usize> {
+        match full {
+            None => Some(left),
+            Some(full) => full.checked_mul(2),
+        }
     }
 
     /// Write `bytes` after the writer's (pico `z_bytes_writer_write_all`): into its last piece
     /// as far as its room goes, then into a piece opened after it ([`Self::open`]), until every
     /// byte is written, as zenoh-pico's loop of `_z_bytes_writer_ensure_cache` and `memcpy` does.
-    /// Refused before a byte is written past what [`MOST_PIECES`] blocks of the largest room hold;
-    /// refused for a block, the writer's bytes are as they were ([`Self::cut_back`]). The one body
-    /// every door that writes into a writer or a serializer ends in.
+    /// Refused for a block, the writer's bytes are as they were ([`Self::cut_back`]), where
+    /// zenoh-pico's keeps what it wrote before the refusal. The one body every door that writes
+    /// into a writer or a serializer ends in.
     #[inline(never)]
     pub(crate) fn write_all(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
         if bytes.is_empty() {
@@ -1305,17 +1273,12 @@ impl ChainWriter {
         }
         let before = self.chain.size();
         let size = before.checked_add(bytes.len()).ok_or(NoRoom)?;
-        if size > LARGEST_ROOM.saturating_mul(MOST_PIECES) {
-            return Err(NoRoom);
-        }
-        let (room, mut gathered, mut rest) = (self.room, false, bytes);
+        let (room, mut rest) = (self.room, bytes);
         while !rest.is_empty() {
             let take = self.own_room().min(rest.len());
             if take == 0 {
-                gathered |= self.chain.piece_bufs().len() >= MOST_PIECES;
                 if let Err(no_room) = self.open(rest.len()) {
-                    // A piece made fuller is no longer what the room promised.
-                    self.cut_back(before, if gathered { CLOSED } else { room });
+                    self.cut_back(before, room);
                     return Err(no_room);
                 }
                 continue;
@@ -1336,15 +1299,11 @@ impl ChainWriter {
     }
 
     /// Open a piece after the writer's for `left` bytes still to write, the writer's own with the
-    /// room of its cut ([`Self::cut`]); where the writer holds [`MOST_PIECES`] pieces, make
-    /// them fuller instead ([`Self::make_room`]).
+    /// room of its cut ([`Self::cut`]).
     fn open(&mut self, left: usize) -> Result<(), NoRoom> {
         let held = self.chain.piece_bufs().len();
-        if held >= MOST_PIECES {
-            return self.make_room();
-        }
         let full = (self.room != CLOSED).then(|| self.last_len().saturating_add(self.room));
-        let cut = Self::cut(full, held, left).ok_or(NoRoom)?;
+        let cut = Self::cut(full, left).ok_or(NoRoom)?;
         let piece = ByteBuf::over(Block::with_room(cut, 0).ok_or(NoRoom)?, 0);
         if held == 0 {
             self.chain = piece;
@@ -1426,77 +1385,6 @@ impl ChainWriter {
         }
     }
 
-    /// Make the writer's pieces fuller, its bytes as they were, so a write past [`MOST_PIECES`]
-    /// pieces has room: its last piece, when its cut promised less than the largest room, laid
-    /// into a block of twice that or the largest room; else the first piece before it with less
-    /// than the largest room filled to it with the bytes after it. Each copies at most one block
-    /// of the largest room ([`Self::gather`]), and each piece it fills stays full, so the copies a
-    /// writer makes are bounded by what it writes. Refused where every piece is full, or a block
-    /// is refused.
-    fn make_room(&mut self) -> Result<(), NoRoom> {
-        let held = self.chain.piece_bufs().len();
-        let (len, own) = (self.last_len(), self.own_room());
-        let full = len.saturating_add(own);
-        if full < LARGEST_ROOM {
-            let wider = full
-                .saturating_mul(2)
-                .min(LARGEST_ROOM)
-                .max(len.saturating_add(1));
-            return self.gather(held.saturating_sub(1), wider);
-        }
-        let before = self
-            .chain
-            .piece_bufs()
-            .get(..held.saturating_sub(1))
-            .unwrap_or_default();
-        match before.iter().position(|piece| piece.size() < LARGEST_ROOM) {
-            Some(first) => self.gather(first, LARGEST_ROOM),
-            None => Err(NoRoom),
-        }
-    }
-
-    /// Fill piece `first` to `room` bytes with the bytes of the pieces after it, in a block of its
-    /// own: each piece taken whole is let go and its place given up, and the one taken in part
-    /// keeps the bytes after those taken. The last piece taken whole becomes the writer's own,
-    /// with the room left in the block.
-    fn gather(&mut self, first: usize, room: usize) -> Result<(), NoRoom> {
-        let held = self.chain.piece_bufs().len();
-        let table = self.chain.own_table(held)?;
-        let (at, count) = (table.pieces_at(), table.count_word());
-        let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
-        let (mut filled, mut next) = (0usize, first);
-        while next < held && filled < room {
-            // SAFETY: a piece the table's count names; the table is this writer's alone.
-            let piece = unsafe { &mut *at.add(next) };
-            let take = piece.size().min(room.wrapping_sub(filled));
-            // SAFETY: a new block, of one holder, with room for `room` bytes.
-            unsafe { block.write(filled, piece.one().get(..take).unwrap_or_default()) };
-            filled = filled.wrapping_add(take);
-            if take < piece.size() {
-                piece.advance(take);
-                break;
-            }
-            next = next.wrapping_add(1);
-        }
-        let taken = next.wrapping_sub(first);
-        // SAFETY: the pieces taken whole are let go once and their places filled by the gathered
-        // piece and the pieces after them moved down, so the count names each piece once.
-        unsafe {
-            core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(at.add(first), taken));
-            core::ptr::copy(
-                at.add(next),
-                at.add(first.wrapping_add(1)),
-                held.wrapping_sub(next),
-            );
-            at.add(first).write(ByteBuf::over(block, filled));
-            count.write(held.wrapping_sub(taken).wrapping_add(1));
-        }
-        if next == held {
-            self.room = room.wrapping_sub(filled);
-        }
-        Ok(())
-    }
-
     /// The last piece of the writer's chain, which holds one: its table's, of this one writer, or
     /// the chain itself.
     fn last_mut(&mut self) -> &mut ByteBuf {
@@ -1517,8 +1405,8 @@ impl ChainWriter {
     /// Append another payload's pieces after the writer's (pico `z_bytes_writer_append`, which
     /// moves the source's slices in): a share of each piece, a copy of a lent one's, so no byte of
     /// a shared piece is copied; the next write opens a piece of its own, as zenoh-pico's append
-    /// drops its writer's cache. More than [`MOST_PIECES`] pieces are refused, as zenoh-pico
-    /// refuses a slice its vector has no room for. Refused, the writer is as it was.
+    /// drops its writer's cache. Its pieces are of any number, as zenoh-pico's vector of slices
+    /// is: refused only where there is no block for its table, the writer as it was.
     #[inline(never)]
     pub(crate) fn append(&mut self, other: &ByteBuf) -> Result<(), NoRoom> {
         if other.run().is_some() {
@@ -1531,10 +1419,7 @@ impl ChainWriter {
         }
         let had = self.chain.piece_bufs().len();
         let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
-        let want = had
-            .checked_add(brought.len())
-            .filter(|&want| want <= MOST_PIECES)
-            .ok_or(NoRoom)?;
+        let want = had.checked_add(brought.len()).ok_or(NoRoom)?;
         let table = self.chain.own_table(want)?;
         let (at, count) = (table.pieces_at(), table.count_word());
         let mut n = had;
@@ -3239,8 +3124,6 @@ mod block_tests {
         Pools,
         /// None: every take is refused, as pools with none free refuse it.
         Refused,
-        /// The test's own, sized as the pools size them and given back to the heap.
-        Own,
         /// An arena of the test's own, of the process's arena's shape ([`blocks_of_an_arena`]).
         Arena,
     }
@@ -3253,9 +3136,7 @@ mod block_tests {
     }
 
     std::thread_local! {
-        /// How many blocks this thread's own blocks have taken ([`own_block`]).
-        static OWN_TAKEN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-        /// Where this thread's payload blocks come from ([`blocks_refused`], [`blocks_of_its_own`]).
+        /// Where this thread's payload blocks come from ([`blocks_refused`], [`blocks_of_an_arena`]).
         pub(super) static BLOCKS: core::cell::Cell<Blocks> = const {
             core::cell::Cell::new(Blocks::Pools)
         };
@@ -3265,9 +3146,9 @@ mod block_tests {
         };
     }
 
-    /// Run `f` with this thread's payload blocks from `from`. The pools are the process's, which
+    /// Run `f` with this thread's payload blocks from `from`. The arena is the process's, which
     /// the other tests take from meanwhile: a test that took every block to be refused one, or most
-    /// of them to write its most, would refuse theirs too.
+    /// of it to write its most, would refuse theirs too.
     fn with_blocks<R>(from: Blocks, f: impl FnOnce() -> R) -> R {
         BLOCKS.set(from);
         let out = f();
@@ -3278,11 +3159,6 @@ mod block_tests {
     /// Run `f` with every payload block this thread asks for refused.
     fn blocks_refused<R>(f: impl FnOnce() -> R) -> R {
         with_blocks(Blocks::Refused, f)
-    }
-
-    /// Run `f` with this thread's payload blocks its own, as many as it asks for.
-    fn blocks_of_its_own<R>(f: impl FnOnce() -> R) -> R {
-        with_blocks(Blocks::Own, f)
     }
 
     /// Run `f` with this thread's payload blocks taken from an arena of its own over `bytes` bytes,
@@ -3336,32 +3212,9 @@ mod block_tests {
         })
     }
 
-    /// A block of the size the arena would hand for `bytes`, from the heap, its room word written
-    /// as the arena writes it.
-    pub(super) fn own_block(bytes: usize, kind: usize) -> Option<(NonNull<u8>, usize)> {
-        let size = bytes
-            .checked_next_multiple_of(wz_heap::tlsf::GRANULE)?
-            .max(wz_heap::tlsf::LEAST_BLOCK);
-        let layout = std::alloc::Layout::from_size_align(size, 16).ok()?;
-        OWN_TAKEN.set(OWN_TAKEN.get() + 1);
-        // SAFETY: a layout of at least one alignment's bytes.
-        let at = NonNull::new(unsafe { std::alloc::alloc(layout) })?;
-        // SAFETY: the block's head is its own, its room word the second, aligned to a word.
-        unsafe {
-            core::ptr::addr_of_mut!((*at.cast::<BlockHead>().as_ptr()).room)
-                .write(AtomicUsize::new((size - HEAD) | kind))
-        };
-        Some((at, size))
-    }
-
-    /// Give a block [`own_block`] took back to the heap.
-    ///
-    /// # Safety
-    /// `at` and `bytes` are a block `own_block` handed out, given back once.
-    pub(super) unsafe fn give_back_own(at: NonNull<u8>, bytes: usize) {
-        let layout = std::alloc::Layout::from_size_align(bytes, 16).expect("a block's layout");
-        // SAFETY: the caller's.
-        unsafe { std::alloc::dealloc(at.as_ptr(), layout) };
+    /// The bytes of the largest free block of this thread's own arena ([`blocks_of_an_arena`]).
+    fn arena_largest_free() -> usize {
+        ARENA.with_borrow_mut(|own| own.as_mut().map_or(0, |own| own.arena.largest_free()))
     }
 
     /// A payload that is a part of a block holding more is never written after: a writer made of it
@@ -3718,11 +3571,10 @@ mod block_tests {
         writer.write_all(b"z").expect("room");
         writer.write_all(b"12").expect("room");
         let (extent, room, before) = (writer.extent, writer.room, bytes_of(&writer));
-        let past = vec![1u8; LARGEST_ROOM.saturating_mul(MOST_PIECES)];
         assert_eq!(
-            writer.write_all(&past),
+            blocks_refused(|| writer.write_all(b"345")),
             Err(NoRoom),
-            "more than its pieces hold"
+            "no block for the next cut"
         );
         assert_eq!(
             (writer.extent, writer.room, bytes_of(&writer)),
@@ -3784,94 +3636,60 @@ mod block_tests {
         );
     }
 
-    /// A writer holds as many bytes as its pieces hold at the largest room, however its first
-    /// write was cut: one that starts with one byte, one that starts with a block's room and one
-    /// that starts with a thousand bytes each write to that same length, every byte in the
-    /// payload in order, and one byte more is refused with the writer as it was: its length, its
-    /// room, its pieces and its bytes. Turned red by a piece that keeps a short cut's room, a
-    /// refusal before the pieces are full, or one that keeps what it wrote. Its blocks are its
-    /// own: it holds nearly every largest block the pools have, which the tests beside it share.
+    /// A writer is bounded by the payload arena alone, as zenoh-pico's by its heap: on the build's
+    /// own arena, whatever its limits make it, writes of a thousand bytes are pieces cut where
+    /// zenoh-pico cuts them, each twice the last, until the next cut is one no free block holds,
+    /// where the write is refused with pico's out of memory and the writer is as it was, though a
+    /// free block may hold a shorter cut. The arena of the default limits holds seven pieces, past
+    /// the 69,632 bytes sixteen pieces of the largest block held. Turned red by a cut clamped to a
+    /// block's room, a limit of pieces, or a refusal that falls back to a shorter cut, comes while
+    /// a free block holds the cut, or keeps what it wrote.
     #[test]
-    fn a_writer_holds_its_pieces_at_the_largest_room_however_it_started() {
-        let most = LARGEST_ROOM * MOST_PIECES;
-        blocks_of_its_own(|| {
-            for start in [1usize, LARGEST_ROOM, 1000] {
-                let mut writer = ChainWriter::new();
-                let mut whole: Vec<u8> = (0..start).map(|k| (k % 251) as u8).collect();
-                writer.write_all(&whole).expect("room");
-                let mut round = 0usize;
-                while whole.len() < most {
-                    let chunk: Vec<u8> = (0..1000usize.min(most - whole.len()))
-                        .map(|k| ((k + round) % 251) as u8)
-                        .collect();
-                    writer
-                        .write_all(&chunk)
-                        .unwrap_or_else(|_| panic!("room at {} after {start}", whole.len()));
-                    whole.extend_from_slice(&chunk);
-                    round += 1;
+    fn a_writer_is_bounded_by_the_arena_alone() {
+        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+            let mut writer = ChainWriter::new();
+            let mut whole = Vec::new();
+            let mut round = 0usize;
+            let refused = loop {
+                let chunk: Vec<u8> = (0..1000usize).map(|k| ((k + round) % 251) as u8).collect();
+                let before = (writer.extent, writer.room, writer.pieces());
+                match writer.write_all(&chunk) {
+                    Ok(()) => whole.extend_from_slice(&chunk),
+                    Err(no_room) => break (no_room, before),
                 }
-                assert_eq!(writer.len(), most, "the same length after {start}");
-                assert_eq!(bytes_of(&writer), whole);
-                assert!(writer.pieces() <= MOST_PIECES);
-                let (extent, room, pieces) = (writer.extent, writer.room, writer.pieces());
-                let starts: Vec<*const u8> = (0..pieces)
-                    .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-                    .collect();
-                assert_eq!(writer.write_all(b"+"), Err(NoRoom), "one byte past it");
-                let after: Vec<*const u8> = (0..writer.pieces())
-                    .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-                    .collect();
-                assert_eq!(
-                    (writer.extent, writer.room, writer.pieces(), after),
-                    (extent, room, pieces, starts),
-                    "refused as it was"
-                );
-                assert_eq!(bytes_of(&writer), whole);
+                assert!(whole.len() <= room, "no more than the arena's room");
+                round += 1;
+            };
+            assert_eq!(refused.0, NoRoom);
+            assert_eq!(NoRoom.code(), crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            assert_eq!(
+                (writer.extent, writer.room, writer.pieces()),
+                refused.1,
+                "refused as it was"
+            );
+            assert_eq!(bytes_of(&writer), whole);
+            let pieces = writer.pieces();
+            let cuts: Vec<usize> = (0..pieces).map(|k| 1000usize << k).collect();
+            let mut lens: Vec<usize> = (0..pieces)
+                .filter_map(|k| writer.piece(k).map(<[u8]>::len))
+                .collect();
+            if let Some(last) = lens.last_mut() {
+                *last += writer.room;
+            }
+            assert_eq!(lens, cuts, "each cut twice the last");
+            let cut = 1000usize << pieces;
+            let block = (cut + HEAD).next_multiple_of(wz_heap::tlsf::GRANULE);
+            let largest = arena_largest_free();
+            assert!(
+                largest < block,
+                "refused only where no free block holds the cut: {largest} free, {block} asked"
+            );
+            if room == 137_024 - 240 - HEAD {
+                assert_eq!(pieces, 7, "the default limits' arena");
+                assert!(whole.len() > 69_632);
+                assert!(largest >= 1024, "a free block a shorter cut would fit");
             }
         });
-    }
-
-    /// A writer whose pieces are spent gathers the first piece short of the largest room into a
-    /// block of that room, filled with the bytes after it, before it writes on: one block of bytes
-    /// copied, the piece it took in part keeping the rest where it lies, the bytes as they were.
-    /// Turned red by a gather that copies more than one block, or copies the bytes it leaves in
-    /// the piece it took in part.
-    #[test]
-    fn a_gather_copies_one_block_and_leaves_the_rest_where_it_lies() {
-        let mut writer = ChainWriter::new();
-        let small = MOST_PIECES - 1;
-        for k in 0..small {
-            writer
-                .append(&ByteBuf::copy_of(&[(k % 251) as u8; 100]).expect("room"))
-                .expect("room");
-        }
-        let last: Vec<u8> = (0..LARGEST_ROOM).map(|k| (k % 249) as u8).collect();
-        writer
-            .append(&ByteBuf::copy_of(&last).expect("room"))
-            .expect("room");
-        let before = bytes_of(&writer);
-        let tail_at = writer
-            .piece(small)
-            .map(<[u8]>::as_ptr)
-            .expect("a last piece");
-        writer.make_room().expect("room for a gather");
-        let gathered = 100 * small;
-        assert_eq!(writer.pieces(), 2);
-        assert_eq!(
-            writer.piece(0).map(<[u8]>::len),
-            Some(LARGEST_ROOM),
-            "one block"
-        );
-        assert_eq!(
-            writer.piece(1).map(<[u8]>::as_ptr),
-            Some(tail_at.wrapping_add(LARGEST_ROOM - gathered)),
-            "the rest where it lies"
-        );
-        assert_eq!(bytes_of(&writer), before);
-        writer.write_all(b"after").expect("room");
-        let mut whole = before;
-        whole.extend_from_slice(b"after");
-        assert_eq!(bytes_of(&writer), whole);
     }
 
     /// Payloads appended to a writer are pieces of their own, each a share of the payload's block,
@@ -4024,87 +3842,71 @@ mod block_tests {
         );
     }
 
-    /// An append that would make a payload of more than `PAYLOAD_CHAIN_PIECES` pieces is refused
-    /// with pico's out of memory, the writer as it was: its bytes, its table and its pieces; a
-    /// write there is written into the last piece, grown, which alone is copied. Turned red by a
-    /// limit not held, a refusal that writes a piece first, or a write refused for want of a piece.
+    /// A writer appended forty payloads, past the sixteen pieces it was once held to, keeps each as
+    /// a piece of its own, a share of its block, its table doubled as it grows rather than grown a
+    /// piece at a time; a write after them opens a piece of its own and copies none of theirs. An
+    /// append whose table needs a block where there is none is refused with pico's out of memory,
+    /// the writer as it was. Turned red by a limit of pieces, a table grown short of twice its
+    /// pieces, or a refused append that keeps a piece.
     #[test]
-    fn an_append_past_the_limit_is_refused_and_a_write_grows_the_last_piece() {
+    fn forty_appends_are_forty_pieces_and_a_write_after_them_opens_its_own() {
+        let parts: Vec<ByteBuf> = (0..40usize)
+            .map(|k| ByteBuf::copy_of(&[u8::try_from(k).expect("a byte")]).expect("room"))
+            .collect();
         let mut writer = ChainWriter::new();
-        for k in 0..MOST_PIECES {
-            let byte = [u8::try_from(k % 251).expect("a byte")];
-            writer
-                .append(&ByteBuf::copy_of(&byte).expect("room"))
-                .expect("room");
+        let (mut tables, mut table) = (0usize, None);
+        for part in &parts {
+            writer.append(part).expect("room");
+            let now = writer.table().map(|t| t.contents());
+            if now != table {
+                tables += 1;
+                table = now;
+            }
         }
-        let (extent, table) = (writer.extent, writer.table().map(|t| t.contents()));
-        let before = bytes_of(&writer);
-        let mut two = ChainWriter::of(ByteBuf::copy_of(b"y").expect("room"));
-        two.append(&ByteBuf::copy_of(b"z").expect("room"))
-            .expect("room");
-        let refused = (
-            writer.append(&ByteBuf::copy_of(b"x").expect("room")),
-            writer.append(&two),
+        assert_eq!(writer.pieces(), 40);
+        assert!(
+            tables <= 7,
+            "a table doubled each time it grew: {tables} tables"
         );
-        assert_eq!(refused, (Err(NoRoom), Err(NoRoom)));
+        for (k, part) in parts.iter().enumerate() {
+            assert_eq!(
+                writer.piece(k).map(<[u8]>::as_ptr),
+                Some(start_of(part)),
+                "piece {k} shared"
+            );
+        }
+        let (extent, room, before) = (writer.extent, writer.room, bytes_of(&writer));
+        let mut many = ChainWriter::new();
+        for part in &parts {
+            many.append(part).expect("room");
+        }
+        let many = many.finish();
+        assert_eq!(
+            blocks_refused(|| writer.append(&many)),
+            Err(NoRoom),
+            "no block for a table of eighty pieces"
+        );
         assert_eq!(NoRoom.code(), crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert_eq!(
-            (writer.extent, writer.table().map(|t| t.contents())),
-            (extent, table)
+            (
+                writer.extent,
+                writer.room,
+                writer.pieces(),
+                bytes_of(&writer)
+            ),
+            (extent, room, 40, before)
         );
-        assert_eq!(writer.pieces(), MOST_PIECES);
-        assert_eq!(bytes_of(&writer), before);
-        let kept: Vec<*const u8> = (0..MOST_PIECES - 1)
-            .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-            .collect();
+        assert_eq!(parts[0].holders(), 3, "the refused append's shares let go");
         writer.write_all(b"w").expect("room");
-        assert_eq!(writer.pieces(), MOST_PIECES);
-        let mut grown = before;
-        grown.push(b'w');
-        assert_eq!(bytes_of(&writer), grown);
-        let after: Vec<*const u8> = (0..MOST_PIECES - 1)
-            .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
-            .collect();
-        assert_eq!(kept, after, "only the last piece is copied");
-    }
-
-    /// Past the most pieces, a writer whose last piece was cut short lays it into a block of twice
-    /// its cut each time it fills it, where zenoh-pico's writer, whose slices have no limit, opens
-    /// another (`vendor/zenoh-pico/src/collections/bytes.c` @
-    /// `_z_slice_t s = _z_slice_make(writer->cache->len * 2);`) and copies none. The cost is held:
-    /// from a piece of one byte to the largest room, the bytes copied are fewer than twice the
-    /// largest room and the blocks taken one per doubling. Turned red by a widening that copies or
-    /// takes more, or one that opens a piece past the most.
-    #[test]
-    fn a_last_piece_widened_past_the_most_pieces_copies_less_than_twice_the_largest_room() {
-        blocks_of_its_own(|| {
-            let mut writer = ChainWriter::new();
-            for k in 0..MOST_PIECES - 1 {
-                writer
-                    .append(&ByteBuf::copy_of(&[(k % 251) as u8]).expect("room"))
-                    .expect("room");
-            }
-            writer.write_all(b"a").expect("room");
+        assert_eq!(writer.pieces(), 41);
+        assert_eq!(writer.piece(40), Some(&b"w"[..]));
+        for (k, part) in parts.iter().enumerate() {
             assert_eq!(
-                (writer.pieces(), writer.last_len(), writer.room),
-                (MOST_PIECES, 1, 0),
-                "CONTROL: a last piece of one byte, its cut"
+                writer.piece(k).map(<[u8]>::as_ptr),
+                Some(start_of(part)),
+                "piece {k} not copied"
             );
-            let (start, mut taken, mut copied) = (OWN_TAKEN.get(), OWN_TAKEN.get(), 0usize);
-            while writer.last_len() < LARGEST_ROOM {
-                let len = writer.last_len();
-                writer.write_all(b"b").expect("room");
-                if OWN_TAKEN.get() != taken {
-                    copied += len;
-                    taken = OWN_TAKEN.get();
-                }
-                assert_eq!(writer.pieces(), MOST_PIECES, "no piece past the most");
-            }
-            let doublings = (usize::BITS - LARGEST_ROOM.leading_zeros()) as usize;
-            assert!(copied < 2 * LARGEST_ROOM, "copied {copied}");
-            assert!(taken - start <= doublings, "{} blocks taken", taken - start);
-            assert_eq!(writer.len(), MOST_PIECES - 1 + LARGEST_ROOM);
-        });
+        }
     }
 
     /// An append refused for a piece it cannot copy, after it has shared the pieces before it,
@@ -4198,13 +4000,13 @@ mod block_tests {
         );
     }
 
-    /// Appends past the room of a table move its pieces into a larger one, up to the limit, every
-    /// piece kept in order. Turned red by a growth that loses or reorders a piece, or lets one go.
+    /// Appends past the room of a table move its pieces into a larger one, every piece kept in
+    /// order. Turned red by a growth that loses or reorders a piece, or lets one go.
     #[test]
     fn appends_keep_every_piece_as_the_table_grows() {
         let mut writer = ChainWriter::new();
         let mut whole = Vec::new();
-        let parts: Vec<Vec<u8>> = (0..MOST_PIECES)
+        let parts: Vec<Vec<u8>> = (0..40usize)
             .map(|k| vec![u8::try_from(k % 251).expect("a byte"); k % 5 + 1])
             .collect();
         for part in &parts {
@@ -4213,12 +4015,12 @@ mod block_tests {
                 .expect("room");
             whole.extend_from_slice(part);
         }
-        assert_eq!(writer.pieces(), MOST_PIECES);
+        assert_eq!(writer.pieces(), 40);
         assert_eq!(bytes_of(&writer), whole);
         for (k, part) in parts.iter().enumerate() {
             assert_eq!(writer.piece(k), Some(&part[..]), "piece {k}");
         }
-        assert_eq!(writer.piece(MOST_PIECES), None);
+        assert_eq!(writer.piece(40), None);
     }
 
     /// One reading reads a chain for each reader: a piece by its index and none past the last,
