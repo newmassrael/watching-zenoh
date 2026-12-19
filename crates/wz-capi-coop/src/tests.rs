@@ -285,6 +285,7 @@ fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprI
 /// declaration it is lent with, read at the count it names (`0` for none), and how many bytes of
 /// the key the declaration covers, read there too ([`Session::key_covers`]).
 // Every loan a test reads is of a record that test holds standing past the read.
+#[cfg(not(wz_on_use))]
 fn lent_of(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 ) -> (String, wz_session_core::wire_id::ExprId, usize) {
@@ -8396,6 +8397,9 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// The endpoint a session reads its group by, over a group transport the program supplies.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "connectivity"))]
+mod group_held;
 // A session over the host's links driven as a program of its build drives it (`Driven`).
 #[cfg(all(
     feature = "push",

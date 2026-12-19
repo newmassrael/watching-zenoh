@@ -214,13 +214,25 @@ const fn row_form() -> u8 {
 /// Whether a get's row for `Abi` takes no more bytes than `before` read of it in this build's form,
 /// so a get's RAM does not grow as its holders fold into one row. A form `before` holds no reading
 /// of is not judged.
+///
+/// The row is judged whole, against the reading with this build's legs and key put back, in whole
+/// units of the row's alignment: a column narrower than the reading's (the count of Finals a build
+/// without `get-legs-by-face` keeps, four bytes where the reading's legs took eight) leaves the
+/// padding beside it in the row, which is the row's bytes in either form and no growth of it.
 pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> bool {
-    let bytes = size_of::<CoopGet<Abi>>()
-        .saturating_sub(size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>())
-        .saturating_sub(size_of::<Option<<crate::RowPolicy as Storage>::Key>>());
+    let row = size_of::<CoopGet<Abi>>();
+    let configured = size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>()
+        .saturating_add(size_of::<Option<<crate::RowPolicy as Storage>::Key>>());
     let mut rest = before;
     while let [(bits, form, was), after @ ..] = rest {
-        if *bits == usize::BITS && *form == row_form() && bytes > *was {
+        let bound = match was
+            .saturating_add(configured)
+            .checked_next_multiple_of(align_of::<CoopGet<Abi>>())
+        {
+            Some(bound) => bound,
+            None => usize::MAX,
+        };
+        if *bits == usize::BITS && *form == row_form() && row > bound {
             return false;
         }
         rest = after;
@@ -443,5 +455,29 @@ mod tests {
         let mut gone = taken(counting(&handed));
         drop(gone.callback.take());
         assert!(!hands_ended(&gone), "no callback in hand and no call");
+    }
+
+    /// A row is judged whole against a reading with this build's legs and key put back, rounded up
+    /// to the row's alignment: a reading a byte short of the row's own columns still fits, as the
+    /// padding beside a narrower column is the row's, and a reading a whole unit short does not. A
+    /// reading of another form judges nothing. Turned red by a judge that takes the columns' widths
+    /// off the row instead, which refuses the reading a byte short.
+    #[test]
+    fn a_row_is_judged_whole_with_the_padding_its_columns_leave() {
+        use super::{get_row_fits, row_form, GetRowReading};
+        use wz_session_core::bounded::Storage;
+        use wz_session_core::session_tables::RowCallbacks;
+
+        let row = size_of::<CoopGet<Port>>();
+        let align = align_of::<CoopGet<Port>>();
+        assert!(align > 1, "a row of words leaves padding to judge");
+        let configured = size_of::<<crate::engine::CoopRows<Port> as RowCallbacks>::GetLegs>()
+            + size_of::<Option<<crate::RowPolicy as Storage>::Key>>();
+        let was = row - configured;
+        let reading = |was: usize| -> [GetRowReading; 1] { [(usize::BITS, row_form(), was)] };
+        assert!(get_row_fits::<Port>(&reading(was)));
+        assert!(get_row_fits::<Port>(&reading(was - 1)));
+        assert!(!get_row_fits::<Port>(&reading(was - align)));
+        assert!(get_row_fits::<Port>(&[(usize::BITS, row_form() ^ 1, 0)]));
     }
 }

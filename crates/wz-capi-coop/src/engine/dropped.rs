@@ -41,7 +41,7 @@ pub(super) fn tell<
     let Some(so_far) = core
         .faces
         .get_mut(at)
-        .filter(|place| place.row.id == face.id())
+        .filter(|place| place.id == face.id())
         .and_then(|place| place.row.dropped.count(&what))
     else {
         return;
@@ -50,7 +50,7 @@ pub(super) fn tell<
     let mut nibbles = [b'0'; 32];
     #[cfg(feature = "group")]
     if core.faces.kind(at) == Some(FaceKind::Group) {
-        let plan = group::group_row(at).and_then(|row| core.engine.groups.plan(row));
+        let plan = group::group_row(at).and_then(|row| groups_of(&core.faces).plan(row));
         let endpoint = plan.map_or("", |plan| plan.locator().endpoint());
         #[cfg(wz_group_senders)]
         if let Some(member) = sender {
@@ -66,10 +66,10 @@ pub(super) fn tell<
         say(error, &format_args!("group {endpoint}"), what, so_far);
         return;
     }
-    let Some(place) = core.faces.place(at) else {
+    let Some(place) = core.faces.face(at) else {
         return;
     };
-    let facts = place.face.up.facts.get();
+    let facts = place.facts.get();
     // Named by its peer's locator where the build keeps the link's row, as the link's end is told.
     #[cfg(feature = "connectivity")]
     if let Some(row) = facts.and_then(|facts| facts.row.as_ref()) {

@@ -552,6 +552,10 @@ group-rx-burst = []
 # does each of its own whatever is named, so each feature only carries the capability's name.
 group-own-source-filter = []
 group-port-kept = []
+# A group's join held to the open's timeout and tried again at its listen retry
+# (`wz-capi-pico/group-join-retry`): this engine's groups are joined by the tokio runtime whatever
+# is named, so the feature only carries the capability's name.
+group-join-retry = []
 # The `multicast-loopback` policy's on and off (`wz-capi-pico/multicast-loopback`): this engine's
 # runtime sets the loopback on its groups' and scouts' sockets whatever is named, so the feature
 # carries the capability's name and the policy's two values.

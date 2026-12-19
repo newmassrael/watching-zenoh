@@ -253,6 +253,8 @@ impl SessionRuntime for TokioRuntime {
     // atomic, and what they reach one at a time is behind the profile's lock.
     type Flag = core::sync::atomic::AtomicBool;
     type Word = core::sync::atomic::AtomicU64;
+    // No row of the peer is kept: the kernel keeps the gates, one for every link of a session.
+    type KernelPeer = wz_session_core::peer_row::PeerCommon<core::sync::atomic::AtomicU64>;
     type Count = core::sync::atomic::AtomicU32;
     type Local<T>
         = crate::sync::PlainMutex<T>

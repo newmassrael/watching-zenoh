@@ -131,7 +131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         && key.ungated() =>
                 {
                     #[cfg(feature = "group")]
-                    let groups_left = !core.engine.groups.joins().next().is_some();
+                    let groups_left = !groups_of(&core.faces).joins().next().is_some();
                     #[cfg(not(feature = "group"))]
                     let groups_left = true;
                     if groups_left {

@@ -233,10 +233,6 @@
       "at": "crates/wz-capi-port/src/lodge.rs"
     },
     {
-      "name": "GroupTable",
-      "at": "crates/wz-capi-coop/src/engine/group.rs"
-    },
-    {
       "name": "LentSet",
       "at": "crates/wz-capi-coop/src/engine/leader_seat.rs"
     }
@@ -628,7 +624,6 @@
       "fact": "link-records",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
-        "EngineHalf.groups",
         "EngineHalf.rx_shares"
       ]
     },
@@ -690,6 +685,14 @@
       ]
     },
     {
+      "module": "wz-capi-coop::engine::group",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "GroupRows.rows"
+      ]
+    },
+    {
       "module": "wz-capi-coop::engine::owed",
       "fact": "queries",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
@@ -720,14 +723,6 @@
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
         "FaceKept.rx_shares"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::engine::registry::placed",
-      "fact": "entities",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "RegistryRegion.sets"
       ]
     },
     {
@@ -1132,6 +1127,7 @@
     "wz-capi-coop::engine::push::atomic::Asked.rooms",
     "wz-capi-coop::engine::push::atomic::Verdicts.answered",
     "wz-capi-coop::engine::query::answering::Heads.0",
+    "wz-capi-coop::engine::registry::placed::RegistryRegion.sets",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
     "wz-capi-coop::engine::router_role::LocalFace.answering",
     "wz-capi-coop::engine::router_role::LocalFace.hosted",
@@ -1160,19 +1156,21 @@
       "what": "a link to a peer: its socket and flow, the remote id and kind, the rx sequence numbers, the lease, the defragmentation and the life",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_unicast_t;`",
       "owner": [
-        "wz-session-core::peer_row::PeerRow"
+        "wz-session-core::peer_row::PeerRow",
+        "wz-session-core::peer_row::PeerLocked",
+        "wz-session-core::link_life::FaceLife",
+        "wz-session-core::link_life::UnicastLink",
+        "wz-session-core::face_table::FaceUp"
       ],
       "placement": [],
       "lane": "ONE-link",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::peer_rx::PeerRx",
         "wz-session-core::link_life::UnicastLink",
         "wz-session-core::face_rejoin::FaceRejoin",
         "wz-session-core::face_table::FaceUp",
         "wz-runtime-coop::stream_link::StreamFlow",
         "wz-runtime-coop::session_drive::LinkSession",
-        "wz-capi-coop::engine::FaceUp",
         "wz-capi-coop::engine::direct::LinkRx"
       ],
       "seeds_from": "entity-holders-1218, read field by field",
@@ -1182,22 +1180,16 @@
         "wz-router-core::face::FaceId"
       ],
       "holders": [
-        "wz-capi-coop::engine::Face",
-        "wz-capi-coop::engine::FaceUp",
         "wz-capi-coop::engine::Session",
         "wz-capi-coop::engine::direct::Column",
-        "wz-capi-coop::engine::direct::DirectFace",
         "wz-capi-coop::engine::direct::DirectParts",
+        "wz-capi-coop::engine::direct::DirectWords",
         "wz-capi-coop::engine::direct::LinkCells",
         "wz-capi-coop::engine::direct::LinkRx",
         "wz-capi-coop::engine::direct::PlacedActions",
         "wz-capi-coop::engine::direct::ReadColumn",
         "wz-capi-coop::engine::direct::row_site::RowSite",
-        "wz-capi-coop::engine::group::GroupSlot",
-        "wz-capi-coop::engine::registry::RowHold",
-        "wz-capi-coop::engine::registry::placed::RegistryRegion",
         "wz-runtime-coop::link_body::LinkBody",
-        "wz-runtime-coop::owned_session::GatedActions",
         "wz-runtime-coop::owned_session::OwnedPump",
         "wz-runtime-coop::session_drive::LinkRecord",
         "wz-runtime-coop::session_drive::LinkSession",
@@ -1206,23 +1198,12 @@
         "wz-runtime-coop::session_drive::RouterSessionTask",
         "wz-runtime-coop::session_drive::SessionPump",
         "wz-runtime-coop::stream_link::StreamFlow",
-        "wz-runtime-coop::transport::state::ActionsCell",
-        "wz-runtime-coop::transport::state::RowSession",
-        "wz-runtime-coop::transport::state::RowWritten",
         "wz-session-core::face_rejoin::FaceRejoin",
-        "wz-session-core::face_row::FaceRow",
-        "wz-session-core::face_table::FacePlace",
         "wz-session-core::face_table::FaceUp",
         "wz-session-core::link_life::FaceLife",
         "wz-session-core::link_life::UnicastLink",
-        "wz-session-core::multicast_dispatch::PeerSlot",
-        "wz-session-core::multicast_peer_rows::PeerRows",
-        "wz-session-core::peer_rx::PeerRx",
-        "wz-session-core::session_actions::SessionCore",
-        "wz-session-core::session_actions::SessionLinkActions",
-        "wz-session-core::session_slot::SessionSlots",
-        "wz-session-core::session_slot::SlotCell",
-        "wz-session-core::table_growth::InlineRows"
+        "wz-session-core::peer_row::PeerLocked",
+        "wz-session-core::peer_row::PeerRow"
       ]
     },
     {
@@ -1231,21 +1212,21 @@
       "what": "a member of a multicast group: its receive row and its interceptors",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_multicast_t;`",
       "owner": [
-        "wz-session-core::peer_row::PeerRow",
-        "wz-session-core::peer_row::PeerCommon",
-        "wz-capi-coop::engine::group::GroupState",
+        "wz-capi-coop::engine::group::GroupSlot",
+        "wz-capi-coop::engine::group::GroupRow",
+        "wz-capi-coop::engine::group::RowCells",
         "wz-session-core::multicast_dispatch::PeerSlot"
       ],
+      "owner_why": "GroupRow is the half of the group's row that names no Abi (GroupTx and the face table's row name it), RowCells the cells each join writes again; GroupSlot alone holds them by value",
+      "placement_why": "the member table lies in GroupSlot.members, the group's row, of the rows whose one owner is EngineHalf.groups (GroupRows), dropped before the transport so each join lets its driver go while its cells stand (crates/wz-capi-coop/src/engine.rs:8209); the face table's groups' store (Strided<GroupSlot>) is a view over them that binds each join to the table's borrow",
       "placement": [
-        "wz-capi-coop::engine::group::GroupSlot.members",
         "wz-session-core::multicast_peer_rows::PeerRows",
         "wz-session-core::table_growth::InlineRows"
       ],
       "lane": "ONE-group",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::multicast_dispatch::PeerSlot",
-        "wz-capi-coop::engine::ingress::GroupPeer"
+        "wz-session-core::multicast_dispatch::PeerSlot"
       ],
       "seeds_from": "entity-holders-1218, read field by field",
       "identity": [],
@@ -1253,7 +1234,6 @@
         "wz-capi-coop::engine::group::GroupRow",
         "wz-capi-coop::engine::group::GroupSlot",
         "wz-capi-coop::engine::group::RowCells",
-        "wz-capi-coop::engine::ingress::GroupPeer",
         "wz-session-core::multicast_dispatch::PeerSlot"
       ]
     },
@@ -1361,13 +1341,11 @@
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::get_legs::OwedLegs",
-        "wz-capi-pico::get::KeptReply"
+        "wz-session-core::get_legs::OwedLegs"
       ],
       "seeds_from": "entity-holders-1218, read from the query rows",
       "identity": [],
       "holders": [
-        "wz-capi-pico::get::KeptReply",
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::reply_hold::HeldReply",
         "wz-session-core::session_tables::SessionTables",
@@ -1547,20 +1525,16 @@
   "duplicates": [
     {"kind": "fields", "types": ["wz-runtime-coop::owned_session::GatedActions", "wz-session-core::session_slot::SessionSlots"]},
     {"kind": "fields", "types": ["wz-runtime-tokio::session::queryable::OwnedQueryEvent", "wz-session-core::reply_hold::HeldReply"]},
-    {"kind": "fields", "types": ["wz-session-core::session_slot::SlotCell", "wz-session-mcu::slot_group::GroupState"]},
     {"kind": "name", "types": ["wz-capi-c::advanced::AdvPubState", "wz-capi-pico::advanced::AdvPubState"]},
     {"kind": "name", "types": ["wz-capi-c::drive_mode::DriveThread", "wz-capi-pico::drive_mode::DriveThread"]},
     {"kind": "name", "types": ["wz-capi-c::scout::HelloState", "wz-capi-pico::scout::HelloState"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::CoopSession", "wz-zenoh::api::session::coop_engine::CoopSession"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::Face", "wz-capi-coop::engine::owners::Face", "wz-runtime-tokio::accept_loop::Face", "wz-zenoh::api::info::Face"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::FaceUp", "wz-session-core::face_table::FaceUp"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::LinkSession", "wz-runtime-coop::session_drive::LinkSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::Column", "wz-capi-port::column::Column"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::PlacedActions", "wz-runtime-coop::transport::state::PlacedActions"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::open::Lent", "wz-capi-pico-ext::lent::Lent", "wz-capi-pico::link_cause::Lent", "wz-capi-pico::publisher_record::Lent", "wz-capi-port::lent::Lent", "wz-capi-port::lodge::Lent", "wz-ext-pubsub::advanced_subscriber::state::Lent", "wz-host-sync::windows::Lent", "wz-link-lwip::tx_pool::Lent", "wz-runtime-tokio::stream_link::Lent", "wz-runtime-tokio::zero_copy::Lent", "wz-session-core::bounded::Lent", "wz-session-core::serde_format::Lent", "wz-session-core::transport_tx::link_place::Lent", "wz-session-mcu::group_drive::driver::Lent", "wz-tls-mbedtls::datagram::Lent"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::registry::RowHold", "wz-session-core::row_link::RowHold"]},
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},
     {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-pico::bytes::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
     {"kind": "name", "types": ["wz-capi-pico::bytes::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},
@@ -1571,9 +1545,10 @@
     {"kind": "name", "types": ["wz-capi-pico::pubsub::Moved", "wz-capture::field_values::Moved"]},
     {"kind": "name", "types": ["wz-capture::agg::KeyexprRow", "wz-session-core::session_tables::KeyexprRow"]},
     {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]},
-    {"kind": "name", "types": ["wz-router-core::gossip::rows::FaceRow", "wz-session-core::face_row::FaceRow"]},
-    {"kind": "name", "types": ["wz-runtime-coop::sync::FacePlace", "wz-session-core::face_table::FacePlace"]},
     {"kind": "name", "types": ["wz-runtime-tokio::session::subscriber::SubscriberRow", "wz-session-core::session_tables::SubscriberRow"]}
   ],
-  "carried": []
+  "carried": [
+    {"value": "wz-capi-coop::engine::group::RowCells", "within": ["wz-capi-coop::engine::group::GroupRow"], "why": "the cells each join writes again; GroupRow.cells alone holds them by value"},
+    {"value": "wz-capi-coop::engine::group::GroupRow", "within": ["wz-capi-coop::engine::group::GroupSlot"], "why": "the half of the group's row that names no Abi (GroupTx and the face table's row name it); GroupSlot.row alone holds it by value"}
+  ]
 }

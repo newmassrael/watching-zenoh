@@ -2,41 +2,35 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session half of a face's row: what the session keeps of one face under its one lock. The
-//! face's number, the life of its link ([`UnicastLink`]), and the columns of what the face's peer
-//! wrote and what the session asked of it: the peer's tables, how the face reads its peer's
-//! Responses, and whether the tokens its peer declared are still to be retracted. A get's legs are
+//! columns of what the face's peer wrote and what the session asked of it: the peer's tables, how
+//! the face reads its peer's Responses, and whether the tokens its peer declared are still to be
+//! retracted. The face's number and the life of its link are its peer's row's
+//! (`crate::peer_row::PeerRow`), which holds this half. A get's legs are
 //! its own row's ([`crate::get_legs::OwedLegs`]), not the face's. The read half of
 //! a face (the walk of a batch, the pump's due time, whether the face rests) is held under the
 //! face's own read slot, apart from the session's lock, and is not here.
 //!
-//! A row is written where it lies, in two parts, and never moved: the peer's tables and the life's
-//! machine make it many kilobytes. Its set columns come first, written by whichever form the
-//! session's tables take their rows in ([`FaceRow::write_set_over_zero`] over zero bytes, the
-//! rows its peer writes lying in the session's pools; `FaceRow::count_set_at` where they are
-//! taken on use), and its number and life after, by the record that holds the row as the face
-//! is made ([`FaceRow::write_face`]). A row is whole, and may be referenced, only once both are
-//! written; before that only its peer's tables are reached, through the row's place
-//! ([`FaceRow::peer_at`]). A region lays a row out at its open and its face is made later, so
-//! the region's row is in that state between the two.
+//! A row is written where it lies and never moved: the peer's tables make it many kilobytes. Its
+//! set columns are written by whichever form the session's tables take their rows in
+//! ([`FaceRow::write_set_over_zero`] over zero bytes, the rows its peer writes lying in the
+//! session's pools; `FaceRow::count_set_at` where they are taken on use), before the face's
+//! number and life are written in the peer's row that holds it; until those are, only its peer's
+//! tables are reached, through the row's place ([`FaceRow::peer_at`]). A region lays a row out at
+//! its open and its face is made later, so the region's row is in that state between the two.
 
+#[cfg(feature = "alloc")]
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use crate::bounded::{Storage, ZeroEmpty};
 use crate::dropped::DroppedLog;
 use crate::limits::SessionLimits;
-use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
 use crate::peer_tables::PeerTables;
 
 /// The session half of one face's row, its peer's tables of the storage policy `P`, its read of
 /// its peer's Responses `R` (`()` in a session that
 /// asks no get). See the module.
 pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
-    /// The face's number, for as long as the session holds the face.
-    pub id: u64,
-    /// Where the face's link stands: the one state of it the session keeps, moved with the
-    /// census of the session's faces (`FaceLife::input`).
-    pub life: FaceLife,
     /// What the face's peer wrote and is owed.
     pub peer: PeerTables<P>,
     /// How the face reads its peer's Responses: its key gate and shared memory.
@@ -57,13 +51,11 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
     unsafe fn write_unpeered(at: *mut Self) {
-        // A column added to the row and not written here, by the peer's makers or by
-        // `write_face` would be read uninitialised. This names every column with no `..`, so
-        // adding one without naming it here (and so without writing it) does not compile.
+        // A column added to the row and not written here or by the peer's makers would be read
+        // uninitialised. This names every column with no `..`, so adding one without naming it
+        // here (and so without writing it) does not compile.
         let _every_column_is_written = |row: &Self| {
             let Self {
-                id: _,
-                life: _,
                 peer: _,
                 replies: _,
                 retracting: _,
@@ -114,8 +106,9 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
 }
 
 impl<P: Storage, R> FaceRow<P, R> {
-    /// The peer's tables of the row at `at`, whose set columns are written though its number and
-    /// life may not be: what a maker of the set and a region's walk reach before the face is made.
+    /// The peer's tables of the row at `at`, whose set columns are written though the face's
+    /// number and life may not be: what a maker of the set and a region's walk reach before the
+    /// face is made.
     ///
     /// # Safety
     /// `at` points at a row whose peer's tables are whole, which nothing else reaches while the
@@ -123,35 +116,6 @@ impl<P: Storage, R> FaceRow<P, R> {
     pub unsafe fn peer_at<'r>(at: *mut Self) -> &'r mut PeerTables<P> {
         // SAFETY: the caller's contract.
         unsafe { &mut *addr_of_mut!((*at).peer) }
-    }
-
-    /// Write the number and the life of the face the row at `at` is made for: `id`, and a life
-    /// of `role` over `endpoints` endpoints counted in `times`, `Idle`, built where it lies.
-    /// With its set columns written, the row is whole after.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and nothing else reaches the
-    /// row's number and life; what they held is overwritten without being dropped.
-    // Out of line: each face's open inlined the life's build in its row.
-    #[inline(never)]
-    pub unsafe fn write_face(
-        at: *mut Self,
-        id: u64,
-        times: LinkTimes,
-        role: LinkRole,
-        endpoints: usize,
-    ) {
-        // SAFETY: the caller's contract; the life is written whole by `init_in` (a
-        // `MaybeUninit<T>` has the layout of `T`, and a `FaceLife` the layout of its life).
-        unsafe {
-            addr_of_mut!((*at).id).write(id);
-            UnicastLink::init_in(
-                &mut *addr_of_mut!((*at).life).cast::<MaybeUninit<UnicastLink>>(),
-                times,
-                role,
-                endpoints,
-            );
-        }
     }
 
     /// The answer the face's session gives a query of its peer whose key its tables cannot

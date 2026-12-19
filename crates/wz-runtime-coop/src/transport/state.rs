@@ -7,7 +7,7 @@
 //! session's to carry out.
 //!
 //! The session's own records of a face and of a group are its engine's; the transport reads them
-//! through [`FaceRecord`] and [`GroupRecord`], named together by [`TransportFaces`].
+//! through the rows of [`PeerLink`] and [`GroupRecord`], named together by [`TransportFaces`].
 //! What the engine listens on, joins, answers and reports is the engine's features of the same
 //! names, which it forwards to this crate.
 
@@ -23,6 +23,7 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::link_admission::LinkAdmission;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
+use wz_session_core::peer_row::PeerLocked;
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -48,7 +49,9 @@ use crate::dial::BegunDial;
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
 use crate::faces::PortsFound;
-use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
+use crate::faces::{
+    Dial, DialEndpoint, EndpointTexts, FaceId, FacePlaces, LinkSupervisor, PeerLink,
+};
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -188,20 +191,16 @@ pub trait TransportFaces {
     type Lock: LockKind<Halves = PlacedHalves>;
     /// The network the session's links, ports and groups are opened on.
     type Links: SessionLinks<<Self::Lock as LockKind>::LinkCount> + 'static;
-    /// The engine's record of one face.
-    type Face: FaceRecord<
+    /// The parts of one face's row.
+    type Face: PeerLink<
         <Self::Lock as LockKind>::LinkCount,
         Pump = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Pump,
-        Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
+        Dial = Dial<<Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial>,
     >;
     /// The table the engine keeps its faces in by their places: one face alone for a session that
-    /// only dials, a place for each face for one that takes faces beside it; each place holds the
-    /// dial under way of its face.
-    type Places: FacePlaces<
-        Self::Face,
-        <Self::Lock as LockKind>::LinkCount,
-        Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
-    >;
+    /// only dials, a place for each face for one that takes faces beside it; each place's row
+    /// holds the dial under way of its face.
+    type Places: FacePlaces<Self::Face, <Self::Lock as LockKind>::LinkCount>;
     /// The engine's record of one group the session joined (`group`): the transport keeps none,
     /// and is handed the groups to read by its caller, which keeps them in a table of its own.
     #[cfg(feature = "group")]
@@ -265,8 +264,8 @@ pub type GroupOf<T> = <T as TransportFaces>::Group;
 type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, MadeOf<T>, CountOf<T>>;
 
 /// What owns a link a face's dial over the network of `T` made, as the face's record holds it
-/// (`FaceRecord::Made`).
-pub type MadeOf<T> = <<T as TransportFaces>::Face as FaceRecord<CountOf<T>>>::Made;
+/// (`PeerLink::MadeBy`).
+pub type MadeOf<T> = <<T as TransportFaces>::Face as PeerLink<CountOf<T>>>::MadeBy;
 
 /// The value a link over the network of `T` is in the place its holder hands its opens.
 pub type BodyOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Body;
@@ -686,7 +685,7 @@ struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
     /// placed by the open, so `None` is a session no open made.
-    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a T::Face> {
+    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a PeerLocked<T::Face>> {
         faces.face(0)
     }
 

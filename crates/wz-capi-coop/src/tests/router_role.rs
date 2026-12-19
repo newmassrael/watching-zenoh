@@ -2059,6 +2059,109 @@ mod routed_queries {
         });
     }
 
+    /// The replies the router routes to the routing session's get are handed in the order the
+    /// router handed them, its Final after the last, whichever read hands them out: B answers the
+    /// get eight times, and while the world's read is inside the get's callback for the first, a
+    /// second thread hands out what the router handed the session (`Session::hand_routed_now`).
+    /// The CONTROL is the second thread having run inside that callback. Turned red by a hand-out
+    /// two reads make at once (`RouterRole::handing` in `Session::hand_routed`): the second
+    /// thread hands the later replies and the Final while the first reply's callback runs.
+    #[test]
+    fn a_routed_gets_replies_are_handed_in_order_whichever_read_hands_them() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        const REPLIES: u8 = 8;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds B's face");
+            b.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(b.holder(), |_query, out| {
+                        for n in 0..REPLIES {
+                            out.send(AnswerParts::keyed("demo/asked/b", &[n]))
+                                .expect("a reply under the query's key");
+                        }
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            struct End(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<usize>>>);
+            impl Drop for End {
+                fn drop(&mut self) {
+                    *self.1.lock().unwrap() = Some(self.0.lock().unwrap().len());
+                }
+            }
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let ended = Arc::new(Mutex::new(None));
+            let inside = Arc::new(AtomicBool::new(false));
+            let beside = Arc::new(AtomicBool::new(false));
+            let end = End(heard.clone(), ended.clone());
+            let (into, entered, done) = (heard.clone(), inside.clone(), beside.clone());
+            hub.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/asked/b",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_timeout_ms(60_000)
+                            .with_consolidation(ConsolidationMode::None)
+                            .ask(),
+                    ),
+                ),
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _held = &end;
+                    if reply.kind != ReplyKind::Put {
+                        return;
+                    }
+                    if !entered.swap(true, Ordering::AcqRel) {
+                        let until = Instant::now() + Duration::from_secs(10);
+                        while !done.load(Ordering::Acquire) && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    into.lock().unwrap().extend(reply.payload.to_vec());
+                }),
+            )
+            .expect("the engine asks a get");
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let until = Instant::now() + Duration::from_secs(10);
+                    while !inside.load(Ordering::Acquire) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    hub.hand_routed_now();
+                    beside.store(true, Ordering::Release);
+                });
+                sim.turns_until("the get to end", || ended.lock().unwrap().is_some());
+            });
+            assert!(
+                inside.load(Ordering::Acquire) && beside.load(Ordering::Acquire),
+                "CONTROL: the second thread handed out inside the first reply's callback"
+            );
+            assert_eq!(
+                *heard.lock().unwrap(),
+                (0..REPLIES).collect::<Vec<u8>>(),
+                "each reply is handed in the order B sent it"
+            );
+            assert_eq!(
+                *ended.lock().unwrap(),
+                Some(usize::from(REPLIES)),
+                "the get ends after its last reply"
+            );
+        });
+    }
+
     /// A node the router asked the routing session's query of tells the query's timeout once its
     /// own deadline for it passed, which comes no earlier than the get's; the router routes that
     /// telling to the session as any reply, and the get its deadline ended takes it as none: one

@@ -189,6 +189,9 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// by the call that hands them over.
     #[cfg(feature = "group")]
     routes_groups: AtomicBool,
+    /// Whether a read hands out what the router handed the session now
+    /// (`Session::hand_routed`), and whether another read came for it meanwhile.
+    handing: std::sync::atomic::AtomicU8,
 }
 
 /// What the router hosts an entity of the session as, by the id it hosts it under.
@@ -254,6 +257,13 @@ fn heard_before<Abi: EngineCallbacks>(
 /// every answer that names it, so none of a link's queries is taken for one of these.
 #[cfg(feature = "queryable")]
 pub(super) const ROUTED_QUERY: u64 = u64::MAX;
+
+/// No read hands out what the router handed the session (`RouterRole::handing`).
+const HANDING_NONE: u8 = 0;
+/// A read hands it out.
+const HANDING: u8 = 1;
+/// A read hands it out, and another read came for it since that read last looked.
+const HANDING_OWED: u8 = 2;
 
 /// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
 /// owed, and the session's reader woken to take it. The reader's waker names the session's wait
@@ -396,6 +406,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             dials: None,
             #[cfg(feature = "group")]
             routes_groups: AtomicBool::new(false),
+            handing: std::sync::atomic::AtomicU8::new(HANDING_NONE),
         }
     }
 
@@ -791,12 +802,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let subject = self.live().and_then(|held| {
             self.direct.group_rows().find_map(|(at, _)| {
                 let row = super::group::group_row(at)?;
-                held.0
-                    .engine
-                    .groups
+                groups_of(&held.0.faces)
                     .slot(row)?
                     .governed()
-                    .map(|peer| peer.link_subject().clone())
+                    .and_then(|cells| cells.link_subject().cloned())
             })
         });
         if let Some(subject) = subject {
@@ -827,7 +836,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let faces = &held.0.faces;
             for (at, _) in self.direct.group_rows() {
-                if let Some(group) = super::group_at(faces, &held.0.engine.groups, at) {
+                if let Some(group) = super::group_at(faces, at) {
                     routers.extend(
                         group
                             .members()
@@ -1356,43 +1365,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand out what the router handed the subscribers it hosts for the session, oldest first,
     /// each to its subscriber's row alone (`Self::hand_routed_sample`). Called with nothing of
-    /// the session held.
+    /// the session held. One read hands out at a time, so the callbacks run in the order the router
+    /// handed the session each event, a reply's Final after the reply, as upstream's session is
+    /// called inside its link's read (`zenoh/src/api/session.rs` @
+    /// `fn send_response(&self, msg: &mut Response) {`). A read that finds another handing out
+    /// marks what it came for owed and leaves it to that read, which reads the mark as it lets go
+    /// and hands out again.
     fn hand_routed(&self, role: &RouterRole<L, C, Abi>) {
-        while let Some((row, sample)) = role.local.next_owed() {
-            self.hand_routed_sample(row, &sample);
-        }
-        #[cfg(feature = "queryable")]
-        while let Some(query) = role.local.next_query() {
-            self.hand_routed_query(role, query);
-        }
-        #[cfg(any(feature = "query", feature = "liveliness"))]
-        while let Some(event) = role.local.next_told() {
-            match event {
-                #[cfg(feature = "query")]
-                LocalFaceEvent::Reply(response) => self.hand_routed_reply(role, &response, None),
-                #[cfg(feature = "query")]
-                LocalFaceEvent::ReplyRead { response, payload } => {
-                    self.hand_routed_reply(role, &response, Some(payload));
+        if role.handing.swap(HANDING_OWED, Ordering::AcqRel) == HANDING_NONE {
+            loop {
+                // A swap, so the read that marked what it came for owed is read before the look
+                // below: what it was handed is in the queues by then.
+                role.handing.swap(HANDING, Ordering::AcqRel);
+                while let Some((row, sample)) = role.local.next_owed() {
+                    self.hand_routed_sample(row, &sample);
                 }
-                #[cfg(feature = "query")]
-                LocalFaceEvent::ReplyFinal { request_id } => self.end_routed_leg(request_id),
-                #[cfg(feature = "liveliness")]
-                LocalFaceEvent::TokenUp {
-                    id,
-                    keyexpr,
-                    interest,
-                } => self.hand_routed_token_up(role, id, keyexpr, interest),
-                #[cfg(feature = "liveliness")]
-                LocalFaceEvent::TokenDown { id, keyexpr } => {
-                    let mut owed = Vec::new();
-                    role.local.tokens().down(id, keyexpr, &mut owed);
-                    self.hand_routed_tokens(owed);
+                #[cfg(feature = "queryable")]
+                while let Some(query) = role.local.next_query() {
+                    self.hand_routed_query(role, query);
                 }
-                #[cfg(feature = "liveliness-get")]
-                LocalFaceEvent::InterestFinal { interest } => {
-                    self.end_routed_tokens_get(role, interest);
+                #[cfg(any(feature = "query", feature = "liveliness"))]
+                while let Some(event) = role.local.next_told() {
+                    match event {
+                        #[cfg(feature = "query")]
+                        LocalFaceEvent::Reply(response) => {
+                            self.hand_routed_reply(role, &response, None)
+                        }
+                        #[cfg(feature = "query")]
+                        LocalFaceEvent::ReplyRead { response, payload } => {
+                            self.hand_routed_reply(role, &response, Some(payload));
+                        }
+                        #[cfg(feature = "query")]
+                        LocalFaceEvent::ReplyFinal { request_id } => {
+                            self.end_routed_leg(request_id)
+                        }
+                        #[cfg(feature = "liveliness")]
+                        LocalFaceEvent::TokenUp {
+                            id,
+                            keyexpr,
+                            interest,
+                        } => self.hand_routed_token_up(role, id, keyexpr, interest),
+                        #[cfg(feature = "liveliness")]
+                        LocalFaceEvent::TokenDown { id, keyexpr } => {
+                            let mut owed = Vec::new();
+                            role.local.tokens().down(id, keyexpr, &mut owed);
+                            self.hand_routed_tokens(owed);
+                        }
+                        #[cfg(feature = "liveliness-get")]
+                        LocalFaceEvent::InterestFinal { interest } => {
+                            self.end_routed_tokens_get(role, interest);
+                        }
+                        _ => {}
+                    }
                 }
-                _ => {}
+                if role
+                    .handing
+                    .compare_exchange(HANDING, HANDING_NONE, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    break;
+                }
             }
         }
         self.match_in_router(role);
@@ -1948,6 +1980,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that had no room offered to them again where it was woken, and its tick where one is due,
     /// after which what it holds is offered again too, so room a link made with no notice (a
     /// program's send that wrote what the link owed) is found at the latest by the next tick.
+    /// Hand out what the router handed the session, as a read's turn does after its offer of what
+    /// the router holds: a test's thread beside the one the world steps the session on.
+    #[cfg(all(test, feature = "queryable", feature = "query"))]
+    pub(crate) fn hand_routed_now(&self) {
+        if let Some(role) = self.router.get() {
+            self.hand_routed(role);
+        }
+    }
+
     pub(super) fn carry_router(&self, turn: RouterTurn) {
         let Some(role) = self.router.get() else {
             return;
@@ -2223,7 +2264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.live() else {
             return Vec::new();
         };
-        let Some(place) = held.0.faces.place_mut(face.row()) else {
+        let Some(place) = held.0.faces.face_mut(face.row()) else {
             return Vec::new();
         };
         place

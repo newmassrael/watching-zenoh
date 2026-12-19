@@ -794,7 +794,7 @@ impl ReconnectingSession {
                         // BEFORE the reset, mirroring pico's ordering: the
                         // flush rides transport failure
                         // (`_zp_unicast_failed_result`), ahead of any reopen.
-                        self.actions.reset_for_reopen();
+                        self.actions.reset_for_reopen(self.actions.kernel_peer());
                         match self.open_attempt(clock).await {
                             Ok(reopened) => break reopened,
                             Err(err) if Self::open_error_is_transient(&err) => {
