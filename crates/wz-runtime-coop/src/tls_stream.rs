@@ -749,19 +749,39 @@ impl<D, P: ChannelPolicy + Clone, A: AcceptTimer> TlsDial<D, P, A> {
     }
 }
 
-impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> TlsDial<D, P, A>
+impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> StreamDial
+    for TlsDial<D, P, A>
 where
     D::Stream: 'static,
 {
-    /// The waiting dial of `to` as one address of `peer`, the stream under the channel made by
-    /// `connect` of the dial this one wraps; the handshake over it is held to the
-    /// [`HandshakeBudget`].
-    fn dial_over(
+    type Stream = TlsStream<D::Stream, P::Channel>;
+
+    // A secure listener over the listener of the dial it wraps, held by value as that one is.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = CountedTlsListener<D::Listener, P, A>;
+
+    // The channel connects over the dial it wraps, so it reaches the families that dial does.
+    const IPV6: bool = D::IPV6;
+
+    fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_for(to, DialPeer::NONE, Some(u64::MAX))
+    }
+
+    fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_for(to, DialPeer::NONE, None)
+    }
+
+    /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
+    /// is, or else by `to`'s address. The session is made under the policy and the stream under the
+    /// channel dialled as `wait` says: one waited for has its handshake made here, held to the
+    /// [`HandshakeBudget`], and one left under way is returned at once and completes its handshake as
+    /// it is asked ([`StreamSocket::connected`]), given up by whoever asks it.
+    fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
-        connect: impl FnOnce(&D) -> Result<D::Stream, LinkOpenError>,
-    ) -> Result<TlsStream<D::Stream, P::Channel>, LinkOpenError> {
+        wait: Option<u64>,
+    ) -> Result<Self::Stream, LinkOpenError> {
         // The session first: a dial with no room for a stream, or a policy that cannot make a
         // session, never connects.
         let channel = self
@@ -771,14 +791,20 @@ where
         // The stream under the channel is a dial of the same endpoint, so the dial it wraps finds
         // what that endpoint states of its own.
         let stream = TlsStream::over(
-            connect(&self.inner)?,
+            self.inner.dial_for(to, peer, wait)?,
             channel,
             self.policy.pinned(),
-            Opening::Handshaking,
+            match wait {
+                Some(_) => Opening::Handshaking,
+                None => Opening::Connecting,
+            },
         );
         #[cfg(feature = "link-expiry")]
         let stream = stream.closing_at(self.expiry_clock);
         let mut stream = stream;
+        if wait.is_none() {
+            return Ok(stream);
+        }
         let wait_us = u64::try_from(self.budget.wait_ms)
             .unwrap_or(0)
             .saturating_mul(1_000);
@@ -808,71 +834,6 @@ where
                 Err(e.link_open())
             }
         }
-    }
-}
-
-impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> StreamDial
-    for TlsDial<D, P, A>
-where
-    D::Stream: 'static,
-{
-    type Stream = TlsStream<D::Stream, P::Channel>;
-
-    // A secure listener over the listener of the dial it wraps, held by value as that one is.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    type Listener = CountedTlsListener<D::Listener, P, A>;
-
-    // The channel connects over the dial it wraps, so it reaches the families that dial does.
-    const IPV6: bool = D::IPV6;
-
-    fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_for(to, DialPeer::NONE)
-    }
-
-    /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
-    /// is, or else by `to`'s address.
-    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_over(to, peer, |inner| inner.dial_for(to, peer))
-    }
-
-    /// [`Self::dial_for`], the stream under the channel connected within `wait_ms` by the dial it
-    /// wraps; the handshake after it is held to the [`HandshakeBudget`] as before.
-    fn dial_within_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait_ms: u64,
-    ) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_over(to, peer, |inner| inner.dial_within_for(to, peer, wait_ms))
-    }
-
-    /// The session is made under the policy and the connection under it begun without waiting
-    /// (the wrapped dial's `dial_started`); the stream is returned at once and completes its
-    /// handshake as it is asked ([`StreamSocket::connected`]). The [`HandshakeBudget`] bounds
-    /// the waiting [`Self::dial`] only: a begun dial is given up by whoever asks it.
-    fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_started_for(to, DialPeer::NONE)
-    }
-
-    /// [`Self::dial_started`], naming the server as [`Self::dial_for`] does.
-    fn dial_started_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-    ) -> Result<Self::Stream, LinkOpenError> {
-        let channel = self
-            .policy
-            .open(Role::Client, Some(DialName::of(to, peer)))
-            .map_err(Refused::link_open)?;
-        let stream = TlsStream::over(
-            self.inner.dial_started_for(to, peer)?,
-            channel,
-            self.policy.pinned(),
-            Opening::Connecting,
-        );
-        #[cfg(feature = "link-expiry")]
-        let stream = stream.closing_at(self.expiry_clock);
-        Ok(stream)
     }
 
     // The trait declares the method where the runtime has its heap link layer, and this module's
@@ -1305,28 +1266,11 @@ mod tests {
             &self,
             to: SocketAddr,
             peer: DialPeer<'_>,
+            wait: Option<u64>,
         ) -> Result<OverlongBelow, LinkOpenError> {
             self.0.set(peer.row());
+            self.1.set(wait);
             self.dial(to)
-        }
-
-        fn dial_started_for(
-            &self,
-            to: SocketAddr,
-            peer: DialPeer<'_>,
-        ) -> Result<OverlongBelow, LinkOpenError> {
-            self.0.set(peer.row());
-            self.dial(to)
-        }
-
-        fn dial_within_for(
-            &self,
-            to: SocketAddr,
-            peer: DialPeer<'_>,
-            wait_ms: u64,
-        ) -> Result<OverlongBelow, LinkOpenError> {
-            self.1.set(Some(wait_ms));
-            self.dial_for(to, peer)
         }
     }
 
@@ -1341,13 +1285,17 @@ mod tests {
         assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
         assert_eq!(dial.inner.0.get(), None, "CONTROL: a dial of no endpoint");
         assert_eq!(
-            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 3))
-                .err(),
+            dial.dial_for(
+                to,
+                DialPeer::in_row("tls/127.0.0.1:7447", 3),
+                Some(u64::MAX)
+            )
+            .err(),
             Some(LinkOpenError::Exhausted)
         );
         assert_eq!(dial.inner.0.get(), Some(3));
         assert_eq!(
-            dial.dial_started_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 5))
+            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 5), None)
                 .err(),
             Some(LinkOpenError::Exhausted)
         );
@@ -1356,26 +1304,39 @@ mod tests {
 
     /// The stream under a channel dialled within a bound is dialled within the same bound, for
     /// its endpoint, so a host that drops the connect holds the channel's dial no longer than its
-    /// session gives an endpoint; the CONTROL is a dial with no bound. Turned red by
-    /// `TlsDial::dial_within_for` left at the provided form, whose stream below is dialled with no
-    /// bound (`dial_for`).
+    /// session gives an endpoint, and one begun is begun below; the CONTROL is a dial with no
+    /// bound. Turned red by a `TlsDial::dial_for` that dials below by a wait of its own.
     #[test]
     fn the_stream_under_a_channel_is_dialled_within_the_channels_bound() {
         let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
         let dial = TlsDial::new(Below(Cell::new(None), Cell::new(None)), Opens);
         assert_eq!(
-            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 2))
-                .err(),
+            dial.dial_for(
+                to,
+                DialPeer::in_row("tls/127.0.0.1:7447", 2),
+                Some(u64::MAX)
+            )
+            .err(),
             Some(LinkOpenError::Exhausted)
         );
-        assert_eq!(dial.inner.1.get(), None, "CONTROL: a dial with no bound");
         assert_eq!(
-            dial.dial_within_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 4), 2_500)
+            dial.inner.1.get(),
+            Some(u64::MAX),
+            "CONTROL: a dial with no bound"
+        );
+        assert_eq!(
+            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 4), Some(2_500))
                 .err(),
             Some(LinkOpenError::Exhausted)
         );
         assert_eq!(dial.inner.1.get(), Some(2_500));
         assert_eq!(dial.inner.0.get(), Some(4), "dialled for its endpoint");
+        assert_eq!(dial.dial_started(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(
+            dial.inner.1.get(),
+            None,
+            "begun, and waited for below no more"
+        );
     }
 
     /// A length the stream below answers past the buffer a channel handed it is the stream's

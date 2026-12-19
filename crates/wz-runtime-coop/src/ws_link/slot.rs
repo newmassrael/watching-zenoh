@@ -125,10 +125,10 @@ where
         }
         let (key, keys) = client_keys(&self.source)?;
         let (rx, tx) = self.ip.claim()?;
-        let stream = named(self.ip.dial.dial_within_for(
+        let stream = named(self.ip.dial.dial_for(
             at,
             DialPeer::NONE,
-            self.ip.dial_wait_ms,
+            Some(self.ip.dial_wait_ms),
         )?)?;
         send_request(&stream, at, &key)?;
         let flow = StreamFlow::framed(

@@ -32,7 +32,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{
-    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+    refuse_stated_buffers, DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
 };
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
@@ -480,16 +480,19 @@ impl StreamDial for ZephyrTcpDial {
     // The stack's blocking connect waits out its own time (`CONFIG_NET_SOCKETS_CONNECT_TIMEOUT`),
     // not the session's: a dial given a bound begins the connect without waiting and gives it up
     // once that time is spent. `u64::MAX` is no bound, the stack's connect as `dial` makes it.
-    fn dial_within_for(
+    fn dial_for(
         &self,
         to: SocketAddr,
-        _peer: DialPeer<'_>,
-        wait_ms: u64,
+        peer: DialPeer<'_>,
+        wait: Option<u64>,
     ) -> Result<ZephyrTcpSocket, LinkOpenError> {
-        if wait_ms == u64::MAX {
-            return self.dial(to);
+        refuse_stated_buffers(peer.endpoint())?;
+        match wait {
+            Some(ms) if ms != u64::MAX => {
+                ZephyrTcpSocket::connect_within(to, self.keepalive, ms).map_err(dial_refused)
+            }
+            _ => self.dial(to),
         }
-        ZephyrTcpSocket::connect_within(to, self.keepalive, wait_ms).map_err(dial_refused)
     }
 }
 
