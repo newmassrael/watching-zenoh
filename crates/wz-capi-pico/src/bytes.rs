@@ -547,6 +547,28 @@ impl Block {
         self.room().saturating_sub(WORD).wrapping_div(PIECE)
     }
 
+    /// Write a share of each of `pieces` into a table from its piece `at` on, its count naming
+    /// each once it is written: a table made its own of a shared one and an append both share
+    /// their pieces in here. Refused for a share, the count names those written before it.
+    ///
+    /// # Safety
+    /// The block is a table of this one holder, whose count is `at`, with room for `pieces` past
+    /// it.
+    unsafe fn share_in(&self, at: usize, pieces: &[ByteBuf]) -> Result<(), NoRoom> {
+        let (slots, count) = (self.pieces_at(), self.count_word());
+        let mut n = at;
+        for piece in pieces {
+            let share = piece.try_clone()?;
+            // SAFETY: the caller's: room for the piece past the `n` the count names.
+            unsafe {
+                slots.add(n).write(share);
+                n = n.wrapping_add(1);
+                count.write(n);
+            }
+        }
+        Ok(())
+    }
+
     /// Let a table's pieces past its first `keep` go, once, its count left at `keep`. Out of
     /// line: a table's last holder, a writer cut back and an append refused all end here.
     ///
@@ -1224,17 +1246,9 @@ impl ByteBuf {
                     count.write(have);
                     old.count_word().write(0);
                 },
-                Some(_) => {
-                    for (k, piece) in self.piece_bufs().iter().enumerate() {
-                        let share = piece.try_clone()?;
-                        // SAFETY: the new table, of this one holder, has room for every piece; the
-                        // count names those written, so a refusal lets them go with it.
-                        unsafe {
-                            at.add(k).write(share);
-                            count.write(k.wrapping_add(1));
-                        }
-                    }
-                }
+                // SAFETY: the new table, of this one holder, has room for every piece; its count
+                // names those shared into it, so a refusal lets them go with it.
+                Some(_) => unsafe { table.share_in(0, self.piece_bufs())? },
                 None if have != 0 => {
                     // SAFETY: the new table, of this one holder, has room for the one piece.
                     unsafe {
@@ -1488,22 +1502,12 @@ impl ChainWriter {
         let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
         let want = had.checked_add(brought.len()).ok_or(NoRoom)?;
         let table = self.chain.own_table(want)?;
-        let (at, count) = (table.pieces_at(), table.count_word());
-        let mut n = had;
-        for piece in brought {
-            let Ok(share) = piece.try_clone() else {
-                // SAFETY: the table is this holder's alone; the shares past the writer's own
-                // pieces are let go once.
-                unsafe { table.let_go_past(had) };
-                return Err(NoRoom);
-            };
-            // SAFETY: the table is this holder's alone, with room for `want` pieces; the count
-            // names each share once it is written.
-            unsafe {
-                at.add(n).write(share);
-                n = n.wrapping_add(1);
-                count.write(n);
-            }
+        // SAFETY: the table is this holder's alone, with room for `want` pieces; refused, the
+        // shares past the writer's own pieces are let go once.
+        if unsafe { table.share_in(had, brought) }.is_err() {
+            // SAFETY: as above.
+            unsafe { table.let_go_past(had) };
+            return Err(NoRoom);
         }
         self.chain.extent = size | CHAIN;
         self.room = CLOSED;
