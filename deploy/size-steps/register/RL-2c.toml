@@ -1,0 +1,14 @@
+title = "a run's slices handed to a thin callback"
+design = "docs/size/steps/reloc-free.md"
+section = "3.2"
+status = "branch"
+branch = "reloc-free-1219"
+change = "I8ce4c34d0357fe2ce6ea7414a7a7f22b379a7719"
+families = ["rest"]
+cases = ["*"]
+owner = "reloc-free-1219"
+after = ["RL-2b"]
+# Step 7 of RL. Each closure a reader of a run handed the walk of its rest made a table of
+# FnMut(&[u8]) (40 B, 2 relocations); the walk takes a thin callback and the codec runtime's
+# walker one closure that calls it.
+estimate = [200, 700]

@@ -37,7 +37,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | `wz_capi_pico::encoding::VIEWS` (53 views of 40 B, each its own handle) | 2,120 | 53 | the constant's mark in its handle word (3.1) | 0 (+456 `.rodata`) | RL-1 |
 | `erased_socket` tables (`AppStream`, `AppDatagram`, `TlsStream`, `PosixTcp`, `UdpLinkSocket`, 240 B each) | 1,200 | ~150 | a match of the place's types (3.3) | 0 | RL-3 |
 | `locator_grammar` option table | 800 | ~100 | one text of the names and their offsets (3.4) | 0 | RL-4a |
-| `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4b |
+| codec chain sites (`ChainSite`, a codec's and a field's name, 33 x 32 B, generated) | 1,056 | 66 | asked of the code generator: the site as an index (3.7) | 0 | RL-7 |
 | `switch.table` of `SnapshotField::names` (a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4b |
 | scout port's call table | 96 | 7 | the port's calls by name (3.3) | 0 | RL-3 |
 | pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | an index into one table of plain values; the order function a match (3.5) | 0 | RL-5 |
@@ -105,6 +105,11 @@ trait object. A message type that writes itself (`InterestOf`, `ResponseFinalOf`
 it. The thin macros place their call on the line that names them (`collapse_debuginfo`), so the
 stack bound's rule for a writer's call names `tx_buf/encode.rs` as before.
 
+RL-2c: a run hands its slices to a closure of its caller's type (`Run::each`), and the walk of
+its rest past the first slice takes it as a thin callback (`OnSlice`), so no reader of a run makes
+a table. The codec runtime's walker (`RunWalk::each`, a `&mut dyn FnMut`) is handed one closure that
+calls the thin callback, until RL-7 moves that signature.
+
 ### 3.3 The socket a place holds, matched (RL-3)
 
 `erased_socket`'s table is made only where a place holds two or more types of one flow
@@ -162,7 +167,10 @@ what it removes is not taken.
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
 generator writes it. The ask to the generator's owner: lay both inline in the admission (the
 identities are at most a few, the rules one per chain), so the generated static holds no address.
-No wz body changes for it here.
+A chain's site (`ChainSite`) is two names, a codec's and a field's, each a `&str`, laid once per
+chain and read by the chain hook by its codec's name; the ask: the site as an index the generator
+numbers, with the names in one text beside it, so the hook matches the index. No wz body changes
+for it here.
 
 ### 3.8 Process-wide state (RL-6, withdrawn)
 
