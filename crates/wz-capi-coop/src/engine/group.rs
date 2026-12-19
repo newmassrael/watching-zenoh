@@ -233,10 +233,10 @@ pub(super) struct GroupSlot<
     /// What the members' buffers are claimed of, which the group's read slot alone reaches, as it
     /// does the place.
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
-    /// The send place of the group's row in the face table, which the read's turn that seats a
-    /// join names (`Session::group_after`): what a step's own sends are tried through
+    /// The send place of the group's row in the face table, which the open names as it joins the
+    /// group (`Session::open_groups`): what a step's own sends are tried through
     /// (`RowSends`), and a member's answer is written under, the place waited for
-    /// (`GroupNotes::hold_row`). `None` before the group's first join is seated. Held as
+    /// (`GroupNotes::hold_row`). `None` before the open joined the group. Held as
     /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
     /// and a row of groups is of the stack's sink, clock and group transport alone (`K`, `C`,
     /// `G`), from which `L` is not found (`K` and `G` are its associated types), so the
@@ -2616,7 +2616,8 @@ impl<
 
     /// The send part of the group's row (`GroupTx`), `wake` what it leaves the row due by: it
     /// reaches the group's transmit state, transport and cells where the row holds them, whichever
-    /// join that is, so the part placed at the group's first seated join serves every join after it.
+    /// join that is, so the one part the open places serves every join, and sends nothing while the
+    /// join the row holds has no session open.
     pub(super) fn send_part(&self, wake: super::direct::RowWake) -> GroupTx<K, C, G> {
         GroupTx {
             // SAFETY: the row lies in the session's table of groups, where the open made it, and
@@ -2629,8 +2630,8 @@ impl<
     }
 
     /// Name the send place of the group's row in the face table, `row`, which the group's sends
-    /// are written through: by the read's turn that seats a join of the group, under the session's
-    /// lock (`Session::group_after`). The row stands until the engine's drop.
+    /// are written through: once, as the open joins the group, under the session's lock
+    /// (`Session::open_groups`). The row stands until the engine's drop.
     pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C, G> + 'static)) {
         self.slot
             .slot()
@@ -3086,13 +3087,6 @@ impl<
     /// is looked at on its tick.
     pub(super) fn unwaited(&self) -> bool {
         !self.has_ended() && self.facts().input.is_none()
-    }
-
-    /// Whether the group's session ended with its end not read yet: what a look at the group's row
-    /// whose pump holds no session makes it due at once for (`Session::group_after`), the look
-    /// reading that end.
-    pub(super) fn end_unread(&self) -> bool {
-        self.finished() == Some(true)
     }
 
     /// Ask the group's session to stop: at its next step it tells the group it leaves and lets

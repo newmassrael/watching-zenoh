@@ -8046,7 +8046,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     #[cfg(all(test, feature = "std"))]
     plan_links: core::cell::Cell<usize>,
     /// How many places for a group's session the rows of the read slots' table made
-    /// (`Session::group_after`), which a test of a group of one thread joined again counts.
+    /// (`GroupFaces::join_group`), which a test of a group of one thread joined again counts.
     #[cfg(all(
         test,
         feature = "std",
@@ -11995,7 +11995,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// What the group at place `at` owes its members, asked through `push`, the group's send part
     /// as the read's hold of the group's row's send place reaches it, with the session taken after
-    /// that place (`Session::group_last`): its members' keyexprs once the join's first JOIN has
+    /// that place (`Session::group_look`): its members' keyexprs once the join's first JOIN has
     /// left, and, for a join again, the tokens of each of the session's liveliness subscribers.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush)
@@ -17397,7 +17397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many places for a group's session the session made since the open, its first join
-    /// of each group and each join again (`Session::group_after`). Compiled where its reader
+    /// of each group and each join again (`GroupFaces::join_group`). Compiled where its reader
     /// is: the groups of one thread over the program's transport (`tests::one_thread::group`).
     #[cfg(all(
         test,

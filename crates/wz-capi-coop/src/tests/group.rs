@@ -234,7 +234,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
 /// every face's (`Session::unlent_due_us`). CONTROL: the end was read, and the group waits to be
 /// joined again. Turned red by a join again whose time lies in the row's life alone, the row due
-/// at no time (`Session::group_after` not arming the life's wake).
+/// at no time (`Session::move_group_life` not arming the life's wake).
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
@@ -948,7 +948,7 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// that place, once for the one group, before it takes the session and sends. Turned red by a
 /// leg that sends on the group with the row's place not held
 /// (`Session::put_on_group_rows`, `Session::put_on_group_rows_held`), or a join whose
-/// send part never reaches the row's place (`Session::group_last`).
+/// send part never reaches the row's place (`Session::open_groups`).
 #[test]
 fn a_put_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -1843,7 +1843,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
-/// (`Session::group_input` taking the row for a look that moves the group's life).
+/// (`Session::group_look` taking the place for an end it reads).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
@@ -2191,7 +2191,7 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
 /// Turned red by a join that holds the group apart from the face table (`Groups::join_groups`
 /// taking no place of kind `FaceKind::Group`), a group's place that holds a face record (a link
 /// made idle for it), a row placed elsewhere than `group::group_place` names, or an open whose
-/// turn of the group's row does not move the group's life (`Session::group_moves`).
+/// turn of the group's row does not move the group's life (`Session::group_look`).
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
@@ -6979,11 +6979,12 @@ mod in_place {
         SessionDrive::close(&*member);
     }
 
-    /// A group joined at the open has its join's session built, its send part placed in the row's
-    /// send place and its first JOIN sent by the open's one turn of the group's row, as any turn
-    /// builds a join the stack answered: the open joins every group first and builds none apart
-    /// from that turn. CONTROL: the stack was asked to join once. Turned red by a first turn that
-    /// leaves an answered join unbuilt (`Session::group_after` not seating it), whose first JOIN
+    /// A group joined at the open has its join's session built and its first JOIN sent by the open's
+    /// one turn of the group's row, as any turn builds a join the stack answered: the open joins every group first and builds none apart
+    /// from that turn. The turn looks at the row once before its step, opening the join, and once
+    /// after it. CONTROL: the stack was asked to join once. Turned red by a look that leaves the
+    /// join's opening to a look made again (`Session::group_look`), by a first turn that
+    /// leaves an answered join unbuilt (`Session::group_look` not seating it), whose first JOIN
     /// then waits for a read, or by an open that turns a row more than once.
     #[test]
     fn a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row() {
@@ -7004,6 +7005,11 @@ mod in_place {
             network.beacons_of(1),
             1,
             "and that turn built the join's session, which sent its first JOIN"
+        );
+        assert_eq!(
+            member.takes.group_looks.load(SeqCst),
+            2,
+            "the turn looked at the row before its step and after it"
         );
         SessionDrive::close(&*member);
     }

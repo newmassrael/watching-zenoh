@@ -1283,8 +1283,12 @@ mod under_way {
     /// A group whose join the program reports only after the open returned: the open returns with
     /// it under way, and no session is seated on it, so nothing is sent to it and the session
     /// holds no transport on it, until the program reports it joined; the step after that sends
-    /// the group the join's first JOIN, and the session holds a transport from then. Turned red by
-    /// an open that fails on a join under way (`open_port` waiting as `open_link` does for a
+    /// the group the join's first JOIN, and the session holds a transport from then. The group's send
+    /// part is in its row's send place from the open, under way as it is, and the step that finds the
+    /// report looks at the row once before its step and once after it. Turned red by a send part
+    /// placed by the look that opens the session (`Session::open_groups` placing none), by a report
+    /// read under the session's lock and opened by a second look (`Session::group_look`), by an open
+    /// that fails on a join under way (`open_port` waiting as `open_link` does for a
     /// group), by a session built on a join under way (`GroupPump::seat` not asking
     /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
     /// group under way counted as a transport (`TransportState::holds_transport` reading
@@ -1307,9 +1311,26 @@ mod under_way {
             !engine.has_transport(),
             "a group under way is no transport yet"
         );
+        #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+        assert!(
+            engine.holding_the_group_place(|| ()).is_some(),
+            "the group's send part is in its place, its join under way"
+        );
+        let looks = || {
+            engine
+                .takes
+                .group_looks
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = looks();
         transport.event(group, ProgramEvent::Connected).unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert!(asked.sent_on(group), "the join's first JOIN");
+        assert_eq!(
+            looks() - before,
+            2,
+            "a look before the row's step, one after"
+        );
         assert!(engine.has_transport(), "the group joined is a transport");
         drop(engine);
         transport.release_drive(word);
