@@ -1142,12 +1142,44 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
 /// and the bounds pass on a clock moved 10 ms a turn.
 #[test]
 fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
+    a_waiting_connection_is_taken_as_the_handshake_ends(crate::engine::resolve_policy);
+}
+
+/// [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`] where reads run
+/// beside each other: the read that lets the handshake go turns its face beside the reader's seat
+/// and serves the session's entry there (`Session::serve_stepped`), so no turn in the seat tells
+/// the next wait that the port is to be waited on again. Turned red by a seat that keeps the
+/// session's entries across a pass that left a row lent (`Session::lead`), whose waits leave out
+/// the port the handshake held. Run under each seed of `SEEDS`.
+#[cfg(all(wz_leaders, not(wz_owners)))]
+#[test]
+fn a_port_held_by_a_handshake_another_reads_turn_ends_is_waited_on_again() {
+    a_waiting_connection_is_taken_as_the_handshake_ends(|config| {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        policy
+    });
+}
+
+/// The run of [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`], the
+/// listener opened under `policy`.
+fn a_waiting_connection_is_taken_as_the_handshake_ends(
+    policy: fn(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.accept_pending = 1;
-            config.timeouts.accepting_inactivity_ms = 300;
-        });
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.accept_pending = 1;
+                config.timeouts.accepting_inactivity_ms = 300;
+            },
+            policy,
+        );
+        let listener = sim.hand(engine);
         let pending = raw_dial(&endpoint, 3);
         sim.turns_to_rest();
         assert!(

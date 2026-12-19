@@ -3836,7 +3836,7 @@ pub(crate) struct ReaderOwn {
     /// The bound of a wait for input, in milliseconds, the session's entries in `room` were put
     /// under where they are kept for the next wait (`Session::seat_wait`), and 0 where that wait
     /// puts them anew: after a turn of the session (`Session::session_turn`), which each change of
-    /// what they name owes.
+    /// what they name owes, and after a pass that left a row lent (`Session::lead`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     kept_ms: u32,
 }
@@ -8653,6 +8653,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if lead.stays {
             self.settle_pass();
         }
+        // The read that turns a lent face serves the session's entry beside the seat
+        // (`Self::serve_stepped`), and no turn in the seat then tells what it changed of the
+        // session's entries: while a row is lent, each wait puts them anew.
+        if !own.lent.none() {
+            own.kept_ms = 0;
+        }
         // A port's refusal that ends the session closes it, which the read answers as it ends
         // (`Self::read_ends`), the faces claimed turned and given back first.
         let _ = self.end_pass(own, read_us, &pass, left);
@@ -10803,11 +10809,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let kept_ms = own.kept_ms;
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let kept_ms = 0u32;
-        if kept_ms == 0 {
-            own.room.clear();
-        } else {
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if kept_ms != 0 {
             own.room.keep_beside_faces();
+        } else {
+            own.room.clear();
         }
+        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+        own.room.clear();
         // The faces' entries, in the one walk of the rows a pass makes, with nothing of the
         // session held: a face found holding input ends it, and the wait is none.
         let mut faces_due_us = u64::MAX;

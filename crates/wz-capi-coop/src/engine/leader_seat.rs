@@ -60,7 +60,7 @@ impl LentSet {
     }
 
     /// Whether no row is lent.
-    #[cfg(any(test, wz_owners))]
+    #[cfg(any(test, wz_owners, feature = "listen", feature = "group"))]
     pub(crate) fn none(&self) -> bool {
         self.rows().none()
     }

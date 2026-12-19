@@ -86,8 +86,9 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
 /// (`Session::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
 /// is a read that runs a due job: two takes more than the pass that found it due, one to take the
-/// job and one to put it back and look for the next. On the seat that pass is one gathered under
-/// the lock, the session's due having come: its wait under one take and its entry under one more.
+/// job and one to put it back and look for the next. On the seat that pass takes one,
+/// its entry's: the job's start moved the session's due and nothing its wait names, so the wait is
+/// put as the one before left it.
 #[test]
 fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     let waits_on_seat = cfg!(all(
@@ -99,7 +100,7 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
         any(feature = "listen", feature = "group")
     ));
     let (quiet, found_due) = if waits_on_seat {
-        (0, 2)
+        (0, 1)
     } else if one_thread_turns_faces {
         (3, 3)
     } else {

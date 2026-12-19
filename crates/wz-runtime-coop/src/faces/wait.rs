@@ -23,8 +23,8 @@ use super::*;
 /// the session's life and clears them after each wait, so the next finds them empty.
 pub struct WaitRows {
     at: core::ptr::NonNull<LinkWait>,
-    len: usize,
-    room: usize,
+    len: u32,
+    room: u32,
 }
 
 // SAFETY: the rows are the one reader's, handed to a wait and back with it, and their entries are
@@ -40,6 +40,12 @@ impl WaitRows {
     /// `at` is aligned for a `LinkWait` and valid for reads and writes of `room` of them for as
     /// long as these rows, or a wait gathered in them, are read, and nothing else reaches them.
     pub const unsafe fn over(at: core::ptr::NonNull<LinkWait>, room: usize) -> Self {
+        // No more rows are used than are counted.
+        let room = if room > u32::MAX as usize {
+            u32::MAX
+        } else {
+            room as u32
+        };
         Self { at, len: 0, room }
     }
 
@@ -57,7 +63,7 @@ impl WaitRows {
 
     /// How many entries the rows hold at most.
     pub fn room(&self) -> usize {
-        self.room
+        self.room as usize
     }
 
     /// Write `wait` after the last entry, or say the rows are full.
@@ -66,7 +72,7 @@ impl WaitRows {
             return false;
         }
         // SAFETY: `len` is below `room`, so the place is one of the rows (`Self::over`).
-        unsafe { self.at.as_ptr().add(self.len).write(wait) };
+        unsafe { self.at.as_ptr().add(self.len()).write(wait) };
         // Below `room`, checked above.
         self.len = self.len.saturating_add(1);
         true
@@ -82,7 +88,7 @@ impl WaitRows {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub fn keep_beside_faces(&mut self) {
         let mut kept = 0usize;
-        for at in 0..self.len {
+        for at in 0..self.len() {
             let Some(entry) = self.get(at).copied().filter(|entry| entry.face == 0) else {
                 continue;
             };
@@ -97,7 +103,7 @@ impl WaitRows {
 
     /// The first `len` entries kept, the rest let go.
     pub fn truncate(&mut self, len: usize) {
-        self.len = self.len.min(len);
+        self.len = u32::try_from(len).map_or(self.len, |len| self.len.min(len));
     }
 }
 
@@ -106,14 +112,14 @@ impl core::ops::Deref for WaitRows {
 
     fn deref(&self) -> &[LinkWait] {
         // SAFETY: the first `len` rows are written, within the place `Self::over` was handed.
-        unsafe { core::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts(self.at.as_ptr(), self.len as usize) }
     }
 }
 
 impl core::ops::DerefMut for WaitRows {
     fn deref_mut(&mut self) -> &mut [LinkWait] {
         // SAFETY: as `Deref`, and the rows are reached through this borrow alone.
-        unsafe { core::slice::from_raw_parts_mut(self.at.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.at.as_ptr(), self.len as usize) }
     }
 }
 
@@ -141,11 +147,13 @@ impl From<Vec<LinkWait>> for WaitRows {
     fn from(list: Vec<LinkWait>) -> Self {
         let mut list = core::mem::ManuallyDrop::new(list);
         let (len, room) = (list.len(), list.capacity());
-        Self {
-            at: core::ptr::NonNull::from(list.as_mut_slice()).cast(),
-            len,
-            room,
-        }
+        let at = core::ptr::NonNull::from(list.as_mut_slice()).cast();
+        // SAFETY: the list's block holds `room` rows, is never given back, and is reached by these
+        // rows alone.
+        let mut rows = unsafe { Self::over(at, room) };
+        rows.len = rows.room;
+        rows.truncate(len);
+        rows
     }
 }
 

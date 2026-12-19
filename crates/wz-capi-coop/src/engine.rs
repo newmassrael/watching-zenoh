@@ -14790,16 +14790,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):
-    /// its open returned. A reader already waiting is woken, so its next wait names the group. A
-    /// session that answers no Scout has no group to name, and its reader is not woken: the wake
-    /// would end the next read's wait at once and serve the session's own entry for nothing.
+    /// its open returned. The session's turn is owed, as a reader may keep the entries it put
+    /// before from one wait to the next, and a reader already waiting is woken, so its next wait
+    /// names the group. A session that answers no Scout has no group to name, and its reader is
+    /// not woken: the wake would end the next read's wait at once and serve the session's own
+    /// entry for nothing.
     #[cfg(feature = "scout-answer")]
-    fn begin_answering(&self) {
+    pub(crate) fn begin_answering(&self) {
         let armed = self.live().is_some_and(|mut core| {
             let Some(answer) = core.0.engine.scout_answer.as_mut() else {
                 return false;
             };
             answer.arm();
+            core.0.engine.ledger.owe();
             true
         });
         #[cfg(feature = "threads")]
