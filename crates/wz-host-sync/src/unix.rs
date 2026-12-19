@@ -437,6 +437,7 @@ mod pairs {
 }
 
 /// `CLOCK_REALTIME`: the seconds and nanoseconds since the Unix epoch, `None` before it.
+#[cfg(not(miri))]
 pub(crate) fn wall_clock() -> Option<(u64, u32)> {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -451,6 +452,19 @@ pub(crate) fn wall_clock() -> Option<(u64, u32)> {
         .ok()
         .filter(|n| *n < 1_000_000_000)?;
     Some((secs, nanos))
+}
+
+/// The interpreter keeps the host's date from a run that isolates it, so there the date starts
+/// at one fixed instant and moves with the monotonic clock: the same date in every run.
+#[cfg(miri)]
+pub(crate) fn wall_clock() -> Option<(u64, u32)> {
+    /// 2026-01-01T00:00:00Z.
+    const START_S: u64 = 1_767_225_600;
+    let since = monotonic_ns();
+    Some((
+        START_S + since / 1_000_000_000,
+        (since % 1_000_000_000) as u32,
+    ))
 }
 
 /// `CLOCK_MONOTONIC` in nanoseconds.

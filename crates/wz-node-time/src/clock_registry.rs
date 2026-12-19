@@ -659,11 +659,6 @@ mod tests {
     /// report has moved it. Turned red by a registry that keeps a source past the slots it lay
     /// in, or a lending that keeps the old standing.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter keeps \
-                  from its run"
-    )]
     fn a_registry_holds_sources_only_in_the_slots_it_is_lent() {
         let registry: &'static ClockRegistry<'static, Scripted> =
             Box::leak(Box::new(ClockRegistry::new()));
