@@ -11,12 +11,12 @@ use wz_capi_port::{PeerLists, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::stats_registry::{
-    MetricsQuery, StatsKeyFilters, StatsRegistry, GARBAGE_COLLECTION_DELAY_MS,
+    MetricsQuery, StatsKeyFilters, StatsRegistry, TransportMetrics, GARBAGE_COLLECTION_DELAY_MS,
 };
 use wz_session_core::WhatAmI;
 
-use super::sim::{Sim, SimEngine};
-use super::CatchAll;
+use super::sim::{Sim, SimEngine, StandIn};
+use super::{CatchAll, Command};
 use crate::{CoopConfig, SessionStats};
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
@@ -36,6 +36,11 @@ fn counted() -> Option<SessionStats> {
 /// The document `registry` writes, the closed transports among it, named as an admin space
 /// names its node.
 fn document(registry: &StatsRegistry) -> String {
+    written(registry, true)
+}
+
+/// The document `registry` writes, the closed transports among it where `disconnected` asks them.
+fn written(registry: &StatsRegistry, disconnected: bool) -> String {
     let mut doc = String::new();
     registry
         .clone()
@@ -43,7 +48,7 @@ fn document(registry: &StatsRegistry) -> String {
         .encode_metrics(
             &mut doc,
             MetricsQuery {
-                disconnected: true,
+                disconnected,
                 ..MetricsQuery::default()
             },
         );
@@ -160,9 +165,68 @@ fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
     );
 }
 
-/// A session whose config keeps no registry reads none, whatever its links count. The CONTROL is
-/// the same session's link, which is up and carried the put. Turned red by a registry kept for a
-/// session no admin space reads.
+/// A link dialled again after a loss counts from nothing, and the session's total keeps what the
+/// lost link counted: one put on each link reads as one on the transport that is up and two in
+/// all. The CONTROL is the read between the link's coming up again and its put, in which the new
+/// transport counted none and the total is still one. Turned red by a link that counts into the
+/// partition of the one before it, or by a loss that drops what the link counted.
+#[test]
+fn a_link_dialled_again_counts_from_nothing_beside_what_the_lost_one_counted() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        stats: counted(),
+        ..config
+    }));
+    let heard = |router: &StandIn| router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/b"));
+    let read = |disconnected| {
+        let registry = engine.stats_registry().expect("the registry is kept");
+        sent_under(&written(&registry, disconnected), FILTER)
+    };
+    let most = |counts: &[String]| {
+        counts
+            .iter()
+            .map(|count| count.parse::<u64>().expect("a count"))
+            .max()
+    };
+    put(&engine, "demo/b");
+    sim.steps_until(&engine, 10, "the first router to receive the put", || {
+        heard(&router)
+    });
+    let first = read(false);
+    assert_eq!(most(&first), Some(1), "CONTROL: the first link's put");
+
+    router.send(Command::Close);
+    drop(router);
+    sim.reads_until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let router = sim.stand_in(CatchAll::Held);
+    sim.steps_with_time(&engine, 1, "the link to be dialled again", || {
+        !engine.peer_identities().is_empty()
+    });
+    assert_eq!(
+        most(&read(false)).unwrap_or(0),
+        0,
+        "CONTROL: the new link has sent nothing"
+    );
+    assert_eq!(most(&read(true)), Some(1), "CONTROL: the lost link's put");
+
+    put(&engine, "demo/b");
+    sim.steps_until(&engine, 10, "the second router to receive the put", || {
+        heard(&router)
+    });
+    assert_eq!(most(&read(false)), Some(1), "the new link's own put");
+    assert_eq!(most(&read(true)), Some(2), "the puts of both links");
+}
+
+/// A session whose config keeps no registry reads none, and its link, which no read of one asks,
+/// keeps no partition of one, while its wire counters count. The CONTROLS are the same session's
+/// link, which is up and carried the put, and the partition of a session that keeps the registry,
+/// which holds its link. Turned red by a registry kept for a session no admin space reads, or a
+/// partition made for its link.
 #[test]
 fn a_session_that_keeps_no_registry_reads_none() {
     let sim = Sim::new(SEED);
@@ -183,6 +247,31 @@ fn a_session_that_keeps_no_registry_reads_none() {
         "CONTROL: the link is up"
     );
     assert!(engine.stats_registry().is_none());
+    assert_eq!(
+        engine.link_partitions(),
+        [TransportMetrics::default()],
+        "the one link keeps no partition"
+    );
+    let sent = engine.transport_stats().tx;
+    assert!(
+        sent.n_msgs_total() > 0 && sent.bytes > 0,
+        "the link's wire counters count: {sent:?}"
+    );
+
+    let kept = Sim::new(SEED);
+    let _router = kept.stand_in(CatchAll::Held);
+    let keeps = kept.open(kept.config().with(|config| CoopConfig {
+        stats: counted(),
+        ..config
+    }));
+    kept.steps_until(&keeps, 10, "the link to come up", || {
+        !keeps.peer_identities().is_empty()
+    });
+    assert_ne!(
+        keeps.link_partitions(),
+        [TransportMetrics::default()],
+        "CONTROL: a registry's link has its partition"
+    );
 }
 
 /// The open links of each protocol the document counts.

@@ -11284,6 +11284,20 @@ fn dial_refusal(why: OpenError, partial: bool) -> OpenError {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
+    /// Whether the session keeps the registry its links' partitions are read into
+    /// ([`SessionStats::registry`]), which only an admin space reads.
+    #[cfg(feature = "transport-stats")]
+    fn keeps_registry(&self) -> bool {
+        #[cfg(feature = "admin-space")]
+        {
+            self.face_stats.is_some()
+        }
+        #[cfg(not(feature = "admin-space"))]
+        {
+            false
+        }
+    }
+
     /// Have the next let-go publish the verdicts whatever it reads their inputs at: what a write of
     /// a filter's row that its word or a prepared put reads (its plain way, its set, its node) asks.
     fn republish(&self) {
@@ -18181,6 +18195,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .n_dropped
             .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
         report
+    }
+
+    /// The registry partition of each link up, as a read of the registry asks it of the link.
+    #[cfg(all(test, feature = "transport-stats", feature = "admin-space"))]
+    pub(crate) fn link_partitions(&self) -> Vec<wz_session_core::stats_registry::TransportMetrics> {
+        self.live_to_send().map_or_else(Vec::new, |core| {
+            core.0
+                .up_wires_at()
+                .filter_map(|(_, wire)| {
+                    lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
+                        actions.stats_metrics()
+                    })
+                })
+                .collect()
+        })
     }
 
     /// The registry of the session's transports as of now, which its admin space's metrics leg is
