@@ -669,32 +669,10 @@ pub unsafe extern "C" fn z_encoding_equals(
     left: *const z_loaned_encoding_t,
     right: *const z_loaned_encoding_t,
 ) -> bool {
-    let in_pieces = |ptr| encoding_state(ptr).is_some_and(EncodingState::schema_in_pieces);
-    if !crate::bytes::LENDS_PIECES || !(in_pieces(left) || in_pieces(right)) {
-        return encoding_view(left) == encoding_view(right);
-    }
-    same_in_pieces(left, right)
-}
-
-/// Whether two encodings, one of whose schemas is lent in pieces, are equal: the schemas compared
-/// where their pieces lie, with no copy. Out of line: only an encoding of a held sample or a
-/// cached reply reaches it.
-#[inline(never)]
-unsafe fn same_in_pieces(
-    left: *const z_loaned_encoding_t,
-    right: *const z_loaned_encoding_t,
-) -> bool {
-    match (encoding_state(left), encoding_state(right)) {
-        (Some(left), Some(right)) => {
-            left.packed_id == right.packed_id
-                && match (left.schema(), right.schema()) {
-                    (None, None) => true,
-                    (Some(mine), Some(theirs)) => mine.same_bytes(theirs),
-                    _ => false,
-                }
-        }
-        _ => false,
-    }
+    // A schema lent in pieces is copied into this frame to be compared, each side's into a room of
+    // its own, through the one read of the encoding's readers.
+    let (mut mine, mut theirs) = (SchemaRoom::uninit(), SchemaRoom::uninit());
+    read_encoding(left, &mut mine) == read_encoding(right, &mut theirs)
 }
 
 /// Replace an encoding's schema from a NUL-terminated string (pico
@@ -1312,7 +1290,7 @@ mod tests {
     }
 
     /// The longest schema a message carries, lent in pieces as a held sample's or a cached reply's
-    /// is, is read whole in the reader's room and compared where it lies: equal to the same bytes
+    /// is, is read whole in the reader's room and compared from it: equal to the same bytes
     /// in one slice, unequal to bytes that differ in the last of them. Turned red by a room shorter
     /// than `SCHEMA_ROOM`'s bound, or a reader that takes a schema in pieces as none.
     #[test]

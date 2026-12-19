@@ -663,8 +663,8 @@ keeps its schema as a lent payload's words (`EncodingState::schema`). A contiguo
 only in the program's own call, and its failure is that call's return: `z_bytes_to_slice`, a
 clone or keep (`SampleParts::write_kept` lays each part whole), `z_encoding_to_string`,
 `z_encoding_clone` and `zext_publisher_set_metadata` (the schema copied into the call's frame,
-which holds the longest schema a message carries, so it is refused nothing);
-`z_encoding_equals` compares the pieces where they lie; `z_bytes_get_contiguous_view` and
+which holds the longest schema a message carries, so it is refused nothing), and
+`z_encoding_equals` the same, each side into a room of its own; `z_bytes_get_contiguous_view` and
 `zext_encoding_get_parts` refuse a part in pieces with `Z_EINVAL`, as they name one place. The
 key, which `z_loaned_keyexpr_t` reads in one slice, is copied out of its pieces into a frame
 buffer of `MAX_KEYEXPR_BYTES` where it lies across chunks (`advanced::key_in`, the only copy, out
@@ -675,7 +675,7 @@ Deleted: `bytes::lend_runs` and `read_part` (the one flattening body, a block of
 on the session's thread for every held sample and cached reply), `get::lend_parts` and
 `hand_whole`, the advanced subscriber's closure over `lend_runs`; and, in its own last commit, the
 policy `held-payload-pieces`, which has no meaning left. Tests: a reply lent walked lends each part
-in its pieces, joined, compared, cloned, rendered and kept whole (`get`); a held sample handed
+in its pieces, copied, compared, cloned, rendered and kept whole (`get`); a held sample handed
 over chains the same (`pubsub`); a key past the session's limit is not held (`held`).
 
 ### 5.5 PA-5: one limit

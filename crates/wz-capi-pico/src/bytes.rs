@@ -926,33 +926,6 @@ impl ByteBuf {
         Some(unsafe { core::slice::from_raw_parts(self.start.as_ptr(), self.extent) })
     }
 
-    /// Whether the payload holds the same bytes as `other`, read a window at a time from where
-    /// each lies, a chain's pieces among them, with no copy of either joined: the comparison of
-    /// two encodings' schemas where one lies in pieces, which answers for any two and is refused
-    /// nothing.
-    pub(crate) fn same_bytes(&self, other: &Self) -> bool {
-        if self.len() != other.len() {
-            return false;
-        }
-        let (mut mine, mut theirs) = ([0u8; 32], [0u8; 32]);
-        let mut at = 0usize;
-        while at < self.len() {
-            // SAFETY: each window is this frame's, as many bytes as asked for, apart from both
-            // payloads.
-            let (read, also) = unsafe {
-                (
-                    self.copy_to(at, mine.as_mut_ptr(), mine.len()),
-                    other.copy_to(at, theirs.as_mut_ptr(), theirs.len()),
-                )
-            };
-            if read == 0 || read != also || mine.get(..read) != theirs.get(..read) {
-                return false;
-            }
-            at = at.saturating_add(read);
-        }
-        true
-    }
-
     /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` heads, when one
     /// is named: its clone takes a share of that buffer ([`Self::try_clone`]) and copies no byte.
     /// The payload counts no share of its own, so it is never dropped: it is read where its marshal

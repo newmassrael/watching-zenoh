@@ -2095,7 +2095,7 @@ mod tests {
     /// A reply whose payload, attachment and schema its answerer lends along chains of its chunks,
     /// as a cache of the session answers its own get, is lent each as the chain of its pieces, no
     /// byte copied for the call: the payload and the attachment walk in their pieces; the
-    /// encoding's schema is read joined, compared where it lies, cloned and rendered; a reply kept
+    /// encoding's schema is read copied, compared, cloned and rendered; a reply kept
     /// past the call holds each whole; an error lent along a chain is lent the same; and a payload
     /// too long for any block is lent all the same, as nothing copies it. Turned red by a part laid
     /// whole for the call (`lent_marshal`), a marshal that views the sample's slice in place of a
@@ -2187,7 +2187,7 @@ mod tests {
         assert!(schema_pieces > 1, "the schema lent in its pieces");
         assert_eq!(schema_bytes, b"text");
         assert_eq!(joined.as_deref(), Some(&b"text"[..]), "read joined");
-        assert!(same && !other, "compared where its pieces lie");
+        assert!(same && !other, "compared across its pieces");
         let rendered = rendered.expect("a string");
         assert!(rendered.ends_with(b";text"), "rendered with its schema");
         assert_eq!(
