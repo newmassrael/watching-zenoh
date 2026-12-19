@@ -11223,6 +11223,13 @@ mod unicast_transport {
             fn holds_datagram(&self) -> bool {
                 true
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let (actions, _link) = bundle();
@@ -11321,6 +11328,13 @@ mod unicast_transport {
             fn holds_datagram(&self) -> bool {
                 true
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         // Each read over a transport of its own: where a read stopped is the transport's.
@@ -11413,6 +11427,13 @@ mod unicast_transport {
             fn leaves_request(&mut self) -> bool {
                 self.leaves
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let push = crate::push_build::build_push_literal("a/1", b"v")
@@ -11506,6 +11527,13 @@ mod unicast_transport {
             fn holds_datagram(&self) -> bool {
                 true
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let keep_alive = wz_codecs::wire_const::T_MID_KEEP_ALIVE;

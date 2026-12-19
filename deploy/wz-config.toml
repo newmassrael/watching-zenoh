@@ -1342,7 +1342,7 @@ os_needs = []
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering and liveliness-interest-qos. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -12807,6 +12807,39 @@ zenoh-c = "carry"
 zenoh = "carry"
 
 [[policy]]
+id = "closed-entity-key"
+kind = "choice"
+kconfig = "WZ_POLICY_CLOSED_ENTITY_KEY"
+choices = ["take", "keep"]
+default = "take"
+capability = "zenoh-session-rules"
+upstream = "Takes the states of the subscribers and the queryables out of the session at its close, each one's key staying with its handle (`zenoh/src/api/session.rs` @ `let _subscribers = std::mem::take(&mut state.subscribers);`), so an accessor of a handle reads the key it was declared on after the close as before."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: the close tells no peer of any entity under either value.
+wire = "none"
+since = 2
+help = '''
+What the close of a session leaves of the rows of its subscribers, liveliness
+subscribers, liveliness tokens and queryables. `take`, as zenoh-pico does,
+lets go of each row whole, its key with it, so the key accessor of a handle
+kept past the close answers none. `keep`, as zenoh-c does, lets go of each
+row's callback and tells no peer, as `take` does, while the row keeps its key
+and the words the handle's accessor reads until the handle is undeclared or
+dropped, so the accessor answers the key it was declared on after the close
+too. Either value lets go of every callback at the close.
+A build without the zenoh-session-rules capability has only take.
+'''
+
+[policy.original_default]
+# zenoh-pico answers no key once its session is closed
+# (`vendor/zenoh-pico/src/api/api.c` @
+# `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&sub->_zn);`).
+zenoh-pico = "take"
+zenoh-c = "keep"
+
+[[policy]]
 id = "liveliness-interest-keyexprs"
 kind = "choice"
 kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
@@ -13597,6 +13630,7 @@ reply-err-qos = "data-block"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
+closed-entity-key = "take"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -13726,6 +13760,7 @@ reply-err-qos = "data-block"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
+closed-entity-key = "take"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"

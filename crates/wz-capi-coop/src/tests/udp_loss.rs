@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+use wz_capi_port::{FilteredPut, FilteredWrite};
 use wz_session_core::publish_options::PublishOptions;
 
 use super::{open, way_on_host, CatchAll, Router};
@@ -84,7 +84,9 @@ fn a_datagram_links_loss_is_what_its_receivers_socket_dropped() {
             engine.publish_filtered(
                 filter,
                 b"v",
-                FilteredWrite::Bare(BareWrite::of_plain(&params))
+                FilteredWrite::Bare(crate::tests::facts_of(
+                    wz_session_core::publish_options::QosLevels::of_plain(&params)
+                ))
             ),
             FilteredPut::Sent(Ok(0)),
             "a put is answered sent"

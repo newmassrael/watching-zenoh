@@ -369,7 +369,7 @@ mod tests {
         use super::super::test_faces::{add_in, depart_in, let_go_if_spent_in, row_in};
         use super::super::FaceSets;
         use std::sync::{Arc, Mutex};
-        use wz_capi_port::{LivelinessSink, WireKey};
+        use wz_capi_port::LivelinessSink;
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
         use wz_session_core::limit_binding::Quota;
         use wz_session_core::session_tables::KeyForm;
@@ -405,7 +405,6 @@ mod tests {
                 false,
                 KeyForm::default(),
                 crate::engine::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
-                    WireKey::literal().into_anchor(),
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind == LivelinessSampleKind::Delete {
                             into.lock()

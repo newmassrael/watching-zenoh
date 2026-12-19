@@ -8,9 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::lodge::Kept;
 use wz_capi_port::{EntityRow, LivelinessSink, SessionApi, SessionDrive, WireKey};
-use wz_platform::sync::SessionHeld;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::RetractionKey;
 
@@ -108,58 +106,6 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
     });
 }
 
-/// A token's row keeps its key's form in the session's tables (the declaration it is named by,
-/// counted there), not the ABI's key: what the key keeps for its name (a name lodged in a place of
-/// the session's, as an advanced subscriber's detection token's is) is let go of by the
-/// declaration, after it lets go of the session's lock, and nothing of it is left for the close
-/// to let go of under the lock.
-///
-/// # Control
-///
-/// A token row that kept the ABI's key would hold the name past the declaration, which reds the
-/// first assertion, and let it go under the close's lock, which the probe reads as a lock held.
-#[test]
-fn a_tokens_kept_name_is_let_go_of_by_its_declaration_with_no_lock_held() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        struct Probe(Arc<Mutex<Option<bool>>>);
-        impl Drop for Probe {
-            fn drop(&mut self) {
-                *self.0.lock().unwrap() = Some(SessionHeld::any_here());
-            }
-        }
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let dropped = Arc::new(Mutex::new(None));
-        let wire = WireKey::literal().keeping(Kept::shared(Arc::new(Probe(dropped.clone()))));
-        let token = engine
-            .declare_entity_on_wire(
-                "demo/alive/kept",
-                wire,
-                None,
-                wz_capi_port::EntityOrder::token(),
-            )
-            .map(|declared| declared.id)
-            .expect("the engine has liveliness");
-        assert_eq!(
-            *dropped.lock().unwrap(),
-            Some(false),
-            "the declaration let the name go, with no session lock held"
-        );
-        let id = on_wire(&engine, token);
-        sim.reads_until(&engine, "the router to hold the token", || {
-            router.seen(|s| s.tokens == [(id, "demo/alive/kept".to_owned())])
-        });
-
-        SessionDrive::close(&*engine);
-        assert_eq!(
-            *dropped.lock().unwrap(),
-            Some(false),
-            "the close found nothing of the name to let go of"
-        );
-    });
-}
-
 /// A token named by a key expression the program declared holds that declaration while it stands:
 /// the program letting go of the key leaves it declared, and the token's retraction takes it with
 /// it, after the token. The CONTROL is the declaration held by the program alone, which goes as
@@ -182,7 +128,7 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
         assert!(declared(&engine).is_empty(), "CONTROL: let go of, it goes");
 
         let held = engine.acquire_keyexpr("demo/alive").expect("a row is free");
-        let prefix = held.mapping_id();
+        let prefix = crate::tests::held_mapping(&held);
         let token = engine
             .declare_entity_on_wire(
                 "demo/alive/x",

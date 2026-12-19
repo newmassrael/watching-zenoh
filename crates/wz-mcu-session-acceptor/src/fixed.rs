@@ -68,6 +68,13 @@ impl EventSink for AcceptorSink {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.run.borrow_mut().event(event, &mut self.hook);
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// Bytes of the task cell that holds the session's task over the clock `C`: what the task is, as

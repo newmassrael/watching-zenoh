@@ -397,7 +397,7 @@ unsafe fn publisher_put(publisher: &z_owned_publisher_t, null: bool) {
 /// Every put through a publisher declared with an encoding that has a schema, which states no
 /// encoding of its own (null options, then the default ones), carries the declared encoding,
 /// schema and all. Turned red by such a put sent plain, which carries no encoding and reads as the
-/// default (`PublisherQos::plain_way` answering a way for a publisher declared with an encoding).
+/// default (`PublisherBits::plain_way` answering a way for a publisher declared with an encoding).
 #[test]
 fn a_publishers_put_that_states_no_encoding_carries_the_declared_one() {
     let _program = crate::programs::admit();

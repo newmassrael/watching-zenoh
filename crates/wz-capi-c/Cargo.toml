@@ -755,6 +755,10 @@ switch-doors = [
     "wz-capi-coop?/publish-target",
     "wz-capi-coop?/get-to-peer",
     "wz-capi-coop?/atomic-tx",
+    # A publisher's retry and all-or-none form lie in bytes its filter's row keeps, and its links
+    # are read back off the row.
+    "wz-capi-coop?/filter-room",
+    "wz-capi-coop?/set-reads",
 ]
 # The `quic/` link, over the same certificate material as `tls/`: the host's QUIC connections
 # over its UDP sockets (`wz-capi-coop`'s `quic`, quinn-proto under rustls), whose TLS the material of

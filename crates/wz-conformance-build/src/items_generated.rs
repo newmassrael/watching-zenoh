@@ -1353,6 +1353,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "omit",
     ),
     (
+        "closed-entity-key",
+        "WZ_POLICY_CLOSED_ENTITY_KEY",
+        &["take", "keep"],
+        "take",
+    ),
+    (
         "liveliness-interest-keyexprs",
         "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS",
         &["ask", "omit"],
@@ -1546,6 +1552,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_REQUEST_TARGET", "zenoh-session-rules"),
     ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
+    ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSE_TELLS_PEERS", "close-tells-peers"),
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
@@ -1672,6 +1679,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh", "auto-at-zero"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-c", "carry"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh", "carry"),
+    ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-c", "keep"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh-c", "none"),
     ("WZ_POLICY_RETRACTION_NAMING", "zenoh", "none"),
     ("WZ_POLICY_ENTITY_KEY_DECLARATION", "zenoh-c", "zenoh"),

@@ -811,7 +811,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 33] = [
+        const MOVED: [(&str, &str); 34] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -845,9 +845,10 @@ mod tests {
             ("lease-expiry", "after-last-receipt"),
             ("endpoint-pair-rule", "zenoh"),
             ("key-declaration-demand", "south-on-interest"),
+            ("closed-entity-key", "keep"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
-        const ZENOH_SESSION_RULES: [&str; 12] = [
+        const ZENOH_SESSION_RULES: [&str; 13] = [
             "join-sn-resolution",
             "open-initial-sn",
             "link-lease",
@@ -860,6 +861,7 @@ mod tests {
             "request-target",
             "consolidation-numbering",
             "liveliness-interest-qos",
+            "closed-entity-key",
         ];
         let opened = wz_open_plan::open_plan::resolve_policy(None, STANDS_IN_FOR);
         for (id, own) in MOVED {

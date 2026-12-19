@@ -5530,10 +5530,9 @@ fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>)
     }
 }
 
-/// A write filter's ask of each group's members' declarations, its texts borrowed: its key's
-/// declaration and rest are read off the key's wire form against the key
-/// ([`WireKey::names_in`]). Its row keeps no part of it, so only the declaration tells it
-/// ([`Delta::Filter`]).
+/// A write filter's ask of each group's members' declarations, its texts borrowed from the
+/// filter's row, which keeps the id and the name the groups are asked by ([`Delta::Filter`]).
+#[cfg(test)]
 pub(super) type FilterAsk<'a> = wz_session_control::FilterAsk<&'a str>;
 
 pub(super) use wz_session_control::Asked;
@@ -6134,6 +6133,13 @@ mod place_tests {
 
     impl EventSink for Quiet {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// The hand a step's reads are walked into over a sink of events: what the walk reads handed
@@ -6163,6 +6169,14 @@ mod place_tests {
 
         fn takes_another(&mut self) -> bool {
             self.0.takes_another()
+        }
+
+        fn runs_on(&mut self) -> bool {
+            self.0.runs_on()
+        }
+
+        fn takes_units(&mut self, begun: bool) {
+            self.0.takes_units(begun);
         }
     }
 
@@ -6426,6 +6440,13 @@ mod place_tests {
                 self.seen.push(table_of(self.members).members().count());
             }
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// The first beacon of a member of the group, which another session in a place of its own
@@ -6570,6 +6591,13 @@ mod place_tests {
             fn takes_another(&mut self) -> bool {
                 false
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let shell = Shell::new();
@@ -6682,6 +6710,13 @@ mod place_tests {
                     self.0.borrow_mut().push("arrived");
                 }
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let shell = Shell::new();

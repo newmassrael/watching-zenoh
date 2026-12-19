@@ -984,6 +984,9 @@
 "wz-capi-coop:*:e6c8b0f6 queryable" = ""
 "wz-capi-coop:*:e6c8b0f6 tables-on-use" = ""
 
+# A close that keeps each row for its key where the session selects it (`closed-entity-key`).
+"wz-capi-coop:*:e6c8b0f6 zenoh-session-rules" = ""
+
 # The engine's suite where one thread steps the session and its tables take their memory on use,
 # over a runtime plan. Scope `lane`: its tests ran 67 s beside other runs on a 32-core host
 # (2026-12-14).
@@ -6031,13 +6034,6 @@
 # not address and of one it could not reach whole, named and read apart.
 "wz-capi-port:tests:::a443a241" = "wz-capi-port|hook|tests::|"
 "wz-capi-port:tests:::a443a241 publish-targets" = ""
-
-# A key that keeps an object of the ABI's alive past its declaration (`key-anchors`), which the
-# advanced subscriber's host and the Rust API make and a build without them never does: the
-# rest lent from what the key keeps, the anchor that outlives the key, and what the key keeps
-# let go once with it (`tests::a_kept_`, the prefix each such test's name opens with).
-"wz-capi-port:tests::a_kept_:8a8040e5" = "wz-capi-port|hook|tests::a_kept_|"
-"wz-capi-port:tests::a_kept_:8a8040e5 key-anchors" = ""
 
 # An engine's provided answers refuse a rule of a set (`entity-link-rules`) as they refuse a
 # set they cannot honour.

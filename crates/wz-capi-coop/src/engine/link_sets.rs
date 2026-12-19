@@ -130,6 +130,7 @@ pub(super) fn reaches_group(links: RowLinks, row: usize) -> bool {
 }
 
 /// Whether `links` states no set: every link and every group, one no slot names among them.
+#[cfg(any(feature = "push", feature = "group"))]
 pub(super) fn states_no_set(links: RowLinks) -> bool {
     links.admits(FaceLink::UNNAMED)
 }

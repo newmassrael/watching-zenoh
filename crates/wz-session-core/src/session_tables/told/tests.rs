@@ -130,6 +130,8 @@ enum Said<'t> {
     Entity(DeclaredKind, EntityId, Option<&'t str>, bool),
     Ask(EntityId, &'t str),
     Interest(EntityId, &'t str),
+    /// A write filter's ask of the groups alone, by the id and the key it names.
+    Groups(EntityId, &'t str),
     KeyexprGone(ExprId),
     #[cfg(any(
         feature = "declare-subscriber",
@@ -164,8 +166,16 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::Ask(id, key)
     }
 
-    fn interest(interest: FilterInterest<'t>) -> Self {
-        Self::Interest(interest.id, interest.key)
+    fn filter(
+        _: Plane,
+        links: Option<FilterInterest<'t>>,
+        groups: Option<FilterInterest<'t>>,
+    ) -> Option<Self> {
+        match (links, groups) {
+            (Some(interest), _) => Some(Self::Interest(interest.id, interest.key)),
+            (None, Some(ask)) => Some(Self::Groups(ask.id, ask.key)),
+            (None, None) => None,
+        }
     }
 
     fn keyexpr_gone(id: ExprId) -> Self {

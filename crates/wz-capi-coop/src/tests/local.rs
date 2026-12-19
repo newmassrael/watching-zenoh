@@ -1510,10 +1510,18 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                WireKey::literal().declared(),
+            )),
+        );
         // Lifted, the filter holds no write back, so a bare put goes as its row's way says.
         assert!(engine.lift_write_filter(filter), "lifted");
-        let bare = wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
+        let bare = wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+        ));
         assert!(
             matches!(
                 engine.publish_filtered(filter, b"v", bare),
@@ -1537,10 +1545,12 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         });
         assert_eq!(answer, Some(7));
         assert_eq!(takes() - before, 1, "one hold for every step");
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", bare),
-            FilteredPut::NotPlain,
-            "withdrawn"
+        assert!(
+            matches!(
+                engine.publish_filtered(filter, b"v", bare),
+                FilteredPut::Sent(_)
+            ),
+            "withdrawn: sent the general way by its facts"
         );
 
         // The session's own subscriber opens the filter for every destination.

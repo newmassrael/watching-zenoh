@@ -148,10 +148,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => false,
             };
-            // The way the row keeps, read once: what a bare put is sent from, and the head any plain
-            // Put of the filter's entity is written from, one with options among them.
-            let way = row.and_then(|row| row.plain());
-            let head = way.and_then(|way| way.head);
+            // The way the row keeps, read once: what a bare put is sent from, read off the levels
+            // the row's facts word keeps, and the head any plain Put of the filter's entity is
+            // written from, one with options among them.
+            let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
+            let way = row.and_then(|row| row.plain_params());
             let params = match put.by {
                 PutBy::Options(opts) => {
                     #[cfg(feature = "publish-targets")]
@@ -174,23 +175,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     given: Some(params),
                     ..
                 } => params,
-                PutBy::Plain { given: None, rides } => match way {
-                    Some(way) => {
-                        // The caller states how the put rides from the declaration the way was kept
-                        // from: a statement that disagrees would have judged its take by another way.
-                        debug_assert_eq!(
-                            core.engine
-                                .config
-                                .tx_queue
-                                .drops(rides.reliable, rides.congestion),
-                            core.engine.config.tx_queue.drops(
-                                way.params.reliable,
-                                way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-                            ),
-                            "a bare put rides as the way its filter's row keeps"
-                        );
-                        way.params
-                    }
+                // The way is read off the levels the row's facts word keeps, which the put rides
+                // by: one reading of the entity's facts, which nothing judges twice.
+                PutBy::Plain { given: None, .. } => match way {
+                    Some(way) => way,
                     None => return PutGoes::Unsent(Answer::NotPlain),
                 },
             };

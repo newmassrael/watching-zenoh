@@ -336,6 +336,14 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.reads_on()
     }
 
+    fn runs_on(&mut self) -> bool {
+        self.0.runs_on()
+    }
+
+    fn takes_units(&mut self, begun: bool) {
+        self.0.takes_units(begun);
+    }
+
     fn waits(&mut self) {
         self.0.waits();
     }
@@ -647,6 +655,13 @@ mod tests {
         fn reads_on(&self) -> bool {
             !self.closed
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// Turned red by a run that stops after its first unit on an established link, or that
@@ -1417,6 +1432,13 @@ mod tests {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {
             *self.0 += 1;
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// The hand a walk beside the receive made is handed back once the walk is over, with what it
@@ -1516,6 +1538,14 @@ mod tests {
             fn reads_on(&self) -> bool {
                 false
             }
+
+            fn runs_on(&mut self) -> bool {
+                self.host.runs_on()
+            }
+
+            fn takes_units(&mut self, begun: bool) {
+                self.host.takes_units(begun);
+            }
         }
 
         let mut read = FaceRead::new(Rx::holding(3, true), Some(0_usize));
@@ -1562,11 +1592,52 @@ mod tests {
             fn hold(&mut self) {
                 self.0 += 1;
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let mut asked = Asked(0);
         Around(&mut asked).hold();
         assert_eq!(asked.0, 1);
+    }
+
+    /// A take of whole units through a wrapping read runs on and begins and ends as the hand the
+    /// read passes on says, so a run of a peer's units is one take whether a router reads the face.
+    /// Turned red by an `Around` that does not pass `runs_on` or `takes_units` on.
+    #[test]
+    fn a_walk_through_another_hand_takes_units_as_that_hand_says() {
+        struct Runs {
+            runs: bool,
+            takes: [Option<bool>; 2],
+        }
+
+        impl EventSink for Runs {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn runs_on(&mut self) -> bool {
+                core::mem::replace(&mut self.runs, false)
+            }
+
+            fn takes_units(&mut self, begun: bool) {
+                self.takes[usize::from(!begun)] = Some(begun);
+            }
+        }
+
+        let mut runs = Runs {
+            runs: true,
+            takes: [None; 2],
+        };
+        let mut around = Around(&mut runs);
+        around.takes_units(true);
+        assert!(around.runs_on(), "the hand runs on");
+        assert!(!around.runs_on(), "the hand runs on no further");
+        around.takes_units(false);
+        assert_eq!(runs.takes, [Some(true), Some(false)]);
     }
 
     /// A receive whose every datagram is one record lent, a declaration, handed through the walk's
@@ -1680,6 +1751,13 @@ mod tests {
                 crate::driver_loop::Admission::Deliver
             }
         }
+
+        // A test hand: each unit is a take of its own.
+        fn runs_on(&mut self) -> bool {
+            false
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
     }
 
     /// A hand's judgement is asked through the walk, the hand itself the sink the face's receive
