@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay two of the three hosted reds on main since 13619cd1a8 (runs 50486123325 and 50491944490): Layers A3 and A4. The third, the Windows package's notices, is item 3077's; this item takes that fix whole.
+'''
+changes = '''
+- A3 "status=reserved but atom GATES real code: scouting-autoconnect": the inventory entry is active, its COMPLETE reason naming the facade test module coop_autoconnect_tests and Connecting::has_reached (since 0459df2e66).
+- A4: the crossimpl resolver reads "use zenoh_pico_sys as X;" as that crate and follows "use crate::<module>" to the module beside the nearest main.rs, in the script and its wz-verify port, with a selftest case each and the script's digest in retired-scripts.tsv.
+- The same package-notices fix written here was also written by item 3077 ahead; the merge keeps 3077's file.
+'''
+verification = '''
+- Through bx on this tip: audit-catalog-status.sh rc 0, audit-crossimpl-proof.sh rc 0, wz-verify crossimpl_corpus --selftest rc 0, pico_windows_package.py --selftest rc 0.
+- mnemosyne-cli validate-workspace before and after the inventory change: T1 orphan total 14, new +0.
+- Lane: wz-verify crossimpl_corpus tests 7 and clippy -D warnings; both selftests red with the new checks off; static gates rc 0.
+'''
+carry = '''
+- The Windows package build itself runs on the hosted runner only; its selftest stands in locally.
+'''
