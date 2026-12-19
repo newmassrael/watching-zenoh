@@ -21920,7 +21920,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // one on a filter asks nothing.
             core.announce(DeclaredRow::of(watching.handle), legs);
             if let Some(opened) = watching.interest {
-                core.announce(DeclaredRow::of(opened.handle), legs);
+                core.announce(DeclaredRow::of(opened), legs);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):

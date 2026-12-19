@@ -12484,6 +12484,52 @@
       "carry_forward_bullets": [
         "The tokio engine arm (WW) of fanin-engines loses 1 of 200 samples in some rounds; that engine is being retired (tokio exit), so it is recorded, not repaired here."
       ]
+    },
+    "Round 6490": {
+      "decision_summary": "Structural replacement LWIP-coop (stage 2 of the one-engine ruling), design note: the lwIP and FreeRTOS hosts move onto the coop engine's port layer as a third platform module beside os-host and os-zephyr. The note sorts every body of wz-session-lwip into port (existing coop trait impls, moved into wz-link-lwip), delete and test; compares each with zenoh-pico's freertos_lwip by path and needle; names eight places the existing port does not yet meet (G1 to G8) by file and line; lists the second engine's lwIP bodies the replacement deletes and which later stages wait on it. Documents only; no code.",
+      "changes_bullets": [
+        "docs/design/coop-os-lwip-port.md (new); deploy/size-steps/register/LWIP-coop.toml (new row, not-started)."
+      ],
+      "verification_bullets": [
+        "Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: static gates rc 0, size_register_gate --check rc 0. The four images link none of wz-session-lwip, wz-link-lwip and wz-runtime-freertos (cargo tree -i, no match), so their target is 0; the os-lwip image is recorded as not measured (no ledger case and no zenoh-pico freertos_lwip lane yet)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LWIP-coop steps 1 to 3: the port, an lwIP image on the coop engine, and the deletion of wz-session-lwip."
+      ]
+    },
+    "Round 6491": {
+      "decision_summary": "Structural replacement ONE-interest, by deletion: OpenedInterest, a copied record of an interest, is deleted and the interest id is read from its write filter's row; the slot-profile fuzz target, a package that kept its own session slot beside the session's, is deleted. No new type.",
+      "changes_bullets": [
+        "The interest steps b2a2d6bfc9 and f25172035c, the fuzz package deletion 1bd0349b0c, and a conflict-free merge of origin/main 4a87edd171; deploy/fact_owners.json. The slot profile's fuzz target, whose retirement 1bd0349b0c carried, is kept (aaea72bedb, Supersedes its Change-Id): the slot profile retires only after its builds move onto the coop engine (owner ruling of 2026-12-19)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 277d42560b against its one merge base 4a87edd171: every image (nostd, pdef, api, ship) at or below the base, RAM 0 (log sv-int-277d). fact_owner_gate --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: cargo check and clippy of the crates touched rc 0 before the merge. After aaea72bedb: bx cargo check --manifest-path crates/wz-fuzz/session-slot/Cargo.toml --bins rc 0; the four images are those of 277d42560b (the commit changes only the fuzz workspace and gate tables)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "interest stays RED: the rest of its holders is the second engine stack's, carried by the tokio exit."
+      ]
+    },
+    "Round 6492": {
+      "decision_summary": "A late commit's refusal in the region open returned the arena's refusal type where the open now returns its own error, so the build with late committed rows (commit-rows with a region table) failed to compile since the lend's return type changed. The refusal is now the open's arena error, which is what that type names and what the redial test expects; it comes before any engine field is written, so the open still refuses nothing once a part is written.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/open/region.rs: the late commit's refusal wrapped as OpenError::Arena"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-capi-coop with commit-rows, keyexpr-declare-on-interest, event-ring, memory-rows, all targets: E0308 on main, clean on the fix",
+        "the late rows and region memory rows tests (5) and clippy -D warnings in that form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "an existing nondefault leg runs this form unfiltered and should have been red since the lend's return type changed; why it was not seen is to be traced"
+      ]
     }
   },
   "inventory_entries": {
