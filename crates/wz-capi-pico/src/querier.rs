@@ -908,7 +908,8 @@ mod handle_tests {
         let zid = unsafe { crate::zid::z_info_zid(loaned_session) };
         let declare = |key: &str| {
             let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
-            let mut owned = z_owned_querier_t::null_value();
+            // SAFETY: an owned querier is plain words, all zero for the null one.
+            let mut owned: z_owned_querier_t = unsafe { core::mem::zeroed() };
             // SAFETY: every pointer is live; null options are pico's defaults.
             let code = unsafe {
                 z_declare_querier(loaned_session, &mut owned, &caller, core::ptr::null_mut())

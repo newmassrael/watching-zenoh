@@ -67,11 +67,6 @@ use crate::result::{
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
-// The cooperative engine is its own type, so the operations it does not name itself are the
-// trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
-// read by the unstable API.
-#[cfg(any(feature = "advanced", feature = "unstable-api"))]
-use wz_capi_port::SessionApi as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
@@ -2443,7 +2438,7 @@ impl PlainPublisher {
         match session_stamp(
             crate::session::EngineHold::as_ref(engine),
             value.time(),
-            engine.zid(),
+            wz_capi_port::SessionApi::zid(&**engine),
             &mut ts,
         ) {
             // SAFETY: a live local.

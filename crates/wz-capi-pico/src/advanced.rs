@@ -84,9 +84,6 @@ use crate::result::{
 };
 use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-use wz_capi_port::SessionApi as _;
 
 // The miss and its closure are in every build; an advanced subscriber's are these.
 pub use crate::sample_miss::*;
