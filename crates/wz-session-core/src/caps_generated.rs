@@ -53,13 +53,14 @@ const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
 
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
+#[cfg(feature = "commit-rows")]
 pub(super) const OPEN_COMMITTED_ROWS: usize =
     limit(option_env!("WZ_LIMIT_OPEN_COMMITTED_ROWS"), 4294967295);
-// Read by commit-rows alone: a build without it states no value but the default.
+// Only a build with commit-rows has it: one without it states none.
 #[cfg(not(feature = "commit-rows"))]
 const _: () = assert!(
-    OPEN_COMMITTED_ROWS == 4294967295,
-    "OPEN_COMMITTED_ROWS is stated for a build without commit-rows, which reads it nowhere"
+    option_env!("WZ_LIMIT_OPEN_COMMITTED_ROWS").is_none(),
+    "OPEN_COMMITTED_ROWS is stated for a build without commit-rows, which has no such limit"
 );
 pub(super) const MAX_SUBSCRIPTIONS: usize = limit(option_env!("WZ_LIMIT_MAX_SUBSCRIPTIONS"), 100);
 pub(super) const MATCH_MEMO_SLOTS: usize = limit(option_env!("WZ_LIMIT_MATCH_MEMO_SLOTS"), 8);
@@ -136,13 +137,14 @@ pub(super) const MAX_PENDING_LIVELINESS_GETS: usize =
     limit(option_env!("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"), 8);
 pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
+#[cfg(feature = "keyexpr-declare-on-interest")]
 pub(super) const MAX_INBOUND_KEY_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS"), 16);
-// Read by keyexpr-declare-on-interest alone: a build without it states no value but the default.
+// Only a build with keyexpr-declare-on-interest has it: one without it states none.
 #[cfg(not(feature = "keyexpr-declare-on-interest"))]
 const _: () = assert!(
-    MAX_INBOUND_KEY_INTERESTS == 16,
-    "MAX_INBOUND_KEY_INTERESTS is stated for a build without keyexpr-declare-on-interest, which reads it nowhere"
+    option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS").is_none(),
+    "MAX_INBOUND_KEY_INTERESTS is stated for a build without keyexpr-declare-on-interest, which has no such limit"
 );
 pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =
     limit(option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"), 16);
@@ -233,13 +235,14 @@ pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);
 pub(super) const TX_NO_PROGRESS_WINDOW_US: usize =
     limit(option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"), 5000000);
+#[cfg(feature = "tx-expiry-run")]
 pub(super) const TX_EXPIRY_CLOSE_AFTER: usize =
     limit(option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER"), 0);
-// Read by tx-expiry-run alone: a build without it states no value but the default.
+// Only a build with tx-expiry-run has it: one without it states none.
 #[cfg(not(feature = "tx-expiry-run"))]
 const _: () = assert!(
-    TX_EXPIRY_CLOSE_AFTER == 0,
-    "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which reads it nowhere"
+    option_env!("WZ_LIMIT_TX_EXPIRY_CLOSE_AFTER").is_none(),
+    "TX_EXPIRY_CLOSE_AFTER is stated for a build without tx-expiry-run, which has no such limit"
 );
 pub(super) const DATAGRAM_FRAGMENT_BURST: usize =
     limit(option_env!("WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"), 0);
@@ -280,30 +283,33 @@ const _: () = assert!(
     APP_LINK_QUEUE_BYTES >= PICO_MULTICAST_BATCH_BYTES.saturating_add(2),
     "APP_LINK_QUEUE_BYTES is stated under PICO_MULTICAST_BATCH_BYTES plus 2, the least it holds"
 );
+#[cfg(feature = "serialize-quota")]
 pub(super) const SERIALIZE_QUOTA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES"), 0);
-// Read by serialize-quota alone: a build without it states no value but the default.
+// Only a build with serialize-quota has it: one without it states none.
 #[cfg(not(feature = "serialize-quota"))]
 const _: () = assert!(
-    SERIALIZE_QUOTA_BYTES == 0,
-    "SERIALIZE_QUOTA_BYTES is stated for a build without serialize-quota, which reads it nowhere"
+    option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES").is_none(),
+    "SERIALIZE_QUOTA_BYTES is stated for a build without serialize-quota, which has no such limit"
 );
+#[cfg(feature = "event-ring")]
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
-// Read by event-ring alone: a build without it states no value but the default.
+// Only a build with event-ring has it: one without it states none.
 #[cfg(not(feature = "event-ring"))]
 const _: () = assert!(
-    EVENT_RING_SLOTS == 64,
-    "EVENT_RING_SLOTS is stated for a build without event-ring, which reads it nowhere"
+    option_env!("WZ_LIMIT_EVENT_RING_SLOTS").is_none(),
+    "EVENT_RING_SLOTS is stated for a build without event-ring, which has no such limit"
 );
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
 pub(super) const LOG_MESSAGE_BYTES: usize = limit(option_env!("WZ_LIMIT_LOG_MESSAGE_BYTES"), 256);
+#[cfg(feature = "clock-source")]
 pub(super) const CLOCK_SOURCES: usize = limit(option_env!("WZ_LIMIT_CLOCK_SOURCES"), 1);
-// Read by clock-source alone: a build without it states no value but the default.
+// Only a build with clock-source has it: one without it states none.
 #[cfg(not(feature = "clock-source"))]
 const _: () = assert!(
-    CLOCK_SOURCES == 1,
-    "CLOCK_SOURCES is stated for a build without clock-source, which reads it nowhere"
+    option_env!("WZ_LIMIT_CLOCK_SOURCES").is_none(),
+    "CLOCK_SOURCES is stated for a build without clock-source, which has no such limit"
 );
 pub(super) const E2E_SENDER_SLOTS: usize = limit(option_env!("WZ_LIMIT_E2E_SENDER_SLOTS"), 8);
 // Read by e2e-sender-demux alone: a build without it states no value but the default.
