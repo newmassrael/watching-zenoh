@@ -687,7 +687,7 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
     ///
     /// # Safety
     /// The record was laid by [`Self::lay`] of any form (the record is one layout in every form,
-    /// [`RECORD`]), or is zero bytes of a record: a class of no chunk, which no call writes or reads
+    /// `RECORD`), or is zero bytes of a record: a class of no chunk, which no call writes or reads
     /// past its shape, so it may lie in memory nothing writes. It lives as long as the class and
     /// its chunks.
     pub const unsafe fn at(record: NonNull<u8>) -> Self {

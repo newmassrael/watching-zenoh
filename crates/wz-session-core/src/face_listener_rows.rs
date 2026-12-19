@@ -296,7 +296,7 @@ impl<P: FaceListener> ListenerRows<P> {
         }
     }
 
-    /// Undeclare listener `id`: let go of, as [`ListenerGate::retire`] says, when its row still
+    /// Undeclare listener `id`: let go of, as `ListenerGate::retire` says, when its row still
     /// holds it.
     pub fn undeclare(&self, id: usize) {
         if let Some((_, row)) = self.row_of(id) {

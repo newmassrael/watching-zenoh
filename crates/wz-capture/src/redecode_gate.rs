@@ -1646,9 +1646,10 @@ fn every_unit_of_a_compressed_session_reads_again_the_same() {
                 )
             });
         // The arm the unit is for must be the arm that was read: an lz4 body
-        // is decompressed where this build has lz4 and refused where it does not.
+        // is decompressed where the decoder opens lz4 and refused where it does
+        // not, which the decoder's build decides and not this crate's feature.
         match name {
-            "lz4 batch" if cfg!(feature = "compression") => {
+            "lz4 batch" if wz_session_core::passive::OPENS_LZ4_BATCHES => {
                 assert_eq!(last, Some((true, false)), "{name}")
             }
             "lz4 batch" => assert_eq!(last, Some((false, true)), "{name}"),

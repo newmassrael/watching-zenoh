@@ -177,7 +177,7 @@ SECTIONS
     *(.text._RNvNtCs*_15wz_session_core8slot_map19take_first_use_slot .text.unlikely._RNvNtCs*_15wz_session_core8slot_map19take_first_use_slot)
     *(.text._RNvNtCs*_15wz_session_core8slot_map23add_free_first_use_slot .text.unlikely._RNvNtCs*_15wz_session_core8slot_map23add_free_first_use_slot)
     *(.text._RNvNtCs*_15wz_session_core8slot_map8find_row .text.unlikely._RNvNtCs*_15wz_session_core8slot_map8find_row)
-    *(.text._RNvNtCs*_15wz_session_core8slot_map8index_at .text.unlikely._RNvNtCs*_15wz_session_core8slot_map8index_at)
+    *(.text._RNvNtCs*_15wz_session_core8slot_map7word_at .text.unlikely._RNvNtCs*_15wz_session_core8slot_map7word_at)
     *(.text._RNvNtCs*_15wz_session_core8slot_map8next_row .text.unlikely._RNvNtCs*_15wz_session_core8slot_map8next_row)
     *(.text._RNvNtCs*_16wz_runtime_posix3net13fd_waker_wake .text.unlikely._RNvNtCs*_16wz_runtime_posix3net13fd_waker_wake)
     *(.text._RNvNtCs*_16wz_runtime_posix3net14socket_addr_at .text.unlikely._RNvNtCs*_16wz_runtime_posix3net14socket_addr_at)

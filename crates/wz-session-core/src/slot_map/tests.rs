@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{Region, SeqPlace, SetHandle, Static, TestRows, ZeroEmpty};
+use crate::bounded::{Lent, Region, SeqPlace, SetHandle, Static, TestRows, ZeroEmpty};
 use core::cell::Cell;
 use core::ptr::NonNull;
 
@@ -721,9 +721,9 @@ fn a_handle_survives_its_word() {
 fn a_walk_step_s_word_names_the_handle_it_was_made_of() {
     for (at, generation) in [(0, 0), (0, u16::MAX), (MAX_SLOTS - 1, 1), (41, 0x8001)] {
         let handle = RawHandle::at(at, generation).unwrap();
-        let read = RawHandle::of_step(handle.to_bits());
+        let read = RawHandle::of(handle.to_bits());
         assert_eq!(read, handle);
-        assert_eq!((read.place(), read.generation), (at, generation));
+        assert_eq!((read.place(), read.generation()), (at, generation));
     }
     let mut map = Map::<4>::new();
     let a = map.insert(1).unwrap();
@@ -760,10 +760,7 @@ fn the_walk_names_the_last_nameable_slot_and_walks_past_the_next() {
     let mut cursor = MAX_SLOTS - 2;
     let (bits, place) =
         next_row(&meta, rows, 1, &mut cursor, State::Live).expect("the last nameable slot");
-    assert_eq!(
-        Some(RawHandle::of_step(bits)),
-        RawHandle::at(MAX_SLOTS - 1, 7)
-    );
+    assert_eq!(Some(RawHandle::of(bits)), RawHandle::at(MAX_SLOTS - 1, 7));
     assert_eq!(place.as_ptr(), first.as_ptr().wrapping_add(MAX_SLOTS - 1));
     assert_eq!(cursor, MAX_SLOTS);
     assert_eq!(next_row(&meta, rows, 1, &mut cursor, State::Live), None);
@@ -2844,7 +2841,7 @@ mod late {
         drop(map);
     }
 
-    /// A slot whose row's pages the system refuses is not added, by each of the three ways a table
+    /// A slot whose row's pages the system refuses is not added, by each of the two ways a table
     /// adds one: the call is refused as by a full table, nothing of the table or the account moves,
     /// and the next call that the system answers takes the row. Turned red by a way that skips the
     /// commit, or that counts a slot before it.
@@ -2863,13 +2860,11 @@ mod late {
             map.insert([2; 1023]).expect("the table has room");
         }
         assert_eq!((account.waiting(), taken()), (waiting, std::vec![]));
-        let lend = map.lend();
-        for way in 0..3 {
+        for way in 0..2 {
             refuse_after(Some(0));
             let refused = match way {
                 0 => map.insert([3; 1023]).is_err(),
-                1 => map.vacant().is_none(),
-                _ => !map.table_mut().cols.grow(lend),
+                _ => map.vacant().is_none(),
             };
             assert!(refused, "way {way} is refused");
             assert_eq!((map.slots(), map.len()), (held, held), "way {way}");

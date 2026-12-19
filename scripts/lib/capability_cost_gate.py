@@ -61,9 +61,9 @@ builds a library from that profile: `pico-api-coop-nostd` is the Linux twin of t
 like-for-like library (`pico_windows_package.LIKE_PROFILE`), built with the features that lane
 builds it with, resolved from the same profile when the case is built, so the two lanes hold one
 list and not two. The cases of an image's form (`form_case`) take their package, their image and
-their stated features or the profile they read from the form's row of deploy/image_forms.toml,
-which `wz_config.py --write` derives (`wz_config.image_forms_declared`), so no case holds a copy of
-them. The twin is built in the release client's form, which both cases take from one
+their stated features or the profile they read from the form's declaration
+(`wz_config.image_forms_declared`), which deploy/image_forms.toml is written from, so no case holds
+a copy of them; the selftest holds each such case to the file's row. The twin is built in the release client's form, which both cases take from one
 definition (`release_form`), so the twin and the client differ by their features and by the level
 of the image each stands for alone (`Case.image`, `capi_library_build.IMAGES`).
 
@@ -887,10 +887,19 @@ class Case:
     # refuses either list without the other), so a case added to be read by area reaches the ledger
     # in the commit that adds it, and its explain has a case to read.
     ledger: bool = False
-    # The form of deploy/image_forms.toml the case is built in (`form_case`), None for a case
+    # The form of an image the case is built in (`form_case`), None for a case
     # that states its own package and features.
     form: str | None = None
     note: str = field(default="", compare=False)
+
+
+@functools.cache
+def declared_forms() -> dict[str, wz_config.ImageForm]:
+    """The forms of the images by name as `wz_config.image_forms_declared` declares them, which
+    deploy/image_forms.toml is written from. The cases are built from the declaration and not from
+    the file because this module is imported in trees older than the file (dll_lanes.py), and an
+    import that reads a file of the tree fails there."""
+    return {form.name: form for form in wz_config.image_forms_declared()}
 
 
 @functools.cache
@@ -902,14 +911,14 @@ def image_forms() -> dict[str, dict]:
 
 def form_case(case_id: str, lib: str, shape: Callable[[str], Mapping[str, object]],
               max_text: int | None, *, form: str | None = None, **fields) -> Case:
-    """A case built in the form `form` of deploy/image_forms.toml (`image_forms`; the case's own
-    name by default): its package, its stated features or the profile it reads them from, and the
-    `Case` fields `shape` (`nostd_form`, `release_form`) gives its image."""
-    row = image_forms()[form or case_id]
-    profile = row.get("profile")
-    stated = None if profile is not None or row["default_features"] else ",".join(row["features"])
-    return Case(case_id, row["package"], lib, stated, max_text, **shape(row["image"]),
-                features_from=profile, form=row["name"], **fields)
+    """A case built in the form `form` (`declared_forms`; the case's own name by default): its
+    package, its stated features or the profile it reads them from, and the `Case` fields `shape`
+    (`nostd_form`, `release_form`) gives its image."""
+    declared = declared_forms()[form or case_id]
+    stated = (None if declared.profile is not None or declared.features is None
+              else ",".join(declared.features))
+    return Case(case_id, declared.package, lib, stated, max_text, **shape(declared.image),
+                features_from=declared.profile, form=declared.name, **fields)
 
 
 # The extensions of `host-peer-all` zenoh-pico has no switch of whose cost is told apart from the
