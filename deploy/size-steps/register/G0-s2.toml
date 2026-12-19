@@ -11,4 +11,4 @@ owner = "group-join-open-1219"
 # Session::group_step, becomes walk's arm in G0-f, which follows.
 estimate = [300, 750]
 deletes = ["Session::group_turn", "Session::group_look"]
-after = ["G0-s1b"]
+after = ["G0-s1"]

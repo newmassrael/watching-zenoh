@@ -844,7 +844,7 @@ ledger is asked for, `group_life|group_turn|group_step|::seat|group_after|group_
 | `Session::settle_groups` | 3,256 | the open's walk of the groups, the retry, the first turn of each row (`first_group_steps`) | G0-o; the first turn goes with the seat |
 | `GroupFaces::join_group` | 2,620 | the session written in the row's place unopened, the halves, the parameters | the join opens the session it writes where the transport answered |
 | `parse_group_locator` | 1,343 | the endpoint's keys | G0-o walk 1 and WS-2a |
-| `GroupPump::seat` | 1,042 | the session opened at a look once the transport answered, the records made beside it | built with `app-link` alone; elsewhere the join opens it |
+| `GroupPump::seat` | 1,042 | the session opened at a look once the transport answered, the records made beside it | gone: the join opens its session (`open_group_join`), and a look that finds a program's late answer calls the same body |
 | `group_life`'s `group_first`, `group_after`, `group_last` | in its 3,202 | the place held for the seat, the seat, the send part placed after it | the send part placed by the join under the open's lock; the look's seat arm built with `app-link` alone |
 | `group_turn`, `group_look`, `group_step` | 750 | the look before the step | `row_turn`'s order, step then look (section 2.7, probe 2) |
 | `leave_group_rows`, `leave_group_row`, `let_group_go` | 731 | the stop step, the pump let go | the link row's close (section 2.7, probe 3) |
@@ -864,13 +864,13 @@ through the same body the join calls.
    takes the row's place then, so no look is made again for the place: `group_life`,
    `group_first`, `group_moves`, `group_after` and `group_last` are one `group_look`, under one
    take of the session. The seat at a look stays for G0-s1 and G0-s1b.
-1. **G0-s1, the join opens its session.** Where the transport answers at the join
-   (`GroupOpen::Joined`), `join_group` opens the session it wrote (`GroupPlace::open`) and
-   its caller places the send part. The look's seat (`GroupPump::seat`, `group_after`'s
-   seat, `group_last`'s placing, `group_first`'s hold for it) is built with `app-link` alone.
-   **G0-s1b** takes it out of that build too: a program's later answer is the life's pending dial
-   answered, and it opens the session through the body the join calls. With it the seat is gone
-   from every build, so no old path stands beside the new one.
+1. **G0-s1, the join opens its session.** The join's caller opens the session the join wrote, where
+   it lies, under the lock and the slot the join was made under (`open_group_join`): the open's
+   walk of the groups, and a look that joins a lost group again. A program's later answer
+   (`app-transport`) is opened by the look that finds it, through the same body, and one it
+   refuses is given up as one it never answers is. `GroupPump::seat` is gone from every build, so
+   G0-s1b is folded here. A build whose stack answers every join holds no answer under way in
+   the life: no `Asked` stand, no join given up.
 2. **G0-s2, the row's one turn.** With no seat owed before a step, a group's row turns by
    `row_turn` (step, then look); `group_turn` and `group_look` go, and `group_step` is
    `walk`'s arm.

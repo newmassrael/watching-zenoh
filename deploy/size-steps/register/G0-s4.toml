@@ -10,4 +10,4 @@ owner = "group-join-open-1219"
 # reopens a link (lease.c, _zp_multicast_failed_result).
 estimate = [1000, 2600]
 deletes = ["Session::move_group_life", "JoinLife::look"]
-after = ["G0-s1b"]
+after = ["G0-s1"]
