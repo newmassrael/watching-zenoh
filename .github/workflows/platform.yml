@@ -1044,9 +1044,11 @@ jobs:
   #
   # A job of its own and not steps of `capi`, for the reason `capi-examples` is: that job's
   # budget is spent by what it gates, and a cooperative build is a second build of the library.
-  # Observed, not yet gated, as each new program has started: every step is `continue-on-error`
-  # and so is the job; each verdict line in the job summary is the reading, until two
-  # consecutive hosted runs read it green on both hosts.
+  # Observed, as each new program has started: the job is `continue-on-error` and so is every step
+  # but the teardown over tcp/, a GATE since two consecutive hosted runs read it green on all three
+  # hosts (Platform runs 49459499425 and 49922911600, from the job logs). A red teardown fails the
+  # job, and the run too once the job itself is a gate. For every other step the verdict line in
+  # the job summary is the reading, until two consecutive hosted runs read it green on its hosts.
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     needs: plan
@@ -1210,10 +1212,9 @@ jobs:
           echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links" >> "$GITHUB_STEP_SUMMARY"
           [ "$links" = PASS ]
 
-      - name: the cooperative engine's teardown over tcp (observed)
+      - name: the cooperative engine's teardown over tcp (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 30
-        continue-on-error: true
         shell: bash
         run: |
           # Two peers over tcp/ on the loopback exchange round trips, the listening one answering
