@@ -1962,15 +1962,28 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
 #[test]
 fn a_probe_reads_the_lane_the_established_queue_took() {
     let (actions, _link) = bundle();
-    let priority = crate::qos::Priority::DEFAULT;
-    assert_eq!(
-        actions.tx.lane_bytes(priority),
-        usize::MAX,
-        "no lane is bounded before the transport is established"
-    );
+    let priorities = || (0..crate::qos::Priority::NUM as u8).map(crate::qos::Priority::from_wire);
+    for priority in priorities() {
+        assert_eq!(
+            actions.tx.lane_bytes(priority),
+            usize::MAX,
+            "no lane is bounded before the transport is established"
+        );
+    }
     actions.enter_established();
     let shape = actions.tx_queue_shape();
-    assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+    for priority in priorities() {
+        assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+    }
+    // Every priority keeps its own lane where the sizes differ.
+    let mut sized = crate::link::TxQueueShape { qos: true, ..shape };
+    for (size, n) in sized.sizes.iter_mut().zip(1..) {
+        *size = n;
+    }
+    actions.tx.shape_lanes(sized);
+    for priority in priorities() {
+        assert_eq!(actions.tx.lane_bytes(priority), sized.lane_bytes(priority));
+    }
 }
 
 /// The close of an established link waits for its stack as long as the session's keep-alive
