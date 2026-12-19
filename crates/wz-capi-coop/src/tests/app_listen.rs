@@ -1483,6 +1483,66 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A join the program refused after the open leaves the session's counts as they stood while it
+    /// was under way. The group's row takes the next join, which is the session's transport once
+    /// the program reports it. The CONTROL is that join, whose first JOIN the counts hold. Turned
+    /// red by a session opened on a refused join that sends on it, by a refused join retired into
+    /// the counts as a link lost, and by a give-up that leaves the row held
+    /// (`GroupFace::give_up` marking no end read).
+    #[cfg(all(
+        feature = "group",
+        feature = "group-join-retry",
+        feature = "session-counts"
+    ))]
+    #[test]
+    fn a_join_refused_after_the_open_leaves_the_sessions_counts_as_they_were() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                persistence: OpenPersistence {
+                    listen: OpenRetry::For { ms: 60_000 },
+                    ..OpenPersistence::default()
+                },
+                ..config
+            });
+        let engine = match open_with(&sim, &transport, config) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("a join under way refused the open: {refused:?}"),
+        };
+        let counts = || {
+            wz_capi_port::SessionApi::session_counts(&*engine).expect("an open session's counts")
+        };
+        let before = counts();
+
+        let refused = asked.port(group_at);
+        transport.event(refused, ProgramEvent::Closed).unwrap();
+        for _ in 0..2 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        }
+        assert!(
+            !asked.sent_on(refused),
+            "no session ran on the refused join"
+        );
+        assert_eq!(counts(), before, "the refused join counted nothing");
+        assert!(!engine.has_transport());
+
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 2, "the row takes the next join");
+        let again = asked.port(group_at);
+        transport.event(again, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(again) && engine.has_transport());
+        assert!(
+            counts().tx_bytes > before.tx_bytes,
+            "CONTROL: the next join's JOIN is counted"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group whose first join the program reports failed after the open returned is joined
     /// again at the pace of the open's persistence (`OpenPersistence::listen`), as a port
     /// refused after the open is listened on again: not before the first wait, again after it,
