@@ -624,7 +624,6 @@
       "fact": "link-records",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
-        "EngineHalf.groups",
         "EngineHalf.rx_shares"
       ]
     },
@@ -683,6 +682,14 @@
         "GossipRows.nodes",
         "GossipRows.owed",
         "OwedSpace._bytes"
+      ]
+    },
+    {
+      "module": "wz-capi-coop::engine::group",
+      "fact": "link-records",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "GroupRows.rows"
       ]
     },
     {
