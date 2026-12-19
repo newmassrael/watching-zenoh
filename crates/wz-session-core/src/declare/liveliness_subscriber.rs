@@ -3974,16 +3974,23 @@ mod tests {
         reg.register(1, "t/a", false, make_subscriber(sink.clone()))
             .unwrap();
         let mut limits = crate::limits::SessionLimits::defaults();
-        limits
+        // A build that keeps its own key quota alone is held to it, the keys past it made longer.
+        if limits
             .select_max_keyexpr_bytes(crate::limit_binding::Quota::at_most(8))
-            .expect("the build's domain holds a key of eight bytes");
-        reg.limit_peer_keys_to(limits.max_keyexpr_bytes_held());
+            .is_err()
+        {
+            use crate::limit_binding::LimitSpec;
+            assert!(
+                crate::limits::MaxKeyexprBytes::DOMAIN.is_singleton(),
+                "only a build that keeps its own key quota refuses eight bytes"
+            );
+        }
+        let quota = limits.max_keyexpr_bytes_held();
+        let past = "q".repeat(quota.get().most().expect("a key quota is a count of bytes"));
+        let (repeat, new) = (alloc::format!("t/a/{past}"), alloc::format!("t/b/{past}"));
+        reg.limit_peer_keys_to(quota);
 
-        for (id, key) in [
-            (7u64, "t/a"),
-            (7, "t/a/past/the/quota"),
-            (8, "t/b/past/the/quota"),
-        ] {
+        for (id, key) in [(7u64, "t/a"), (7, repeat.as_str()), (8, new.as_str())] {
             reg.dispatch_declare(
                 &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key))),
                 &HashMap::new(),
