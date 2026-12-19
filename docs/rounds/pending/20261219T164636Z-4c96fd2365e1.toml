@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The release image a landing is judged by is the DLL of zenoh-pico's features, host-peer-admin, and not one with extensions on.
+'''
+changes = '''
+The ship image form, its size action and size_verdict.py read one profile as every other image does; the DLL-only judging by shared capabilities and deploy/ship_capabilities.toml are deleted.
+'''
+verification = '''
+size-verdict at the tip against merge-base 0d886102a7: nostd, pdef and api +0, static RAM +0. The ship image reads 623918 bytes where it read 1732318, static RAM 2305 for 3577: another DLL is read, nothing was made smaller. Self-tests of the changed modules and the static gates pass. No crate changes.
+'''
+carry = '''
+The release packages still build the extension profiles; they and their Windows ceilings move in the next steps, the rows for host-peer-admin on Windows to be measured there.
+'''
