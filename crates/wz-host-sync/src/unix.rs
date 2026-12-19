@@ -779,8 +779,9 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
         return None;
     }
     // A kernel built without transparent huge pages refuses the advice, and then has none to give
-    // the block: the answer changes nothing the block is.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // the block: the answer changes nothing the block is. The interpreter has no `madvise`, so
+    // under it the block is mapped unadvised, which it is on such a kernel too.
+    #[cfg(all(any(target_os = "linux", target_os = "android"), not(miri)))]
     // SAFETY: the range is the mapping just made, this call's alone; the advice writes no byte.
     unsafe {
         libc::madvise(at, bytes, libc::MADV_NOHUGEPAGE)
