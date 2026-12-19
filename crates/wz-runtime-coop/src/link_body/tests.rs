@@ -664,15 +664,46 @@ fn a_stream_link_answers_the_tcp_connection_its_stream_read() {
 /// The room a link of the heap profile took on a 64-bit host while each body laid out both
 /// flows, whatever its place carried: `size_of` of the body over each place of the test below,
 /// read off the two-flow body. A build that paces its fragments keeps their queue in the link as well
-/// (`fragment-pacing`), which the size was read without.
-#[cfg(all(target_pointer_width = "64", not(feature = "fragment-pacing")))]
+/// (`fragment-pacing`), which the size was read without, and one whose rules ask a link's interfaces
+/// keeps their names there (`link-interfaces`), as many as the build's limit says.
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "fragment-pacing", feature = "link-interfaces"))
+))]
 const TWO_FLOW_BODY: usize = 448;
+
+/// What a record of a link's ring takes in the ring's book. The size above is held to a ring of
+/// [`HEAP_RING`] records, the heap form's; a build whose conduits each write (`transport-qos`) holds
+/// one for each of them (`RING_RECORDS`).
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "fragment-pacing", feature = "link-interfaces"))
+))]
+const RING_RECORD: usize = 24;
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "fragment-pacing", feature = "link-interfaces"))
+))]
+const HEAP_RING: usize = 3;
+
+/// What a build with `ws/` adds to a link over a place of streams, whatever the link speaks: the
+/// framing is a value of the link's (`StreamFraming::Ws`), with its mask keys, its control frame
+/// and its opening key. The two-flow body named its framing by type and laid out none.
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "fragment-pacing", feature = "link-interfaces"))
+))]
+const WS_FRAMING: usize = if cfg!(feature = "ws") { 368 } else { 0 };
 
 /// A link is no larger than the two-flow body was, over a place of datagram sockets alone, of
 /// streams alone and of both: the one flow lays out the state of the kinds its place carries and
-/// no more. Turned red by a flow that lays out a kind's state for a place that carries none of
-/// it, or one whose datagram link carries a stream's state beside its own.
-#[cfg(all(target_pointer_width = "64", not(feature = "fragment-pacing")))]
+/// no more. The figures are stated, not read off the types, so a type that grows is seen here.
+/// Turned red by a flow that lays out a kind's state for a place that carries none of it, or one
+/// whose datagram link carries a stream's state beside its own.
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "fragment-pacing", feature = "link-interfaces"))
+))]
 #[test]
 fn a_link_is_no_larger_than_the_two_flow_body() {
     use crate::erased_socket::{OneDatagram, OneStream, StackSockets};
@@ -682,10 +713,37 @@ fn a_link_is_no_larger_than_the_two_flow_body() {
     let streams = size_of::<super::LinkBody<OneStream<Stream>>>();
     let both =
         size_of::<super::LinkBody<StackSockets<Datagrams, Stream, crate::stream_link::NoStream>>>();
+    let rings = wz_session_core::tx_ring::RING_RECORDS;
+    let datagram = TWO_FLOW_BODY - RING_RECORD * HEAP_RING + RING_RECORD * rings;
+    let stream = datagram + WS_FRAMING;
     assert!(
-        datagrams <= TWO_FLOW_BODY,
-        "datagram sockets alone: {datagrams}"
+        datagrams <= datagram,
+        "datagram sockets alone: {datagrams} of {datagram}"
     );
-    assert!(streams <= TWO_FLOW_BODY, "streams alone: {streams}");
-    assert!(both <= TWO_FLOW_BODY, "both: {both}");
+    assert!(streams <= stream, "streams alone: {streams} of {stream}");
+    assert!(both <= stream, "both: {both} of {stream}");
+}
+
+/// A link holds each of its parts once and nothing beside them, in every form of the build: its
+/// socket, its two halves, its first failure and the state of one flow. Turned red by a field no
+/// part accounts for, and by a link that holds the states of both flows.
+#[test]
+fn a_link_holds_each_of_its_parts_once() {
+    use crate::erased_socket::{OneDatagram, OneStream, StackSockets};
+    use crate::stream_link::{NoStream, StreamFlow};
+    use core::mem::{align_of, size_of};
+
+    fn held<P: crate::erased_socket::PlacedSockets>(place: &str) {
+        let flow = size_of::<StreamFlow<P>>();
+        assert_eq!(flow, StreamFlow::<P>::parts_size(), "a flow over {place}");
+        // The link's own tag, and the room that aligns the flow behind it.
+        assert_eq!(
+            size_of::<super::LinkBody<P>>(),
+            flow + align_of::<StreamFlow<P>>(),
+            "a link over {place}"
+        );
+    }
+    held::<OneDatagram<Datagrams>>("datagram sockets alone");
+    held::<OneStream<Stream>>("streams alone");
+    held::<StackSockets<Datagrams, Stream, NoStream>>("both");
 }

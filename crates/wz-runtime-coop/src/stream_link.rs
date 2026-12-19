@@ -2196,6 +2196,39 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
 
 use stream_state::StreamState;
 
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
+    /// The size of a link that holds each of its parts once and one flow's state: what
+    /// `size_of` must answer, each part read by its type so that a field added is not counted.
+    pub(crate) fn parts_size() -> usize {
+        use core::mem::{align_of, size_of};
+        let carried = |is: bool, size: usize| if is { size } else { 0 };
+        let larger = carried(P::Streams::IS, size_of::<StreamState<C>>())
+            .max(carried(P::Datagrams::IS, size_of::<DatagramPeer>()));
+        // A place of both flows says which the link is, in a tag where the larger leaves no room.
+        let both = P::Streams::IS && P::Datagrams::IS;
+        let state = size_of::<FlowKind<P, C>>();
+        let tag = carried(both, align_of::<FlowKind<P, C>>());
+        assert!(
+            (larger..=larger + tag).contains(&state),
+            "{state} for a flow of {larger}"
+        );
+        let parts: &[usize] = &[
+            size_of::<ErasedSocket<P, C, AnySide>>(),
+            size_of::<RxHalf<C>>(),
+            size_of::<TxHalf<C>>(),
+            size_of::<FirstError<SocketFault>>(),
+            state,
+            #[cfg(feature = "transport-lowlatency")]
+            size_of::<C>(),
+            #[cfg(feature = "link-interfaces")]
+            size_of::<Option<wz_session_core::link::LinkSubject>>(),
+        ];
+        let held = parts.iter().sum::<usize>();
+        held.next_multiple_of(align_of::<Self>())
+    }
+}
+
 /// What a link over a stream or a serial line keeps beside what every link keeps
 /// (`FlowKind::Stream`), apart in a module of its own so that what its close keeps is reached
 /// only under a hold of the link's send half (`TxHold`), as the ring is.
@@ -5227,6 +5260,49 @@ mod tests {
         assert_eq!(Taken::Nothing.refused(), None);
         assert_eq!(Taken::NoRoom.refused(), Some(LinkOpenError::Exhausted));
         assert_eq!(Taken::Gone.refused(), Some(LinkOpenError::Unsupported));
+    }
+
+    /// A stream's state holds one framing, and the framing the state of one kind: of a WebSocket or
+    /// of a serial line, never of both. Turned red by a field of the state no part accounts for, a
+    /// second framing among them, and by a framing that keeps two kinds' state.
+    #[test]
+    fn a_streams_state_holds_one_framing() {
+        use core::mem::{align_of, size_of};
+        type Word = <Cell<bool> as CellFlag>::Word;
+        type State = StreamState<Cell<bool>>;
+
+        let parts: &[usize] = &[
+            size_of::<StreamFraming>(),
+            size_of::<Lost>(),
+            // How long the close waits and when it gives up, whether it began and ended the stream.
+            2 * size_of::<Word>(),
+            2 * size_of::<Cell<bool>>(),
+            #[cfg(feature = "handshake-sieve")]
+            size_of::<ReadingThrough>(),
+            #[cfg(feature = "handshake-sieve")]
+            size_of::<bool>(),
+            #[cfg(feature = "close-tells-peers")]
+            size_of::<u16>(),
+        ];
+        let held = parts.iter().sum::<usize>();
+        assert_eq!(
+            size_of::<State>(),
+            held.next_multiple_of(align_of::<State>())
+        );
+
+        let kinds: &[usize] = &[
+            0,
+            #[cfg(feature = "ws")]
+            size_of::<crate::ws_link::WsFraming>(),
+            #[cfg(feature = "serial")]
+            size_of::<crate::serial_link::SerialFraming>(),
+        ];
+        let largest = kinds.iter().copied().max().unwrap_or(0);
+        let framing = size_of::<StreamFraming>();
+        assert!(
+            framing <= largest + align_of::<StreamFraming>(),
+            "{framing} of {largest}"
+        );
     }
 
     /// A dial and a listener that size no socket refuse an endpoint that states a buffer before
