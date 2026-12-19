@@ -251,7 +251,7 @@ impl<W: WordCell> DueWord<W> {
 
     /// Bring the due down to `due_ms` where that is earlier than the due held: a due to be read
     /// anew stays so, and a due being read is left to be read anew, as a re-arm leaves it.
-    /// Out of line for the reason [`Self::write`] is; a lowering that takes lowers the lender's
+    /// Out of line for the reason `Self::write` is; a lowering that takes lowers the lender's
     /// bound after it, as a write does.
     #[inline(never)]
     pub fn lower(&self, due_ms: u64) {

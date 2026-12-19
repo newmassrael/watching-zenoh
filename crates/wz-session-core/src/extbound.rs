@@ -545,7 +545,7 @@ pub fn wire_legality(
 /// say; any other pair carries all but an Interest for what stands now that asks for more than
 /// tokens, which every receiver drops. A send reads one word of it, the pair's mask of the 17
 /// things a link may be sent ([`InterestSent::place`]), worked out when the crate is built
-/// ([`carried_by`]).
+/// (`carried_by`).
 pub const fn carries_interest(
     own: WhatAmI,
     peer: Option<WhatAmI>,
