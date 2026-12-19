@@ -3612,6 +3612,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 }
 
+#[cfg(feature = "queryable")]
+wz_session_core::thin_fn_mut! {
+    /// What [`GroupPush::answer`] hands the sink a member's query is answered through: a thin
+    /// callback, so each answer's closure is one body in the image and not a second copy behind a
+    /// vtable's `call_once`.
+    pub(super) struct WithSink: FnMut(sink: &dyn ResponseSink);
+}
+
 /// What a send to a group writes its messages through: the group's send part (`GroupTx`), as a
 /// hold of the group's row's send place reaches it where the read steps each face itself
 /// (`direct::FaceTx::tell_group`), or as the group's join holds it where each face's session is a
@@ -3650,7 +3658,7 @@ pub(super) trait GroupPush {
 
     /// Hand `f` the sink a member's query is answered through, which sends each answer at once.
     #[cfg(feature = "queryable")]
-    fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink));
+    fn answer(&self, f: WithSink<'_>);
 
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it left its query's row
     /// (`GroupTx::offer_final`).
@@ -3702,8 +3710,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     #[cfg(feature = "queryable")]
-    fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
-        f(&MulticastReplySink::new(
+    fn answer(&self, mut f: WithSink<'_>) {
+        f.call(&MulticastReplySink::new(
             StageReplies(self),
             self.stage().declare_form(),
             self.stage().err_form(),

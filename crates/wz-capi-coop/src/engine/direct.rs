@@ -131,10 +131,14 @@ use super::room_wait::GroupsSent;
 
 mod row_site;
 
-/// What a put sends on one face under the hold of its send place, lent to a walk that is one body
-/// for whichever put it is.
 #[cfg(all(wz_face_places, feature = "push"))]
-type LentLeg<'s, C, L> = dyn FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + 's;
+wz_session_core::thin_fn_mut! {
+    /// What a put sends on one face under the hold of its send place, lent to a walk that is one
+    /// body for whichever put it is: a thin callback, so each put's leg is one body in the image
+    /// and not a second copy behind a vtable's `call_once`.
+    pub(super) struct LentLeg<C, L>: FnMut(tx: LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>
+    where [L: CoopLinks + 'static, C: ClockSource + Clone + 'static];
+}
 
 pub(super) use row_site::PlaceKey;
 pub(super) use row_site::RowSite;
@@ -15525,9 +15529,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
-        leg: &mut LentLeg<'_, C, L>,
+        mut leg: LentLeg<'_, C, L>,
     ) -> Result<usize, FanoutError> {
-        self.walk_face_legs(droppable, whole, reached, again, leg)
+        self.walk_face_legs(droppable, whole, reached, again, &mut |tx| leg.call(tx))
     }
 
     /// The first pass of a droppable publish under `held-publish-drop = every-face`

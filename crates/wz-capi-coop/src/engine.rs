@@ -21133,12 +21133,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply = replay::Answer {
             link: reply,
             group: |push: &dyn group::GroupPush| {
-                push.answer(&mut |sink| {
+                push.answer(group::WithSink::new(&mut |sink| {
                     if !raised.get() {
                         raised.set(sink.hold_replies());
                     }
                     sink.send_reply_parts(*parts);
-                });
+                }));
             },
         };
         let refused = core::cell::Cell::new(None);
@@ -21421,7 +21421,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     direct::OwedOn::Group(push),
                     wz_session_core::session_actions::RoomAsk::Tries,
                 );
-                push.answer(&mut |sink| sink.release_replies(replies));
+                push.answer(group::WithSink::new(&mut |sink| {
+                    sink.release_replies(replies)
+                }));
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {
@@ -21473,12 +21475,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let end = replay::Answer {
             link: end,
             group: |push: &dyn group::GroupPush| {
-                push.answer(&mut |sink| {
+                push.answer(group::WithSink::new(&mut |sink| {
                     if let Some(qos) = owes.take() {
                         sink.send_response_final(rid, qos);
                     }
                     sink.release_replies(replies);
-                });
+                }));
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {

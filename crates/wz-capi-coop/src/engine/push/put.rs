@@ -3282,7 +3282,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     whole,
                     reached,
                     again.map(Again::faces),
-                    &mut on,
+                    direct::LentLeg::new(&mut on),
                 );
                 if pass.is_err() {
                     outcome = pass;
@@ -3544,7 +3544,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Ok(0)
         };
-        let pass = self.walk_lent_legs(dropping, false, reached, None, &mut reserve);
+        let pass = self.walk_lent_legs(
+            dropping,
+            false,
+            reached,
+            None,
+            direct::LentLeg::new(&mut reserve),
+        );
         (pass, refused.map_or(Ok(asked), Err))
     }
 
@@ -3581,7 +3587,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             leg.send_under_promise_at(actions, at, promises, pass, rest)
         };
-        self.walk_lent_legs(false, false, reached, Some(on), &mut send)
+        self.walk_lent_legs(
+            false,
+            false,
+            reached,
+            Some(on),
+            direct::LentLeg::new(&mut send),
+        )
     }
 
     /// The rest of an all-or-none put (`Self::atomic_on_faces`), `begun` being what its sends came
