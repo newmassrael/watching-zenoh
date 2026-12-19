@@ -1710,6 +1710,16 @@
 "wz-capi-coop:tests::app_listen:::d0f00013 std" = ""
 "wz-capi-coop:tests::app_listen:::d0f00013 threads" = ""
 
+# A port and a group refused after the open, each tried again at the waits its own endpoint states
+# (`link-times`): the port under `listen-in-background`, the group with `group-join-retry`. No
+# other leg of the module builds either retry beside those waits.
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562" = "wz-capi-coop|hook|tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits|"
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 app-transport" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 group" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 group-join-retry" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 link-times" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 listen-in-background" = ""
+
 # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
 # once, each under its policy and waited for under the policy off (`listen-in-background`,
 # `accept-pending-close`).

@@ -1000,16 +1000,19 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// [`open_with`] of `config` whose endpoints read the statements `statements`.
-    #[cfg(feature = "link-times")]
+    /// [`open_with`] of `config` under `policy`, whose endpoints read the statements `statements`.
+    #[cfg(all(
+        feature = "link-times",
+        any(feature = "group", feature = "listen-in-background")
+    ))]
     fn open_stating(
         sim: &Sim,
         transport: &Arc<AppTransport>,
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
     ) -> Held {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        let policy = crate::engine::resolve_policy(&config);
         Session::open_made_in(
             links,
             sim.clock(),
@@ -1047,7 +1050,7 @@ mod under_way {
                 .state(group_at, stated)
                 .expect("a lease, a beacon and a count");
             let config = crate::tests::group_stack::member_config(1, group_at);
-            let engine = open_stating(&sim, &transport, config, statements);
+            let engine = open_stating(&sim, &transport, config, statements, background_off());
             let group = asked.port(group_at);
             transport.event(group, ProgramEvent::Connected).unwrap();
             let sent = |asked: &Asked| {
@@ -1072,12 +1075,19 @@ mod under_way {
         assert_eq!(sent_in_a_lease(Some(10)), 10);
     }
 
-    /// A port and a group whose endpoints state the waits between their tries, refused after the
+    /// A port under the session's `listen-in-background` policy, and a group of a build with
+    /// `group-join-retry`, whose endpoints state the waits between their tries, refused after the
     /// open returned, are tried again at those waits, the second longer than the first, and not at
     /// the pace of the open's persistence, whose first wait is 100 ms. The CONTROL is the step a
     /// millisecond before each wait is over. Turned red by a port or a group tried again at the
     /// persistence's pace (`OpenPersistence::listen_next` or the group's life given no statement).
-    #[cfg(feature = "link-times")]
+    #[cfg(all(
+        feature = "link-times",
+        any(
+            feature = "listen-in-background",
+            all(feature = "group", feature = "group-join-retry")
+        )
+    ))]
     #[test]
     fn a_port_and_a_group_refused_are_tried_again_at_their_own_waits() {
         use wz_session_core::link_settings::{LinkRetry, LinkSettings, LinkStatements};
@@ -1086,20 +1096,22 @@ mod under_way {
             listen: OpenRetry::For { ms: 60_000 },
             ..OpenPersistence::default()
         };
-        let port = format!("tcp/{LATE}");
         let tried = [
+            #[cfg(feature = "listen-in-background")]
             (
-                port.clone(),
+                format!("tcp/{LATE}"),
+                background_on(),
                 client_config()
                     .with(|config| CoopConfig {
                         persistence,
                         ..config
                     })
-                    .listen(vec![port]),
+                    .listen(vec![format!("tcp/{LATE}")]),
             ),
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "group-join-retry"))]
             (
                 String::from(crate::tests::group_stack::GROUP),
+                background_off(),
                 crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP).with(
                     |config| CoopConfig {
                         persistence,
@@ -1108,7 +1120,7 @@ mod under_way {
                 ),
             ),
         ];
-        for (endpoint, config) in tried {
+        for (endpoint, policy, config) in tried {
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let mut statements = LinkStatements::new();
@@ -1119,7 +1131,7 @@ mod under_way {
             statements
                 .state(&endpoint, retry)
                 .expect("waits of at least a millisecond");
-            let engine = open_stating(&sim, &transport, config, statements);
+            let engine = open_stating(&sim, &transport, config, statements, policy);
             for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {
                 transport
                     .event(asked.port(&endpoint), ProgramEvent::Closed)

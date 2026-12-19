@@ -485,15 +485,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// The bytes of each holder of a group's state in this session's form, by name: first the
     /// three held apart (the group's row of the table of groups, its row of the read slots and its
     /// send part), then the parts of the group's row.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group-host",
-        feature = "connectivity",
-        target_os = "linux",
-        target_pointer_width = "64",
-        not(feature = "threads")
-    ))]
+    #[cfg(all(test, wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
     pub(crate) const GROUP_HELD_BYTES: [(&'static str, usize); 14] = [
         (
             "group row",
