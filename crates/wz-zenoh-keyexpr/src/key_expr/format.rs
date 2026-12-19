@@ -51,7 +51,9 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{
     convert::{TryFrom, TryInto},
     fmt::{Debug, Display},
+    mem::ManuallyDrop,
     num::NonZeroU32,
+    ptr::NonNull,
 };
 
 use zenoh_result::{bail, zerror, Error, IError, ZResult};
@@ -547,10 +549,54 @@ impl<'s, Storage: IKeFormatStorage<'s>> KeFormatter<'s, Storage> {
 }
 
 /// A [`KeFormat`] that owns its format-string.
-#[derive(Debug)]
 pub struct OwnedKeFormat<Storage: IKeFormatStorage<'static> + 'static = Vec<Segment<'static>>> {
-    _owner: Box<str>,
-    format: KeFormat<'static, Storage>,
+    /// The format-string, held by the pointer a box gave up and not as the box: a box is a unique
+    /// borrow of its bytes, asserted again at each move of the value, and that would end the
+    /// borrows of the format, which are taken from this pointer.
+    owner: NonNull<str>,
+    /// Dropped ahead of the string it borrows (`Drop`).
+    format: ManuallyDrop<KeFormat<'static, Storage>>,
+}
+
+// SAFETY: the string is owned as its box owned it, and only read, so the value may be sent and
+// shared as one holding a `Box<str>` beside its format may.
+unsafe impl<Storage: IKeFormatStorage<'static> + 'static> Send for OwnedKeFormat<Storage> where
+    KeFormat<'static, Storage>: Send
+{
+}
+
+// SAFETY: as `Send`.
+unsafe impl<Storage: IKeFormatStorage<'static> + 'static> Sync for OwnedKeFormat<Storage> where
+    KeFormat<'static, Storage>: Sync
+{
+}
+
+impl<Storage: IKeFormatStorage<'static> + 'static> OwnedKeFormat<Storage> {
+    /// The format-string.
+    fn owner(&self) -> &str {
+        // SAFETY: the string a box gave up, which lives until `Drop` and is never written.
+        unsafe { self.owner.as_ref() }
+    }
+}
+
+impl<Storage: IKeFormatStorage<'static> + Debug + 'static> Debug for OwnedKeFormat<Storage> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OwnedKeFormat")
+            .field("_owner", &self.owner())
+            .field("format", &*self.format)
+            .finish()
+    }
+}
+
+impl<Storage: IKeFormatStorage<'static> + 'static> Drop for OwnedKeFormat<Storage> {
+    fn drop(&mut self) {
+        // SAFETY: the format goes first and is not used again; the string is the box's, which
+        // nothing borrows once the format is gone.
+        unsafe {
+            ManuallyDrop::drop(&mut self.format);
+            drop(Box::from_raw(self.owner.as_ptr()));
+        }
+    }
 }
 
 impl<Storage: IKeFormatStorage<'static> + 'static> core::ops::Deref for OwnedKeFormat<Storage> {
@@ -563,15 +609,21 @@ impl<Storage: IKeFormatStorage<'static> + 'static> core::ops::Deref for OwnedKeF
 impl<Storage: IKeFormatStorage<'static> + 'static> TryFrom<Box<str>> for OwnedKeFormat<Storage> {
     type Error = <KeFormat<'static, Storage> as TryFrom<&'static str>>::Error;
     fn try_from(value: Box<str>) -> Result<Self, Self::Error> {
-        let owner = value;
-        // SAFETY: the format borrows the heap allocation of `owner`, which stays where it is when
-        // the box moves, is never mutated, and is dropped after the format (field order).
-        let format: KeFormat<'static, Storage> =
-            unsafe { core::mem::transmute::<&str, &'static str>(&owner) }.try_into()?;
-        Ok(Self {
-            _owner: owner,
-            format,
-        })
+        let owner = NonNull::from(Box::leak(value));
+        // SAFETY: the bytes the box gave up, which live and are never written until `Drop` lets
+        // them go after the format that borrows them.
+        let text: &'static str = unsafe { owner.as_ref() };
+        match KeFormat::<'static, Storage>::try_from(text) {
+            Ok(format) => Ok(Self {
+                owner,
+                format: ManuallyDrop::new(format),
+            }),
+            Err(error) => {
+                // SAFETY: the box's pointer, which nothing borrows now that no format was made.
+                drop(unsafe { Box::from_raw(owner.as_ptr()) });
+                Err(error)
+            }
+        }
     }
 }
 

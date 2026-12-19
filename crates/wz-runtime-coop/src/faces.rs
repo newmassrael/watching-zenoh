@@ -1018,6 +1018,28 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_TELL);
     }
 
+    /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
+    /// ([`SiteFacts::read_wrote`]), and have `told`, what the read tells of the link next, wait
+    /// for the holder of the link's send half where another has it. That holder holds this place
+    /// and tells what it left as it lets go: the read leaves it a tell, so it wakes the read then
+    /// ([`Self::tell_reader_or_next`]), and the read waits on nothing of the link meanwhile
+    /// ([`ReadFacts::waits_for_buffer`]). A wait for the room the facts still owe would end at
+    /// once on a link with room, and the read would turn again without sleeping while the holder
+    /// waits for a turn to finish its write. A kind no other thread holds, or parts whose holders
+    /// wake no reader, leave `told` as it is.
+    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(
+        &self,
+        mark: WriteMark,
+        link: &L,
+        told: &mut ReadFacts,
+    ) {
+        if self.facts.read_wrote(mark, link) || !Self::TELLS {
+            return;
+        }
+        told.waits_for_buffer = true;
+        self.leave(NEXT_TELL);
+    }
+
     /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
     /// a holder of the place may wait for (the session's), so it waits for nothing: at once when
     /// the place is free now, else by whichever holder has it, as it lets go, the calling thread's
@@ -1328,8 +1350,9 @@ pub struct ReadFacts {
     pub holds_input: bool,
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]), or its reader left what it writes under the
-    /// place to the place's holder to wake it for ([`FaceSite::tell_reader_or_next`]): either way
-    /// no wait on the link ends it, and its read steps it each pass.
+    /// place, or what the holder of the link's send half owes it, to the place's holder to wake it
+    /// for ([`FaceSite::tell_reader_or_next`], [`FaceSite::read_wrote`]): either way no wait on
+    /// the link ends it, and its read steps it each pass.
     pub waits_for_buffer: bool,
     /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
@@ -1879,16 +1902,19 @@ impl SiteFacts {
     }
 
     /// What the read's step of `link`, begun at `mark`, left owed on it ([`Self::wrote`]), as the
-    /// link answers with its send half free ([`SessionDatagramLink::owes_write_if_free`]). While a
-    /// send holds that half nothing is told: the send holds the face's place and tells what it
-    /// left as it lets go, draining to the mark it took as it began. A write counted here for it
-    /// would come after that mark, and the face would look owing after the send wrote every byte:
-    /// its read would then wait for room it has and step a link that brought nothing.
+    /// link answers with its send half free ([`SessionDatagramLink::owes_write_if_free`]), and
+    /// whether it was. While a send holds that half nothing is told: the send holds the face's
+    /// place and tells what it left as it lets go, draining to the mark it took as it began. A
+    /// write counted here for it would come after that mark, and the face would look owing after
+    /// the send wrote every byte: its read would then wait for room it has and step a link that
+    /// brought nothing.
     #[inline]
-    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(&self, mark: WriteMark, link: &L) {
-        if let Some(owes) = link.owes_write_if_free() {
-            self.wrote(mark, owes);
-        }
+    pub fn read_wrote<L: ?Sized + SessionDatagramLink>(&self, mark: WriteMark, link: &L) -> bool {
+        let Some(owes) = link.owes_write_if_free() else {
+            return false;
+        };
+        self.wrote(mark, owes);
+        true
     }
 
     /// Whether the link owes its stack the rest of what it was handed: a write left owed that no
@@ -10144,7 +10170,9 @@ mod tests {
         );
         facts.wrote(facts.write_mark(), false);
         assert!(!facts.owes_write(), "CONTROL: a later drain clears it");
-        read_through(&|mark: WriteMark| facts.read_wrote(mark, &link));
+        read_through(&|mark: WriteMark| {
+            facts.read_wrote(mark, &link);
+        });
         assert!(
             !facts.owes_write(),
             "the read told nothing of a write the send made"
@@ -10154,6 +10182,61 @@ mod tests {
             !facts.owes_write(),
             "CONTROL: a free half tells it owes none"
         );
+    }
+
+    /// A read whose step finds the link's send half held by a send under the place waits for that
+    /// send, not for the link's room: what it tells names no wait on the link, though the place
+    /// still owes the write the send may be making, and the send wakes the reader as it lets go,
+    /// once. CONTROL: a step that finds the half free tells what the link owes and leaves no tell.
+    /// Turned red by a read that still looks to the room (`FaceSite::read_wrote` leaving
+    /// `ReadFacts::waits_for_buffer` unset) or leaves no tell for the holder (`NEXT_TELL`): a
+    /// wait for room ends at once on a link with room, and the read turns again without end.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_read_that_finds_the_send_half_held_waits_for_its_holder_not_for_room() {
+        let sending = Rc::new(Cell::new(false));
+        let (_owner, link) = owning(
+            Sending {
+                sending: Rc::clone(&sending),
+            },
+            (),
+        );
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        assert!(site.hold(read_parts(&told)).is_none());
+        let facts = site.facts();
+        let step = || {
+            let mut read = ReadFacts::default();
+            site.read_wrote(facts.write_mark(), &link, &mut read);
+            facts.tell(read);
+            look_of(facts)
+        };
+        facts.wrote(facts.write_mark(), true);
+        assert_eq!(
+            step(),
+            WireLook::Quiet,
+            "CONTROL: a free half tells it owes none"
+        );
+        assert_eq!(wakes(), 0, "CONTROL: a free half leaves no tell");
+        facts.wrote(facts.write_mark(), true);
+        let send = site.hold_send().expect("a free place is held");
+        sending.set(true);
+        assert_eq!(
+            step(),
+            WireLook::WaitsForBuffer,
+            "a read that met the send waits on nothing of the link"
+        );
+        assert!(
+            facts.owes_write(),
+            "CONTROL: the write owed before the send stays owed"
+        );
+        assert_eq!(wakes(), 0, "nothing told while the send holds the place");
+        sending.set(false);
+        drop(send);
+        assert_eq!(wakes(), 1, "the send woke the reader as it let go");
+        assert_eq!(step(), WireLook::Quiet, "the next step finds the half free");
+        assert_eq!(wakes(), 1, "a step that finds it free leaves no tell");
     }
 
     /// A write left owed while a drain is under way stays owed once the drain ends, and a drain

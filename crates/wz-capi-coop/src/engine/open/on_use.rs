@@ -57,9 +57,7 @@ pub(in crate::engine) fn lend_session<
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
-    #[cfg(feature = "link-admission")] admit: impl FnOnce(
-        wz_session_core::limit_binding::Quota,
-    ) -> Option<Admission<C>>,
+    #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
 ) -> Result<Lent<L, C, Abi>, OpenError> {
     let LendAsks {
         config,
@@ -90,7 +88,7 @@ pub(in crate::engine) fn lend_session<
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
-    let admission = admission_rows(plan.links(), admit)?;
+    let admission = admit(admission_rows(plan.links())?);
     #[cfg(wz_leaders)]
     let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
     // The room of the waits the read makes at once, the plan's count of them, as the claims' room

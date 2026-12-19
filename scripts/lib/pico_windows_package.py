@@ -2205,6 +2205,20 @@ def package_texts(pkg: dict) -> tuple[dict[pathlib.Path, pathlib.Path], list[str
     return texts, problems
 
 
+def core_crates(metadata: dict, root: pathlib.Path) -> frozenset[tuple[str, str]]:
+    """The name and version of each crate of the core whose workspace `metadata` describes, `root`
+    its tree: a member of the workspace, and a path package of the tree's `crates` that is none, as
+    the package slot is (the root manifest's `exclude`: cargo puts no patch in the place of a
+    member). The trees beside `crates` hold other makers' code (`vendor`, `third-party`), and a
+    package's crate patched into the slot lies outside the tree, so each of those keeps its row."""
+    crates = (root / "crates").resolve()
+    members = set(metadata["workspace_members"])
+    return frozenset(
+        (p["name"], p["version"]) for p in metadata["packages"]
+        if p["id"] in members
+        or (p.get("source") is None and pathlib.Path(p["manifest_path"]).resolve().is_relative_to(crates)))
+
+
 def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.Path, ...],
                 first_party: frozenset[tuple[str, str]] = frozenset()) -> tuple[list[dict], list[str]]:
     """One row per third-party package of `ids`, and the problems: a package the manifest list does
@@ -6253,8 +6267,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     own_workspace = workspace.resolve() == ROOT.resolve()
     ext_metadata = metadata if own_workspace else json.loads(run(
         build_normalization.metadata_command(ROOT / "Cargo.toml", target), CRATES))
-    first_party = frozenset((p["name"], p["version"]) for p in ext_metadata["packages"]
-                            if p["id"] in ext_metadata["workspace_members"])
+    first_party = core_crates(ext_metadata, ROOT)
     ext = next((p for p in ext_metadata["packages"]
                 if p["name"] == EXT_CRATE and p["id"] in ext_metadata["workspace_members"]), None)
     if form == "split" and ext is None:
@@ -8869,6 +8882,22 @@ def selftest() -> int:
                "repository's notices, and a published crate of the same name keeps its row",
                problems == [] and [(row["name"], row["version"]) for row in rows] == [("core-crate", "0.2.0")])
         expect("a pipe in a licence cell does not split the table", cell("A | B") == "A \\| B")
+        core_root = pathlib.Path(tmp) / "core-tree"
+        own = {"name": "own", "version": "0.1.0", "id": "own-id", "source": None,
+               "manifest_path": str(core_root / "crates" / "own" / "Cargo.toml")}
+        slot = {"name": "slot", "version": "0.1.0", "id": "slot-id", "source": None,
+                "manifest_path": str(core_root / "crates" / "slot" / "Cargo.toml")}
+        vendored = {"name": "engine", "version": "0.1.0", "id": "engine-id", "source": None,
+                    "manifest_path": str(core_root / "vendor" / "engine" / "Cargo.toml")}
+        patched = {"name": "slot", "version": "0.2.0", "id": "patched-id", "source": None,
+                   "manifest_path": str(core_root / "profile-input" / "slot" / "Cargo.toml")}
+        registry = {"name": "dep", "version": "1.0.0", "id": "dep-id", "source": crates_io,
+                    "manifest_path": str(reg / "dep-1.0.0" / "Cargo.toml")}
+        expect("the core's crates are its members and a crate of its crates directory that is no member, "
+               "and not a vendored crate, a package's crate patched into the slot or a registry's",
+               core_crates({"workspace_members": ["own-id"],
+                            "packages": [own, slot, vendored, patched, registry]}, core_root)
+               == frozenset({("own", "0.1.0"), ("slot", "0.1.0")}))
 
         # A vendored workspace whose crates take their licence from it: the texts are at its root, beside
         # texts of what else it ships, and none is in a crate's own directory.

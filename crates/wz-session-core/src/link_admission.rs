@@ -31,8 +31,6 @@
 //! a link is still being established, is the heap profile's and so is not linked from here: a
 //! build without a heap has no such item for a link to name.
 
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
 use core::cmp::Ordering;
 /// What a session hands its package and takes back when a link taken off a port may take the
 /// place of one held to its node.
@@ -41,6 +39,8 @@ use wz_package_face::{Package, Zid};
 #[cfg(feature = "alloc")]
 use wz_runtime_core::Runtime;
 
+#[cfg(feature = "alloc")]
+use crate::bounded::{At, BoundedVec, Heap, Laid, Lent, SeqsGrow, Storage};
 #[cfg(feature = "alloc")]
 use crate::credential_identity::canonical_zid;
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
@@ -595,9 +595,13 @@ fn rival_says(
 /// A table made with no bound holds a row for every link opened, as upstream's table of
 /// transports does: the node's bounds on its links are then the ones its loop holds, and the
 /// table adds none of its own.
+///
+/// The rows are a table of the policy `P` ([`LinkBookRows`]): the heap's, reserved when the book is
+/// made, or a span of the session's arena its plan laid out, which the book takes nothing of the
+/// heap for.
 #[cfg(feature = "alloc")]
 #[derive(Debug)]
-pub struct LinkBook {
+pub struct LinkBook<P: Storage = Heap> {
     /// The node's own zid in its sixteen-byte form, ranked as the bytes it was made of are
     /// (`zid_bytes`).
     local_zid: [u8; CREDENTIAL_ZID_BYTES],
@@ -608,7 +612,7 @@ pub struct LinkBook {
     /// The rows the table was made with: `links` never holds more, so a bounded table never
     /// grows. An unbounded one holds every link opened.
     rows: Quota,
-    links: Vec<LinkRow>,
+    links: BoundedVec<LinkRow, { usize::MAX }, P>,
     /// Whether every link is judged by the rule above, the node's `link-admission` policy on;
     /// off, only the dial role's link is asked about, and refused by an established link to its
     /// node alone ([`Self::judge_links`]).
@@ -620,35 +624,93 @@ pub struct LinkBook {
     takes_over: Option<TakesOver>,
 }
 
+/// The rows of a [`LinkBook`], none holding a link yet, and how many links they hold at most: a
+/// table of the policy `P`, the heap's ([`Self::reserved`]) or a span an arena's plan laid out
+/// ([`Self::laid`]).
+#[cfg(feature = "alloc")]
+pub struct LinkBookRows<P: Storage = Heap> {
+    most: Quota,
+    links: BoundedVec<LinkRow, { usize::MAX }, P>,
+}
+
+#[cfg(feature = "alloc")]
+impl LinkBookRows<Heap> {
+    /// A row of the heap reserved for each of the `rows` links the node may hold at once, or none
+    /// reserved and none refused when `rows` is no bound.
+    pub fn reserved(rows: Quota) -> Self {
+        let mut links = alloc::vec::Vec::new();
+        links.reserve_exact(rows.most().unwrap_or(0));
+        Self::over(rows, links)
+    }
+
+    /// [`Self::reserved`], or `None` when the heap refuses the rows: what an engine that answers a
+    /// full heap at its open with a refusal makes.
+    pub fn try_reserved(rows: Quota) -> Option<Self> {
+        let mut links = alloc::vec::Vec::new();
+        links.try_reserve_exact(rows.most().unwrap_or(0)).ok()?;
+        Some(Self::over(rows, links))
+    }
+
+    /// The rows of `links`, the heap's room for them, for at most `rows` links.
+    fn over(rows: Quota, links: alloc::vec::Vec<LinkRow>) -> Self {
+        Self {
+            most: rows,
+            links: BoundedVec::from_heap(links),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl LinkBookRows<Lent> {
+    /// The `rows` rows at `at` of `laid`, where the arena's plan laid them out, each of
+    /// [`LinkBook::row_bytes`] on an arena's alignment: the book takes nothing of the heap, and a
+    /// link opened while every row is held has none.
+    pub fn laid(laid: &Laid, at: At, rows: usize) -> Self {
+        Self {
+            most: Quota::at_most(rows),
+            links: laid.table(at, rows),
+        }
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl LinkBook {
     /// The table of the node `local_zid`, whose two crossing links are judged by `order`, the
     /// `link-tie-order` of the node's snapshot, with a row reserved for each of the `rows` links
     /// the node may hold at once, or none reserved and none refused when `rows` is no bound.
     pub fn with_order(local_zid: &[u8], order: LinkTieOrder, rows: Quota) -> Self {
-        let mut book = Self::unreserved(local_zid, order, rows);
-        book.links.reserve_exact(rows.most().unwrap_or(0));
-        book
+        Self::over(local_zid, order, LinkBookRows::reserved(rows))
     }
 
     /// [`Self::with_order`], or `None` when the heap refuses the rows: what an engine that answers
     /// a full heap at its open with a refusal makes.
     pub fn try_with_order(local_zid: &[u8], order: LinkTieOrder, rows: Quota) -> Option<Self> {
-        let mut book = Self::unreserved(local_zid, order, rows);
-        book.links
-            .try_reserve_exact(rows.most().unwrap_or(0))
-            .ok()?;
-        Some(book)
+        LinkBookRows::try_reserved(rows).map(|rows| Self::over(local_zid, order, rows))
     }
 
-    /// The table with none of its rows reserved yet.
-    fn unreserved(local_zid: &[u8], order: LinkTieOrder, rows: Quota) -> Self {
+    /// The bytes each row of the table takes.
+    pub const fn row_bytes() -> usize {
+        core::mem::size_of::<LinkRow>()
+    }
+
+    /// Whether `token` is one [`Self::open`] gave a link it had a row for, and not the token of
+    /// a link opened while every row was held.
+    pub const fn has_row(token: u64) -> bool {
+        token != NO_ROW
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<P: SeqsGrow> LinkBook<P> {
+    /// The table of the node `local_zid`, whose two crossing links are judged by `order`, the
+    /// `link-tie-order` of the node's snapshot, holding its links in `rows`.
+    pub fn over(local_zid: &[u8], order: LinkTieOrder, rows: LinkBookRows<P>) -> Self {
         Self {
             local_zid: zid_bytes(local_zid),
             order,
             next_token: 1,
-            rows,
-            links: Vec::new(),
+            rows: rows.most,
+            links: rows.links,
             judges: true,
             #[cfg(feature = "carries-link-takeover")]
             takes_over: None,
@@ -674,15 +736,10 @@ impl LinkBook {
         self.takes_over = takes_over;
     }
 
-    /// The bytes each row the table reserves takes.
-    pub const fn row_bytes() -> usize {
-        core::mem::size_of::<LinkRow>()
-    }
-
     /// See [`LinkAdmission::open`]. A link opened while every row is held is given a token of no
     /// row, which [`Self::reserve`] and [`Self::confirm`] refuse. A bounded table writes the row in
-    /// the room it reserved, never past it, and is not grown here; a table with no bound grows by
-    /// the row, and gives no row when the heap refuses it.
+    /// the room it was made with, never past it, and is not grown here; a table of the heap with no
+    /// bound grows by the row, and gives no row when the heap refuses it.
     pub fn open(&mut self, dialled: bool) -> u64 {
         self.open_row(dialled, false)
     }
@@ -695,19 +752,11 @@ impl LinkBook {
 
     /// The row of a link `dialled` (or not) that `yields` (or not), as [`Self::open`] writes it.
     fn open_row(&mut self, dialled: bool, yields: bool) -> u64 {
-        let held = self.links.len();
-        if !self.rows.admits(held.saturating_add(1)) {
+        if !self.rows.admits(self.links.len().saturating_add(1)) {
             return NO_ROW;
         }
-        if self.rows.is_unbounded() && self.links.try_reserve(1).is_err() {
-            return NO_ROW;
-        }
-        let Some(row) = self.links.spare_capacity_mut().first_mut() else {
-            return NO_ROW;
-        };
         let token = self.next_token;
-        self.next_token = self.next_token.wrapping_add(1).max(1);
-        row.write(LinkRow {
+        let written = self.links.push_with(|| LinkRow {
             token,
             dialled,
             yields,
@@ -716,9 +765,10 @@ impl LinkBook {
             #[cfg(feature = "transport-multilink")]
             joins: false,
         });
-        // SAFETY: the row past the last one was written just above, within the capacity, which
-        // `held` is below, so the length after it never saturates.
-        unsafe { self.links.set_len(held.saturating_add(1)) };
+        if !written {
+            return NO_ROW;
+        }
+        self.next_token = self.next_token.wrapping_add(1).max(1);
         token
     }
 
@@ -838,7 +888,7 @@ impl LinkBook {
     /// See [`LinkAdmission::release`].
     pub fn release(&mut self, token: u64) {
         if let Some(at) = self.links.iter().position(|link| link.token == token) {
-            self.links.swap_remove(at);
+            self.links.remove(at);
         }
     }
 
@@ -856,12 +906,6 @@ impl LinkBook {
     pub fn rows(&self) -> Quota {
         self.rows
     }
-
-    /// Whether `token` is one [`Self::open`] gave a link it had a row for, and not the token of
-    /// a link opened while every row was held.
-    pub const fn has_row(token: u64) -> bool {
-        token != NO_ROW
-    }
 }
 
 /// A node's [`LinkAdmission`]: a [`LinkBook`] behind the lock the runtime `R` lends the session.
@@ -869,10 +913,13 @@ impl LinkBook {
 ///
 /// The lock is the runtime's own (`Runtime::Mutex`), so the tokio runtime's nodes take a
 /// `std::sync::Mutex` and the cooperative engine the cell it lends its sessions, and the table
-/// is the same in both.
+/// is the same in both. Its rows are of the policy `P`, as the book's are.
 #[cfg(feature = "alloc")]
-pub struct LinkRegistry<R: Runtime> {
-    book: R::Mutex<LinkBook>,
+pub struct LinkRegistry<R: Runtime, P: Storage = Heap>
+where
+    LinkBook<P>: Send + 'static,
+{
+    book: R::Mutex<LinkBook<P>>,
 }
 
 #[cfg(feature = "alloc")]
@@ -892,6 +939,20 @@ impl<R: Runtime> LinkRegistry<R> {
         LinkBook::try_with_order(local_zid, order, rows).map(|book| Self {
             book: R::new_mutex(book),
         })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<R: Runtime, P: SeqsGrow> LinkRegistry<R, P>
+where
+    LinkBook<P>: Send + 'static,
+{
+    /// The admission of the node `local_zid`, judging crossing links by `order`, the
+    /// `link-tie-order` of the node's snapshot, holding its links in `rows` ([`LinkBook::over`]).
+    pub fn over(local_zid: &[u8], order: LinkTieOrder, rows: LinkBookRows<P>) -> Self {
+        Self {
+            book: R::new_mutex(LinkBook::over(local_zid, order, rows)),
+        }
     }
 
     /// The admission judging every link where `judges`, the node's `link-admission` policy, and
@@ -922,7 +983,10 @@ impl<R: Runtime> LinkRegistry<R> {
 }
 
 #[cfg(feature = "alloc")]
-impl<R: Runtime> core::fmt::Debug for LinkRegistry<R> {
+impl<R: Runtime, P: SeqsGrow> core::fmt::Debug for LinkRegistry<R, P>
+where
+    LinkBook<P>: Send + 'static,
+{
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LinkRegistry")
             .field("links", &self.len())
@@ -931,7 +995,10 @@ impl<R: Runtime> core::fmt::Debug for LinkRegistry<R> {
 }
 
 #[cfg(feature = "alloc")]
-impl<R: Runtime> LinkAdmission for LinkRegistry<R> {
+impl<R: Runtime, P: SeqsGrow> LinkAdmission for LinkRegistry<R, P>
+where
+    LinkBook<P>: Send + 'static,
+{
     fn open(&self, dialled: bool) -> u64 {
         R::with_mutex_mut(&self.book, |book| book.open(dialled))
     }
@@ -1159,6 +1226,7 @@ mod tests {
 mod book_tests {
     use super::*;
     use crate::policy::SessionPolicy;
+    use alloc::vec::Vec;
 
     const LOW: [u8; 2] = [0x01, 0x00];
     const HIGH: [u8; 2] = [0x02, 0x00];
@@ -1496,7 +1564,7 @@ mod book_tests {
     #[test]
     fn the_rows_are_reserved_when_the_table_is_made_and_never_grow() {
         let mut node = book(&LOW);
-        let reserved = node.links.capacity();
+        let reserved = node.links.heap_room();
         assert!(reserved >= ROWS, "the rows are reserved up front");
         for _ in 0..3 {
             let tokens: Vec<u64> = (0..ROWS + 2).map(|at| node.open(at % 2 == 0)).collect();
@@ -1505,7 +1573,7 @@ mod book_tests {
                 node.reserve(*token, &zid);
             }
             assert_eq!(node.len(), ROWS, "the links past the rows hold none");
-            assert_eq!(node.links.capacity(), reserved, "the storage never grew");
+            assert_eq!(node.links.heap_room(), reserved, "the storage never grew");
             for token in tokens {
                 node.release(token);
             }
@@ -1635,11 +1703,60 @@ mod book_tests {
             "rows past the address space are refused"
         );
         let mut book = LinkBook::try_with_order(&LOW, order, Quota::at_most(2)).expect("two rows");
-        let room = book.links.capacity();
+        let room = book.links.heap_room();
         assert_ne!(book.open(true), NO_ROW);
         assert_ne!(book.open(false), NO_ROW);
         assert_eq!(book.open(true), NO_ROW, "past its rows");
-        assert_eq!(book.links.capacity(), room, "never grown");
+        assert_eq!(book.links.heap_room(), room, "never grown");
+    }
+
+    /// A book over rows an arena's plan laid out takes links in them and none past them, a row let
+    /// go being the next link's, and takes nothing of the heap. Turned red by an open that writes a
+    /// row anywhere but the span, or a book that counts another room than the rows it was laid.
+    #[test]
+    fn a_book_over_laid_rows_takes_links_in_them_and_none_past_them() {
+        use crate::bounded::{Arena, ARENA_ALIGN};
+        use core::ptr::NonNull;
+
+        /// One block of an arena's memory, aligned as an arena's spans start.
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block {
+            _bytes: [u8; ARENA_ALIGN],
+        }
+
+        let mut memory = [Block {
+            _bytes: [0; ARENA_ALIGN],
+        }; 8];
+        let bytes = core::mem::size_of_val(&memory);
+        assert!(
+            2 * LinkBook::row_bytes() <= bytes,
+            "two rows fit the memory"
+        );
+        let base = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: the blocks are aligned to `ARENA_ALIGN`, hold `bytes` zero bytes and outlive the
+        // arena and the book, which nothing else uses.
+        let arena = unsafe { Arena::over_zeroed(base, bytes) };
+        // SAFETY: the one table asked lies at the arena's start, inside its bytes.
+        let laid = unsafe { Laid::over(&arena) };
+        let order = SessionPolicy::defaults().link_tie_order();
+        let mut book = LinkBook::over(&LOW, order, LinkBookRows::laid(&laid, At::START, 2));
+        assert_eq!(book.rows(), Quota::at_most(2));
+        let first = book.open(true);
+        let second = book.open(false);
+        assert!(LinkBook::has_row(first) && LinkBook::has_row(second));
+        assert_eq!(book.open(true), NO_ROW, "past its rows");
+        assert_eq!(
+            book.links.as_ptr().cast::<u8>(),
+            base.as_ptr().cast_const(),
+            "the rows lie where the plan laid them"
+        );
+        book.release(first);
+        assert_ne!(book.open(true), NO_ROW, "a row let go is the next link's");
+        assert!(
+            book.reserve(second, &HIGH),
+            "the links held are judged as before"
+        );
     }
 
     /// An admission that admits every link and counts what it is asked.

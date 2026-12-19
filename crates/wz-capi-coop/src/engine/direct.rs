@@ -3889,8 +3889,9 @@ impl Drop for ReaderInside<'_> {
     }
 }
 
-/// A place for the claim of each row of the face table (`Claim`), reserved by the open as the
-/// buffer of the reader's waits is and held by the engine for its life. The claim of a face lies in
+/// A place for the claim of each row of the face table (`Claim`), laid out by the open in the
+/// session's arena as the reader's waits are (`ArenaPlan::lay_claims`), or taken of the allocator
+/// at the open where the tables take their memory on use, and held by the engine for its life. The claim of a face lies in
 /// that face's place from the claim to the give-back, reached only by the read that holds the
 /// face's read slot, which the claim itself holds: two reads that lead passes one after another
 /// claim different faces, so they write different places. A pass writes the claims it makes and
@@ -3903,6 +3904,7 @@ pub(super) struct ClaimRoom<L, C, Abi> {
     /// How many places there are, the rows of the face table the open laid out.
     rows: usize,
     /// The places' layout, which their allocation is given back with.
+    #[cfg(wz_on_use)]
     layout: core::alloc::Layout,
     _claims: PhantomData<ClaimsOf<L, C, Abi>>,
 }
@@ -3913,8 +3915,8 @@ pub(super) struct ClaimRoom<L, C, Abi> {
 type ClaimsOf<L, C, Abi> = fn() -> (L, C, Abi);
 
 // SAFETY: a place is reached only by the thread that holds the read slot of its face, through the
-// claim that holds it (`Claims`), and is empty while no read holds a claim; the room itself is an
-// allocation of the engine's, written by nobody past the open.
+// claim that holds it (`Claims`), and is empty while no read holds a claim; the room itself is the
+// engine's, written by nobody past the open.
 #[cfg(wz_leaders)]
 unsafe impl<L, C, Abi> Send for ClaimRoom<L, C, Abi> {}
 
@@ -3925,11 +3927,44 @@ unsafe impl<L, C, Abi> Sync for ClaimRoom<L, C, Abi> {}
 
 #[cfg(wz_leaders)]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> ClaimRoom<L, C, Abi> {
-    /// A place for the claim of each of `rows` rows, at most the build's
-    /// (`crate::arena::MAX_FACE_SETS`), taken of the allocator now; `None` where it refuses
-    /// them.
-    pub(super) fn reserved(rows: usize) -> Option<Self> {
-        let rows = rows.min(crate::arena::MAX_FACE_SETS);
+    /// The bytes of the place of one claim, which a plan lays out a place of for each set of face
+    /// tables (`crate::arena::claim_rows`).
+    pub(super) const CLAIM_BYTES: usize = core::mem::size_of::<Claim<'static, L, C, Abi>>();
+
+    /// The places of the claims of `face_sets` sets (`crate::arena::claim_rows`), at `at` of
+    /// `laid`, where the session's plan laid them out (`ArenaPlan::lay_claims`): the room takes
+    /// nothing of the allocator and gives nothing back, the arena's owner giving the places back
+    /// with the session's image.
+    ///
+    /// # Safety
+    /// The plan of `laid` laid out the places at `at`, `crate::arena::claim_rows(face_sets)` of
+    /// [`Self::CLAIM_BYTES`], for this room alone, and the arena outlives the room.
+    #[cfg(not(wz_on_use))]
+    pub(super) unsafe fn laid(
+        laid: &wz_session_core::bounded::Laid,
+        at: wz_session_core::bounded::At,
+        face_sets: usize,
+    ) -> Self {
+        const {
+            assert!(
+                core::mem::align_of::<Claim<'static, L, C, Abi>>()
+                    <= wz_session_core::bounded::ARENA_ALIGN,
+                "a claim asks for more alignment than an arena's spans start on"
+            )
+        };
+        let rows = crate::arena::claim_rows(face_sets);
+        Self {
+            places: laid.span(at, rows.saturating_mul(Self::CLAIM_BYTES)),
+            rows,
+            _claims: PhantomData,
+        }
+    }
+
+    /// A place for the claim of each of `face_sets` sets (`crate::arena::claim_rows`), taken of
+    /// the allocator now; `None` where it refuses them.
+    #[cfg(wz_on_use)]
+    pub(super) fn reserved(face_sets: usize) -> Option<Self> {
+        let rows = crate::arena::claim_rows(face_sets);
         let layout = core::alloc::Layout::array::<Claim<'_, L, C, Abi>>(rows).ok()?;
         let places = if layout.size() == 0 {
             NonNull::<Claim<'_, L, C, Abi>>::dangling().cast::<u8>()
@@ -3945,11 +3980,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
         })
     }
 
-    /// The bytes [`Self::reserved`] takes for `rows` rows, which an open that is refused them
-    /// names.
-    pub(super) fn bytes(rows: usize) -> usize {
-        core::mem::size_of::<Claim<'_, L, C, Abi>>()
-            .saturating_mul(rows.min(crate::arena::MAX_FACE_SETS))
+    /// The bytes [`Self::reserved`] takes for `face_sets` sets, which an open that is refused
+    /// them names.
+    #[cfg(wz_on_use)]
+    pub(super) fn bytes(face_sets: usize) -> usize {
+        Self::CLAIM_BYTES.saturating_mul(crate::arena::claim_rows(face_sets))
     }
 
     /// The place of the claim of the row `at`, `None` past the rows the room holds.
@@ -3962,7 +3997,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
     }
 }
 
-#[cfg(wz_leaders)]
+#[cfg(all(wz_leaders, wz_on_use))]
 impl<L, C, Abi> Drop for ClaimRoom<L, C, Abi> {
     // Every place is empty: a claim lives within the read that made it, which borrows the engine.
     fn drop(&mut self) {
@@ -5329,10 +5364,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// read off the read's own handles on it (the pump's link and the records' actions), so a
     /// look at the face lends nothing of the place: whether the link owes its stack a write, its
     /// input and its session's state, and, with `listen`, the node it reached, once. The read is
-    /// the facts' one teller (`SiteFacts`): it holds the slot. `took`: whether the step took a
-    /// unit of the link's input, a step that took none leaving none to read at once
-    /// (`ReadFacts::after_step`). Whether the step moved the link's session as the facts told it
-    /// before: established it, ended it or staged its Close, each an event of the face's life.
+    /// the facts' one teller (`SiteFacts`): it holds the slot. A link whose send half another
+    /// holder has leaves the face waiting for that holder (`FaceSite::read_wrote`). `took`:
+    /// whether the step took a unit of the link's input, a step that took none leaving none to
+    /// read at once (`ReadFacts::after_step`). Whether the step moved the link's session as the
+    /// facts told it before: established it, ended it or staged its Close, each an event of the
+    /// face's life.
     /// Nothing while no pump is written. `owes`: the link owes answers it had no room for
     /// (`Session::face_owes`), so it is waited on for its room as well as its input. `stopped`:
     /// its read stops for room (`Session::reads_stop_for_room`), the input it holds left unread,
@@ -5350,7 +5387,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         };
         let link = pump.link();
         let facts = self.site.facts();
-        facts.read_wrote(mark, link);
         let actions = &records.actions;
         // The node a refused handshake's admission was asked about counts as the node its link
         // reached, as the record's own read of it does (`LinkSession::node`). Told before the
@@ -5399,6 +5435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         {
             told.waits_for_buffer = true;
         }
+        self.site.read_wrote(mark, link, &mut told);
         if owes {
             told.waits_for_room = true;
         }
