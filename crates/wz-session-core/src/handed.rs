@@ -67,8 +67,9 @@ impl HandedLimits {
 #[repr(C)]
 pub struct FaceSlots<const WORDS: usize> {
     as_of: u64,
-    /// The words written, the first of the storage: every word past them is no place's.
-    used: usize,
+    /// The words written, the first of the storage: every word past them is no place's. As wide
+    /// as a half of the mark, so the two counts beside it fill one word on every target.
+    used: u32,
     every: bool,
     words: [MaybeUninit<u64>; WORDS],
 }
@@ -88,7 +89,9 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     fn held(&self) -> &[u64] {
         // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most
         // the room, `WORDS`; a `MaybeUninit<u64>` has the layout of a `u64`.
-        unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<u64>(), self.used) }
+        unsafe {
+            core::slice::from_raw_parts(self.words.as_ptr().cast::<u64>(), self.used as usize)
+        }
     }
 
     /// Add place `at`. A place past the set's words marks the set as every face's
@@ -119,7 +122,10 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
         // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most
         // the room, and the set is borrowed alone.
         let held = unsafe {
-            core::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u64>(), self.used)
+            core::slice::from_raw_parts_mut(
+                self.words.as_mut_ptr().cast::<u64>(),
+                self.used as usize,
+            )
         };
         if let Some((word, bit)) = bit_of(at) {
             if let Some(word) = held.get_mut(word) {
@@ -246,13 +252,13 @@ impl<const WORDS: usize> core::fmt::Debug for FaceSlots<WORDS> {
 /// `*used` at most `room`, and nothing else reaches them for the call.
 // Out of line: every set of every width inserts through this one body.
 #[inline(never)]
-unsafe fn insert_bit(used: &mut usize, words: *mut u64, room: usize, at: usize) -> bool {
+unsafe fn insert_bit(used: &mut u32, words: *mut u64, room: usize, at: usize) -> bool {
     let Some((word, bit)) = bit_of(at).filter(|&(word, _)| word < room) else {
         return false;
     };
-    while *used <= word {
+    while *used as usize <= word {
         // SAFETY: `*used` is at most `word`, below `room`, so the word lies in the storage.
-        unsafe { words.add(*used).write(0) };
+        unsafe { words.add(*used as usize).write(0) };
         *used = used.saturating_add(1);
     }
     // SAFETY: `word` is below `*used`, a word written, and below `room`.
