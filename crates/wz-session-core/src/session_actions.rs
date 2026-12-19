@@ -11064,31 +11064,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Every send of a network message at `stage` but a Push's, for the sender that names no way
-    /// to ask for room of its own ([`Self::dispatch_as_asked`]); a Push's one body
-    /// ([`Self::send_put`]) makes the passes itself.
-    // Out of line, and the passes it makes are calls: a pass inlined here was compiled once for
-    // each answer of the owner's on the images that lend.
-    #[cfg(all(wz_data_send, feature = "alloc"))]
-    #[inline(never)]
-    fn dispatch_asked(
-        &self,
-        stage: DispatchStage,
-        message: &crate::transport_tx::OutboundMessage<'_>,
-    ) -> Result<Dispatched, SendWireError> {
-        self.dispatch_as_asked(stage, message)
-    }
-
-    /// `message` sent at `stage`, asking for room as the session's owner named
-    /// ([`Self::asked_pass`]).
+    /// to ask for room of its own; a Push's one body ([`Self::send_put`]) enters the chokepoint
+    /// itself, asking the same way ([`Self::asked_pass`]).
     ///
     /// A send of the caller's own on a session whose owner named another way than
     /// [`RoomAsk::Waits`] is made as that way asks. A typed sender answers `Ok` for a message
     /// that left and maps every pass that did not fail to it, so the probe's `Dispatched::NoRoom`
     /// is answered as the refusal [`SendWireError::NoRoom`] here, where the message is still
     /// unsent, and a chain the probe met goes round as a send that waits.
+    // Out of line, and the passes it makes are calls: a pass inlined here was compiled once for
+    // each answer of the owner's on the images that lend.
     #[cfg(all(wz_data_send, feature = "alloc"))]
-    #[inline(always)]
-    fn dispatch_as_asked(
+    #[inline(never)]
+    fn dispatch_asked(
         &self,
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
@@ -14441,8 +14429,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let message = crate::transport_tx::OutboundMessage::publication(
             priority, reliable, qos, size, class, encode,
         );
+        // The Push enters the chokepoint itself, asking for room as the session's owner named for
+        // a send of the caller's own (`Self::asked_pass`); a chain that a send asking once met
+        // goes round as one that waits.
+        let mut owner_asks = true;
         loop {
-            let sent = self.dispatch_as_asked(stage, &message);
+            let (pass, asked) = self.asked_pass(stage, owner_asks);
+            let sent = match self.dispatch_network_message_in(pass, &message) {
+                Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
+                #[cfg(feature = "transport-fragmentation")]
+                Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
+                    owner_asks = false;
+                    continue;
+                }
+                sent => sent,
+            };
             #[cfg(feature = "transport-batching")]
             let sent = match sent {
                 Ok(sent) if express => self.flush_express(priority).map(|()| sent),
@@ -14473,6 +14474,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Some(sent.map(Probed::of));
             }
             stage = DispatchStage::Fresh;
+            owner_asks = true;
         }
     }
 
