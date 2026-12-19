@@ -6196,14 +6196,9 @@
 "wz-heap:*:0e9d155a" = "wz-heap|hook||"
 "wz-heap:*:0e9d155a commit-rows" = ""
 
-# The build of no heap and no pool, which answers no block whatever is asked.
+# The build of no heap, which answers no block whatever is asked.
 "wz-heap:*:43253f51" = "wz-heap|hook||"
 "wz-heap:*:43253f51 -default" = ""
-
-# The build whose every block is the pool's (`block-pool`): a take answered from the pool the
-# program laid and from no heap, and a value's block given back to it.
-"wz-heap:*:96ae81df" = "wz-heap|hook||"
-"wz-heap:*:96ae81df block-pool" = ""
 
 # What a hosted OS tells a node about its network, and the multicast sockets built from it,
 # which the tokio runtime and the cooperative host both open. The `#iface=` honor (the v4 and
