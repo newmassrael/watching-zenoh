@@ -1135,8 +1135,9 @@ impl ByteBuf {
 
     /// The `len` bytes at `at` in a block of their own, as a payload of one piece: as many of them
     /// as there are, and a string's NUL after them where `terminated`, which the payload does not
-    /// count. The copy an extraction makes (`z_bytes_to_slice`, `z_bytes_to_string`, each in one
-    /// walk of the pieces as zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
+    /// count. The copy a constructor makes of the caller's bytes, an extraction
+    /// (`z_bytes_to_slice`, `z_bytes_to_string`, each in one walk of a chain's pieces as
+    /// zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
     /// An empty string starts at a terminator of the library's, as [`Self::text_of`]'s does.
     #[inline(never)]
     fn copy_range(&self, at: usize, len: usize, terminated: bool) -> Result<Self, NoRoom> {
@@ -1150,9 +1151,19 @@ impl ByteBuf {
         }
         let room = len.checked_add(usize::from(terminated)).ok_or(NoRoom)?;
         let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
-        // SAFETY: a new block, of one holder, with room for `len` bytes of its own, apart from
-        // this payload's.
-        let copied = unsafe { self.copy_to(at, block.contents(), len) };
+        let copied = match self.flat() {
+            // The caller's bytes a constructor copies (`slice_from`) are read here for every
+            // message an application makes, and lie in one piece: they ask for no walk.
+            Some(one) => {
+                let rest = one.get(at..).unwrap_or_default();
+                let run = rest.get(..len).unwrap_or(rest);
+                // SAFETY: a new block, of one holder, with room for `len` bytes of its own.
+                unsafe { block.write(0, run) };
+                run.len()
+            }
+            // SAFETY: as above, the room apart from this payload's bytes.
+            None => unsafe { self.copy_to(at, block.contents(), len) },
+        };
         if terminated {
             // SAFETY: as above, the room counted the terminator after the bytes copied.
             unsafe { block.write(copied, &[0]) };
@@ -4518,6 +4529,49 @@ pub(crate) mod block_tests {
         assert_eq!(joined.as_slice(), b"abcdefgh");
         drop(lent);
         assert_eq!(writer.piece(1), Some(&b"abcdefgh"[..]), "kept copied");
+    }
+
+    /// A copy of a range holds the same bytes whether the payload is one piece or a chain the range
+    /// crosses: from the range's start, as many as there are, none past the end or for no length,
+    /// and a string's NUL after them, which its length leaves out. Turned red by a copy of one
+    /// piece that starts at the piece and not at the range, or that takes the piece's length for
+    /// the range's (`copy_range`).
+    #[test]
+    fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
+        let one = ByteBuf::copy_of(b"abcdef").expect("room");
+        let mut writer = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
+        writer
+            .append(&ByteBuf::copy_of(b"cdef").expect("room"))
+            .expect("room");
+        let chain = writer.finish();
+        assert_eq!((one.pieces(), chain.pieces()), (1, 2), "CONTROL");
+        for (at, len, want) in [
+            (0, 6, &b"abcdef"[..]),
+            (1, 3, b"bcd"),
+            (2, 2, b"cd"),
+            (4, 9, b"ef"),
+            (6, 1, b""),
+            (9, 1, b""),
+            (3, 0, b""),
+        ] {
+            for (buf, terminated) in [(&one, false), (&one, true), (&chain, false), (&chain, true)]
+            {
+                let made = buf.copy_range(at, len, terminated).expect("room");
+                let of = (at, len, buf.pieces(), terminated);
+                assert_eq!(made.as_slice(), want, "{of:?}");
+                if terminated {
+                    // SAFETY: the copy laid a terminator after its bytes, in its own room or the
+                    // library's static, and `made` lives past the read.
+                    let nul = unsafe { *made.start.as_ptr().add(want.len()) };
+                    assert_eq!(nul, 0, "{of:?}");
+                }
+            }
+        }
+        assert_eq!(
+            one.as_slice(),
+            b"abcdef",
+            "the payload copied is left as it was"
+        );
     }
 
     /// A string made of a chain holds the chain's bytes in one piece of a block of its own and a
