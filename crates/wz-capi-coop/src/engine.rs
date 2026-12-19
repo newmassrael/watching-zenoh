@@ -338,8 +338,6 @@ mod direct;
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
 use direct::DirectRow;
-#[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
-use direct::SessionRow;
 // The judgement of what a face's peer sends by the session's ingress rules.
 #[cfg(feature = "interceptors")]
 mod ingress;
@@ -18878,7 +18876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
         // Read with the link lent: the place's hold orders a link's placing after its number.
         direct::DirectRow::lend_actions(face, |actions| {
-            face.reached_by(reached, at).then(|| step(actions))
+            direct::SessionRow::reached_by(face, reached, at).then(|| step(actions))
         })
         .flatten()
     }
@@ -19033,7 +19031,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // Read with the link lent, as a put reads it (`Self::face_leg`): a link the
                         // place was given since the take is not the one the get was decided for.
                         let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                            if !face.reached_by(to, at) {
+                            if !direct::SessionRow::reached_by(face, to, at) {
                                 return None;
                             }
                             if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
