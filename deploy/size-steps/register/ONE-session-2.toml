@@ -13,6 +13,5 @@ owner = "one-owner-1218"
 # through one body, which counts its drop as under way and tells its end for both.
 # Measured at 23b163cef5 against 0d886102a7, less step 1's own move; the tip differs from it by
 # comments. The DLL grows by 52 B, its one release body larger than the two it stands for there.
-estimate = [-52, 532]
 deletes = ["DirectFace::let_go_owned", "DirectFace::let_go_receive"]
 measured = ["nostd=-128", "pdef=-532", "api=-176", "ship=+52"]
