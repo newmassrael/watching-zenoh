@@ -1,25 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `LwipLinks` — the lwIP stack a node's session sockets are bound in.
-//!
-//! The shell (`wz-session-mcu`) opens two kinds of link and names no stack: one that accepts on
-//! a port, one that dials an address. On the heap profile those are the engine's own links over
-//! lwIP's datagram socket (`crate::datagram::LwipIpLinks`), whose sockets are bound in these;
-//! this is the half only lwIP knows: a session socket bound on a port for an acceptor, on a port
-//! lwIP picks for an initiator, out of the image's pool where it declared one.
+//! `LwipLinks`, the lwIP stack a node's session sockets are bound in, is
+//! `wz_link_lwip::links`'s and re-exported here; what stays is what the pump of a heap session
+//! reads a link through.
 
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 use alloc::rc::Rc;
-use core::ops::Deref;
 
-#[cfg(not(feature = "static-link-storage"))]
-use wz_link_lwip::rx_sockets::bind_session_rx;
-use wz_link_lwip::rx_sockets::SessionRxSocket;
-#[cfg(feature = "static-link-storage")]
-use wz_link_lwip::rx_sockets::SessionSocketSource;
-use wz_link_lwip::{LinkError, LwipLink};
-
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+use wz_link_lwip::LwipLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::ip_link::OwnedLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -32,18 +22,8 @@ use wz_runtime_coop::session_drive::SessionDatagramLink;
 use wz_runtime_coop::sync::Shared;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::BoxedLinkDriver;
-use wz_session_core::transport_refusal::LinkOpenError;
 
-/// The handle a [`LwipLinks`] holds the lwIP stack by, unless it is given another:
-/// an `Rc` of the link, or under `session-slot` a reference to a `static` one
-/// (`LwipLink::init_static`), so that nothing a node on that profile opens a link
-/// with is behind a pointer to the heap (fixed-memory step S9c).
-#[cfg(not(feature = "session-slot"))]
-pub type StackHandle = Rc<LwipLink>;
-
-/// See the `Rc` form of this alias.
-#[cfg(feature = "session-slot")]
-pub type StackHandle = &'static LwipLink;
+pub use wz_link_lwip::links::{LwipLinks, StackHandle};
 
 /// What the drive loop reads a session's link through, its sink the link's one owner: a reference
 /// that counts nothing on the link, behind the table of the session's link
@@ -56,72 +36,6 @@ pub type LwipPump = OwnedLink<dyn SessionDatagramLink, OneTask>;
 /// actions, which lets them go after the pump (`wz_runtime_coop::owned_session::OwnedLinkParts`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type LwipLinkParts<C> = OwnedLinkParts<C, dyn BoxedLinkDriver, Shared, LwipPump>;
-
-/// The lwIP stack a node's session sockets are bound in: the network of lwIP's datagram socket
-/// (`crate::datagram::LwipDatagram`).
-///
-/// Generic over the handle `L` it holds the stack by: what a link needs of the stack is a
-/// reference to it, and who owns the stack is the image's business (`Rc` where there is a heap, a
-/// `&'static` where there is not).
-///
-/// `Copy` when its handle is: a stack of the slot profile holds it as the network its sockets
-/// are bound in (`crate::datagram::LwipDatagram`), and that stack is copied.
-#[derive(Clone, Copy)]
-pub struct LwipLinks<L: Deref<Target = LwipLink> + Clone = StackHandle> {
-    link: L,
-    /// Round 3277 (`static-link-storage`) -- where the session sockets this opens
-    /// are bound out of: a `static` pool the image declared, which is what keeps
-    /// each socket's state off the heap.
-    #[cfg(feature = "static-link-storage")]
-    sockets: &'static dyn SessionSocketSource,
-}
-
-impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
-    /// Links over `link`, the witness that lwIP is initialised.
-    #[cfg(not(feature = "static-link-storage"))]
-    pub fn new(link: L) -> Self {
-        Self { link }
-    }
-
-    /// Round 3277 (`static-link-storage`) -- links over `link` that bind each
-    /// session socket they open out of `sockets`, a `static`
-    /// `wz_link_lwip::rx_sockets::SessionRxPool` the image declares. Its capacity
-    /// is the number of sessions' sockets open at once; one open that finds it full
-    /// is `LinkOpenError::Exhausted`, counted by the pool, with nothing allocated
-    /// instead.
-    #[cfg(feature = "static-link-storage")]
-    pub fn new(link: L, sockets: &'static dyn SessionSocketSource) -> Self {
-        Self { link, sockets }
-    }
-
-    /// The stack handle, for a firmware that also pumps lwIP's timers.
-    pub fn link(&self) -> &L {
-        &self.link
-    }
-
-    /// Bind a session socket on `port` (0 asks lwIP for a free one) and hand it over
-    /// bare: what a listener's socket is made of (`Self::bind_listener`), which reads
-    /// and sends for every session it accepts, and what a link of a session that owns its
-    /// own is made over (`crate::datagram::LwipDatagram`).
-    pub fn bind_socket(&self, port: u16) -> Result<SessionRxSocket, LinkOpenError> {
-        // A full pool is the same `Exhausted` a port lwIP refuses is.
-        self.bind_rx(port).map_err(|_| LinkOpenError::Exhausted)
-    }
-
-    /// [`Self::bind_socket`], with lwIP's own word for a refusal.
-    pub(crate) fn bind_rx(&self, port: u16) -> Result<SessionRxSocket, LinkError> {
-        #[cfg(not(feature = "static-link-storage"))]
-        {
-            bind_session_rx(&self.link, port)
-        }
-        // Round 3277 (`static-link-storage`): the socket's state is a cell of the
-        // pool the image handed to `new`.
-        #[cfg(feature = "static-link-storage")]
-        {
-            self.sockets.bind_session_rx(&self.link, port)
-        }
-    }
-}
 
 /// The stack a host test binds in: `LwipLinks::new` on the default profile, and with
 /// `static-link-storage` over a leaked pool of sockets (a test is host code and may allocate; a
@@ -145,297 +59,187 @@ pub(crate) fn test_links(link: Rc<LwipLink>) -> crate::datagram::LwipIpLinks {
     crate::datagram::lwip_ip_links(test_net(link))
 }
 
-#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+#[cfg(all(
+    test,
+    feature = "alloc",
+    not(feature = "session-slot"),
+    feature = "adminspace-write"
+))]
 mod tests {
     use super::*;
+    use alloc::vec;
     use core::net::SocketAddr;
-    use wz_runtime_coop::link_cells::CellRef;
-    use wz_runtime_coop::session_drive::{Locator, SessionLinks};
 
-    /// A port that is taken is refused as exhaustion, which is what makes a dial
-    /// retry and a listener try again, not a panic: the stack's own refusal is
-    /// the stack's to report. It is free again once the end holding it is gone.
-    #[test]
-    fn a_port_already_bound_is_refused_as_exhaustion_and_free_again_once_released() {
-        let (_serial, link) = wz_link_lwip::lwip_test_link();
-        let links = test_links(Rc::new(link));
-        let held = links.open_acceptor(7551).expect("the first bind");
-        std::assert!(
-            matches!(links.open_acceptor(7551), Err(LinkOpenError::Exhausted)),
-            "a second bind of the same port"
-        );
-        drop(held);
-        std::assert!(
-            links.open_acceptor(7551).is_ok(),
-            "the port is free once its end is dropped"
-        );
-    }
+    use wz_runtime_coop::owned_session::HeldKey;
+    use wz_runtime_coop::session_drive::{Locator, SessionDriveConfig, SessionLinks, SessionRole};
+    use wz_runtime_coop::session_runtime::SessionEntropy;
+    use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
+    use wz_session_core::link::LinkEndsText;
+    use wz_session_core::session_init_params::SessionInitParams;
+    use wz_session_core::session_timeouts::SessionTimeouts;
 
-    /// The port's lwIP has no IPv6: an IPv6 locator is refused as one this stack never dials,
-    /// and no socket is bound for it.
-    #[test]
-    fn an_ipv6_locator_is_unsupported_and_binds_no_socket() {
-        fn opens_ipv6<T: SessionLinks>(_: &T) -> bool {
-            T::IPV6
+    use crate::session_drive::{session_actions, spawn_session};
+
+    #[derive(Clone, Default)]
+    struct FrozenClock;
+    impl ClockSource for FrozenClock {
+        fn now_us(&self) -> u64 {
+            0
         }
-        let (_serial, link) = wz_link_lwip::lwip_test_link();
-        let links = test_links(Rc::new(link));
-        std::assert!(
-            !opens_ipv6(&links),
-            "an endpoint read for this stack is read as IPv4 alone"
-        );
-        let v6 = SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 7552));
-        std::assert!(matches!(
-            links.open_initiator(Locator::udp(v6)),
-            Err(LinkOpenError::Unsupported)
-        ));
-        std::assert!(
-            links.open_acceptor(7553).is_ok(),
-            "CONTROL: the stack binds an IPv4 end"
-        );
     }
 
-    /// A link is held by its sink alone: the pump reads the link the sink owns, and the port is
-    /// free again once the sink goes, the pump's reference holding nothing. CONTROL: a second
-    /// bind of the port while the link stands is refused. Turned red by links that count their
-    /// pump, or a sink that leaves its socket bound.
-    #[test]
-    fn an_owned_link_is_let_go_by_its_sink_and_frees_its_port() {
-        let (_serial, link) = wz_link_lwip::lwip_test_link();
-        let links = test_links(Rc::new(link));
-        let held = links.open_acceptor(7571).expect("the first bind");
-        std::assert!(
-            matches!(links.open_acceptor(7571), Err(LinkOpenError::Exhausted)),
-            "CONTROL: a second bind of the same port"
-        );
-        // SAFETY: the copy is read while `held`, which holds its sink, lives.
-        let pumped = unsafe { held.pump().reference() };
-        std::assert!(
-            core::ptr::eq(
-                CellRef::as_ptr(&pumped),
-                core::ptr::from_ref(&**held.sink())
+    /// A deterministic stand-in for a board's TRNG.
+    struct Counting(u8);
+    impl wz_session_core::entropy::EntropySource for Counting {
+        fn try_fill_bytes(
+            &mut self,
+            buf: &mut [u8],
+        ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+            for b in buf {
+                self.0 = self.0.wrapping_add(1);
+                *b = self.0;
+            }
+            Ok(())
+        }
+    }
+
+    /// What `f` reads of the session `key` names, read through `runtime` while the session's
+    /// task keeps its actions.
+    fn read<T, R>(
+        runtime: &CoopRuntime<FrozenClock>,
+        key: wz_runtime_coop::held_gates::SessionKey<T>,
+        f: impl FnOnce(&T) -> R,
+    ) -> R {
+        runtime
+            .held(key)
+            .with(f)
+            .expect("the session's task keeps its actions")
+    }
+
+    fn params(zid: u8) -> SessionInitParams {
+        SessionInitParams {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: [zid; 4].into(),
+            seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+            req_id_res: 2,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+            initial_sn: 0,
+            cookie: vec![],
+            tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::BUILD,
             ),
-            "the pump reads the link the sink owns"
-        );
-        // The pump, a reference, goes with the rest of the opened link here; the sink is kept.
-        let sink = held.into_sink();
-        std::assert!(
-            matches!(links.open_acceptor(7571), Err(LinkOpenError::Exhausted)),
-            "the pump's reference let nothing go"
-        );
-        drop(sink);
-        std::assert!(
-            links.open_acceptor(7571).is_ok(),
-            "the port is free once the sink is dropped"
-        );
+            link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            limits: wz_session_core::limits::SessionLimits::BUILD,
+            cookie_signing_key: wz_session_core::signing_key::SigningKey::new(vec![7u8; 32])
+                .expect("key")
+                .into(),
+            region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+        }
     }
 
-    /// The port's lwIP has no IPv6 and the links carry no stream: an IPv6 dial and a TCP one
-    /// are refused as ones the stack never opens, and bind nothing. CONTROL: the port the refused
-    /// dials named is free for an acceptor. Turned red by links that open what the stack never
-    /// dials.
+    /// The links lwIP opens carry a real handshake: an acceptor bound on a port
+    /// and an initiator towards it, on the loopback, both established, with the
+    /// link's ends named from each side as upstream renders them. This is the
+    /// witness that lwIP satisfies the seam the shell is written against; what
+    /// the shell does with a link is witnessed once, on a network that is no
+    /// stack's.
     #[test]
-    fn an_owned_dial_of_ipv6_or_a_stream_is_unsupported_and_binds_nothing() {
+    fn lwip_links_carry_a_handshake_between_an_acceptor_and_an_initiator() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
         let links = test_links(Rc::new(link));
-        let v6 = SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 7572));
-        std::assert!(matches!(
-            links.open_initiator(Locator::udp(v6)),
-            Err(LinkOpenError::Unsupported)
-        ));
-        let v4 = SocketAddr::from((core::net::Ipv4Addr::LOCALHOST, 7572));
-        std::assert!(matches!(
-            links.open_initiator(Locator::tcp(v4)),
-            Err(LinkOpenError::Unsupported)
-        ));
-        std::assert!(
-            links.open_acceptor(7572).is_ok(),
-            "CONTROL: the refused dials bound nothing on the port"
+        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let config = |role| SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role,
+            max_iters: None,
+        };
+
+        // Each session owns its link: the actions send through the gate beside them, the
+        // task holds the link and lets it go as it ends.
+        let (acceptor_actions, acceptor_link) = session_actions(
+            links.open_acceptor(7541).expect("bind acceptor"),
+            params(0xa1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        let _acceptor = spawn_session(
+            &local,
+            acceptor_link,
+            SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
+            config(SessionRole::Acceptor),
+            |_| {},
         );
-    }
 
-    // A handshake needs the unicast open and accept emitters and the Init / Open
-    // body codecs, which this crate compiles in only with the node's write
-    // surface (`adminspace-write` forwards all four). Without them the initiator
-    // opens its link and then says nothing, so this witness exists only where a
-    // session can.
-    #[cfg(feature = "adminspace-write")]
-    mod handshake {
-        use super::*;
-        use alloc::vec;
+        let (initiator_actions, initiator_link) = session_actions(
+            links
+                .open_initiator(Locator::udp(SocketAddr::from(([127, 0, 0, 1], 7541))))
+                .expect("open initiator"),
+            params(0xb1),
+            CoopTime::new(&runtime),
+        )
+        .expect("the heap has room");
+        let _initiator = spawn_session(
+            &local,
+            initiator_link,
+            SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+            config(SessionRole::Initiator),
+            |_| {},
+        );
 
-        use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
-        use wz_runtime_coop::session_runtime::SessionEntropy;
-        use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
-        use wz_session_core::link::LinkEndsText;
-        use wz_session_core::session_init_params::SessionInitParams;
-        use wz_session_core::session_timeouts::SessionTimeouts;
-
-        use wz_runtime_coop::owned_session::HeldKey;
-
-        use crate::session_drive::{session_actions, spawn_session};
-
-        #[derive(Clone, Default)]
-        struct FrozenClock;
-        impl ClockSource for FrozenClock {
-            fn now_us(&self) -> u64 {
-                0
+        let established = |key: HeldKey<FrozenClock, dyn BoxedLinkDriver, Shared>| {
+            read(&runtime, key, |actions| actions.is_established())
+        };
+        for _ in 0..64 {
+            local.run_until_idle();
+            if established(initiator_actions) && established(acceptor_actions) {
+                break;
             }
         }
+        std::assert!(
+            established(initiator_actions),
+            "the handshake completed\ninitiator: {:?}\nacceptor: {:?}",
+            read(&runtime, initiator_actions, |actions| actions
+                .trace_snapshot()),
+            read(&runtime, acceptor_actions, |actions| actions
+                .trace_snapshot())
+        );
+        std::assert!(established(acceptor_actions), "on both ends");
 
-        /// A deterministic stand-in for a board's TRNG.
-        struct Counting(u8);
-        impl wz_session_core::entropy::EntropySource for Counting {
-            fn try_fill_bytes(
-                &mut self,
-                buf: &mut [u8],
-            ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
-                for b in buf {
-                    self.0 = self.0.wrapping_add(1);
-                    *b = self.0;
-                }
-                Ok(())
-            }
-        }
-
-        /// What `f` reads of the session `key` names, read through `runtime` while the session's
-        /// task keeps its actions.
-        fn read<T, R>(
-            runtime: &CoopRuntime<FrozenClock>,
-            key: wz_runtime_coop::held_gates::SessionKey<T>,
-            f: impl FnOnce(&T) -> R,
-        ) -> R {
-            runtime
-                .held(key)
-                .with(f)
-                .expect("the session's task keeps its actions")
-        }
-
-        fn params(zid: u8) -> SessionInitParams {
-            SessionInitParams {
-                whatami: wz_session_core::WhatAmI::Peer,
-                zid: [zid; 4].into(),
-                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                req_id_res: 2,
-                batch_size: 1024,
-                lease_ms: 10_000,
-                keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
-                initial_sn: 0,
-                cookie: vec![],
-                tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                    &wz_session_core::policy::SessionPolicy::defaults(),
-                    &wz_session_core::limits::SessionLimits::BUILD,
-                ),
-                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
-                limits: wz_session_core::limits::SessionLimits::BUILD,
-                cookie_signing_key: wz_session_core::signing_key::SigningKey::new(vec![7u8; 32])
-                    .expect("key")
-                    .into(),
-                region: None,
-                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
-            }
-        }
-
-        /// The links lwIP opens carry a real handshake: an acceptor bound on a port
-        /// and an initiator towards it, on the loopback, both established, with the
-        /// link's ends named from each side as upstream renders them. This is the
-        /// witness that lwIP satisfies the seam the shell is written against; what
-        /// the shell does with a link is witnessed once, on a network that is no
-        /// stack's.
-        #[test]
-        fn lwip_links_carry_a_handshake_between_an_acceptor_and_an_initiator() {
-            let (_serial, link) = wz_link_lwip::lwip_test_link();
-            let links = test_links(Rc::new(link));
-            let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
-            let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-            let config = |role| SessionDriveConfig {
-                timeouts: SessionTimeouts::from_build(),
-                role,
-                max_iters: None,
-            };
-
-            // Each session owns its link: the actions send through the gate beside them, the
-            // task holds the link and lets it go as it ends.
-            let (acceptor_actions, acceptor_link) = session_actions(
-                links.open_acceptor(7541).expect("bind acceptor"),
-                params(0xa1),
-                CoopTime::new(&runtime),
-            )
-            .expect("the heap has room");
-            let _acceptor = spawn_session(
-                &local,
-                acceptor_link,
-                SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
-                config(SessionRole::Acceptor),
-                |_| {},
-            );
-
-            let (initiator_actions, initiator_link) = session_actions(
-                links
-                    .open_initiator(Locator::udp(SocketAddr::from(([127, 0, 0, 1], 7541))))
-                    .expect("open initiator"),
-                params(0xb1),
-                CoopTime::new(&runtime),
-            )
-            .expect("the heap has room");
-            let _initiator = spawn_session(
-                &local,
-                initiator_link,
-                SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-                config(SessionRole::Initiator),
-                |_| {},
-            );
-
-            let established = |key: HeldKey<FrozenClock, dyn BoxedLinkDriver, Shared>| {
-                read(&runtime, key, |actions| actions.is_established())
-            };
-            for _ in 0..64 {
-                local.run_until_idle();
-                if established(initiator_actions) && established(acceptor_actions) {
-                    break;
-                }
-            }
-            std::assert!(
-                established(initiator_actions),
-                "the handshake completed\ninitiator: {:?}\nacceptor: {:?}",
-                read(&runtime, initiator_actions, |actions| actions
-                    .trace_snapshot()),
-                read(&runtime, acceptor_actions, |actions| actions
-                    .trace_snapshot())
-            );
-            std::assert!(established(acceptor_actions), "on both ends");
-
-            // R2841 — the link's ends, as upstream renders them, read through each session's
-            // gate while its task holds the link. The dialled side's dst is the endpoint it was
-            // given; its src is the routed address and the port lwIP chose, never zero.
-            let dialled = read(&runtime, initiator_actions, |actions| {
-                actions
-                    .link
-                    .tx
-                    .hold()
-                    .expect("the initiator's task holds its link")
-                    .link_endpoints()
-            })
-            .expect("a dialled link has ends");
-            std::assert_eq!(dialled.dst, "udp/127.0.0.1:7541");
-            std::assert!(
-                dialled.src.starts_with("udp/127.0.0.1:") && !dialled.src.ends_with(":0"),
-                "src {:?}",
-                dialled.src
-            );
-            // ... and the accepting side names the same link from its end.
-            let accepted = read(&runtime, acceptor_actions, |actions| {
-                actions
-                    .link
-                    .tx
-                    .hold()
-                    .expect("the acceptor's task holds its link")
-                    .link_endpoints()
-            })
-            .expect("learnt from the first datagram");
-            std::assert_eq!(accepted.src, "udp/127.0.0.1:7541");
-            std::assert_eq!(accepted.dst, dialled.src);
-        }
+        // R2841 — the link's ends, as upstream renders them, read through each session's
+        // gate while its task holds the link. The dialled side's dst is the endpoint it was
+        // given; its src is the routed address and the port lwIP chose, never zero.
+        let dialled = read(&runtime, initiator_actions, |actions| {
+            actions
+                .link
+                .tx
+                .hold()
+                .expect("the initiator's task holds its link")
+                .link_endpoints()
+        })
+        .expect("a dialled link has ends");
+        std::assert_eq!(dialled.dst, "udp/127.0.0.1:7541");
+        std::assert!(
+            dialled.src.starts_with("udp/127.0.0.1:") && !dialled.src.ends_with(":0"),
+            "src {:?}",
+            dialled.src
+        );
+        // ... and the accepting side names the same link from its end.
+        let accepted = read(&runtime, acceptor_actions, |actions| {
+            actions
+                .link
+                .tx
+                .hold()
+                .expect("the acceptor's task holds its link")
+                .link_endpoints()
+        })
+        .expect("learnt from the first datagram");
+        std::assert_eq!(accepted.src, "udp/127.0.0.1:7541");
+        std::assert_eq!(accepted.dst, dialled.src);
     }
 }

@@ -32,7 +32,7 @@ use wz::runtime_coop::session_drive::{
     pump_task_cell_bytes, PumpSlots, SessionDriveConfig, SessionRole,
 };
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
-use wz::session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipPump};
+use wz::session_lwip::datagram::{bind_listener, lwip_ip_stack, LwipBody, LwipPump};
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::{DialRefused, OpenRefused, OpenedSession, SessionHost};
 use wz::session_lwip::LwipLinks;
@@ -243,7 +243,7 @@ where
 
     // ── The acceptor: one socket, listened on. The session is built when the peer's
     //    InitSyn asks for it.
-    let Ok(socket) = host.stack().net().bind_listener(SESSION_PORT) else {
+    let Ok(socket) = bind_listener(host.stack().net(), SESSION_PORT) else {
         return never_established(statics);
     };
     if statics.listener.listen(socket).is_err() {

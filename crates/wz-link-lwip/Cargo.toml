@@ -72,6 +72,11 @@ wz-runtime-core = { path = "../wz-runtime-core" }
 # No allocator and no default features.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 
+# The cooperative engine's port over lwIP (`coop`): the socket traits it implements and the session
+# core's types they name. Optional, so a firmware that links lwIP alone names neither.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast"], optional = true }
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["session-unicast", "no_std"], optional = true }
+
 # R311y22b — no [build-dependencies]: the scout/session rx buffer-pool codegen
 # moved to the committed out/wz-link-lwip/*.rs via the `xtask` codegen SSOT.
 # build.rs is RETAINED but now ONLY relays the lwip_real_build cfg (it no longer
@@ -85,6 +90,9 @@ sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", def
 # does not install a pool sends exactly as before, and a socket holds nothing
 # unless it is asked to.
 wz-link-lwip = { path = ".", features = ["tx-pool", "mac-rx-pool", "rx-hold"] }
+# The port's tests link the cooperative engine, whose lock is critical-section's: the std
+# implementation stands in for the one a firmware supplies.
+critical-section = { version = "1", features = ["std"] }
 
 [features]
 # Selects the SLIM / constrained session-rx buffer-pool profile
@@ -170,6 +178,18 @@ static-link-storage = []
 # without it is the UDP-only one.
 tcp = ["lwip-sys/tcp"]
 
+# The cooperative engine's port over lwIP: lwIP's datagram socket, its TCP stream (with `tcp`) and its
+# group socket as implementations of the engine's socket traits (`datagram`, `stream`, `group`),
+# and the stack they are bound in (`links`). Off by default; it names the engine, which takes one of
+# the two forms below.
+coop = ["dep:wz-runtime-coop", "dep:wz-session-core"]
+# The port in the engine's heap form: its links are the engine's `IpLinks` and its stack handle an
+# `Rc`.
+alloc = ["coop", "wz-runtime-coop/alloc"]
+# The port in the engine's slot form: its stack handle is a reference to a `static` link. A
+# selector, an MCU final binary's, as the engine's own is.
+session-slot = ["coop", "wz-runtime-coop/session-slot"]
+
 # Round 3277 -- what opening, using and closing the link costs the heap, counted:
 # sockets, the session socket, an Ethernet interface, and on `static-link-storage`
 # the refusals of a full pool. `test-support` is the lwIP init-once harness.
@@ -185,3 +205,12 @@ required-features = ["test-support"]
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["coop"]
+one-of = ["alloc", "session-slot"]
+says = "needs a form of the task pool"

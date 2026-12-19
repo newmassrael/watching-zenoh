@@ -80,6 +80,7 @@ default = ["alloc"]
 # false`). On by default because every heap consumer of this crate has always had
 # it; the facade's `session-lwip` names it, and `session-lwip-fixed` does not.
 alloc = [
+    "wz-link-lwip/alloc",
     "wz-runtime-coop/alloc",
     "wz-runtime-core/alloc",
     "wz-session-core/alloc",
@@ -111,6 +112,7 @@ tx-lend-only = ["transport-tx-lend", "wz-session-core/tx-lend-only"]
 # An image turns it on, by name or through the facade's `session-lwip-fixed`; a library
 # crate never does.
 session-slot = [
+    "wz-link-lwip/session-slot",
     "tx-lend-only",
     "rx-hold",
     "reassembly-slots",
@@ -354,7 +356,7 @@ adminspace-fixed = [
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "endpoint-metadata"] }
 # §5.C link tier: LwipUdpSocket / SessionRxSocket / bind_session_rx /
 # LwipLink. Empty without lwip_real_build (host/WZ_LWIP_PORT only).
-wz-link-lwip = { path = "../wz-link-lwip" }
+wz-link-lwip = { path = "../wz-link-lwip", features = ["coop"] }
 # The session shell that is written once for every network stack: application
 # layer, admin node, connection manager and dialer. It was this crate's, and is
 # re-exported from here under its old paths; what stays here is lwIP's half of

@@ -5281,11 +5281,14 @@ dependencies = [
 name = "wz-link-lwip"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "heapless",
  "lwip-sys",
  "sce-forge-runtime",
  "wz-link-lwip",
+ "wz-runtime-coop",
  "wz-runtime-core",
+ "wz-session-core",
 ]
 
 [[package]]
