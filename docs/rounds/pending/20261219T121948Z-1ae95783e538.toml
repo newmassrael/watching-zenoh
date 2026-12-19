@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One wait for a session's turn (one-drive step 1b): the idle wait, the wait room and the faces' own waits are deleted; one row list is the wait of both forms.
+'''
+changes = '''
+wz-runtime-coop and wz-capi-coop: IdleWait, WaitRoom, FacesWaited, face_waits, SessionLooks, SeatHead, lost_buffer, head_wait, LinkSupervisor::seat_into and Timing::seat_waits deleted; put_face_entries, wait_bound and wait_rows remain, and the reader holds its wait rows itself. Fact owners, run-text order and the one-drive-1b register row follow.
+'''
+verification = '''
+size-verdict against merge-base 13619cd1a8: nostd -32, pdef -592, api -624, ship -960, RAM +0 in all four. Named tests: wz-runtime-coop 66/66 over four forms, wz-capi-coop 32/33 over six forms; the one red (a_udp_source_arriving_during_a_quiet_read_is_taken_at_once) is the same on the base. clippy -D warnings rc 0 in eleven forms; static gates rc 0.
+'''
+carry = '''
+The udp-listen quiet-read test is red on the base too and is its own item. Steps 2 to 5 of one-drive follow.
+'''
