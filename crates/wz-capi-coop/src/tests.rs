@@ -285,6 +285,7 @@ fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprI
 /// declaration it is lent with, read at the count it names (`0` for none), and how many bytes of
 /// the key the declaration covers, read there too ([`Session::key_covers`]).
 // Every loan a test reads is of a record that test holds standing past the read.
+#[cfg(not(wz_on_use))]
 fn lent_of(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 ) -> (String, wz_session_core::wire_id::ExprId, usize) {
@@ -5308,7 +5309,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 /// while its filter says nothing matches, and once a subscriber opens the filter sends one with
 /// options the general way and one with none the plain way its row keeps, or the general way by
 /// its facts when the row keeps none. Turned red by a bare write answered `NotPlain` for its
-/// caller to send again (`Session::publish_as_kept` not taken).
+/// caller to send again (`Session::put_as_kept` not taken).
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
@@ -8396,6 +8397,9 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// The endpoint a session reads its group by, over a group transport the program supplies.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "connectivity"))]
+mod group_held;
 // A session over the host's links driven as a program of its build drives it (`Driven`).
 #[cfg(all(
     feature = "push",

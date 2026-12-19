@@ -271,6 +271,7 @@ os-host = [
     "multicast-send-hold",
     "group-own-source-filter",
     "group-port-kept",
+    "group-join-retry",
     "multicast-loopback",
     "wz-capi-coop/accept-cookie",
     "wz-capi-coop/face-send-places",
@@ -342,6 +343,9 @@ group-own-source-filter = ["wz-capi-coop?/group-own-source-filter"]
 # The port a group named on port 0 was given at its first join, kept for its joins again
 # (`wz-capi-coop`'s feature of the same name).
 group-port-kept = ["wz-capi-coop?/group-port-kept"]
+# A group's join given up and tried again by the open's timeout and listen retry
+# (`wz-capi-coop`'s feature of the same name).
+group-join-retry = ["wz-capi-coop?/group-join-retry"]
 # The `multicast-loopback` policy's on and off, set on a group's sockets (`wz-capi-coop`'s
 # feature of the same name). Without it the policy holds os-default alone.
 multicast-loopback = [

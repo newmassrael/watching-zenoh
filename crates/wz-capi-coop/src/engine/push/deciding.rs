@@ -125,13 +125,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // whether it plans its way.
         let (facts, head, planned, plans) = 'found: {
             let plans = match (put.by, row) {
-                (PutBy::Plain { given: None, .. }, Some(row))
+                (PutBy::Bare(_), Some(row))
                     if key.matching.is_none()
                         && link_sets::states_no_set(row.links())
                         && key.ungated() =>
                 {
                     #[cfg(feature = "group")]
-                    let groups_left = !core.engine.groups.joins().next().is_some();
+                    let groups_left = !groups_of(&core.faces).joins().next().is_some();
                     #[cfg(not(feature = "group"))]
                     let groups_left = true;
                     if groups_left {
@@ -171,13 +171,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     break 'found (PutFacts::Options(opts), head, None, false);
                 }
-                PutBy::Plain {
-                    given: Some(params),
-                    ..
-                } => params,
+                PutBy::Plain(params) => params,
                 // The way is read off the levels the row's facts word keeps, which the put rides
                 // by: one reading of the entity's facts, which nothing judges twice.
-                PutBy::Plain { given: None, .. } => match way {
+                PutBy::Bare(_) => match way {
                     Some(way) => way,
                     None => return PutGoes::Unsent(Answer::NotPlain),
                 },

@@ -99,6 +99,15 @@ same store, under `shapes/<d[0:2]>/<d>/` by S(s, t) (`lane_digest.build_record`)
 publication, soundness and standing rules (`shape_receipts`, `write_shape_receipt`); a shape
 receipt names `"unit": "shape"` where a lane's names its `lane_id`.
 
+## Measurements (`scripts/lib/measure_tier.py`)
+
+What a commit's images measure (the explanation of the zenoh-pico comparison cases, the holders of
+each entity, the image entity by entity, a lane tip's size verdict) is kept in the same store,
+under `measures/<kind>/<d[0:2]>/<d>/` by the digest of what the measurement read, with the same
+publication and soundness rules (`measure_receipts`, `write_measure_receipt`); a measurement
+receipt names its `kind`. A measurement is a reading, not a pass or a fail, so it has no
+standing: the newest sound receipt of a key is what that key measured.
+
 ## Quarantine (RFC 0001, 8.3; `deploy/quarantine.json`, `quarantine_gate.py`)
 
 A lane the judged tree's quarantine list holds at its digest (`quarantine_gate.active`, on the
@@ -742,6 +751,28 @@ def shape_receipts(root: Path, digest: str) -> list[dict]:
 def write_shape_receipt(root: Path, record: dict) -> Path:
     data = encode(record)
     path = shape_dir(root, record["digest"]) / (hashlib.sha256(data).hexdigest() + ".json")
+    publish(path, data)
+    return path
+
+
+#: Where the store keeps the receipts of measurements, by kind and by the digest of what each read
+#: (`measure_tier.py`); no lane is named so.
+MEASURES_DIR = "measures"
+
+
+def measure_dir(root: Path, kind: str, digest: str) -> Path:
+    return store_root(root) / MEASURES_DIR / safe(kind) / digest[:2] / digest
+
+
+def measure_receipts(root: Path, kind: str, digest: str) -> list[dict]:
+    """The sound receipts of the measurement `kind` keyed `digest`, oldest first (`receipts`'s
+    rules: a record whose bytes, digest or kind are not its key is reported and left out)."""
+    return _sound_receipts(measure_dir(root, kind, digest), digest, "kind", kind)
+
+
+def write_measure_receipt(root: Path, record: dict) -> Path:
+    data = encode(record)
+    path = measure_dir(root, record["kind"], record["digest"]) / (hashlib.sha256(data).hexdigest() + ".json")
     publish(path, data)
     return path
 
@@ -1475,6 +1506,17 @@ def selftest() -> int:
                all(r.get("ended") != "z8" for r in quiet(lambda: receipts(root, "A", digest))))
         forged.unlink()
         (digest_dir(root, "A", digest) / (hashlib.sha256(data).hexdigest() + ".json")).unlink()
+
+        # Red when a measurement is read under another kind or key, or a forged one is read.
+        measured = {"kind": "explain", "digest": "e" * 64, "recorded_ns": 1, "cases": {}}
+        written = write_measure_receipt(root, measured)
+        expect("a measurement is read back under its kind and digest",
+               measure_receipts(root, "explain", "e" * 64) == [measured], str(written))
+        expect("a measurement of one kind is no measurement of another",
+               measure_receipts(root, "entities", "e" * 64) == [])
+        (written.parent / ("0" * 64 + ".json")).write_bytes(encode({**measured, "recorded_ns": 2}))
+        expect("a measurement whose bytes do not hash to its name is ignored",
+               quiet(lambda: measure_receipts(root, "explain", "e" * 64)) == [measured])
 
         # Red when a dirty or untracked checkout gets a receipt.
         put("untracked.txt", "x\n")

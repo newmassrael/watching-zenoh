@@ -11861,6 +11861,294 @@
       "carry_forward_bullets": [
         "Two dead-code lines were seen in one wide session-core form that no lane builds (driver_loop.rs test_batch, multicast_dispatch.rs lent_from); not from this change."
       ]
+    },
+    "Round 6451": {
+      "decision_summary": "Defect in the entity-holders gate: owners were read by their definition, so PeerRow<FaceRec> and PeerRow<GroupRec>, the rows of two entities, were one owner, and every type holding a link row was reported as holding the group's state. An owner or seed key with type arguments now names that instance alone: a type holds it only where a field gives it those arguments, through an alias or through a generic type passing its own parameter, found by a fixed point; a key without arguments still names every instance. A key whose arguments are not types, too many for the type or unclosed is refused.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs (instances of a generic owner) and tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs (keys with arguments); a test with Row<Face> and Row<Group> held by two entities."
+      ],
+      "verification_bullets": [
+        "On the tip 7e85cc1f90: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: wz-corpus tests 10 passed, fact_owner_gate_ --include-ignored 16 passed, clippy of wz-corpus and wz-verify rc 0, static gates 14 rc 0; merged on the link lane's f494a114a1 with the group owner keyed by its instance, the nine link types and PeerCommon leave the group's findings."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The link and group registers name their owners by instance in their own branches."
+      ]
+    },
+    "Round 6452": {
+      "decision_summary": "Defect in the size verdict: scripts/size-verdict.sh took one merge base of HEAD and main with git merge-base; when the two have more than one (a criss-cross after merging main into a branch whose commits then landed), it measured against one of them and counted commits main already holds as the branch's, as it did for a lane tip that carried 21 landed commits. It now lists the bases with git merge-base --all and, when there is more than one, measures nothing and exits 2, naming the bases and telling the reader to merge origin/main into HEAD so the base is one. It picks no base by a rule of its own.",
+      "changes_bullets": [
+        "scripts/size-verdict.sh (the base and its refusal, the header's exit line); scripts/lib/size_verdict.py (the selftest's crossed and one-base fixtures)."
+      ],
+      "verification_bullets": [
+        "On the tip d0cc1eef17: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: python3 scripts/lib/size_verdict.py --selftest ok (0 failures), the crossed fixture refused with no bx call and the one-base fixture measured against its base; static gates 14 rc 0. No land or verify path runs the script."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6453": {
+      "decision_summary": "A loaned element of the pico C ABI is always the address of an owned-shaped cell whose first word is the handle; a callback lends a cell of its own frame. Take from a loaned element moves as zenoh-pico's move does: the source cell is left null, a cell lent by a callback gives up its element to one owner with the received bytes shared, not copied. The sample cell keeps the payload view where zenoh-pico programs read it. A placed channel holds each element by its handle alone.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: abi, get, pubsub, query, lent_reply, scout, placed_channel: one cell representation, move on take, the old direct lending removed",
+        "csrc/pico_layout_pins.c: sample size and payload offset pinned; reply and reply error handles",
+        "scripts/lib/capi_pico_differential.py: a returned loan is compared by presence and reader, not by address"
+      ],
+      "verification_bullets": [
+        "size-verdict on new main: nostd +272, pdef +808, api +504, ship +312 flash; RAM +0 on all four (three minimising rounds)",
+        "named tests: door form 89 pass, placed_channel with multi-thread and model 26 pass; clippy -D warnings in five forms rc 0; i386 and Cortex-M7 syntax checks of the pins rc 0, with altered pins failing"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "model-checked tests share a process with host session tests in an unfiltered lib run and can deadlock there (base too); a lane moves them into their own test target",
+        "a 32-bit querier block and the transport, transport event and link reliability enums do not follow the short-enum C ABI; a lane follows"
+      ]
+    },
+    "Round 6454": {
+      "decision_summary": "Defect fix: a wz-capi-coop form without the threads feature stopped building on main (E0046, takes_units missing in the EventSink impl of DirectSink). The landing that made the trait method required so that every sink states its take left DirectSink's one impl behind cfg(feature = \"threads\"), where a take keeps the lock's hold. Without threads no lock is taken and no hold is kept, so that form now states a take that keeps nothing, which is what it did through the removed default.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs (the EventSink impl of DirectSink: takes_units without threads)."
+      ],
+      "verification_bullets": [
+        "On the commit: cargo check -p wz-capi-coop --no-default-features --features query --target thumbv7em-none-eabihf rc 0 (it failed with E0046 on origin/main); cargo clippy -p wz-capi-coop --tests -- -D warnings rc 0 in the default form. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6455": {
+      "decision_summary": "Measurement becomes a machine product instead of a coordinator's hand step. After each landing the postsubmit tier records, for the new main tip, the size explanation of the three pico comparison cases with the pinned C compiler (wz, pico and their difference, bytes per area and per crate), the entity-holders verdict and the entity image gate, each as a receipt keyed by what it reads, so an unchanged input is inherited and never measured twice. The same measurement of any commit, with the four-image size verdict against its single merge base, is one command (scripts/measure-tier.sh through measure_tier.py run [--verdict]), and the fleet part is the declared bx command measure-explain. Each line names the previous measured main tip and the change since it. No hosted job is added, and no tool declaration changes.",
+      "changes_bullets": [
+        "scripts/lib/measure_tier.py (new); scripts/lib/gate_ledger.py (measures receipts and selftests); scripts/size-explain.sh (--tier); scripts/postsubmit.sh (keep_measures); bx.toml ([commands.measure-explain]); scripts/run-ci.sh (measure_tier selftest and check legs beside postsubmit's); docs/deterministic-tests/python-system-layer.tsv; scripts/lib/tool_budgets.toml."
+      ],
+      "verification_bullets": [
+        "measure_tier.py --selftest ok (20) and --check ok. A real run (measure_tier.py run) on this branch merged with origin/main 664eed661b: the declared command built the three cases on a fleet machine with the pinned toolchain, brought four artifacts back, and wrote the explain, entities and image receipts: api wz 493875 pico 267790 diff +226085; client wz 199991 pico 150228 diff +49763; peer wz 245330 pico 158543 diff +86787; entities RED 3/10; image red 61 refused 4. An earlier run on 1cda5e0d45 recorded the explain step as not measured, as it should, because main then failed to build two coop forms (repaid by the landing before this one). gate_ledger.py --selftest fails one check on origin/main too (verify-once.sh:246 sets a second class before the plan's exit, since 247b2f4854); this branch's three new selftests pass. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate_ledger selftest red on main (verify-once.sh:246) is a separate repayment."
+      ]
+    },
+    "Round 6456": {
+      "decision_summary": "Defect fix: a node in the router role could hand a get's replies to the application out of order, and a get's Final before its last reply (the node_advanced replay test lost a sample about once in 50 runs). Two reads emptied the router's queue for the session at once (the seated read and a read that stood up both call carry_router); each popped in order, but their callbacks ran side by side outside the lock. One read now hands out at a time: one atomic word on RouterRole (none, handing, owed); a read that finds another at work marks it owed and returns, and the working read empties samples, queries and told replies again until no mark is left, so nothing queued is left behind. Upstream zenoh calls the session inside the link's receive task, so it keeps link order; here the order is kept per session.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/router_role.rs (the handing word and its loop in hand_routed); crates/wz-capi-coop/src/tests/router_role.rs (the order test)."
+      ],
+      "verification_bullets": [
+        "Lane: tests::router_role::routed_queries::a_routed_gets_replies_are_handed_in_order_whichever_read_hands_them 1 passed (--features router,queryable,query --lib) on the fix and on its merge with origin/main 664eed661b; with the mark removed it fails as [1,2,3,4,5,6,7,0]. node_advanced replay test 200 runs through bx: 200 passed, 0 failed (before the fix 1 failure in 50). clippy wz-capi-coop default and router,queryable,query rc 0; static gates 14 rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Events the router hands a session are called back on one thread per session (upstream: per link); a callback that blocks holds back later events of other links too, as pico's single read task does."
+      ]
+    },
+    "Round 6457": {
+      "decision_summary": "Defect fix: gate_ledger.py --selftest failed on main since 247b2f4854 (\"scripts/verify-once.sh runs its bx calls as landing work, and its plan as none\"): the derive step's bx call sat before export BX_CLASS=land in the text and set the class a second time on its own line. A plan or a check already ran no derive; the plan is now one function, the plan/check branch plans and exits with no bx call, and after it the class is exported once, the derive runs and the plan is made on what it derived. The rule in gate_ledger.py is unchanged.",
+      "changes_bullets": [
+        "scripts/verify-once.sh."
+      ],
+      "verification_bullets": [
+        "Coordinator, on the commit: python3 scripts/lib/gate_ledger.py --selftest OK (rc 0; rc 1 on origin/main 664eed661b with exactly this check), bash -n scripts/verify-once.sh rc 0; fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6458": {
+      "decision_summary": "Defect fix: wz-e2e-liveliness-token failed to build on main (E0425: InterestSide, LinkInterest, LinkAnswer not found at crates/wz-session-core/src/pubsub.rs:985-1013). The trait CurrentAnswer and its impl for LinkAnswer compiled under storage-profile, interest-future and declare-undeclare, one feature fewer than the types they use, which also need declare-subscriber; a build without subscribers compiled the trait without its types. Both now carry LinkAnswer's own cfg. wz_owes_interest is not used: it also requires carries-interest-answer, and read_link_interest_as uses the trait without it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub.rs (two cfg lines)."
+      ],
+      "verification_bullets": [
+        "Lane: cargo check -p wz-e2e-liveliness-token rc 0; clippy wz-session-core --all-targets and wz-e2e-liveliness-token --all-targets -D warnings rc 0; static gates 14 rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6459": {
+      "decision_summary": "Defect fix: clippy -D warnings of wz-capi-coop with the features group, tables-on-use and connectivity, tests included, failed with lent_of (tests.rs:288) never used: its one user, mod held_keys, is built only under cfg(not(wz_on_use)). lent_of now carries that same cfg.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests.rs (one cfg line)."
+      ],
+      "verification_bullets": [
+        "Lane: cargo check -p wz-capi-coop --tests --features group,tables-on-use,connectivity rc 0 and cargo check -p wz-capi-coop --tests rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6460": {
+      "decision_summary": "Structural replacement ONE-group, step D, by deletion only: a group's row is held as its slot alone. The face table's group range never took a place (no caller of take_group in capi-coop); it only pointed at the group rows. Deleted: GroupRec, RecOf, GroupRec's PeerParts impl, GroupPeerRow (PeerRow<GroupRec>), GroupPlaces (RowPlaces<GroupRec>), the face table's take_group, group, group_mut, let_go_group, held_groups, release's Group arm, ranges, PeerAt and PeerRanges, and the dead refusal branch of replace_group_store. The group store is the existing Strided<GroupSlot>; GroupRows holds GroupSlot rows only. No new type. The register names the one holder by the place the gate now reads (GroupRows.rows) under the same fact and destination; the repay ceiling stays 152. Two merges were rebuilt to carry their conflict resolution only, with their adaptations as commits of their own; the tree equals 49e1004cf9.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/face_table.rs, face_table/tests.rs, peer_row.rs; crates/wz-capi-coop/src/engine.rs, engine/group.rs, engine/registry.rs, engine/direct.rs, tests/arena.rs; deploy/fact_owners.json. +137/-426 lines."
+      ],
+      "verification_bullets": [
+        "Coordinator: fact_owner_gate --entities on the same tree (49e1004cf9): group GREEN, 4 holders (RED before this step); --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0 on 7c12042679. Lane: group row RAM host 11,008 -> 11,000 B, default+group 11,168 -> 11,152 B, face row unchanged (6,328 / 8,888 B) by the print test; face_table and peer_row tests 1 each, capi-coop engine::group:: 42, arena sessions_group_take_these_bytes 2, all passed; clippy -D warnings session-core default and session-unicast, capi-coop default, group and std,group-host,connectivity rc 0; static gates 14 rc 0. Code bytes not measured: the tip needs the out/ regeneration that the landing derives."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Code bytes of this step are read from the main tip's measure after landing."
+      ]
+    },
+    "Round 6461": {
+      "decision_summary": "Diet by deletion: a query's key is kept once in its marshal. The capi-c QueryMarshal kept its own String copy of the key beside the one the query already holds; the copy is deleted and the readers read the one key.",
+      "changes_bullets": [
+        "crates/wz-capi-c (QueryMarshal and its readers)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 61f9091f6b against its one merge base 664eed661b: nostd, pdef, api and ship flash delta 0, RAM delta 0 (the change is outside those four images). Lane: wz-capi-c query::tests:: 11 passed on the merged tip; clippy wz-capi-c default and zenoh-c-no-unstable-api rc 0 (on 6cba71b975); static gates 14 rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6462": {
+      "decision_summary": "Structural replacement ONE-decl, by deletion: a declaration is again judged and written by the one body that worked before the split. git revert of 558d1f1c65 (the split of a declaration into judge and write) brings back SessionTables::declare with name_key, Step, give_back and row_keys, and EntityPlace::put/write, declare_listener_on, put_entity_filter, plane_room and evict_retired_keyexpr; it deletes OwnJudged, RowPending, judge_own, judge_key, tell_own, Declaring, NewKeyexpr, KeyexprPlace, place_keyexpr, find_declarations, admit_key, SubscriberPlace, EntityParts with admit_listener and admit_filter, FilterPlace, entity_room, hold_again and filter_room. The conflict regions were resolved to the old bodies only; one adaptation commit puts what landed since (the one key owner's loan, the 32-bit filter facts) into the restored put_filter. No new type.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/own_key.rs, session_tables.rs and its tests, engine.rs (a comment); +594/-1163 lines in the revert, one adaptation commit."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 2c9d5699b7 against its one merge base 664eed661b: nostd -5408, pdef -4832, api -5664, ship -5716 flash; RAM 0 in all four. fact_owner_gate --entities: decl GREEN, 3 holders; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: check wz-session-core --all-targets, wz-capi-coop --all-targets, wz-capi-coop thumbv7em query no-default, wz-capi-pico, wz-capi-c rc 0; clippy wz-session-core --all-targets -D warnings rc 0; the 11 tests the revert changed, by name, passed; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "03196d15e4 (holds judged at admission) is the next revert candidate, measured on its own."
+      ]
+    },
+    "Round 6463": {
+      "decision_summary": "Structural replacement ONE-query, step 1, by deletion: a get's call ends at one place of the hand-out. call_pinned's two arms each inlined get_call_ended; it is now called from one place. A chain of record-shape steps the lane had made (a ReplyRecord form in core, its RecordBytes generalisation, a table wrapper) is not landed: main already keeps one kept record and one writing body. No new type. query stays RED with 5 holders; this step removes none of them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/pinned.rs; deploy/size-steps/register (ONE-query-1, its pending record, ONE-query's after line)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of fd409d7f65 against its one merge base 664eed661b: nostd 0, pdef -32, api -16, ship -28 flash; RAM 0 in all four. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy wz-capi-coop default and thumbv7em query rc 0; check thumbv7em no-default rc 0; cargo test -p wz-capi-coop --features query,std,threads tests::get:: 51 passed; static gates 16 rc 0; size_register_gate --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The 64 B compaction of a kept sample is not taken: it needs a value-returning parts() and a field-to-SampleRef copy, a new body that grows flash. query's 5 holders remain for the next deletion steps."
+      ]
+    },
+    "Round 6464": {
+      "decision_summary": "Register correction for ONE-query, no code: a kept reply is a value, not a pending get's state. wz-capi-pico::get::KeptReply (get.rs:222) holds a ReplyMarshal and SampleParts and none of a get's fields (id, legs, deadline, mode); it is made by z_reply_clone and outlives the get, as zenoh-pico keeps _z_reply_t apart from _z_pending_query_t. It is taken out of query's seeds and holders; its SampleParts stays a holder of the value entity (pubsub.rs:718). query is GREEN with its 4 owners and one place in every form.",
+      "changes_bullets": [
+        "deploy/fact_owners.json (query: seeds and holders)."
+      ],
+      "verification_bullets": [
+        "Coordinator on 037d2553bc: fact_owner_gate --entities shows query GREEN, 4 holders (SessionTables, GetRow, HeldReply, OwedLegs), one place per form; value still lists SampleParts; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. No code changed, so no build or size-verdict."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "HeldReply.rid (reply_hold.rs:235) repeats the get's request id; deleting it is the next query step, measured on its own."
+      ]
+    },
+    "Round 6465": {
+      "decision_summary": "A limit of the configuration document can be declared as belonging to one capability. The generator then emits everything of that limit (its value, its binding, its rows in the limit tables, its names and its Kconfig entry) under that capability's feature alone, so a build without the capability carries none of its bytes. A build without the capability that states the limit is refused at compile time.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: the capability key of a limit, emitted under its feature, its refusals and checks",
+        "deploy/wz-config.toml: the key described in the header comment; the generated files unchanged"
+      ],
+      "verification_bullets": [
+        "wz_config --selftest 1045 of 1045 with 11 mutants each failing; wz_config --check: 22 generated files current",
+        "a trial limit of a capability compiled with that feature on and off (cargo check, not committed); reason_review_pin_gate --check OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "five limits read by one capability through read_by still carry their rows in builds without it; moving them to the capability key is a lane of its own"
+      ]
+    },
+    "Round 6466": {
+      "decision_summary": "Structural replacement ONE-put, by deletion: the write doors and the reply door read a put's options through the bodies that already hold them. The facts word has one body (lay_word) in place of the per-door copies, a bare put is one arm of the existing PutBy, and the reply door answers once. A struct the lane had added to merge the doors' reads (Stated, stated(), levels_beside) is reverted: SendParts' own accessors were already the one body. The out-of-line read of a told row stays: measured both ways, keeping it out of line is the smaller image.",
+      "changes_bullets": [
+        "crates/wz-capi-pico (put, fold and reply doors); crates/wz-session-core/src/session_tables/told.rs (inline(never) on declared_as)."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 053b1c445e against its one merge base 664eed661b (RAM all 0):",
+        "4:  nostd  flash base 218373  head 218245  delta -128  (text -128 rodata +0 data.rel.ro +0 data +0)",
+        "5:         ram   base 112  head 112  delta +0  (data +0 bss +0)",
+        "10:  pdef   flash base 438382  head 438286  delta -96  (text -96 rodata +0 data.rel.ro +0 data +0)",
+        "11:         ram   base 168  head 168  delta +0  (data +0 bss +0)",
+        "16:  api    flash base 530420  head 530236  delta -184  (text -184 rodata +0 data.rel.ro +0 data +0)",
+        "17:         ram   base 176  head 176  delta +0  (data +0 bss +0)",
+        "22:  ship   flash base 1742386  head 1742222  delta -164  (text -272 rodata +108 data.rel.ro +0 data +0)",
+        "23:         ram   base 3577  head 3577  delta +0  (data +0 bss +0)",
+        "26:rc=0",
+        "Lane: pico pubsub:: and query:: 92/92, nostd check rc 0 (on 6cbb2ef907, the same source but for the inline attribute); clippy wz-session-core --all-targets -D warnings rc 0; static gates 14 rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6467": {
+      "decision_summary": "Two forms of the library did not compile on main. A direct event sink of the cooperative engine stated its take of whole units only when threads were built, so every build without threads lacked it; it now states it in one implementation for every build. The check that a get's one row is no larger than the records it folds subtracted another form's legs and asked the row to be smaller than before the fold; it now compares the whole row, rounded to its alignment, with each form's row before the fold.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: one takes_units of the direct sink; get_row_fits compares the whole row with its alignment",
+        "a test of the row check, and a nondefault leg that builds the query form without liveliness-get, advanced or get legs by face"
+      ],
+      "verification_bullets": [
+        "fail then pass: coop with query alone (E0080, then the unused NoLink import), thumbv7em without threads (E0046), the minimal host pico form (both)",
+        "engine get tests 5 pass in the leg form, the new row test passes; clippy -D warnings on coop default and on query alone; nondefault_legs --check OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "no lane ran the threadless and query-only forms before landing; the new leg names the query-only form"
+      ]
+    },
+    "Round 6468": {
+      "decision_summary": "Defect fix: the routed hand-out test door is compiled only where its one test is. Session::hand_routed_now (router_role.rs:1985) was cfg(test) while its only caller, mod routed_queries, is cfg(all(test, queryable, query)); a test build without those features failed on dead_code. Its cfg is now the caller's. One line, no new body.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/router_role.rs (one cfg line)."
+      ],
+      "verification_bullets": [
+        "Lane, bx on the commit: cargo check -p wz-capi-coop --tests --features open-plan,router,listen,push rc 0; cargo check -p wz-capi-coop --tests rc 0; cargo clippy -p wz-capi-coop --features open-plan,router,listen,push --all-targets -D warnings rc 0; cargo test -p wz-capi-coop --features router,queryable,query --lib a_routed_gets_replies_are_handed_in_order_whichever_read_hands_them 1 passed. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. A test-only cfg: no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

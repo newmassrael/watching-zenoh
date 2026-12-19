@@ -77,6 +77,12 @@
 # metadata setter to the bare wire when its feature is off, and the reply deadline unarmed.
 "forms consumer-planes zget-reply-only" = "codec-response,codec-response-final,query-get,query-reply"
 
+# The cooperative engine with its groups alone, on the 32-bit MCU triple: the build in which the
+# bytes of a group's holders that name no type of the stack are held to the line written beside
+# them (`crates/wz-capi-coop/src/engine/group.rs`), which Layer G checks on that triple (G.20).
+"forms coop-group-image" = "the cooperative engine with its groups alone on a 32-bit MCU triple"
+"forms coop-group-image thumbv7em-none-eabihf" = "group"
+
 # Each named preset of the facade, built alone: a preset that names a feature no longer there, or
 # a combination that no longer compiles, fails here (C4).
 "forms facade-presets" = "each named preset of the facade"

@@ -966,6 +966,7 @@ enum LinkAnswer<'a, L: ?Sized> {
 /// what the read comes to where it ends before that half (`Self::ENDED`), and the half itself.
 #[cfg(all(
     feature = "storage-profile",
+    feature = "declare-subscriber",
     feature = "interest-future",
     feature = "declare-undeclare"
 ))]
@@ -1007,6 +1008,7 @@ trait CurrentAnswer<P: Storage, L: ?Sized> {
 
 #[cfg(all(
     feature = "storage-profile",
+    feature = "declare-subscriber",
     feature = "interest-future",
     feature = "declare-undeclare"
 ))]

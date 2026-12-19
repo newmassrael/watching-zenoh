@@ -115,7 +115,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use wz_corpus::shapes::{DefKind, Shape, SiteKind};
-use wz_corpus::type_graph::{keeps_by_value, DefId, Holding, Outer, Placement, TypeGraph};
+use wz_corpus::type_graph::{
+    base_key, keeps_by_value, DefId, Holding, Instance, Outer, Placement, TypeGraph,
+};
 use wz_corpus::Corpus;
 
 use crate::gate::{
@@ -148,7 +150,7 @@ pub const SELFTEST_READS: Reads = Reads {
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
 /// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
-const REPAY_CEILING: usize = 153;
+const REPAY_CEILING: usize = 152;
 
 /// The prefixes of the crates the register must place, above L3 or outside it.
 const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];
@@ -1221,13 +1223,18 @@ pub struct EntityVerdict {
 impl EntityVerdict {
     /// The entity's state is kept in one place, its owner's, placed once at most.
     pub fn green(&self) -> bool {
-        let owner: BTreeSet<&String> = self.owner.iter().map(|(key, _)| key).collect();
+        let owner: BTreeSet<&str> = self.owner.iter().map(|(key, _)| base_key(key)).collect();
         let once = if self.forms.is_empty() {
             self.groups.len() <= 1
         } else {
             self.forms.iter().all(|(_, places)| places.len() <= 1)
         };
-        self.holders.keys().collect::<BTreeSet<_>>() == owner && once
+        self.holders
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>()
+            == owner
+            && once
     }
 }
 
@@ -1397,6 +1404,29 @@ fn image_crates(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
     Ok(out)
 }
 
+/// The types `keys` names (`TypeGraph::find_instance`), each instance a key with arguments names
+/// added to `instances`, and a finding for each key refused. A key the tree defines no type of is
+/// no finding: it names an owner not written yet.
+fn instance_keys(
+    graph: &TypeGraph,
+    keys: &[String],
+    what: &str,
+    instances: &mut Vec<Instance>,
+    findings: &mut Vec<String>,
+) -> BTreeSet<DefId> {
+    let mut out = BTreeSet::new();
+    for key in keys {
+        match graph.find_instance(key) {
+            Ok((defs, named)) => {
+                out.extend(defs);
+                instances.extend(named);
+            }
+            Err(why) => findings.push(format!("{what} {why}")),
+        }
+    }
+    out
+}
+
 /// The types `keys` names, each a finding where the tree defines none.
 fn types_named(
     graph: &TypeGraph,
@@ -1446,14 +1476,18 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
         let gone: Vec<String> = entity
             .seeds
             .iter()
-            .filter(|key| graph.find(key).is_empty())
+            .filter(|key| graph.find(base_key(key)).is_empty())
             .cloned()
             .collect();
-        let seeds: BTreeSet<DefId> = entity
-            .seeds
-            .iter()
-            .flat_map(|key| graph.find(key))
-            .collect();
+        // A key with arguments names that instance of its generic type alone.
+        let mut instances: Vec<Instance> = Vec::new();
+        let seeds = instance_keys(
+            &graph,
+            &entity.seeds,
+            &format!("{at} seed"),
+            &mut instances,
+            &mut out.findings,
+        );
         let identity = types_named(
             &graph,
             &entity.identity,
@@ -1477,21 +1511,30 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
             ));
         }
         // An owner not written yet is no finding: the verdict names it so.
-        let owner: BTreeSet<DefId> = entity
-            .owner
-            .iter()
-            .flat_map(|key| graph.find(key))
-            .collect();
+        let owner = instance_keys(
+            &graph,
+            &entity.owner,
+            &format!("{at} owner"),
+            &mut instances,
+            &mut out.findings,
+        );
+        let narrowed;
+        let held: &[Vec<Holding>] = if instances.is_empty() {
+            &holdings
+        } else {
+            narrowed = graph.instance_holdings(&holdings, &instances);
+            &narrowed
+        };
         let found: BTreeMap<DefId, String> = match entity.kind {
-            EntityKind::Record => graph.holders(&holdings, &seeds, &owner),
-            EntityKind::Value => graph.forms(&holdings, &seeds, &owner),
+            EntityKind::Record => graph.holders(held, &seeds, &owner),
+            EntityKind::Value => graph.forms(held, &seeds, &owner),
         }
         .into_iter()
         .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
         .collect();
         let places: Vec<Placement> = match entity.kind {
             EntityKind::Record => graph
-                .placements(&holdings, &owner)
+                .placements(held, &owner)
                 .into_iter()
                 .filter(|p| in_image.contains(&graph.defs[p.at].krate))
                 .collect(),
@@ -1526,7 +1569,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                 for place in &places {
                     if place
                         .field
-                        .is_some_and(|field| keeps_by_value(&holdings, place.at, field, table.at))
+                        .is_some_and(|field| keeps_by_value(held, place.at, field, table.at))
                     {
                         tabled.2.push(name(place));
                     }
@@ -1554,7 +1597,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
                     })
                     .cloned()
                     .collect();
-                let labels = counted(&graph, &holdings, &owner, &live, &in_form);
+                let labels = counted(&graph, held, &owner, &live, &in_form);
                 (form.clone(), labels)
             })
             .collect();
@@ -1627,7 +1670,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
             owner: entity
                 .owner
                 .iter()
-                .map(|key| (key.clone(), !graph.find(key).is_empty()))
+                .map(|key| (key.clone(), !graph.find(base_key(key)).is_empty()))
                 .collect(),
             holders,
         });

@@ -981,7 +981,7 @@ mod tests {
         let (actions, _driver) = crate::test_fixtures::recording_actions();
         // F2: the transport-availability gate stays closed until Established is
         // re-entered, which is what a released link leaves behind.
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
         let clock = Arc::new(TokioTime::new());
         let dead_tx = TokioSession::new(actions, observer, clock);
@@ -1069,7 +1069,7 @@ mod tests {
         let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
         let clock = Arc::new(TokioTime::new());
         (TokioSession::new(actions, observer, clock), move || {
-            link.reset_for_reopen()
+            link.reset_for_reopen(link.kernel_peer())
         })
     }
 

@@ -839,6 +839,19 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
     return f"the family {family} is not made yet"
 
 
+def _aliased(at: int, params: list[str], made: dict[int, Made]) -> Made | str:
+    """Parameter 'at' of the class aliased (design, 3.1): the mutable loan of the object another
+    parameter of the same type holds, so the call reads and writes one object through both."""
+    stem_m = _STEM.fullmatch(params[at - 1])
+    stem = stem_m.group(2) if stem_m else ""
+    for other, got in sorted(made.items()):
+        other_m = _STEM.fullmatch(params[other - 1])
+        if other != at and got.base and other_m and other_m.group(2) == stem:
+            # No base of its own: a returned pointer is placed against the object it aliases.
+            return Made([], f"z_{stem}_loan_mut({got.base})")
+    return f"no other parameter holds a {stem or 'value'} to alias"
+
+
 def _family(spelling: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> str:
     return next(name for name, (pattern, _) in families.items() if pattern.fullmatch(spelling))
 
@@ -853,15 +866,21 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     params = parameters(fn, proto) or []
     at, _, cls = cell.partition(" ")
     varied = int(at)
-    # A length is made after the buffer it is the length of.
-    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF, i))
+    # A length is made after the buffer it is the length of, and an aliased argument after the
+    # one it aliases.
+    aliased = varied if cls == "aliased" else None
+    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF or i == aliased, i))
     made: dict[int, Made] = {}
     buffers: dict[int, int] = {}
     used = []
     for i in order:
         spelling = params[i - 1]
         family = _family(spelling, families)
-        if i == varied:
+        if i == aliased:
+            got = _aliased(i, params, made)
+            if isinstance(got, str):
+                return [f'{_P}_say({key}, "unmade", "{got}");']
+        elif i == varied:
             got = make(fn, i, spelling, family, cls, key, buffers)
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
@@ -894,17 +913,21 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret.endswith("*"):
         out.append(f"const void *{_P}_p = (const void *){fn}({args});")
-        where = " else ".join(
-            f'if ({_P}_p == (const void *){b}) {_P}_say({key}, "ret", "arg{i}"); '
-            f'else if ((const char *){_P}_p > (const char *){b} && (const char *){_P}_p < (const char *){b} + sizeof *{b}) '
-            f'{_P}_say({key}, "ret", "inside-arg{i}");' for i, b in bases)
-        out.append(f'if ({_P}_p == NULL) {_P}_say({key}, "ret", "null"); else {where + " else " if where else ""}'
-                   f'{_P}_say({key}, "ret", "other");')
         loaned = _STEM.fullmatch(ret)
         if loaned and loaned.group(1) == "loaned":
-            out += [f"if ({_P}_p != NULL) {{",
+            # A loan is read through its readers and placed as null or not: where it points is
+            # the library's representation, which zenoh-pico's header documents no promise of.
+            out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
+                    f"if ({_P}_p != NULL) {{",
                     *("    " + r for r in _readers(loaned.group(2), f"(const z_loaned_{loaned.group(2)}_t *){_P}_p", "ret", key)),
                     "}"]
+        else:
+            where = " else ".join(
+                f'if ({_P}_p == (const void *){b}) {_P}_say({key}, "ret", "arg{i}"); '
+                f'else if ((const char *){_P}_p > (const char *){b} && (const char *){_P}_p < (const char *){b} + sizeof *{b}) '
+                f'{_P}_say({key}, "ret", "inside-arg{i}");' for i, b in bases)
+            out.append(f'if ({_P}_p == NULL) {_P}_say({key}, "ret", "null"); else {where + " else " if where else ""}'
+                       f'{_P}_say({key}, "ret", "other");')
         out.append(f"int {_P}_ok = 1;")
     else:
         return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
@@ -1330,9 +1353,11 @@ def selftest() -> int:
 
 
 #: The functions whose program the runner's selftest writes from the tree: one of each kind of
-#: parameter the runner makes, and one whose live values only a session makes.
+#: parameter the runner makes, one whose live values only a session makes, one whose argument
+#: aliases another, and one that returns a pointer that is no loan.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
-                     "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf")
+                     "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
+                     "z_reply_err_take_from_loaned", "z_string_data")
 
 
 def _runner_selftest() -> list[str]:
@@ -1394,8 +1419,12 @@ def _runner_selftest() -> list[str]:
         ('z_string_copy_from_str(&a1, "")', "the empty text is a cell"),
         ('"z_reply_err_loan 1 live", "unmade", "no live reply_err is made without a session"',
          "a value only a session makes is unmade, and says why"),
-        ('"z_reply_err_loan 1 gravestone", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
+        ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
+        ('"z_reply_err_loan 1 gravestone", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
+         "a returned loan is placed as null or not, never against the arguments"),
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
+        ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
+         "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
         ('"z_string_copy_from_str 1 gravestone", "a1.check"', "an owned target's check is recorded"),
         ("pid_t child = fork();", "each cell runs in a child"),

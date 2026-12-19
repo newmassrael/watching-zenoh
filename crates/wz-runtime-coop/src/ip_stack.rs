@@ -423,13 +423,17 @@ impl<N: CountKind> LinkPlace<N> {
     }
 
     /// The link over `over`, a stream of any type (a plain one, a secure channel) or a datagram
-    /// socket, over the buffers `rx` and `tx`, as the stack's one type: refused when the build's
-    /// rows do not name both its ends, written in `place`, the place its holder handed the open,
-    /// and waited on by its owner when the stack says so. The socket comes held as the link
-    /// holds it, so one body opens every link the stack carries, out of line: a dial, a dial made
-    /// later and a port's accept each open one. The socket is held in the place `P` of the stack
-    /// that opens the link.
-    #[inline(never)]
+    /// socket, over the buffers `rx` and `tx`, as the stack's one type, written field by field in
+    /// `place`, the row's body its holder handed the open: refused
+    /// [`LinkOpenError::Unsupported`] when the rows of the build do not name both its ends, so a
+    /// session never stands on a link its faces' rows would have to hold on the heap, and waited
+    /// on by its owner when the stack says so. The fit is asked before the place, so a link
+    /// refused is never made, and what it would have been made of is let go of where it lies.
+    /// The socket comes held as the link holds it, so every opener of the stack (a dial, a dial
+    /// made later, a port's accept) writes its link by this body. Not kept out of line: where the
+    /// dial is the stack's one opener this is the dial's own body, the row written with no call
+    /// between; where ports or a dial under way open links too, the compiler weighs whether their
+    /// calls share one copy. The socket is held in the place `P` of the stack that opens the link.
     pub(crate) fn link<P: PlacedSockets, X: HeldKind>(
         &self,
         over: Opening<P, N::Flag>,
@@ -437,20 +441,21 @@ impl<N: CountKind> LinkPlace<N> {
         tx: TxOf<N>,
         place: &mut dyn BodyPlace<IpLink<N, P, X>>,
     ) -> Result<(), LinkOpenError> {
-        let fits = over.fits();
-        crate::ip_link::open_link(place, fits, |place| {
-            LinkBody::flow_in(place, |flow| {
-                let flow = StreamFlow::opened_in(flow, over, rx, tx);
-                if self.owner_waits {
-                    flow.wait_by_owner();
-                }
-                #[cfg(feature = "link-interfaces")]
-                flow.hold_interfaces_to(self.interfaces);
-                #[cfg(feature = "handshake-sieve")]
-                flow.read_handshakes_through(self.reads_through);
-                flow
-            })
-        })
+        if !over.fits() {
+            return Err(LinkOpenError::Unsupported);
+        }
+        LinkBody::flow_in(place.place()?, |flow| {
+            let flow = StreamFlow::opened_in(flow, over, rx, tx);
+            if self.owner_waits {
+                flow.wait_by_owner();
+            }
+            #[cfg(feature = "link-interfaces")]
+            flow.hold_interfaces_to(self.interfaces);
+            #[cfg(feature = "handshake-sieve")]
+            flow.read_handshakes_through(self.reads_through);
+            flow
+        });
+        Ok(())
     }
 }
 
@@ -1257,7 +1262,11 @@ where
             &mut core::mem::MaybeUninit<StreamFlow<P, N::Flag>>,
         ) -> &mut StreamFlow<P, N::Flag>,
     ) -> Result<(), LinkOpenError> {
-        crate::ip_link::open_link(place, fits, |place| LinkBody::flow_in(place, make))
+        if !fits {
+            return Err(LinkOpenError::Unsupported);
+        }
+        LinkBody::flow_in(place.place()?, make);
+        Ok(())
     }
 }
 
@@ -2601,6 +2610,72 @@ mod tests {
             assert_eq!(fits::<Either, false>(peer), v4, "read by its table");
             assert_eq!(fits::<Either, true>(peer), v6, "read by its table");
         }
+    }
+
+    /// A link whose ends the rows of the build do not name is refused before its place is asked
+    /// for, so the holder's row is never written: a datagram socket without IPv6 opened to an
+    /// IPv6 peer. The CONTROL, the same socket to an IPv4 peer, asks for the place once and is
+    /// written there. Turned red by `LinkPlace::link` asking for the place before it reads the
+    /// fit, or writing a link that does not fit.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_that_does_not_fit_is_refused_before_its_place_is_asked() {
+        use crate::erased_socket::OneDatagram;
+        use crate::link_body::NoLink;
+        use core::mem::MaybeUninit;
+
+        type Body = IpLink<OneTask, OneDatagram<Datagrams<false>>, NoLink>;
+
+        /// A row's body room that counts the times the open asks for it.
+        struct Room {
+            body: MaybeUninit<Body>,
+            asked: usize,
+        }
+
+        impl BodyPlace<Body> for Room {
+            fn place(&mut self) -> Result<&mut MaybeUninit<Body>, LinkOpenError> {
+                self.asked += 1;
+                Ok(&mut self.body)
+            }
+        }
+
+        let links = IpLinks::<Datagrams<false>, Dial>::new(NODE, Dial).with_tx_buffers(2, 34);
+        let socket = || Datagrams::<false>(SocketAddr::new(NODE, 40_001));
+
+        let mut room = Room {
+            body: MaybeUninit::uninit(),
+            asked: 0,
+        };
+        let (rx, tx) = links
+            .shape
+            .datagram_buffers::<Datagrams<false>>()
+            .expect("the heap's buffers");
+        assert!(matches!(
+            links.shape.place.link(
+                Opening::datagram(socket(), Some(ROUTER_V6)),
+                rx,
+                tx,
+                &mut room
+            ),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert_eq!(room.asked, 0, "the place is not asked for a link refused");
+
+        let (rx, tx) = links
+            .shape
+            .datagram_buffers::<Datagrams<false>>()
+            .expect("the heap's buffers");
+        links
+            .shape
+            .place
+            .link(Opening::datagram(socket(), Some(ROUTER)), rx, tx, &mut room)
+            .expect("CONTROL: an IPv4 peer fits");
+        assert_eq!(room.asked, 1, "CONTROL: the place asked once");
+        // SAFETY: the open answered `Ok`, so it wrote a whole link in the room, dropped once here.
+        let body = unsafe { room.body.assume_init_mut() };
+        assert_eq!(kind(&*body), Some(wz_session_core::link::LinkKind::Udp));
+        // SAFETY: as above; the link is not read after this.
+        unsafe { room.body.assume_init_drop() };
     }
 
     #[cfg(feature = "session-slot")]

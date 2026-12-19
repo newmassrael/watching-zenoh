@@ -2199,13 +2199,12 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
 
 /// A group joined at the open is the row of the face table at the place after the dial role's,
 /// whose kind is a group's, holding no face record, its row of the table of groups found from that
-/// place, its life up once the open's turn joined it, and a put on the group moves no row: the
+/// place, its join up once the open's turn joined it, and a put on the group moves no row: the
 /// group is a face row whose kind is its column. CONTROL: the dial role's place holds no group.
 /// Turned red by a join that holds the group apart from the face table (`Groups::join_groups`
 /// taking no place of kind `FaceKind::Group`), a group's place that holds a face record (a link
 /// made idle for it), a row placed elsewhere than `group::group_place` names, or an open whose
-/// turn of the group's row does not tell its life the join (`DirectFace::next_input` without its
-/// group arm).
+/// turn of the group's row does not move the group's life (`Session::group_moves`).
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
@@ -2216,7 +2215,7 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
         1,
         "the member's one group is one row of its face table"
     );
-    let (place, named, linkless, life) = rows[0];
+    let (place, named, linkless, up) = rows[0];
     assert!(place > 0, "CONTROL: the dial role's place holds no group");
     assert_eq!(
         place, 1,
@@ -2227,11 +2226,7 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
         "the group's row lies at the place its tables name"
     );
     assert!(linkless, "the group's row holds no link");
-    assert_eq!(
-        life,
-        wz_session_core::link_life::LinkPhase::Up,
-        "the open's turn joined the group: its row's life is up"
-    );
+    assert!(up, "the open's turn joined the group: its join is up");
     put(&first, "demo/group/rows", b"one");
     assert_eq!(
         first.group_face_rows(),
@@ -4086,8 +4081,8 @@ mod alive {
     /// liveliness subscriber asks of it, as a new link is asked, by the turn of the group's row
     /// that steps the join again; the open's join asked once, at the subscriber's declaration, and
     /// the read that finds the link lost asks nothing. CONTROL: the Interest at the declaration and
-    /// the join again. Turned red by a join again that owes the group no ask (the
-    /// `liveliness_ask_owed` that `GroupFaces::join_group` writes, false for a join again).
+    /// the join again. Turned red by a join again that owes the group no ask (the life's
+    /// `LIVELINESS_ASK_OWED` that `GroupFaces::join_group` seats, false for a join again).
     #[test]
     fn a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens() {
         const KEY: &str = "demo/alive/again/**";
@@ -5810,7 +5805,7 @@ mod woken {
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
     /// in the session's tables. CONTROL: a filter whose row keeps no plain way is sent the general
-    /// way by its facts (`Session::publish_as_kept`). Turned red by a put on the groups that
+    /// way by its facts (`Session::put_as_kept`). Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]

@@ -1044,6 +1044,14 @@ group-own-source-filter = ["wz-runtime-posix?/group-own-source-filter"]
 # each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's,
 # and no table is held. It changes nothing in a build that joins no group on the host's sockets.
 group-port-kept = []
+# `group-join-retry`: a group's join the stack has not answered by the open's timeout given up,
+# one whose session did not go past its first step by then stopped (a join again once the group
+# was up by the reconnect attempt's bound, and each by the bound its endpoint states), and a join
+# that came to nothing before any was up tried again at the pace of the open's listen retry while
+# it lasts. Off, as zenoh-pico's open of a group, a join is waited for with no deadline and one
+# that comes to nothing before any was up goes to the session at once. A group lost once up is
+# joined again past its reopen wait either way, as zenoh-pico's reopen task rejoins it.
+group-join-retry = []
 # `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
 # (`wz-runtime-posix`'s feature of the same name), which this feature puts in the policy's domain
 # (`wz-session-core`'s `carries-multicast-loopback`). Off, the policy holds os-default alone and
@@ -1168,7 +1176,6 @@ group = [
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
-    "wz-session-core/group-role",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of

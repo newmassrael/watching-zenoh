@@ -18,7 +18,11 @@ impl Drop for Row {
     }
 }
 
-type Place = FacePlace<Row, u8>;
+/// A place's value in the table's tests: a row, and a count its tests move.
+struct Place {
+    row: Row,
+    told: u8,
+}
 
 /// One block of an arena's memory, aligned as an arena's spans start.
 #[derive(Clone, Copy)]
@@ -63,14 +67,12 @@ fn put<S: PlaceStore<Place>, const N: usize>(
     let taken = unsafe {
         table.take(at, kind, |place, _| {
             ran = true;
-            place.write(FacePlace {
+            place.write(Place {
                 row: Row {
                     tag,
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
-                up: FaceUp::default(),
-                record: (),
             });
         })
     }
@@ -312,11 +314,9 @@ fn a_full_table_refuses_a_face_and_leaves_its_parts_with_the_caller() {
             // SAFETY: the maker writes the place whole.
             unsafe {
                 table.take(at, FaceKind::Taken, |place, _| {
-                    place.write(FacePlace {
+                    place.write(Place {
                         row: parts.take().expect("the parts are handed once"),
                         told: 0,
-                        up: FaceUp::default(),
-                        record: (),
                     });
                 })
             }
@@ -394,142 +394,6 @@ fn a_table_holds_no_place_past_its_kinds() {
     );
 }
 
-/// An allocated place is made at its first take alone and kept: the places no face took have no
-/// allocation. Turned red by a store that makes every place when it is counted, or one that makes
-/// a place again for a later face.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_allocated_place_is_made_at_its_first_take_alone() {
-    let dropped = Rc::new(Cell::new(0));
-    let store = Allocated::<Place, 3>::counted(3);
-    let mut table = FaceTable::<Place, _, 3>::over(store);
-    assert!(
-        table.store.made(2).is_none(),
-        "CONTROL: made by no take yet"
-    );
-    assert_eq!(
-        put(&mut table, 2, FaceKind::Group, 5, &dropped),
-        (true, true)
-    );
-    let made = table.store.made(2);
-    assert!(made.is_some());
-    assert!(table.store.made(0).is_none() && table.store.made(1).is_none());
-    assert!(table.let_go(2));
-    assert_eq!(
-        put(&mut table, 2, FaceKind::Taken, 6, &dropped),
-        (true, true)
-    );
-    assert_eq!(
-        table.store.made(2),
-        made,
-        "the place made once serves the next face"
-    );
-    assert_eq!(table.get(2).map(|place| place.row.tag), Some(6));
-}
-
-/// A place made ahead is the place its fill takes, and the fill asks the heap for nothing; a full
-/// heap refuses the making with nothing made, and a place past the places is refused. A take of a
-/// place made ahead does not make it again. Turned red by a `make_place` that answers a place without
-/// the store's, or one past the table's, a fill that asks the store again or leaves the kind
-/// unset, or a take that makes its place again.
-#[cfg(feature = "alloc")]
-#[test]
-fn a_place_made_ahead_is_filled_with_no_memory() {
-    let dropped = Rc::new(Cell::new(0));
-    let mut table = FaceTable::<Place, _, 3>::over(Allocated::<Place, 3>::counted(3));
-    let refused = crate::test_heap::refused(|| table.make_place(0).is_none());
-    assert!(refused, "a full heap refuses the place");
-    assert!(table.store.made(0).is_none(), "the refusal made nothing");
-    assert!(
-        table.make_place(3).is_none(),
-        "a place past the places is refused"
-    );
-    let made = table
-        .make_place(0)
-        .expect("CONTROL: the heap gives the place");
-    let place = table.store.made(0);
-    assert!(place.is_some(), "the place is made before its fill");
-    let tag = crate::test_heap::refused(|| {
-        // SAFETY: the place was made by this table and no face took it; the maker writes it whole.
-        let filled = unsafe {
-            table.fill(made, FaceKind::Dial, |at, _| {
-                at.write(FacePlace {
-                    row: Row {
-                        tag: 7,
-                        dropped: Rc::clone(&dropped),
-                    },
-                    told: 0,
-                    up: FaceUp::default(),
-                    record: (),
-                });
-            })
-        };
-        filled.row.tag
-    });
-    assert_eq!(tag, 7, "the fill asks the heap for nothing");
-    assert_eq!(table.store.made(0), place, "the fill takes the place made");
-    assert_eq!(table.kind(0), Some(FaceKind::Dial));
-    assert_eq!(table.get(0).map(|place| place.row.tag), Some(7));
-    // The take of a place another made ahead takes no memory either.
-    assert!(table.make_place(1).is_some());
-    let taken = crate::test_heap::refused(|| put(&mut table, 1, FaceKind::Taken, 8, &dropped));
-    assert_eq!(taken, (true, true), "the take asks the heap for nothing");
-}
-
-/// A store of the build's bound that made no place is all zero bytes, and takes no memory until a
-/// face first takes a place; one counted under the bound holds that count, a place past it refused;
-/// a full heap refuses a place as a value, the store left with none made. Turned red by a count
-/// kept as itself (zero bytes a store of no places), a column taken when the store is counted, a
-/// place past the count made, or a refused allocation that aborts.
-#[cfg(feature = "alloc")]
-#[test]
-fn an_allocated_store_of_the_bound_is_zero_bytes_and_takes_memory_at_its_first_place() {
-    let at_bound = Allocated::<Place, 4>::counted(4);
-    // SAFETY: the store is plain bytes for this read: a column's pointer, length and lowered count.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            (&at_bound as *const Allocated<Place, 4>).cast::<u8>(),
-            core::mem::size_of::<Allocated<Place, 4>>(),
-        )
-    };
-    assert!(
-        bytes.iter().all(|byte| *byte == 0),
-        "the bound is zero bytes"
-    );
-    assert_eq!(at_bound.places(), 4);
-    // SAFETY: `Allocated` is `ZeroEmpty`: all zero bytes are a valid store of the bound.
-    let mut zeroed: Allocated<Place, 4> = unsafe { core::mem::zeroed() };
-    assert_eq!(zeroed.places(), 4);
-    assert!(!zeroed.places.holds_rows(), "CONTROL: no place, no memory");
-    assert!(zeroed.place(3).is_some());
-    assert!(
-        zeroed.places.holds_rows(),
-        "the first place took the column"
-    );
-    assert!(zeroed.made(3).is_some() && zeroed.made(0).is_none());
-
-    let mut lowered = Allocated::<Place, 4>::counted(2);
-    assert_eq!(lowered.places(), 2);
-    assert!(lowered.place(2).is_none(), "past the count");
-    assert!(
-        !lowered.places.holds_rows(),
-        "a refused place takes no column"
-    );
-    assert!(lowered.place(1).is_some(), "CONTROL: within the count");
-    assert_eq!(Allocated::<Place, 4>::counted(9).places(), 4, "held to N");
-
-    let mut full = Allocated::<Place, 4>::counted(4);
-    let refused = crate::test_heap::refused(|| full.place(0).is_none());
-    assert!(refused, "a full heap refuses the column");
-    assert!(!full.places.holds_rows());
-    assert!(full.made(0).is_none());
-    let mut placed = Allocated::<Place, 4>::counted(4);
-    assert!(placed.place(0).is_some(), "CONTROL: the column taken");
-    let refused = crate::test_heap::refused(|| placed.place(1).is_none());
-    assert!(refused, "a full heap refuses the place");
-    assert!(placed.made(1).is_none() && placed.made(0).is_some());
-}
-
 /// A split hands out the value of one place to write and those of the other held places to read,
 /// in place order, never the split one or a free one. Turned red by a split that hands its own
 /// place among the others, or a free place's bytes.
@@ -571,14 +435,12 @@ fn a_take_is_handed_the_tables_maker() {
         let made = unsafe {
             table.take(at, FaceKind::Taken, |place, made: &mut u32| {
                 *made += 1;
-                place.write(FacePlace {
+                place.write(Place {
                     row: Row {
                         tag: *made,
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
-                    up: FaceUp::default(),
-                    record: (),
                 });
             })
         };
@@ -600,14 +462,12 @@ fn put_group<S: PlaceStore<Place>, const N: usize>(
     // SAFETY: the maker writes the place whole.
     let made = unsafe {
         table.take(at, FaceKind::Group, |place, _| {
-            place.write(FacePlace {
+            place.write(Place {
                 row: Row {
                     tag: 0,
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
-                up: FaceUp::default(),
-                record: (),
             });
         })
     };
@@ -649,4 +509,54 @@ fn a_table_written_in_place_holds_nothing_and_its_drop_lets_every_place_go() {
         2,
         "each held place, the last of the kinds among them"
     );
+}
+
+/// The groups' store is laid over other rows as the open makes them, the one it was over handed
+/// back, and the table neither takes a face into it nor drops what it holds: a group's row is its
+/// owner's. Turned red by a face taken past the faces' store, by a store still read off the one it
+/// was over, or by a row of the groups' store dropped by the table.
+#[test]
+fn the_groups_store_is_laid_over_rows_the_table_never_drops() {
+    type Table = FaceTable<Place, Strided<Place>, 4, (), Place, Strided<Place>>;
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let links = strided(&mut lender, 2, 0);
+    let first = strided(&mut lender, 1, 0);
+    let second = strided(&mut lender, 2, 0);
+    let second_at = second.made(1).expect("the second store's place 1");
+    // SAFETY: the place is the store's, valid for a write of a `Place` and holding nothing.
+    unsafe {
+        second_at.as_ptr().write(Place {
+            row: Row {
+                tag: 21,
+                dropped: Rc::clone(&dropped),
+            },
+            told: 0,
+        });
+    }
+    let mut table = MaybeUninit::<Table>::uninit();
+    // SAFETY: the place is a whole table's, aligned; written whole, it is read out once.
+    let mut table = unsafe {
+        Table::write_ranged_in(NonNull::from(&mut table).cast(), links, first, ());
+        table.assume_init()
+    };
+    let over = table.replace_group_store(second);
+    assert_eq!(over.places(), 1, "the store it was over is handed back");
+    assert_eq!(
+        table.group_store().made(1),
+        Some(second_at),
+        "the groups' rows are the new store's"
+    );
+    // SAFETY: `make` is never run for a place past the faces' store.
+    let past = unsafe { table.take(2, FaceKind::Group, |_, _| unreachable!("past the store")) };
+    assert!(past.is_none(), "no face is taken past the faces' store");
+    drop(table);
+    assert_eq!(
+        dropped.get(),
+        0,
+        "the table drops nothing of the groups' rows"
+    );
+    // SAFETY: the value was written above and nothing dropped it.
+    unsafe { core::ptr::drop_in_place(second_at.as_ptr()) };
+    assert_eq!(dropped.get(), 1, "CONTROL: the row's owner drops it");
 }

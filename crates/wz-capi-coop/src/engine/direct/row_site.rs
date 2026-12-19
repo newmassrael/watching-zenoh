@@ -64,9 +64,11 @@ impl<'h> PlaceKey<'h> {
 }
 
 /// The send place of a face's row ([`FaceSite`]), taken with a [`PlaceKey`].
-pub(super) struct RowSite<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
-    DirectSite<L, C, Abi>,
-);
+pub(in crate::engine) struct RowSite<
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>(DirectSite<L, C, Abi>);
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowSite<L, C, Abi> {
     /// A place that holds no parts yet. The reader it keeps once its parts go lies in the room
@@ -142,21 +144,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
 
 /// A view of the face's link reads its place and its end off the face's row: the session's record
 /// of the face, reached through the session's state, which a hold of its lock lends.
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> SiteRow
-    for DirectFace<L, C, Abi>
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> PeerSite
+    for super::super::FaceRec<C, L, Abi>
 {
     type Kind = DirectLock;
     type Parts = DirectParts<L, C, Abi>;
     type End = DirectEnd;
 
     #[inline(always)]
-    fn site(&self) -> &DirectSite<L, C, Abi> {
-        &self.site.0
+    fn site(row: &DirectFace<L, C, Abi>) -> &DirectSite<L, C, Abi> {
+        &row.site.0
     }
 
     #[inline(always)]
-    fn end(&self) -> DirectEnd {
-        self.end_handle()
+    fn end(row: &DirectFace<L, C, Abi>) -> DirectEnd {
+        row.end_handle()
     }
 }
 

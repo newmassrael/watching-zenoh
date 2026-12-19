@@ -156,8 +156,8 @@ fn named(counts: [u64; 5]) -> String {
 /// session's storage at its open (`a_face_accepted_after_the_open_takes_nothing_of_the_heap`).
 /// CONTROL: each face comes up, each put is heard and the client's
 /// face goes, within the counted reads, and the second client's face takes what the first's did,
-/// or, where the tables take their memory on use, less: the first face also made the place it lies
-/// in, which the store keeps for the faces after it (`face_table::Allocated`).
+/// or, where the tables take their memory on use, less: the first face also made the row its place
+/// lies in, which the rows keep for the faces after it (`direct::FaceSlots`).
 /// Turned red by a put or a close that allocates, or by a peer's face that takes more than a
 /// client's, which the message names by phase.
 #[test]
@@ -173,7 +173,7 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
         if cfg!(wz_on_use) {
             assert!(
                 clients[3] < clients[0],
-                "CONTROL: the second client's face reuses the place the first's made ({read})"
+                "CONTROL: the second client's face reuses the row the first's made ({read})"
             );
         } else {
             assert_eq!(

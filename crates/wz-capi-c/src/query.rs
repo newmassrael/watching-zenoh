@@ -440,7 +440,6 @@ pub(crate) struct QueryMarshal {
     /// names (`crate::loan_at`), so a pointer to the marshal and a pointer to an owned query
     /// that holds it both read back as this marshal.
     me: usize,
-    keyexpr: String,
     parameters: Vec<u8>,
     anyke: bool,
     /// The query's VALUE payload, `None` when it carried no value ext.
@@ -484,7 +483,8 @@ pub(crate) struct QueryMarshal {
     /// zenoh-c 1.10.0 retired the owned/loaned split.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     source_info_c: crate::source_info::z_source_info_t,
-    keyexpr_state: KeyexprState,
+    /// The query's key: what [`z_query_keyexpr`] lends and what a reply's key is held to.
+    keyexpr: KeyexprState,
     loaned_keyexpr: z_loaned_keyexpr_t,
     loaned_payload: z_loaned_bytes_t,
     loaned_attachment: z_loaned_bytes_t,
@@ -532,7 +532,6 @@ impl QueryMarshal {
     /// load-bearing.
     fn new(query: &QueryRef<'_>) -> Self {
         let parameters = query.parameters.map(<[u8]>::to_vec).unwrap_or_default();
-        let keyexpr = query.keyexpr.to_owned();
         Self {
             me: 0,
             anyke: parameters_has_anyke(&parameters),
@@ -557,8 +556,7 @@ impl QueryMarshal {
             source_info: query.source_info.cloned(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
-            keyexpr_state: KeyexprState::new(keyexpr.clone()),
-            keyexpr,
+            keyexpr: KeyexprState::new(query.keyexpr.to_owned()),
             loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
@@ -577,9 +575,8 @@ impl QueryMarshal {
     /// Point every cached view at this marshal's own fields.
     fn bind(&mut self) {
         self.me = self as *const QueryMarshal as usize;
-        self.loaned_keyexpr = z_loaned_keyexpr_t::from_handle(
-            &self.keyexpr_state as *const KeyexprState as *mut c_void,
-        );
+        self.loaned_keyexpr =
+            z_loaned_keyexpr_t::from_handle(&self.keyexpr as *const KeyexprState as *mut c_void);
         self.loaned_payload = match self.payload.as_ref() {
             Some(state) => z_loaned_bytes_t::from_handle(state as *const BytesState as *mut c_void),
             None => z_loaned_bytes_t::null_value(),
@@ -620,7 +617,6 @@ impl QueryMarshal {
     fn deep_copy_deferred(&self, held: KeptQuery) -> Self {
         Self {
             me: 0,
-            keyexpr: self.keyexpr.clone(),
             parameters: self.parameters.clone(),
             anyke: self.anyke,
             payload: self
@@ -640,7 +636,7 @@ impl QueryMarshal {
             source_info: self.source_info.clone(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             source_info_c: crate::source_info::z_source_info_t::empty(),
-            keyexpr_state: KeyexprState::new(self.keyexpr.clone()),
+            keyexpr: KeyexprState::new(self.keyexpr.text().to_owned()),
             loaned_keyexpr: z_loaned_keyexpr_t::null_value(),
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
@@ -681,7 +677,7 @@ impl QueryMarshal {
         match self.deferred.as_ref() {
             Some(held) => emit_kept(
                 held,
-                &self.keyexpr,
+                self.keyexpr.text(),
                 self.qos,
                 reply,
                 self.promotion.as_ref(),
@@ -1593,7 +1589,7 @@ pub unsafe extern "C" fn z_query_reply(
         let Some(payload) = taken else {
             return Z_ENULL;
         };
-        if !reply_keyexpr_is_covered(&marshal.keyexpr, ke, marshal.anyke) {
+        if !reply_keyexpr_is_covered(marshal.keyexpr.text(), ke, marshal.anyke) {
             // zenoh's reply bails for a key outside the query's
             // (`zenoh/src/api/queryable.rs` @
             // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
@@ -1807,7 +1803,7 @@ pub unsafe extern "C" fn z_query_reply_del(
         let Some(ke) = (unsafe { keyexpr_str(key_expr) }) else {
             return Z_ENULL;
         };
-        if !reply_keyexpr_is_covered(&marshal.keyexpr, ke, marshal.anyke) {
+        if !reply_keyexpr_is_covered(marshal.keyexpr.text(), ke, marshal.anyke) {
             // zenoh's reply bails for a key outside the query's
             // (`zenoh/src/api/queryable.rs` @
             // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
@@ -2507,5 +2503,50 @@ mod tests {
         assert_eq!(unsafe { &*got }.zid, [4u8; 16]);
         assert_eq!(unsafe { &*got }.eid, 1);
         assert_eq!(unsafe { &*got }.sn, 2);
+    }
+
+    /// A query's key is lent from its marshal and its escaped copy alike, and a reply is held to
+    /// it: a reply under the key is taken and one outside it refused. The CONTROL is the key the
+    /// query was asked on. Turned red by the escaped copy keeping another key, or by the reply's
+    /// cover read from anything but the key the marshal lends.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[test]
+    fn a_querys_key_is_lent_and_held_to_by_its_marshal_and_its_escaped_copy() {
+        const KEY: &str = "demo/held/**";
+        let view = QueryRef::new(11, KEY, wz_session_core::sample::QosLevel::DEFAULT);
+        let mut marshal = QueryMarshal::new(&view);
+        marshal.bind();
+        let mut escaped = marshal.deep_copy_deferred(detached_keep());
+        escaped.bind();
+        let lent = |m: &QueryMarshal| {
+            let loaned = m as *const QueryMarshal as *const z_loaned_query_t;
+            // SAFETY: `loaned` aims at a live, bound marshal of the caller's frame, whose key
+            // outlives the read.
+            unsafe { keyexpr_str(z_query_keyexpr(loaned)) }.map(str::to_owned)
+        };
+        assert_eq!(lent(&marshal).as_deref(), Some(KEY), "CONTROL");
+        assert_eq!(lent(&escaped).as_deref(), Some(KEY), "the escaped copy");
+        let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        let reply_on = |text: &core::ffi::CStr| {
+            // SAFETY: `loaned` aims at the live, bound marshal above; the key is a local view.
+            unsafe {
+                let mut key: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    crate::keyexpr::z_view_keyexpr_from_str(&mut key, text.as_ptr()),
+                    Z_OK
+                );
+                z_query_reply_del(
+                    loaned,
+                    crate::keyexpr::z_view_keyexpr_loan(&key),
+                    core::ptr::null_mut(),
+                )
+            }
+        };
+        assert_eq!(reply_on(c"demo/held/a"), Z_OK, "under the key");
+        assert_eq!(
+            reply_on(c"demo/other"),
+            crate::result::Z_EGENERIC,
+            "outside the key"
+        );
     }
 }

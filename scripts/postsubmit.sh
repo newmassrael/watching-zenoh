@@ -60,6 +60,13 @@
 # at a commit whose digest holds no pass; one that holds one hands its kept log back and builds
 # nothing. `python3 scripts/lib/landing_size.py show --landing <commit>` prints a record again.
 #
+# Then it measures the tip (`keep_measures`, `scripts/lib/measure_tier.py`): the explanation of the
+# cases zenoh-pico is compared in, built with the pinned C compiler, the verdict of each entity's
+# holders and the image entity by entity, each kept in the store by what it read, so a tip whose
+# code did not move measures nothing. `python3 scripts/lib/measure_tier.py show --rev <tip>` prints
+# the tip's line against the main tip measured before it; a session measures its own tip with
+# `python3 scripts/lib/measure_tier.py run --verdict`, which writes the same receipts.
+#
 # ## Where it runs
 #
 # In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
@@ -441,11 +448,23 @@ keep_sizes() {
     python3 -I "$sizes" record --plan "$work/size-plan.json" --logs "$work"
 }
 
-# keep_judged: the images of the landings the tip brought, read in every clone, and what the
-# sheriff's clone keeps of a judged tip; nothing of a run over some units, which judges no tip.
+# keep_measures: what the tip's images measure (scripts/lib/measure_tier.py): the explanation of the
+# cases zenoh-pico is compared in, built in the fleet with the pinned C compiler, the verdict of each
+# entity's holders and the image entity by entity, each kept in the clone's receipt store by what it
+# read, so a tip whose code did not move inherits all three and runs nothing; it prints the tip's line
+# against the main tip measured before it. Every clone keeps it; nothing is written in the tree.
+keep_measures() {
+    [[ "$(git rev-parse HEAD)" == "$tip" ]] || checkout "$tip"
+    python3 -I scripts/lib/measure_tier.py run --tip "$tip"
+}
+
+# keep_judged: the images of the landings the tip brought and what they measure, read in every
+# clone, and what the sheriff's clone keeps of a judged tip; nothing of a run over some units, which
+# judges no tip.
 keep_judged() {
     [[ -z "$units_only" ]] || return 0
     keep_sizes || echo "postsubmit: the images of the landings up to ${tip:0:12} were not all read (above)" >&2
+    keep_measures || echo "postsubmit: what the images of ${tip:0:12} measure was not all measured (above)" >&2
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
 }

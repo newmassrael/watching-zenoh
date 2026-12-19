@@ -492,19 +492,26 @@ pub unsafe extern "C" fn z_hello_locators(
     };
 }
 
-/// The kept copy of the loaned hello at `src`, as [`crate::abi::element_copy_into`] reads a type's
-/// copy: the empty hello for an empty one, as zenoh-pico copies a hello of no locators to one
-/// (`vendor/zenoh-pico/src/protocol/core.c` @ `*dst = _z_hello_null();`, its vector copy answering
-/// `_Z_RES_OK` at a capacity of 0, `src/collections/vec.c` @ `if (src->_capacity == 0) {`), and
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when [`keep`] has no room for it.
+/// Keep a copy of the loaned hello at `src` and write its handle at `dst`, as
+/// [`crate::abi::element_copy_into`] reads a type's copy: the empty hello for an empty one, as
+/// zenoh-pico copies a hello of no locators to one (`vendor/zenoh-pico/src/protocol/core.c` @
+/// `*dst = _z_hello_null();`, its vector copy answering `_Z_RES_OK` at a capacity of 0,
+/// `src/collections/vec.c` @ `if (src->_capacity == 0) {`), and `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
+/// with `dst` left null when [`keep`] has no room for it.
 ///
 /// # Safety
-/// `src` is a loaned hello, not null.
-pub(crate) unsafe fn keep_hello(src: *const c_void) -> Result<*mut c_void, ZResult> {
+/// `dst` is a nulled owned hello; `src` a loaned hello, not null.
+pub(crate) unsafe fn keep_hello(dst: *mut u8, src: *const c_void) -> ZResult {
     let Some(state) = hello_state(src.cast()) else {
-        return Ok(core::ptr::null_mut());
+        return crate::result::Z_OK;
     };
-    keep(state).ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    match keep(state) {
+        Some(kept) => {
+            dst.cast::<*mut c_void>().write(kept);
+            crate::result::Z_OK
+        }
+        None => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    }
 }
 
 /// A hello a program keeps (`z_hello_clone`): the hello, the array it lends its locators in, and

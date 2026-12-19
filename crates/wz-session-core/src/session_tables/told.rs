@@ -1304,6 +1304,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// for one told to no peer, and for a kind the build declares to no peer. A destination other
     /// than a face (a group, an Interest's answer) is told a declaration by this one reader, as
     /// it is made ([`Telling::AsMade`]).
+    // Out of line: the groups' tell of a declaration and an Interest's answer read a row by it,
+    // and each copy inlined held the three tables' reads.
+    #[inline(never)]
     pub fn declared_as<'t, X: OwedAs<'t>>(&'t self, row: DeclaredRow) -> Option<X> {
         match ToldTable::of(row.table)? {
             ToldTable::Keyexprs => {
@@ -1448,7 +1451,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // (`Self::declared_as`): the walk of what a face is owed and that reader share this one body.
     // Elsewhere the walk is its one caller, which inlines it.
     #[cfg_attr(
-        any(feature = "group-role", feature = "interest-answer"),
+        any(feature = "session-multicast", feature = "interest-answer"),
         inline(never)
     )]
     fn entity_as<'t, X: OwedAs<'t>>(

@@ -83,6 +83,62 @@ unsafe fn let_go<T>(at: NonNull<T>) {
     }
 }
 
+/// Where the rows of a [`OnceRows`] lie ([`OnceRows::view`]): what reaches each row's value by
+/// its place, the table held elsewhere, as long as the table stands.
+pub struct OnceView<T> {
+    first: NonNull<OnceRow<T>>,
+    count: usize,
+}
+
+// SAFETY: a view hands out where the table's values lie, read under the table's own rules; it is
+// sent and shared as the table is.
+unsafe impl<T: Send + Sync> Send for OnceView<T> {}
+// SAFETY: as `Send`.
+unsafe impl<T: Send + Sync> Sync for OnceView<T> {}
+
+impl<T> Clone for OnceView<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for OnceView<T> {}
+
+impl<T> OnceView<T> {
+    /// A view of no row.
+    pub const fn none() -> Self {
+        Self {
+            first: NonNull::dangling(),
+            count: 0,
+        }
+    }
+
+    /// How many rows the table has.
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Whether the table has no row.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Where row `row`'s value lies, once it was made; `None` past the rows or before.
+    ///
+    /// # Safety
+    /// The table viewed stands.
+    pub unsafe fn made(&self, row: usize) -> Option<NonNull<T>> {
+        if row >= self.count {
+            return None;
+        }
+        // SAFETY: `row` is short of the rows, which lie one after another from the first in the
+        // column the table took whole and keeps while it stands (the caller's contract); a value's
+        // pointer is stored once, after the value was written whole (`OnceRows::made`), which this
+        // acquire reads.
+        unsafe { NonNull::new((*self.first.as_ptr().add(row)).at.load(Ordering::Acquire)) }
+    }
+}
+
 /// A table of rows counted when it is made, at most `N`, whose values are made one
 /// at a time, each at its row's first use, in an allocation of its own (`Self::made`, or
 /// `Self::made_mut` with the table held alone), and kept where they lie until the table is
@@ -120,6 +176,17 @@ impl<T, const N: usize> OnceRows<T, N> {
             }
         }
         Ok(Self { rows: table })
+    }
+
+    /// Where the table's rows lie, which stays where it is when the table moves: the rows are
+    /// taken whole when the table is made (`Self::counted`).
+    pub fn view(&self) -> OnceView<T> {
+        let rows: &[OnceRow<T>] = &self.rows;
+        OnceView {
+            // A slice's pointer is not null, dangling where it holds no row.
+            first: NonNull::from(rows).cast(),
+            count: rows.len(),
+        }
     }
 
     /// The value of row `row`, once it was made; `None` past the rows or before.
@@ -486,6 +553,29 @@ mod tests {
         assert_eq!(table.get(0).map(|made| made.id), Some(2));
         drop(table);
         assert_eq!(drops.get(), 2, "the row's value is dropped with the table");
+    }
+
+    /// A view of the table's rows reads each value where the table made it, stays right as the
+    /// table moves, and reads none for a row not made or past the rows. Turned red by a view of the
+    /// table's own place rather than its rows', by one that reads a row not made as made, or by a
+    /// count other than the table's.
+    #[test]
+    fn a_view_of_the_rows_reads_each_value_where_it_was_made() {
+        let drops = Cell::new(0);
+        let table = OnceRows::<Counted<'_>, 4>::counted(3).expect("the test allocator answers");
+        // SAFETY: `write_at` writes a whole value.
+        let made = unsafe { table.made(2, |at| write_at(at, &drops, 9)) }.map(core::ptr::from_ref);
+        let view = table.view();
+        let moved = core::hint::black_box(table);
+        assert_eq!(view.len(), 3);
+        // SAFETY: the table viewed stands (`moved`).
+        let (row, unmade, past) = unsafe { (view.made(2), view.made(0), view.made(3)) };
+        assert_eq!(row.map(|at| at.as_ptr().cast_const()), made);
+        assert!(unmade.is_none() && past.is_none());
+        assert_eq!(moved.get(2).map(|made| made.id), Some(9));
+        assert!(OnceView::<Counted<'_>>::none().is_empty());
+        drop(moved);
+        assert_eq!(drops.get(), 1);
     }
 
     /// A table of no row takes nothing and holds none: every row is past its count. Turned red by
