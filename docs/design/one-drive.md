@@ -912,7 +912,12 @@ new one, no RAM grown.
    count of the seat, `SeatTarget`, and `gather` and `finish_wait` folded into `head_wait`, their
    one caller. A steady round trip then takes the lock three times a side (the wait, the dispatch,
    the put's decision), as zenoh-pico takes its peer's mutex, its session's and its transmit
-   mutex. 1b: the rows' entries put in `WaitRows` in place, as `one_face_wait` puts its one face's.
+   mutex. 1b: the rows' entries put in `WaitRows` in place, as `one_face_wait` puts its one face's:
+   both forms put the faces' entries (`put_face_entries`), the session's own (`Timing::own_waits`,
+   one body for both), bound the wait (`wait_bound`) and make it (`wait_rows`) in the reader's
+   rows, cleared as each wait begins. Deletes `IdleWait` with its `wait`, `WaitRoom`,
+   `FacesWaited`, `face_waits`, `SessionLooks`, `SeatHead`, `lost_buffer`, `head_wait`,
+   `LinkSupervisor::seat_into` and `Timing::seat_waits`.
 2. **One turn.** `one_face_turn` walks every row the wait found, each by `row_turn`, and the
    session's port is a row of the walk (accept), its jobs and ledger `pass_books`. Deletes
    `turn_rows`, `walk_rows`, `mark_found`, `pass_reading`, `end_pass`, `session_came`,

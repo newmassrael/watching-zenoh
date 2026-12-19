@@ -569,6 +569,8 @@ wz-keyexpr-match:tests::over_depth_key_is_refused_on_the_fixed_backing:856e9da6 
 wz-link-cause:*:2d3220c0 0  # wz-link-cause --features <1> <whole crate>
 wz-link-lwip:--test=link_storage_allocations:0b7f5cf9 0  # wz-link-lwip --features <1> --test=link_storage_allocations
 wz-link-lwip:--test=link_storage_allocations:b85b4a29 0  # wz-link-lwip --features <2> --test=link_storage_allocations
+wz-link-lwip:stream:::42a50629 0  # carried from wz-session-lwip:stream:::e8fcf5ca (the leg before it was renamed)
+wz-link-lwip:stream:::44a009a4 0  # carried from wz-session-lwip:stream:::7c44ebf4 (the leg before it was renamed)
 wz-link-lwip:tcp:::0d3a9126 1  # wz-link-lwip --features <3> tcp::
 wz-link-lwip:tcp:::48b42565 1  # wz-link-lwip --features <2> tcp::
 wz-mcu-multicast-e2e:*:0022f6e7 0  # wz-mcu-multicast-e2e --features <2> <whole crate>
@@ -841,10 +843,8 @@ wz-session-lwip:--test=slot_control_records:ba35aa87 0  # wz-session-lwip --feat
 wz-session-lwip:--test=slot_frames_without_alloc:5abc602c 0  # wz-session-lwip --features <9> --test=slot_frames_without_alloc
 wz-session-lwip:--test=tx_allocations:21b090c5 0  # wz-session-lwip --features <16> --test=tx_allocations
 wz-session-lwip:session_drive:::21b090c5 0  # wz-session-lwip --features <16> session_drive::
-wz-session-lwip:stream:::7c44ebf4 0  # wz-session-lwip --features <1> stream::
 wz-session-lwip:stream:::cd52ad7d 0  # wz-session-lwip --features <10> stream::
 wz-session-lwip:stream:::cd6066b6 0  # wz-session-lwip --features <9> stream::
-wz-session-lwip:stream:::e8fcf5ca 0  # wz-session-lwip --features <2> stream::
 wz-session-mcu:*:45f6a7c7 0  # wz-session-mcu --features <4> <whole crate>
 wz-session-mcu:*:4bd92058 0  # wz-session-mcu --features <7> <whole crate>
 wz-session-mcu:*:5e6a1d26 0  # wz-session-mcu --features <15> <whole crate>
