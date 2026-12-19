@@ -14,7 +14,7 @@
 use wz_capi_port::EngineCallbacks;
 use wz_router_core::routing_spans::{self, Held};
 use wz_session_core::decl_sink::{DeclSink, DeclView};
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 
 use super::registry::App;
 use super::{ClockSource, CoopLinks, Session};
@@ -60,7 +60,7 @@ impl<O> From<O> for Spans<O> {
 }
 
 /// The zid of a session as upstream prints a node's, read only where a span is opened.
-struct ZidText<'a>(&'a WireZid);
+struct ZidText<'a>(&'a SessionZid);
 
 impl core::fmt::Display for ZidText<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -70,7 +70,7 @@ impl core::fmt::Display for ZidText<'_> {
 
 /// The `demux` of the session of zid `zid` round one Declare of a link of it: of no face of a
 /// router, as the session has no face table, so of `src` 0, as the tokio engine's session opens it.
-pub(super) fn demux(zid: &WireZid) -> Held {
+pub(super) fn demux(zid: &SessionZid) -> Held {
     routing_spans::demux(ZidText(zid), wz_router_core::face::FaceId(0))
 }
 
