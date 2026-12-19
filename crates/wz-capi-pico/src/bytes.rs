@@ -893,6 +893,7 @@ impl ByteBuf {
     ///
     /// # Safety
     /// The payload holds no block: it is lent ([`Self::lent`], [`Self::lent_run`]).
+    #[cfg(any(feature = "query", feature = "advanced"))]
     pub(crate) unsafe fn words(&self) -> (*const u8, usize) {
         debug_assert!(self.block.is_none(), "a lent payload's words");
         (self.start.as_ptr().cast_const(), self.extent)
