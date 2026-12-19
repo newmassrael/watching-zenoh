@@ -284,6 +284,8 @@ pub(super) fn refused_of_query(
     if cfg!(not(feature = "link-report")) && query.states_link_report() {
         return Err(StatementNotHonoured::LinkReport);
     }
+    // Said by the Rust `QueryOptions` alone: no get options of the C ABIs state the choice, so no C
+    // program meets this refusal.
     if !HIDES && query.expose_timestamp.chosen() == Some(false) {
         return Err(StatementNotHonoured::HiddenTimestamp);
     }
