@@ -1573,9 +1573,11 @@ impl Flat {
     /// and `buf` let go of. Refused for want of room for the join, `buf` let go of all the same.
     #[inline(never)]
     pub(crate) fn of(buf: ByteBuf) -> Result<Self, NoRoom> {
-        match buf.flat() {
-            Some(_) => Ok(Self(buf)),
-            None => Self::copy_of(&buf),
+        // A table starts at no bytes, so one of a single piece is joined as any chain is.
+        if buf.extent & CHAIN == 0 {
+            Ok(Self(buf))
+        } else {
+            Self::copy_of(&buf)
         }
     }
 
@@ -1584,9 +1586,12 @@ impl Flat {
         buf.copied().map(Self)
     }
 
-    /// `buf` read as one piece where it is one: none for a chain.
+    /// `buf` read as one piece where it is one: none for a chain, a table of a single piece among
+    /// them ([`Self::of`]).
     pub(crate) fn of_ref(buf: &ByteBuf) -> Option<&Self> {
-        buf.flat()?;
+        if buf.extent & CHAIN != 0 {
+            return None;
+        }
         // SAFETY: `Self` is a `ByteBuf` alone (`repr(transparent)`), and `buf` is one piece.
         Some(unsafe { &*core::ptr::from_ref(buf).cast::<Self>() })
     }
