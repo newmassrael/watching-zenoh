@@ -220,7 +220,7 @@ impl ProcessLock {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg(any(unix, test))]
+    #[cfg(any(all(unix, not(miri)), test))]
     fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, Process>> {
         match self.0.try_lock() {
             Ok(held) => Some(held),
