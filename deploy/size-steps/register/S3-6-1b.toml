@@ -12,6 +12,7 @@ deletes = ["PreparedPut", "PutHead::from_words", "way_of", "FaceSlots::of_words"
 after = ["S3-6-2"]
 # Gone so far: PutHead::from_words, FaceSlots::of_words and the word slots they read. The others
 # of the list still stand.
-# Both steps, the branch's deltas less S3-6-1d's: the send-lock form -48 in api and pdef, the
-# face places' word slots the whole of ship's.
-measured = ["nostd=+0", "pdef=-48", "api=-48", "ship=-1228"]
+# The steps, the branch's deltas less S3-6-1d's: the send-lock form -48 in api and pdef, the face
+# places' word slots ship's -1228, a slot's faces laid beside its way the rest. A slot of one word
+# of faces is the 64 B the word slot was, so a session of the face places' form reserves no more.
+measured = ["nostd=+0", "pdef=-112", "api=-160", "ship=-1232"]
