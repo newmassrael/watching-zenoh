@@ -3509,7 +3509,7 @@ mod egress_gate {
         {
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: LONG,
+                value: crate::byte_run::RunRef::of(LONG),
                 meta: &meta,
                 head: None,
             };
