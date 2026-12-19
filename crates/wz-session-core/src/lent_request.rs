@@ -188,7 +188,7 @@ impl<'a> RequestWriter<'a> {
             .saturating_add(usize::from(carried.attachment.is_some()));
         let consolidation = query
             .consolidation
-            .map(|mode| self.form.consolidation.byte(mode));
+            .map(|mode| self.form.numbering.byte(mode));
         let mut header = QUERY_HEADER;
         if consolidation.is_some() {
             header |= QUERY_FLAG_C;
@@ -274,7 +274,7 @@ mod tests {
     /// query states, the target among them.
     const FORM: QueryForm = QueryForm {
         target: RequestTarget::Carry,
-        consolidation: crate::policy::ConsolidationNumbering::AutoAtZero,
+        numbering: crate::policy::ConsolidationNumbering::AutoAtZero,
     };
 
     /// The bytes the owned path writes for `parts`.
@@ -408,7 +408,7 @@ mod tests {
             (NoneAtZero, ConsolidationMode::Monotonic, 1),
             (NoneAtZero, ConsolidationMode::Latest, 2),
         ];
-        for (consolidation, mode, byte) in cases {
+        for (numbering, mode, byte) in cases {
             let parts = GetParts {
                 rid: 7,
                 key: WireKey::literal("demo/**").expect("a literal"),
@@ -417,10 +417,7 @@ mod tests {
                     ..QueryParts::PLAIN
                 },
             };
-            let form = QueryForm {
-                consolidation,
-                ..FORM
-            };
+            let form = QueryForm { numbering, ..FORM };
             let lent = lent_bytes_in(parts, form).expect("written");
             assert_eq!(
                 lent,
