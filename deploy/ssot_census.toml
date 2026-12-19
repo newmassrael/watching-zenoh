@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 424
-bytes = 250188
+bytes = 247111
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -67,21 +67,6 @@ sites = [
 source = ""
 register = []
 why = "one name in 2 crates, 3 members in common"
-
-[[type_twin]]
-key = "name:TablePlace"
-count = 2
-bytes = 507
-linked = { api = 31626, client = 5386, peer = 11769 }
-images = ["api", "client", "peer"]
-folds = ["group"]
-sites = [
-  "crates/wz-runtime-coop/src/faces.rs:3352",
-  "crates/wz-session-core/src/multicast_dispatch.rs:1220",
-]
-source = "crates/wz-session-core/src/multicast_dispatch.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:CoopSession"
@@ -129,21 +114,6 @@ register = ["TB-2a", "TB-3a", "TB-PUT-a1", "WW-H2"]
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:FacePlace"
-count = 2
-bytes = 745
-linked = { api = 4247, client = 1764, peer = 3571 }
-images = ["api", "client", "peer"]
-folds = ["group"]
-sites = [
-  "crates/wz-runtime-coop/src/sync.rs:1316",
-  "crates/wz-session-core/src/face_table.rs:51",
-]
-source = "crates/wz-session-core/src/face_table.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:FaceTable"
 count = 2
 bytes = 435
@@ -182,21 +152,6 @@ folds = ["codec"]
 sites = [
   "crates/wz-session-core/src/key_arena.rs:378",
   "crates/wz-zenoh-ext/src/querying_subscriber.rs:44",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:DeclaredKeyexpr"
-count = 2
-bytes = 964
-linked = { api = 1046, client = 1046, peer = 1046 }
-images = ["api", "client", "peer"]
-folds = ["codec", "decl"]
-sites = [
-  "crates/wz-capi-c/src/keyexpr.rs:89",
-  "crates/wz-capi-pico/src/keyexpr.rs:503",
 ]
 source = ""
 register = []
@@ -1090,21 +1045,6 @@ register = []
 why = "one compound name in 2 crates, 3 member(s) in common"
 
 [[type_twin]]
-key = "name:EncodingState"
-count = 2
-bytes = 584
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["value"]
-sites = [
-  "crates/wz-capi-c/src/encoding.rs:54",
-  "crates/wz-capi-pico/src/encoding.rs:110",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:EndedGets"
 count = 2
 bytes = 154
@@ -1221,21 +1161,6 @@ sites = [
 source = "crates/wz-session-core/src/face_read/walk.rs"
 register = []
 why = "one compound name in 3 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:FaceUp"
-count = 2
-bytes = 914
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["interest"]
-sites = [
-  "crates/wz-capi-coop/src/engine.rs:8524",
-  "crates/wz-session-core/src/face_table.rs:68",
-]
-source = "crates/wz-session-core/src/face_table.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:FilterAsk"
@@ -2015,22 +1940,6 @@ sites = [
 source = ""
 register = []
 why = "one compound name in 3 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:LinkKey"
-count = 3
-bytes = 799
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["codec"]
-sites = [
-  "crates/wz-capi-port/src/lib.rs:2386",
-  "crates/wz-session-core/src/locator_grammar.rs:757",
-  "crates/wz-session-core/src/pubsub.rs:771",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:LinkKind"
@@ -3054,21 +2963,6 @@ register = []
 why = "one compound name in 2 crates, 2 member(s) in common"
 
 [[type_twin]]
-key = "name:ReplyParts"
-count = 2
-bytes = 327
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-folds = ["codec", "value"]
-sites = [
-  "crates/wz-capi-pico/src/get.rs:676",
-  "crates/wz-session-core/src/reply_stage.rs:180",
-]
-source = "crates/wz-session-core/src/reply_stage.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:ReplyPromotion"
 count = 2
 bytes = 299
@@ -3248,14 +3142,15 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:RowPlaces"
-count = 2
+count = 3
 bytes = 222
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["interest"]
-allow = "two concepts named alike: the types share no member"
+allow = "three concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/engine/reach.rs:225",
+  "crates/wz-session-core/src/peer_row.rs:541",
   "crates/wz-session-core/src/session_tables/told.rs:519",
 ]
 source = "crates/wz-session-core/src/session_tables/told.rs"
@@ -6352,26 +6247,74 @@ source = ""
 register = []
 why = "6 members, the same set, in 2 crates"
 
+[[type_twin]]
+key = "name:FilterWords"
+count = 2
+sites = [
+  "crates/wz-capi-port/src/engine.rs:1441",
+  "crates/wz-session-core/src/session_tables.rs:2163",
+]
+why = "one compound name in 2 crates, 2 member(s) in common"
+
+[[type_twin]]
+key = "name:GroupRows"
+count = 2
+sites = [
+  "crates/wz-capi-coop/src/engine/group.rs:564",
+  "crates/wz-capi-pico/src/session_groups.rs:206",
+]
+why = "one compound name in 2 crates, 1 member(s) in common"
+
+[[type_twin]]
+key = "name:HeldRows"
+count = 2
+sites = [
+  "crates/wz-runtime-coop/src/pump_rows.rs:46",
+  "crates/wz-session-core/src/reply_hold.rs:574",
+]
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:LinkStage"
+count = 2
+sites = [
+  "crates/wz-capi-pico/src/session.rs:6029",
+  "crates/wz-session-core/src/peer_row.rs:429",
+]
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:NoLink"
+count = 2
+sites = [
+  "crates/wz-capi-coop/src/engine/registry.rs:1042",
+  "crates/wz-runtime-coop/src/link_body.rs:86",
+]
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:NoPlaces"
+count = 2
+sites = [
+  "crates/wz-capi-port/src/abi_places.rs:219",
+  "crates/wz-session-core/src/face_table.rs:110",
+]
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "shape:LinkKey=OwedKey"
+count = 2
+sites = [
+  "crates/wz-capi-coop/src/engine/replay.rs:2407",
+  "crates/wz-session-core/src/pubsub.rs:771",
+]
+why = "3 members, the same set, in 2 crates"
+
 # ---- second_form ----
 
 [totals.second_form]
-items = 255
-bytes = 350797
-
-[[second_form]]
-key = "form:wz-capi-pico::pubsub::SendFacts~wz-capi-pico::pubsub::SendParts"
-count = 2
-bytes = 1222
-linked = { api = 1158, client = 1090, peer = 1090 }
-images = ["api", "client", "peer"]
-folds = ["codec", "publisher", "value"]
-sites = [
-  "crates/wz-capi-pico/src/pubsub.rs:3363",
-  "crates/wz-capi-pico/src/pubsub.rs:3430",
-]
-source = "crates/wz-capi-pico/src/pubsub.rs"
-register = ["QP-4", "S3-6-1b"]
-why = "6 field(s) copied by of"
+items = 256
+bytes = 351986
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -6590,21 +6533,6 @@ sites = [
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "5 field(s) copied by liveliness"
-
-[[second_form]]
-key = "form:wz-capi-pico::publication::StatedQos~wz-capi-pico::pubsub::QosLevels"
-count = 2
-bytes = 743
-linked = { api = 154, client = 140, peer = 140 }
-images = ["api", "client", "peer"]
-folds = ["publisher"]
-sites = [
-  "crates/wz-capi-pico/src/publication.rs:515",
-  "crates/wz-capi-pico/src/pubsub.rs:1837",
-]
-source = "crates/wz-capi-pico/src/publication.rs"
-register = []
-why = "4 field(s) copied by laid_over"
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_cache::SampleBody~wz-session-core::publish_options::PublishOptions"
@@ -6828,21 +6756,6 @@ sites = [
 source = "crates/wz-session-core/src/query_sink.rs"
 register = ["F5-5"]
 why = "3 field(s) copied by query_of"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::GetSlot~wz-session-core::session_tables::PendingGetRow"
-count = 2
-bytes = 2277
-linked = { api = 104, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["query"]
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2550",
-  "crates/wz-session-core/src/session_tables.rs:4119",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "5 field(s) copied by fill"
 
 [[second_form]]
 key = "form:wz-session-core::reply_hold::HeldReply~wz-session-core::reply_sink::ReplyRef"
@@ -10096,6 +10009,42 @@ sites = [
 source = "crates/wz-zenoh/src/api/session.rs"
 register = ["GO-1", "OL-3a"]
 why = "4 field(s) copied by asked_of"
+
+[[second_form]]
+key = "form:wz-capi-pico::publication::StatedQos~wz-session-core::qos::QosLevels"
+count = 2
+sites = [
+  "crates/wz-capi-pico/src/publication.rs:515",
+  "crates/wz-session-core/src/qos.rs:265",
+]
+why = "4 field(s) copied by laid_over"
+
+[[second_form]]
+key = "form:wz-capi-pico::pubsub::z_publisher_options_t~wz-session-core::qos::QosLevels"
+count = 2
+sites = [
+  "crates/wz-capi-pico/src/pubsub.rs:5732",
+  "crates/wz-session-core/src/qos.rs:265",
+]
+why = "4 field(s) copied by declared_by"
+
+[[second_form]]
+key = "form:wz-session-core::session_tables::FilterInterest~wz-session-core::session_tables::HeldInterest"
+count = 2
+sites = [
+  "crates/wz-session-core/src/session_tables.rs:2352",
+  "crates/wz-session-core/src/session_tables.rs:2391",
+]
+why = "4 field(s) copied by asked_by"
+
+[[second_form]]
+key = "form:wz-session-core::session_tables::GetSlot~wz-session-core::session_tables::get_row::GetRow"
+count = 2
+sites = [
+  "crates/wz-session-core/src/session_tables.rs:4577",
+  "crates/wz-session-core/src/session_tables/get_row.rs:145",
+]
+why = "7 field(s) copied by fill"
 
 # ---- value_table ----
 
