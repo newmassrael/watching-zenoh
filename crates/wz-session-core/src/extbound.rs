@@ -433,15 +433,9 @@ impl LinkEnds {
     /// pushes what it declares north unasked (`zenoh/src/net/routing/hat/client/pubsub.rs` @
     /// `fn propagate_subscriber(`).
     pub const fn stands_north(self) -> bool {
-        let Some(peer) = self.peer else {
-            return false;
-        };
-        match (self.own_bound, self.peer_bound) {
-            (Some(Bound::South), Some(Bound::South)) => false,
-            (Some(Bound::South), _) => true,
-            (Some(Bound::North), _) | (None, Some(Bound::South)) => false,
-            // The roles are numbered from the north down, so the two compare.
-            (None, _) => self.own.to_api() < peer.to_api(),
+        match self.peer {
+            Some(peer) => places_south(self.own, self.own_bound, peer, self.peer_bound),
+            None => false,
         }
     }
 
@@ -451,16 +445,28 @@ impl LinkEnds {
     /// `.filter(|f| f.remote_bound.is_south())`), a client gateway among them.
     pub const fn stands_south(self) -> bool {
         match self.peer {
-            Some(peer) => Self {
-                own: peer,
-                own_bound: self.peer_bound,
-                peer: Some(self.own),
-                peer_bound: self.own_bound,
-            }
-            .stands_north(),
+            Some(peer) => places_south(peer, self.peer_bound, self.own, self.own_bound),
             None => false,
         }
     }
+}
+
+/// Whether `placer`, which announced `placer_bound` for `placed`, places it in a region of its
+/// south, `placed` having announced `placed_bound` for it ([`LinkEnds::stands_north`]). A placed
+/// node that says it holds the placer south is placed north, or not at all where the placer says
+/// the same; otherwise the placer's own bound decides, and without one the roles, numbered from
+/// the north down, compare.
+const fn places_south(
+    placer: WhatAmI,
+    placer_bound: Option<Bound>,
+    placed: WhatAmI,
+    placed_bound: Option<Bound>,
+) -> bool {
+    !matches!(placed_bound, Some(Bound::South))
+        && match placer_bound {
+            Some(bound) => bound.is_south(),
+            None => placer.to_api() < placed.to_api(),
+        }
 }
 
 /// An Interest a node sends, as the rules of its receiver read it ([`wire_legality`]).
