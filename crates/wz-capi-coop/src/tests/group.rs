@@ -9406,3 +9406,77 @@ mod tx_coalesce {
         }
     }
 }
+
+/// A member's calls on two threads, every schedule of them run by the model checker.
+#[cfg(all(feature = "model", wz_prepared_puts, feature = "prepared-group-puts"))]
+mod searches {
+    use super::*;
+    use crate::tests::sim::every_schedule;
+    use wz_capi_port::{FilteredPut, FilteredWrite};
+    use wz_host_sync::model::scope;
+    use wz_session_core::publish_options::QosLevels;
+    use wz_session_core::qos::CongestionControl;
+
+    /// Puts of one publisher to a member's group on two threads while one of them has its kept put
+    /// forgotten and kept again: whichever thread reads the slot and whichever writes it, each is
+    /// alone there under the puts' lock, and every put is sent. The thread that keeps runs first
+    /// by the join, so a read beside its keep is one preemption away. Turned red by a read
+    /// (`Session::put_prepared_group`) or a keep (`Session::keep_group_put`) of a put kept for the
+    /// groups under no lock of theirs, at which the slots name both threads (`HeldPuts`).
+    #[test]
+    fn a_group_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
+        every_schedule(|_| {
+            let network = Arc::new(Network::default());
+            let member = open_member(&network, 1, member_config(1, GROUP)).expect("it joins");
+            let filter = member
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/group/beside",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            // Blocking, so that a put that meets the other's send waits for it and is not dropped.
+            let params = PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .plain_put_params()
+                .expect("a plain put");
+            let facts = crate::tests::facts_of(QosLevels::of_plain(&params));
+            let state_way = || {
+                member.keep_write_filter_plain(
+                    filter,
+                    Some((QosLevels::of_plain(&params), WireKey::literal().declared())),
+                );
+            };
+            let bare_put = || {
+                assert_eq!(
+                    member.publish_filtered(filter, b"v", FilteredWrite::Bare(facts)),
+                    FilteredPut::Sent(Ok(0))
+                );
+            };
+            state_way();
+            bare_put();
+            assert!(
+                member.prepared_stands(filter),
+                "CONTROL: a put is kept before the threads start"
+            );
+            scope(|threads| {
+                let keeper = threads.spawn(|| {
+                    state_way();
+                    bare_put();
+                });
+                let beside = threads.spawn(bare_put);
+                keeper.join();
+                beside.join();
+            });
+            assert!(
+                member.prepared_stands(filter),
+                "CONTROL: a put after the way stated again was kept"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
+}
