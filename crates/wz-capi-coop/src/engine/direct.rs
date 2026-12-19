@@ -5703,7 +5703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &self,
     ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>
     {
-        self.last_reading.lock()
+        self.words.last_reading.lock()
     }
 
     /// The face's read slot, held until the guard drops; `None`, without waiting, while another
@@ -17034,11 +17034,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 at,
                 link_held: faces
                     .face(at)
-                    .is_some_and(|face| !matches!(face.link(), Link::Idle)),
+                    .is_some_and(|face| !matches!(face.link, Link::Idle)),
                 facts_held: faces
                     .face(at)
                     .is_some_and(|face| face.facts.get().is_some()),
-                gate_live: self.direct.get(at).is_some_and(|row| row.gate.0.is_live()),
+                gate_live: self
+                    .direct
+                    .get(at)
+                    .is_some_and(|row| row.words.gate.0.is_live()),
             })
             .collect()
     }
