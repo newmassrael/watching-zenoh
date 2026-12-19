@@ -1090,6 +1090,10 @@ mod tests {
     /// `BlockOn` that reads whether the provider holds anything after the attempt, when the
     /// collection inside it has just let go of everything.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a POSIX segment is made with `shm_open`, which the interpreter has not"
+    )]
     fn a_blocking_allocation_is_tried_again_after_a_collection_made_room() {
         let layout = MemoryLayout::new(4096usize, AllocAlignment::ALIGN_8_BYTES).unwrap();
         let p = ShmProviderBuilder::default_backend(layout).wait().unwrap();
