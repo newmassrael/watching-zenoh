@@ -25260,6 +25260,13 @@ layer_z_zenohd_interop() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
+    # A key text not in canon form, sent by wz's pico C library and by the real one, each to a
+    # zenohd of its own, and each library's inclusion of such a key. The file's name carries
+    # `zenohd`, so Layer E's sweep leaves it to this lane.
+    wz_test_args wz-integration-tests noncanon_keys_through_zenohd
+    _runci_leg noncanon-keys-through-zenohd --after pico.coop-reference -- _runci_guarded_test "Z noncanon_keys_through_zenohd" env WZ_ZENOHD_BIN="$zenohd" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # Open-debt item 914 -- zenoh-pico's own tests of its session-local delivery
     # (`tests/z_api_local_subscriber_test.c`, `tests/z_api_local_queryable_test.c`),
     # upstream's text against the local header arm, linked to wz's build of that arm

@@ -717,7 +717,7 @@ unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row
 
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
-#[ignore = "binary-dep e2e (zenohd, the CMake-built libzenohpico.so); Layer E runs via --ignored"]
+#[ignore = "binary-dep e2e (zenohd, the CMake-built libzenohpico.so); Layer Z runs via --ignored"]
 fn a_router_answers_what_each_pico_library_sends_of_a_key_not_in_canon_form() {
     let libraries = [
         ("wz", PicoLib::open()),
@@ -841,7 +841,7 @@ unsafe fn includes(lib: &PicoLib, superset: &str, subset: &str) -> bool {
 /// answers false.
 // wz-proves: none -- pins a wz/pico DIVERGENCE in includes; a locked disagreement is no proof
 #[test]
-#[ignore = "binary-dep (the CMake-built libzenohpico.so); Layer E runs via --ignored"]
+#[ignore = "binary-dep (the CMake-built libzenohpico.so); Layer Z runs via --ignored"]
 fn zenoh_pico_misreads_what_a_key_not_in_canon_form_includes_and_wz_does_not() {
     let libraries = [
         ("wz", PicoLib::open()),
