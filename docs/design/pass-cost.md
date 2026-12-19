@@ -160,9 +160,15 @@ A link's write today crosses seven times (`flush`'s `settle` and `offer_remainde
 pass (`settle` at the pass's start, not at every flush, read and wait); a read takes its bytes, its
 end and what it drained in one crossing; a write asks the gate and holds what was not taken in one.
 
-Deletes: `TableCall`, `TableLock`, `LockedCall`, `Once`, `PortLock`; `settle` in
-`Held::flush`, `AppWaits::wait` and `AppWaits::any_ready` (one at the pass's start stays);
-`Held::tell_drained`'s crossing; `holds_remainder` as a crossing of its own.
+Deletes: `TableCall`, `TableLock`, `LockedCall`, `Once`, `PortLock`; `Held::tell_drained`
+(its take joins each read's hold); `holds_remainder` as a crossing of its own (the offer says
+whether bytes are held, `Offered`); the send's separate holds for the leave to call, the gate,
+the call's mark in and out and the answer (`AppTransport::send_once`: two holds).
+
+The `settle` in `Held::flush`, `AppWaits::wait` and `AppWaits::any_ready` stays in this step:
+a pass does not reach a wait every time (no wait is gathered, or a driven step has no wake), so
+the one settle at a pass's start has to be the pass's own, a body of the turn. It moves with PC-4,
+which makes that turn one body.
 
 Estimate: the layer ~1,700 to 0 and 55 crossings to ~16: put -2,900; recv -800.
 

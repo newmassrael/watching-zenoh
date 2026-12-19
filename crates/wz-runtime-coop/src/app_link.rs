@@ -75,9 +75,9 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
-    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    OpenProgress, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, Offered, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -666,32 +666,16 @@ impl Held {
         if bytes.is_empty() {
             return Ok(0);
         }
-        let caller = self.transport.caller();
-        loop {
-            let gate = self.transport.with(|table| {
-                table
-                    .may_call(caller)
-                    .then(|| table.begin_send(self.handle, None))
-            });
-            let ticket = match gate {
-                Some(SendGate::Go(ticket)) => ticket,
-                None | Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
-                    return Ok(0)
-                }
-                Some(SendGate::Closed) => return Err(self.ended(AppLinkError::Closed)),
-            };
-            let answer = self.transport.call(|port| port.send(self.handle, bytes));
-            let (step, effects) = self
-                .transport
-                .with(|table| table.send_answered(ticket, bytes.len(), answer));
-            self.transport.perform(effects);
-            match step {
-                SendStep::Retry => {}
-                SendStep::Wrote(taken) => return Ok(taken),
-                SendStep::Blocked => return Ok(0),
-                SendStep::Closed => return Err(self.ended(AppLinkError::Closed)),
-                SendStep::Failed => return Err(self.ended(AppLinkError::Failed)),
-            }
+        self.taken(self.transport.send_once(self.handle, bytes))
+    }
+
+    /// What a send that came to `sent` took, or the error the link's end makes of it.
+    fn taken(&self, sent: Sent) -> Result<usize, AppLinkError> {
+        match sent {
+            Sent::Took(taken) => Ok(taken),
+            Sent::NotNow | Sent::NotHere => Ok(0),
+            Sent::Closed => Err(self.ended(AppLinkError::Closed)),
+            Sent::Failed => Err(self.ended(AppLinkError::Failed)),
         }
     }
 
@@ -701,20 +685,26 @@ impl Held {
     /// taken in part is offered on from where the program stopped, since nothing it does would
     /// announce that it takes the rest. Another writer offering the link's remainder now offers
     /// it for this one.
-    fn flush(&self) -> Result<(), AppLinkError> {
+    ///
+    /// Whether bytes are still held for the program once it stops, which a send behind them goes
+    /// behind: told by the offer itself, so the writer needs no look of its own.
+    fn flush(&self) -> Result<bool, AppLinkError> {
         // What a thread that may not call the program left due is made first, on the drive thread.
         self.transport.settle();
         loop {
             let mut sent = Ok(0);
-            let Some((taken, _)) = self.transport.offer_remainder(self.handle, |bytes| {
+            match self.transport.offer_remainder(self.handle, |bytes| {
                 sent = self.send_once(bytes);
                 sent.as_ref().map_or(0, |taken| *taken)
-            }) else {
-                return Ok(());
-            };
-            sent?;
-            if taken == 0 {
-                return Ok(());
+            }) {
+                Offered::Run { taken, .. } => {
+                    sent?;
+                    if taken == 0 {
+                        return Ok(true);
+                    }
+                }
+                Offered::Lent => return Ok(true),
+                Offered::Empty => return Ok(false),
             }
         }
     }
@@ -728,10 +718,7 @@ impl Held {
     /// after this call: there the rest is held whole up to the bound and refused past it
     /// ([`AppLinkError::Full`]), as zext.h states of a session the application drives.
     fn send_all(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        self.flush()?;
-        let held = self
-            .transport
-            .with(|table| table.holds_remainder(self.handle));
+        let held = self.flush()?;
         let mut rest = bytes;
         if !held {
             while !rest.is_empty() {
@@ -766,11 +753,16 @@ impl Held {
     /// offered from a thread that may not call the program is not sent and is counted on the
     /// transport ([`AppTransport::count_send_not_made`]), never dropped unseen.
     fn send_datagram(&self, datagram: &[u8]) -> Result<usize, AppLinkError> {
-        if !self.transport.may_call() {
-            self.transport.count_send_not_made();
+        if datagram.is_empty() {
             return Ok(0);
         }
-        self.send_once(datagram)
+        match self.transport.send_once(self.handle, datagram) {
+            Sent::NotHere => {
+                self.transport.count_send_not_made();
+                Ok(0)
+            }
+            sent => self.taken(sent),
+        }
     }
 
     /// Wait up to `timeout_ms` for input, offering what is held first.
@@ -808,12 +800,6 @@ impl Held {
         self.transport
             .with(|table| table.end_cause(self.handle))
             .map_or(otherwise, AppLinkError::Ended)
-    }
-
-    /// What a read just made let the program know of: the links it refused that are read down.
-    fn tell_drained(&self) {
-        let drained = self.transport.with(|table| table.take_drained());
-        self.transport.perform(drained);
     }
 }
 
@@ -1086,13 +1072,15 @@ impl StreamSocket for AppStreamSocket {
         // A turn of the link's loop: what is held for the program is offered again.
         self.held.flush()?;
         let handle = self.held.handle;
-        let (read, end) = self.held.transport.with(|table| {
+        // The read, its end and the links it read down that the program refused are one hold.
+        let (read, end, drained) = self.held.transport.with(|table| {
             (
                 table.read_stream(handle, buf, None),
                 table.end_cause(handle),
+                table.take_drained(),
             )
         });
-        self.held.tell_drained();
+        self.held.transport.perform(drained);
         match (read, end) {
             (StreamRead::Bytes(n), _) => Ok(Some(n)),
             (StreamRead::Empty, _) => Ok(None),
@@ -1250,8 +1238,8 @@ impl AppDatagramSocket {
     /// `buf`.
     fn take(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
         let handle = self.held.handle;
-        let read = self.held.transport.with(|table| {
-            table.read_datagram(handle, None, |datagram| {
+        let (read, drained) = self.held.transport.with(|table| {
+            let read = table.read_datagram(handle, None, |datagram| {
                 let source = match datagram.source() {
                     Some(named) if self.reads_sources => socket_of(named),
                     _ => self.peer,
@@ -1259,9 +1247,10 @@ impl AppDatagramSocket {
                 let room = buf.len();
                 datagram.copy_to(buf);
                 Received::copied(datagram.len(), room, source)
-            })
+            });
+            (read, table.take_drained())
         });
-        self.held.tell_drained();
+        self.held.transport.perform(drained);
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
@@ -1431,17 +1420,18 @@ impl<L: RxBytes> AppGroupReceive<L> {
         };
         loop {
             let rx = &mut self.rx;
-            let read = held.transport.with(|table| {
-                table.read_datagram(held.handle, None, |datagram| {
+            let (read, drained) = held.transport.with(|table| {
+                let read = table.read_datagram(held.handle, None, |datagram| {
                     let buf = rx.as_mut_slice();
                     // A datagram the buffer cannot hold whole is not read cut.
                     let copied = (datagram.len() <= buf.len()).then(|| datagram.copy_to(buf));
                     // The table holds a group's datagrams only with their source.
                     let source = datagram.source().map_or(UNNAMED, socket_of);
                     (copied, source)
-                })
+                });
+                (read, table.take_drained())
             });
-            held.tell_drained();
+            held.transport.perform(drained);
             match read {
                 DatagramRead::Datagram((Some(len), source)) => {
                     self.len = len;
@@ -2374,6 +2364,37 @@ mod tests {
         assert_eq!(stream.try_read(&mut buf), Ok(None));
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
         assert!(!transport.with(|table| table.holds_remainder(stream.held.handle)));
+    }
+
+    /// A write made while another writer has the held bytes lent to offer goes behind them, told by
+    /// that offer that they are held, and leaves after them in order. Turned red by a write that
+    /// reads a lent remainder as none held and offers its bytes ahead of it.
+    #[test]
+    fn a_write_while_the_held_bytes_are_lent_goes_behind_them() {
+        let (script, transport) = transport();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let stream = AppStreamSocket::dial(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            PEER,
+        )
+        .unwrap();
+        let handle = stream.held.handle;
+        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
+        transport.event(handle, ProgramEvent::Writable).unwrap();
+        let offered = transport.offer_remainder(handle, |bytes| {
+            assert_eq!(bytes, b"abcdef");
+            assert_eq!(stream.write(b"gh"), Ok(2), "held behind the lent run");
+            0
+        });
+        assert_eq!(offered, Offered::Run { taken: 0, len: 6 });
+        assert!(
+            script.sent.lock().unwrap().is_empty(),
+            "nothing overtook the held bytes"
+        );
+        let mut buf = [0u8; 4];
+        assert_eq!(stream.try_read(&mut buf), Ok(None));
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
     }
 
     /// A stream whose program would block has room for the next frame while what it holds leaves

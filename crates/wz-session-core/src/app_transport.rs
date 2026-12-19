@@ -44,7 +44,7 @@ use wz_platform::sync::Lock;
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
-    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
+    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
 use crate::app_link_table::{KeptQueues, LentQueues};
@@ -91,14 +91,42 @@ impl Drop for LentRemainder<'_> {
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
     transport: &'t AppTransport,
-    before: usize,
+    /// The mark to put back; `None` once the call's answer put it back under the same hold.
+    before: Option<usize>,
 }
 
 impl Drop for CallMark<'_> {
     fn drop(&mut self) {
-        let before = self.before;
-        self.transport.with(|table| table.leave_call(before));
+        if let Some(before) = self.before {
+            self.transport.with(|table| table.leave_call(before));
+        }
     }
+}
+
+/// What one offer of bytes to the program came to ([`AppTransport::send_once`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// The program took this many bytes.
+    Took(usize),
+    /// It took none now: it would block, the link is not up yet, or another call is out on it.
+    NotNow,
+    /// The calling thread may not call the program of a transport bound to another thread.
+    NotHere,
+    /// The link is closing or closed.
+    Closed,
+    /// The program's send failed; the link is closed.
+    Failed,
+}
+
+/// What an offer of a link's held bytes came to ([`AppTransport::offer_remainder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// The front run was offered: how many of its bytes the program took, and its length.
+    Run { taken: usize, len: usize },
+    /// Another writer is offering the link's bytes now, so they are still held.
+    Lent,
+    /// The link holds nothing for the program.
+    Empty,
 }
 
 /// A transport the program supplies: its port and the table of its links.
@@ -156,7 +184,7 @@ impl AppTransport {
         let word = self.caller();
         let _mark = CallMark {
             transport: self,
-            before: self.with(|table| table.enter_call(word)),
+            before: Some(self.with(|table| table.enter_call(word))),
         };
         f(self.port.as_ref())
     }
@@ -277,15 +305,21 @@ impl AppTransport {
 
     /// Offer `offer` the bytes `link` holds for the program, in place, with no lock held: the
     /// front run of its remainder, lent until `offer` answers how many of them the program took
-    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. `None` when
-    /// nothing is held, or another writer is offering it now; otherwise what was taken and the
-    /// length of the run offered, which a writer that was given all of it asks again for the rest.
-    pub fn offer_remainder(
-        &self,
-        link: LinkHandle,
-        offer: impl FnOnce(&[u8]) -> usize,
-    ) -> Option<(usize, usize)> {
-        let (base, len) = self.with(|table| table.lend_remainder(link))?;
+    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. What was taken
+    /// and the length of the run offered, which a writer that was given all of it asks again for
+    /// the rest; or, asked under the same hold, whether the bytes are lent to another writer now or
+    /// none are held, so a writer learns whether new bytes go behind held ones with no other look.
+    pub fn offer_remainder(&self, link: LinkHandle, offer: impl FnOnce(&[u8]) -> usize) -> Offered {
+        let lend = self.with(|table| {
+            table
+                .lend_remainder(link)
+                .ok_or_else(|| table.holds_remainder(link))
+        });
+        let (base, len) = match lend {
+            Ok(run) => run,
+            Err(true) => return Offered::Lent,
+            Err(false) => return Offered::Empty,
+        };
         let mut lent = LentRemainder {
             transport: self,
             link,
@@ -297,7 +331,61 @@ impl AppTransport {
         // (`AppLinkTable::lend_remainder`). The table outlives this call, which borrows `self`.
         let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), len) };
         lent.taken = offer(bytes).min(len);
-        Some((lent.taken, len))
+        Offered::Run {
+            taken: lent.taken,
+            len,
+        }
+    }
+
+    /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
+    /// answers a retry of made again. The gate, the mark of the call under way and the thread's
+    /// leave to call are one hold of the table, and the answer and the mark put back another, so a
+    /// send is two crossings. On a thread that may not call the program nothing of the link is
+    /// marked and the program is not called ([`Sent::NotHere`]).
+    pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
+        let word = self.caller();
+        let marks = self.thread.is_some();
+        loop {
+            let gate = self.with(|table| {
+                if !table.may_call(word) {
+                    return None;
+                }
+                let gate = table.begin_send(link, None);
+                let before = match gate {
+                    SendGate::Go(_) if marks => Some(table.enter_call(word)),
+                    _ => None,
+                };
+                Some((gate, before))
+            });
+            let (ticket, before) = match gate {
+                None => return Sent::NotHere,
+                Some((SendGate::Go(ticket), before)) => (ticket, before),
+                Some((SendGate::Closed, _)) => return Sent::Closed,
+                Some((SendGate::Blocked | SendGate::Opening | SendGate::Busy, _)) => {
+                    return Sent::NotNow
+                }
+            };
+            // Put back by the answer's hold, or by its drop where the program's send unwinds.
+            let mut mark = CallMark {
+                transport: self,
+                before,
+            };
+            let answer = self.port.send(link, bytes);
+            let (step, effects) = self.with(|table| {
+                if let Some(before) = mark.before.take() {
+                    table.leave_call(before);
+                }
+                table.send_answered(ticket, bytes.len(), answer)
+            });
+            self.perform(effects);
+            match step {
+                SendStep::Retry => {}
+                SendStep::Wrote(taken) => return Sent::Took(taken),
+                SendStep::Blocked => return Sent::NotNow,
+                SendStep::Closed => return Sent::Closed,
+                SendStep::Failed => return Sent::Failed,
+            }
+        }
     }
 
     /// How many links the transport holds.
@@ -1068,8 +1156,8 @@ mod tests {
             assert_eq!(bytes, b"abcdef");
             assert_eq!(
                 transport.offer_remainder(link, |_| 0),
-                None,
-                "a second writer is lent nothing while the run is out"
+                Offered::Lent,
+                "a second writer is lent nothing while the run is out, and told it is held"
             );
             // Appended around the lent run, which stays as it was.
             transport
@@ -1078,8 +1166,17 @@ mod tests {
             assert_eq!(bytes, b"abcdef");
             4
         });
-        assert_eq!(nested, Some((4, 6)));
+        assert_eq!(nested, Offered::Run { taken: 4, len: 6 });
         assert_eq!(offered(&transport, link).as_deref(), Some(&b"efgh"[..]));
+        assert_eq!(
+            transport.offer_remainder(link, <[u8]>::len),
+            Offered::Run { taken: 4, len: 4 }
+        );
+        assert_eq!(
+            transport.offer_remainder(link, |_| panic!("nothing is held to offer")),
+            Offered::Empty,
+            "a link that holds nothing offers nothing and says so"
+        );
     }
 
     /// A writer that unwinds out of its offer still gives the run back, with nothing taken: the
@@ -1137,5 +1234,117 @@ mod tests {
         transport.perform(effects);
         assert_eq!(calls.drained.lock().unwrap().as_slice(), [link]);
         transport.received(link, b"e", None).unwrap();
+    }
+
+    /// A program whose send answers what the test lines up, notes whether the calling thread was
+    /// marked inside a call into the program, and unwinds on `Failed` with `unwind` set.
+    #[derive(Default)]
+    struct Probe {
+        transport: std::sync::OnceLock<std::sync::Weak<AppTransport>>,
+        answers: Mutex<Vec<ProgramSend>>,
+        marked: Mutex<Vec<bool>>,
+        unwind: std::sync::atomic::AtomicBool,
+    }
+
+    struct ProbePort(Arc<Probe>);
+
+    impl AppPort for ProbePort {
+        fn open(&self, _link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            ProgramOpen::Up
+        }
+        fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
+            let marked = self
+                .0
+                .transport
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .is_some_and(|transport| transport.in_program_call());
+            self.0.marked.lock().unwrap().push(marked);
+            if self.0.unwind.load(std::sync::atomic::Ordering::Relaxed) {
+                panic!("the program's send unwinds");
+            }
+            self.0.answers.lock().unwrap().remove(0)
+        }
+        fn close(&self, _link: LinkHandle) {}
+    }
+
+    /// A transport over a `Probe`, given the reader of the calling thread when `bindable`.
+    fn probed(bindable: bool) -> (Arc<Probe>, Arc<AppTransport>) {
+        let probe = Arc::new(Probe::default());
+        let made = AppTransport::new(AppLinkTable::new(), Box::new(ProbePort(Arc::clone(&probe))));
+        let transport = Arc::new(if bindable {
+            made.with_thread_reader(this_thread)
+        } else {
+            made
+        });
+        let _ = probe.transport.set(Arc::downgrade(&transport));
+        (probe, transport)
+    }
+
+    /// One send is the gate and the program's call: what the program took, nothing now while it
+    /// would block (and the program not asked again while the link is blocked), nothing on a
+    /// thread that may not call it (the program not asked), and the end of a released link. On a
+    /// bound transport the program is called marked as inside a call and the mark is gone after,
+    /// whether the call returned or unwound; the CONTROL is a transport never bound, whose call
+    /// reads no mark. Turned red by a send that leaves the mark set, one that calls the program
+    /// unmarked or from a thread that may not, or one that asks a blocked link's program again.
+    #[test]
+    fn a_send_is_one_gate_and_one_marked_call_of_the_program() {
+        let (probe, plain) = probed(false);
+        let link = open(&plain);
+        probe.answers.lock().unwrap().push(ProgramSend::Wrote(2));
+        assert_eq!(plain.send_once(link, b"ab"), Sent::Took(2));
+        assert_eq!(
+            probe.marked.lock().unwrap().as_slice(),
+            [false],
+            "CONTROL: a transport never bound marks nothing"
+        );
+
+        let (probe, transport) = probed(true);
+        let word = transport.bind_drive().expect("binds");
+        let link = open(&transport);
+        probe.answers.lock().unwrap().push(ProgramSend::Wrote(3));
+        assert_eq!(transport.send_once(link, b"abcdef"), Sent::Took(3));
+        assert_eq!(probe.marked.lock().unwrap().as_slice(), [true]);
+        assert!(!transport.in_program_call(), "the mark goes with the call");
+
+        let elsewhere = std::thread::scope(|scope| {
+            scope
+                .spawn(|| transport.send_once(link, b"x"))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(elsewhere, Sent::NotHere);
+        assert_eq!(
+            probe.marked.lock().unwrap().len(),
+            1,
+            "the program is not asked"
+        );
+
+        probe.answers.lock().unwrap().push(ProgramSend::WouldBlock);
+        assert_eq!(transport.send_once(link, b"def"), Sent::NotNow);
+        assert_eq!(transport.send_once(link, b"def"), Sent::NotNow);
+        assert_eq!(
+            probe.marked.lock().unwrap().len(),
+            2,
+            "a blocked link's program is not asked again"
+        );
+        transport.event(link, ProgramEvent::Writable).unwrap();
+
+        probe
+            .unwind
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            transport.send_once(link, b"def")
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            !transport.in_program_call(),
+            "an unwound send leaves no mark"
+        );
+
+        transport.release(link);
+        assert_eq!(transport.send_once(link, b"def"), Sent::Closed);
+        transport.release_drive(word);
     }
 }
