@@ -1362,7 +1362,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // dropped before it) is answered by a take of its own. A put let through is answered with
         // the key that take named it on, which the session's own subscribers are handed it on after
         // the legs, so one put reads its filter's row once.
-        #[cfg(any(wz_face_places, wz_send_lock))]
+        #[cfg(wz_send_lock)]
+        let (answer, sent) = {
+            let (decided, sent) = self.put_on_faces(put, droppable, remote);
+            (decided.unwrap_or_else(|| self.closed_answer(put)), sent)
+        };
+        #[cfg(wz_face_places)]
         let (answer, sent) = {
             let (decided, sent) = if remote {
                 self.put_on_faces(put, droppable)
@@ -1583,7 +1588,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// thread sends on the dial role's one face, the put's one leg decides every put
     /// (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
-    #[cfg(not(wz_one_link))]
+    #[cfg(not(any(wz_one_link, wz_send_lock)))]
     #[inline(never)]
     pub(in crate::engine) fn decide_alone<'p>(&self, put: &PutOn<'p>, remote: bool) -> Answer<'p> {
         let to_links = remote && self.own_links_carry();
@@ -2852,8 +2857,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::send_by_passes`), as zenoh-pico writes its transport once its session's lock is let
     /// go of (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_session_mutex_unlock(zn);`, before
     /// `_z_send_n_msg`). A put that states the all-or-none form or an admission retry is sent by
-    /// passes of its own (`Self::atomic_on_links`, `Self::retry_on_links`). The take's answer to
-    /// the put, `None` for a put no take decided (a closed session), with what the put came to.
+    /// passes of its own (`Self::atomic_on_links`, `Self::retry_on_links`). A put that is not
+    /// `remote`, which no peer is sent, is decided by the same take and takes no send lock. The
+    /// take's answer to the put, `None` on a closed session, with what the put came to.
     // Out of line: a put is sent through this one body, whatever door it came by.
     #[cfg(wz_send_lock)]
     #[inline(never)]
@@ -2861,34 +2867,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: &PutOn<'p>,
         droppable: bool,
+        remote: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The put's one wait, which every pass of its legs spends.
         let wait = &SendWait::of(droppable);
-        let send = match self.send_to_publish(droppable) {
-            ToPublish::Live(send) => send,
-            ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told, .. } => {
-                self.count_unsent_drop();
-                let answer = Some(Self::dropped_answer(put));
-                return if told {
-                    (answer, Err(FanoutError::HeldConduit))
-                } else {
-                    (answer, Ok(0))
-                };
+        // A put that goes to no peer is decided by the take alone.
+        let send = if remote {
+            match self.send_to_publish(droppable) {
+                ToPublish::Live(send) => Some(send),
+                ToPublish::Closed => return (None, Ok(0)),
+                ToPublish::DroppedOn { told, .. } => {
+                    self.count_unsent_drop();
+                    let answer = Some(Self::dropped_answer(put));
+                    return if told {
+                        (answer, Err(FanoutError::HeldConduit))
+                    } else {
+                        (answer, Ok(0))
+                    };
+                }
             }
+        } else {
+            None
         };
         // A session whose put goes to its groups alone sends a bare put its take kept for them as
         // that take sent it.
         #[cfg(wz_prepared_group_puts)]
-        if self.puts_to_groups_alone() {
-            if let Some(sent) = self.put_prepared_group(put, &send) {
+        if let Some(send) = send.as_ref().filter(|_| self.puts_to_groups_alone()) {
+            if let Some(sent) = self.put_prepared_group(put, send) {
                 return sent;
             }
         }
-        // The caller's report of the put's sends, which the take notes each face it reaches in and
-        // each leg settles, a group's leg noting its group.
-        #[cfg(wz_write_reports)]
-        let reported = put.reported();
         // The session's lock after the send lock, waited for: a holder of it sends nothing with it
         // held but under the send lock, and lets it go once its step is done.
         let Some(fresh) = Fresh::live(self) else {
@@ -2898,7 +2906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
-                self.own_links_carry(),
+                remote && self.own_links_carry(),
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
             )
@@ -2921,6 +2929,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             plans,
         } = decided;
         let keyexpr = publication.keyexpr;
+        let Some(send) = send else {
+            return (Some(Answer::Through(keyexpr)), Ok(0));
+        };
+        // The caller's report of the put's sends, which the take notes each face it reaches in and
+        // each leg settles, a group's leg noting its group.
+        #[cfg(wz_write_reports)]
+        let reported = put.reported();
         // A put addressed to a list of nodes goes on as any put does, to the faces of those
         // reached; one addressed to a set goes to the face of every node of the set under its
         // promise of room, or to none (`Self::nodes_on_links`).
