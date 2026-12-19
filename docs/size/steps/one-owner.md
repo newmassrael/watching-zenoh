@@ -605,7 +605,22 @@ folded rows' low estimates leave of the gap (5.2).
   (`bytes::take_moved_bytes`): the caller's as it is, a borrow as a payload that lends the same
   bytes and holds no block, so letting it go lets go of none, and a chain joined. The entity stays
   RED: `Reservation`, `HeldEncoding`, `SampleParts` and `EscapedParts` are forms of it still, and
-  wz-capi-c's `BytesState` stays, as the shipped library does not link it.
+  wz-capi-c's `BytesState` stays, as the shipped library does not link it. What each of them links
+  in the api image, by the lines of its own bodies and of those that use it, is the most its
+  removal can take:
+
+  | form | its own bodies | its users | verdict |
+  |---|---:|---:|---|
+  | `BytesState` | 0 | 0 | closed: the shipped library does not link it |
+  | `Reservation` | 0 | 0 | closed: the api image links none of it |
+  | `HeldEncoding` | 66 | 374 | closed: the users keep their work without it |
+  | `SampleParts` | 1,087 | 191 | closed with `EscapedParts`, below |
+  | `EscapedParts` | 642 | 0 | closed: one body laying the bytes of both took 176 B off the api image and put 128 B on the nostd one |
+
+  The two lay their bytes through one body already (`Block::laid`). What is left apart is the
+  lending of the parts before it, which the nostd image has one caller of, and the reading of them
+  after it: a sample's payload may lie in a shared receive buffer and its timestamp is a part, a
+  query has its parameters.
 
 A type in a list (`DirectFace`, `LinkSupervisor`, `FacePlace`) is the holder deleted with every
 body that is its own; its bytes are those of its named bodies, and the bodies inlined into its
