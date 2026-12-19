@@ -55,10 +55,12 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_port::{QueryRow, Refusal};
+use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{
-    AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyFrom, ReplyMeta,
+    AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyFrom,
 };
+use wz_session_core::reply_stage::TimestampParts;
 
 use crate::abi::{impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::{guarded, CClosure as FfiClosure};
@@ -183,19 +185,20 @@ fn door_answer<'a>(
         };
         return ErrParts::new(id, schema, payload).into();
     }
-    // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
-    // in one place with the kind beside it.
-    let meta = ReplyMeta::new()
-        .with_encoding(encoding)
-        .with_timestamp(timestamp)
-        .with_source_info(source_info)
-        .with_attachment(attachment)
-        .with_qos(Some(query_qos.with_express(parts.is_express())));
-    if kind == ReplyKind::Put {
-        AnswerParts::keyed_meta(keyexpr, payload, meta).into()
+    // A Del's body declares no encoding. The fields are laid over the answer where it lies, so a
+    // Put and a Del are made by one write of each.
+    let mut answer = if kind == ReplyKind::Put {
+        AnswerParts::keyed_encoded(keyexpr, payload, encoding)
     } else {
-        AnswerParts::keyed_del_meta(keyexpr, meta).into()
-    }
+        AnswerParts::keyed_del(keyexpr)
+    };
+    // Sent as its options state it: no clock stamps it where they state no timestamp.
+    answer.auto_stamp = false;
+    answer.timestamp = timestamp.map(TimestampParts::of);
+    answer.source_info = source_info;
+    answer.attachment = attachment.map(ReplyRun::of);
+    answer.qos = Some(query_qos.with_express(parts.is_express()));
+    answer.into()
 }
 
 /// The code `z_query_reply` / `z_query_reply_del` answer for a reply the session's responder
@@ -1679,7 +1682,8 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 /// reply's QoS from it and the query's congestion control and priority
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_qos_create(is_express,`).
 /// It stood here as a NAMED DIVERGENCE ("wz's `ReplyOut` has no express arm on
-/// any reply form"), which stopped being true when [`ReplyMeta::with_qos`] landed
+/// any reply form"), which stopped being true when an answer's own QoS
+/// ([`AnswerParts::qos`](wz_session_core::query_sink::AnswerParts::qos)) landed
 /// for the advanced cache's replies, and nothing struck the sentence.
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply(
