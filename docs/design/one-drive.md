@@ -959,6 +959,16 @@ new one, no RAM grown.
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed
    process; the life's next due is written into the row's due word in the same step and read by
    the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test.
+   3a, what the life already says is read off it: its next look (`UnicastLink::wake_at`) and not a
+   copy in each answer, its link's rise and not a note in the face's place, and the phase the dial
+   role stands in and not a mark kept of it. An endpoint dialled beside the dial role's has its
+   first dial made by its own life's first look, as every dial after it is, where a body of its own
+   began it, read its refusal and told the life both; and one walk gives the endpoints their
+   faces, so one that refuses its dial leaves its place to the next. Every face a session adds
+   asks one body for its place (`Session::free_place`). Deletes `Effects::wake_at`,
+   `FaceUp::brought_up`, `Besides::look_at` and its `Due`, the endpoint arm of
+   `AddedFaces::dial_face` with `Beside`, `AddedFaces::besides_dialled` and
+   `AddedFaces::room_for_taken`.
    This takes the two steps `docs/size/steps/look-by-events.md` (RD-1-P2)
    left after its first.
 4. **The group as a row.** A group's row is stepped by `walk` and told by the carry, as a
