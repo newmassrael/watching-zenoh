@@ -783,11 +783,12 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
 /// A completed chain kept by its delivery ([`ChainStaging::keep`]) takes its buffer with it: the
 /// chain's place is free at once and the buffer is the delivery's, out of the table until the
 /// [`KeptBytes`] drop, as a lent table's cell is. [`ChainStaging::available`] is the smaller of
-/// the chains it may still open and the buffers its table has free.
+/// the chains it may still open and the buffers its table has free. `F` is the form of the
+/// table's counts, the session's, so the stagings of faces stepped on several threads share it.
 #[cfg(feature = "alloc")]
-pub struct OwnStaging<const SLOTS: usize, const CAP: usize> {
+pub struct OwnStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<bool>> {
     /// The table a chain takes its buffer from.
-    cells: HeapByteCells,
+    cells: HeapByteCells<F>,
     /// How many of its chains hold a buffer now.
     held: usize,
     /// The most chains open at once, at most `SLOTS`.
@@ -801,19 +802,19 @@ pub struct OwnStaging<const SLOTS: usize, const CAP: usize> {
 /// One chain's staging in an [`OwnStaging`]: its buffer, whose room for the staging's capacity
 /// was taken when the chain started, and what of it the chain staged.
 #[cfg(feature = "alloc")]
-pub struct OwnChain {
+pub struct OwnChain<F: CellFlag = Cell<bool>> {
     /// What the chain staged, in a buffer of its table.
-    buf: OwnBuf,
+    buf: OwnBuf<F>,
     /// Bytes handed out by the most recent [`ChainStaging::buf`] and not yet resolved by
     /// [`ChainStaging::commit`]; see [`HeapChain`]'s field.
     reserved: usize,
 }
 
 #[cfg(feature = "alloc")]
-impl<const SLOTS: usize, const CAP: usize> OwnStaging<SLOTS, CAP> {
+impl<const SLOTS: usize, const CAP: usize, F: CellFlag> OwnStaging<SLOTS, CAP, F> {
     /// A staging of at most `chains` chains open at once, at most `SLOTS`, each taking a buffer
     /// of `cells` when it starts, held to `CAP`. Nothing is taken now.
-    pub fn over(cells: &HeapByteCells, chains: usize) -> Self {
+    pub fn over(cells: &HeapByteCells<F>, chains: usize) -> Self {
         Self {
             cells: cells.clone(),
             held: 0,
@@ -837,7 +838,7 @@ impl<const SLOTS: usize, const CAP: usize> OwnStaging<SLOTS, CAP> {
 
     /// A buffer of the table for a chain that starts; `None` where the staging's chains are at
     /// their count, the table has none free or the allocator refuses the room.
-    fn take(&mut self) -> Option<OwnChain> {
+    fn take(&mut self) -> Option<OwnChain<F>> {
         if self.held >= self.chains {
             return None;
         }
@@ -851,16 +852,20 @@ impl<const SLOTS: usize, const CAP: usize> OwnStaging<SLOTS, CAP> {
 // A chain dropped with its row gave its buffer back to the table itself: the staging's own count
 // alone is behind.
 #[cfg(feature = "alloc")]
-impl<const SLOTS: usize, const CAP: usize> ReclaimsChains<SLOTS, CAP> for OwnStaging<SLOTS, CAP> {
+impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ReclaimsChains<SLOTS, CAP>
+    for OwnStaging<SLOTS, CAP, F>
+{
     fn reclaim(&mut self) {
         self.held = 0;
     }
 }
 
 #[cfg(feature = "alloc")]
-impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for OwnStaging<SLOTS, CAP> {
-    type Chain = OwnChain;
-    type Flag = Cell<bool>;
+impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
+    for OwnStaging<SLOTS, CAP, F>
+{
+    type Chain = OwnChain<F>;
+    type Flag = F;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
         let chain = self.take();
@@ -898,7 +903,7 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for OwnStagi
     /// The chain's buffer, taken out of the staging with what was staged in it: the chain's place
     /// is free at once, and the buffer is its table's again when the keeper drops it, so a chain
     /// started meanwhile takes another of the table's buffers.
-    fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes, Self::Chain> {
+    fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes<F>, Self::Chain> {
         self.held = self.held.saturating_sub(1);
         Ok(KeptBytes::own(chain.buf))
     }

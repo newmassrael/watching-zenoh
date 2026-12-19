@@ -755,15 +755,15 @@ pub fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
     Some(bytes)
 }
 
-/// The count of a [`HeapByteCells`] table: its buffers lent and the holders of the count, in an
-/// allocation of its own.
+/// The count of a [`HeapByteCells`] table of the form `F`: its buffers lent and the holders of
+/// the count, each a count of the form's ([`CellFlag::Count`]), in an allocation of its own.
 #[cfg(feature = "alloc")]
-struct HeapCells {
+struct HeapCells<F: CellFlag> {
     /// The handles of the table and the buffers it lent: the last of them gives the allocation
     /// back.
-    holders: Cell<usize>,
+    holders: F::Count,
     /// How many buffers are lent.
-    lent: Cell<usize>,
+    lent: F::Count,
     /// The length of every buffer: where buffers grow, the most a buffer grows to.
     size: usize,
     /// The most buffers lent at once.
@@ -782,36 +782,38 @@ struct HeapCells {
 /// A handle: a clone names the same table. The count lies in an allocation of its own, taken when
 /// the table is made, which every handle and every buffer the table lent holds, so a buffer may
 /// outlive the handle it was claimed through and the count stands until the last of them lets go.
-/// Neither `Send` nor `Sync`: as a lent table of cells, one task claims and releases.
+/// Its counts are of the form `F`, as a lent table's head is: one task's where one task claims and
+/// releases, atomic, and the table `Send` and `Sync`, where handles on several threads claim and
+/// let go at once, as the faces of one session stepped by several threads do.
 #[cfg(feature = "alloc")]
-pub struct HeapByteCells {
-    at: NonNull<HeapCells>,
+pub struct HeapByteCells<F: CellFlag = Cell<bool>> {
+    at: NonNull<HeapCells<F>>,
 }
 
+// SAFETY: in an atomic form every step of either count is one atomic read-modify-write, and the
+// last let-go of the holders reads them with `Acquire` before it frees the count, after every
+// other holder's `Release` step; the other words are written once, before any handle exists, and
+// read only after; each buffer lent is its claim's alone.
 #[cfg(feature = "alloc")]
-impl HeapByteCells {
+unsafe impl<F: AtomicFlag> Send for HeapByteCells<F> {}
+// SAFETY: as `Send`: a shared handle claims, counts and reads through the atomic counts alone.
+#[cfg(feature = "alloc")]
+unsafe impl<F: AtomicFlag> Sync for HeapByteCells<F> {}
+
+#[cfg(feature = "alloc")]
+impl<F: CellFlag> HeapByteCells<F> {
     /// The bytes the table's count takes of the allocator when the table is made.
-    pub const COUNT_BYTES: usize = core::mem::size_of::<HeapCells>();
+    pub const COUNT_BYTES: usize = core::mem::size_of::<HeapCells<F>>();
 
     /// A table of `count` buffers of `size` bytes, none lent; `None` where the allocator refuses
     /// the table's count.
     pub fn try_new(size: usize, count: usize) -> Option<Self> {
-        // The count holds two cells and two words, so its layout is of some bytes.
-        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
-            .cast::<HeapCells>();
-        // SAFETY: `at` was allocated for one `HeapCells`, written once here before any handle
-        // reads it.
-        unsafe {
-            at.as_ptr().write(HeapCells {
-                holders: Cell::new(1),
-                lent: Cell::new(0),
-                size,
-                count,
-                #[cfg(feature = "growing-chains")]
-                grows: false,
-            });
-        }
-        Some(Self { at })
+        Self::made(
+            size,
+            count,
+            #[cfg(feature = "growing-chains")]
+            false,
+        )
     }
 
     /// A table of `count` buffers, each taking no room when it is claimed and room as it is
@@ -822,32 +824,45 @@ impl HeapByteCells {
     /// `if new_len > self.capacity {`).
     #[cfg(feature = "growing-chains")]
     pub fn try_growing(bound: usize, count: usize) -> Option<Self> {
-        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
-            .cast::<HeapCells>();
-        // SAFETY: as in `Self::try_new`.
+        Self::made(bound, count, true)
+    }
+
+    /// The table's count taken of the allocator and written whole, one holder: this handle.
+    fn made(
+        size: usize,
+        count: usize,
+        #[cfg(feature = "growing-chains")] grows: bool,
+    ) -> Option<Self> {
+        let at = wz_heap::take_block(core::alloc::Layout::new::<HeapCells<F>>(), false)?
+            .cast::<HeapCells<F>>();
+        let cells = at.as_ptr();
+        // SAFETY: `at` was allocated for one `HeapCells`, written whole here before any handle
+        // reads it: a count's zero bytes are a count of 0 (`CountCell`), and the words are written.
         unsafe {
-            at.as_ptr().write(HeapCells {
-                holders: Cell::new(1),
-                lent: Cell::new(0),
-                size: bound,
-                count,
-                grows: true,
-            });
+            addr_of_mut!((*cells).holders).write_bytes(0, 1);
+            addr_of_mut!((*cells).lent).write_bytes(0, 1);
+            addr_of_mut!((*cells).size).write(size);
+            addr_of_mut!((*cells).count).write(count);
+            #[cfg(feature = "growing-chains")]
+            addr_of_mut!((*cells).grows).write(grows);
+            (*cells).holders.add();
         }
         Some(Self { at })
     }
 
     /// The table's count.
-    fn cells(&self) -> &HeapCells {
+    fn cells(&self) -> &HeapCells<F> {
         // SAFETY: this handle holds the count, so its allocation stands.
         unsafe { self.at.as_ref() }
     }
 
     /// Lend a buffer of room for the table's length, none of it written; `None` when every buffer
     /// is out or the allocator refuses the room.
-    pub fn claim(&self) -> Option<OwnBuf> {
+    pub fn claim(&self) -> Option<OwnBuf<F>> {
         let cells = self.cells();
-        if cells.lent.get() >= cells.count {
+        // Counted before the room is taken, so claims made at once never pass the count together.
+        if cells.lent.add() >= cells.count {
+            cells.lent.sub();
             return None;
         }
         let mut bytes = alloc::vec::Vec::new();
@@ -855,9 +870,10 @@ impl HeapByteCells {
         let room = if cells.grows { 0 } else { cells.size };
         #[cfg(not(feature = "growing-chains"))]
         let room = cells.size;
-        bytes.try_reserve_exact(room).ok()?;
-        // Below the count.
-        cells.lent.set(cells.lent.get().saturating_add(1));
+        if bytes.try_reserve_exact(room).is_err() {
+            cells.lent.sub();
+            return None;
+        }
         Some(OwnBuf {
             bytes,
             table: self.clone(),
@@ -876,41 +892,43 @@ impl HeapByteCells {
 
     /// How many buffers are lent.
     pub fn in_use(&self) -> usize {
-        self.cells().lent.get()
+        self.cells().lent.get(Ordering::Relaxed)
     }
 }
 
 #[cfg(feature = "alloc")]
-impl Clone for HeapByteCells {
+impl<F: CellFlag> Clone for HeapByteCells<F> {
     fn clone(&self) -> Self {
-        let holders = &self.cells().holders;
-        holders.set(holders.get().saturating_add(1));
+        self.cells().holders.add();
         Self { at: self.at }
     }
 }
 
 #[cfg(feature = "alloc")]
-impl Drop for HeapByteCells {
+impl<F: CellFlag> Drop for HeapByteCells<F> {
     fn drop(&mut self) {
         let holders = &self.cells().holders;
-        let left = holders.get().saturating_sub(1);
-        holders.set(left);
-        if left == 0 {
-            // SAFETY: no holder is left, so nothing reads the count again: it was taken by
-            // `Self::try_new` for its layout and is given back once, here.
-            unsafe {
-                core::ptr::drop_in_place(self.at.as_ptr());
-                wz_heap::give_block(
-                    self.at.cast::<u8>(),
-                    core::alloc::Layout::new::<HeapCells>(),
-                );
-            }
+        if holders.sub() != 1 {
+            return;
+        }
+        // The last holder: every other holder's let-go came before this read.
+        if <F::Count as CountCell>::ATOMIC {
+            holders.get(Ordering::Acquire);
+        }
+        // SAFETY: no holder is left, so nothing reads the count again: it was taken by
+        // `Self::made` for its layout and is given back once, here.
+        unsafe {
+            core::ptr::drop_in_place(self.at.as_ptr());
+            wz_heap::give_block(
+                self.at.cast::<u8>(),
+                core::alloc::Layout::new::<HeapCells<F>>(),
+            );
         }
     }
 }
 
 #[cfg(feature = "alloc")]
-impl core::fmt::Debug for HeapByteCells {
+impl<F: CellFlag> core::fmt::Debug for HeapByteCells<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("HeapByteCells")
             .field("size", &self.size())
@@ -922,38 +940,15 @@ impl core::fmt::Debug for HeapByteCells {
 
 /// A buffer a [`HeapByteCells`] table lent, until it is dropped: what was written in it, in room
 /// for the table's length taken when it was claimed, and the count of its table it is out of,
-/// given back when it drops, its memory to the allocator with it. Not `Send`, as its table is not.
+/// given back when it drops, its memory to the allocator with it. `Send` where its table is.
 #[cfg(feature = "alloc")]
-pub struct OwnBuf {
+pub struct OwnBuf<F: CellFlag = Cell<bool>> {
     bytes: alloc::vec::Vec<u8>,
-    table: HeapByteCells,
-}
-
-/// What a [`KeptBytes`] of a flag's form holds of the allocator's ([`CellFlag::Own`]): an
-/// [`OwnBuf`] in the form of one task, whose heap tables count their buffers in a cell, and a
-/// value none can make in a form whose buffers may be given back on another thread.
-#[cfg(feature = "alloc")]
-pub trait KeptOwn {
-    /// The bytes held.
-    fn kept(&self) -> &[u8];
+    table: HeapByteCells<F>,
 }
 
 #[cfg(feature = "alloc")]
-impl KeptOwn for OwnBuf {
-    fn kept(&self) -> &[u8] {
-        self.as_slice()
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl KeptOwn for core::convert::Infallible {
-    fn kept(&self) -> &[u8] {
-        match *self {}
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl OwnBuf {
+impl<F: CellFlag> OwnBuf<F> {
     /// What was written in the buffer.
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes
@@ -1030,10 +1025,9 @@ impl OwnBuf {
 }
 
 #[cfg(feature = "alloc")]
-impl Drop for OwnBuf {
+impl<F: CellFlag> Drop for OwnBuf<F> {
     fn drop(&mut self) {
-        let lent = &self.table.cells().lent;
-        lent.set(lent.get().saturating_sub(1));
+        self.table.cells().lent.sub();
     }
 }
 
@@ -1126,9 +1120,8 @@ impl<F: CellFlag> PlaceClaim<F> {
 /// allocator then. What reads
 /// those bytes where they lie may do so for as long as it holds this. A completed reassembly chain
 /// is handed up as one when its staging can give its buffer away (`ChainStaging::keep`), `F` the
-/// flag of the table the buffer is a cell of. Not `Send` where the claim it may hold is not: a
-/// buffer of the allocator's is kept only in the form of one task ([`CellFlag::Own`]), so one of
-/// an atomic form holds a lent cell's claim alone and moves to another thread as the claim does.
+/// flag of the table the buffer is a cell of. `Send` where the claim it holds is: a claim of an
+/// atomic form moves to another thread with it.
 pub struct KeptBytes<F: CellFlag = Cell<bool>> {
     held: Held<F>,
 }
@@ -1139,7 +1132,7 @@ enum Held<F: CellFlag> {
     Cell { buf: ByteBuf<F>, len: usize },
     /// A buffer of the allocator a table lent, as long as what it keeps.
     #[cfg(feature = "alloc")]
-    Own(F::Own),
+    Own(OwnBuf<F>),
 }
 
 impl<F: CellFlag> KeptBytes<F> {
@@ -1154,7 +1147,7 @@ impl<F: CellFlag> KeptBytes<F> {
     /// The bytes of `bytes`, kept where they lie: the buffer moves in, not its bytes, and stays
     /// out of its table until this drops.
     #[cfg(feature = "alloc")]
-    pub fn own(bytes: F::Own) -> Self {
+    pub fn own(bytes: OwnBuf<F>) -> Self {
         Self {
             held: Held::Own(bytes),
         }
@@ -1165,7 +1158,7 @@ impl<F: CellFlag> KeptBytes<F> {
         match &self.held {
             Held::Cell { buf, len } => buf.as_slice().get(..*len).unwrap_or_default(),
             #[cfg(feature = "alloc")]
-            Held::Own(bytes) => bytes.kept(),
+            Held::Own(bytes) => bytes.as_slice(),
         }
     }
 }
@@ -1427,7 +1420,8 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn kept_bytes_of_an_own_buffer_are_read_where_it_lies() {
-        let table = HeapByteCells::try_new(8, 1).expect("the allocator has the count");
+        let table: HeapByteCells =
+            HeapByteCells::try_new(8, 1).expect("the allocator has the count");
         let mut buf = table.claim().expect("the table's one buffer");
         assert!(buf.append(&[5, 6, 7]), "within the buffer's room");
         let base = buf.as_slice().as_ptr();
@@ -1447,7 +1441,8 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn an_own_buffer_is_written_within_its_room_and_never_grows() {
-        let table = HeapByteCells::try_new(4, 1).expect("the allocator has the count");
+        let table: HeapByteCells =
+            HeapByteCells::try_new(4, 1).expect("the allocator has the count");
         let mut buf = table.claim().expect("the table's one buffer");
         assert!(buf.append(&[5, 6, 7]), "CONTROL: within the room");
         let base = buf.as_slice().as_ptr();
@@ -1481,13 +1476,15 @@ mod tests {
     #[cfg(feature = "growing-chains")]
     #[test]
     fn a_growing_buffer_takes_room_as_it_is_written_up_to_its_bound() {
-        let fixed = HeapByteCells::try_new(64, 1).expect("the allocator has the count");
+        let fixed: HeapByteCells =
+            HeapByteCells::try_new(64, 1).expect("the allocator has the count");
         let claimed = fixed.claim().expect("the fixed table's buffer");
         assert!(
             claimed.bytes.capacity() >= 64,
             "CONTROL: a fixed buffer takes its room at the claim"
         );
-        let table = HeapByteCells::try_growing(64, 1).expect("the allocator has the count");
+        let table: HeapByteCells =
+            HeapByteCells::try_growing(64, 1).expect("the allocator has the count");
         let mut buf = table.claim().expect("the growing table's buffer");
         assert_eq!(buf.bytes.capacity(), 0, "no room taken at the claim");
         assert!(table.claim().is_none(), "the count holds");
@@ -1520,7 +1517,8 @@ mod tests {
     fn a_heap_table_lends_as_many_buffers_as_a_lent_table_of_its_count() {
         let mut memory = Memory::zeroed();
         let lent = memory.table::<Cell<bool>>(4, 2);
-        let table = HeapByteCells::try_new(4, 2).expect("the allocator has the count");
+        let table: HeapByteCells =
+            HeapByteCells::try_new(4, 2).expect("the allocator has the count");
         assert_eq!((table.size(), table.capacity(), table.in_use()), (4, 2, 0));
         let (_lent_a, _lent_b) = (lent.claim().expect("first"), lent.claim().expect("second"));
         assert!(

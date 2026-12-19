@@ -7187,6 +7187,15 @@ type OwnStage = wz_runtime_coop::reassembly_rx::SessionFaceRejoin<
     <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains,
 >;
 
+// Where several threads step the faces of one session, each face's buffers are claimed of the
+// session's table of the allocator's chains on whichever thread steps the face.
+#[cfg(all(wz_owners, feature = "grow-with-peers"))]
+const _: fn() = || {
+    fn stepped_on_any_thread<T: Send>() {}
+    stepped_on_any_thread::<<crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains>(
+    );
+};
+
 /// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
 /// face's Router, lent through the face's own cell for each step of the link's pump, where the
 /// face holds one, or else the link's own buffers, as the session's policy chose at its open.

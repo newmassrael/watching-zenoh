@@ -1965,7 +1965,7 @@ impl TransportRows {
     pub(crate) fn laid(
         &self,
         laid: &Laid,
-        #[cfg(feature = "grow-with-peers")] reassembly: HeapChains,
+        #[cfg(feature = "grow-with-peers")] reassembly: HeapChains<LinkCellFlag>,
     ) -> TransportTables {
         let (dials, listens) = self.endpoint_rows;
         TransportTables {
@@ -2027,7 +2027,7 @@ impl TransportRows {
             self.face_chains,
         )
         .ok_or(ArenaRefused::NoMemory {
-            bytes: HeapByteCells::COUNT_BYTES,
+            bytes: HeapByteCells::<LinkCellFlag>::COUNT_BYTES,
         })?;
         #[cfg(feature = "grow-with-peers")]
         let reassembly = self.growing_chains()?;
@@ -2051,10 +2051,10 @@ impl TransportRows {
     /// a chain to; and the most chains one Router holds open at once. Refused where the allocator
     /// has no room for the table's count, the one thing taken now.
     #[cfg(feature = "grow-with-peers")]
-    pub(crate) fn growing_chains(&self) -> Result<HeapChains, ArenaRefused> {
+    pub(crate) fn growing_chains(&self) -> Result<HeapChains<LinkCellFlag>, ArenaRefused> {
         HeapChains::try_growing(self.reassembly_chains, self.face_chains).ok_or(
             ArenaRefused::NoMemory {
-                bytes: HeapByteCells::COUNT_BYTES,
+                bytes: HeapByteCells::<LinkCellFlag>::COUNT_BYTES,
             },
         )
     }
