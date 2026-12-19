@@ -173,6 +173,26 @@ impl z_owned_bytes_t {
     }
 }
 
+/// Empty bytes, null words, which read as empty: what an empty element lends where zenoh-pico's
+/// empty value holds empty bytes by value and lends their address (an empty sample's attachment, an
+/// empty error reply's payload).
+#[repr(transparent)]
+struct EmptyBytes(z_loaned_bytes_t);
+
+// SAFETY: its words are null and no door writes them, so a thread reading them sees what every
+// other does.
+unsafe impl Sync for EmptyBytes {}
+
+static EMPTY_BYTES: EmptyBytes = EmptyBytes(z_loaned_bytes_t {
+    handle: core::ptr::null_mut(),
+    _pad: [core::ptr::null_mut(); 3],
+});
+
+/// The address of the one empty bytes value ([`EmptyBytes`]).
+pub(crate) fn empty_bytes() -> *const z_loaned_bytes_t {
+    core::ptr::from_ref(&EMPTY_BYTES.0)
+}
+
 impl z_loaned_bytes_t {
     /// A loaned view of `buf`, a borrow as [`z_owned_bytes_t::borrowed`] makes.
     pub(crate) fn borrowed(buf: &crate::bytes::ByteBuf) -> Self {
@@ -454,18 +474,94 @@ impl TypeFacts {
     }
 }
 
-/// What keeps a copy of a loaned element in a place of its own: answers the copy's handle.
-pub(crate) type KeepCopy = unsafe fn(*const c_void) -> Result<*mut c_void, crate::result::ZResult>;
+/// What a loaned sample, reply, error reply or query points at, the one form of each: a cell of
+/// its owned element's shape, the handle of what its readers read in the first word and, after it,
+/// the fields of zenoh-pico's element a program reads as fields (`S`). The loan of an owned element
+/// is its own address, as zenoh-pico's is (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h`
+/// @ `return &obj->_val;`), and a callback is lent a cell of the same shape over what the engine
+/// lends for the call. The shape holds only the fields a pico program reads as fields: every
+/// callback's frame holds a cell, so a field more is that many bytes more on each delivery's stack.
+#[repr(C)]
+pub(crate) struct Cell<S> {
+    pub(crate) handle: *mut c_void,
+    pub(crate) shape: S,
+}
 
-/// The one body of every door that copies a loaned element into an owned block
-/// (`z_*_take_from_loaned` and `z_*_clone` of a sample, a reply, a reply error and a query): the
-/// block at `dst`, of the type `facts` describes, nulled, then holding the copy `keep` makes of
-/// `src`. `Z_ERR_NULL` for a null `dst`, or for a null `src` with `dst` left null; `keep`'s
-/// refusal with `dst` left null.
+impl<S> Cell<S> {
+    /// This cell as the loaned element `L` a door reads, for a reader alone: a take writes the cell,
+    /// so a pointer a take is handed is made from a mutable place.
+    #[cfg(test)]
+    pub(crate) fn as_loaned<L>(&self) -> *const L {
+        core::ptr::from_ref(self).cast::<L>()
+    }
+}
+
+#[cfg(any(feature = "query", feature = "queryable"))]
+impl Cell<()> {
+    /// The cell a callback is lent over `object`, which the engine holds for the call.
+    pub(crate) fn lending<T>(object: *const T) -> Self {
+        Self {
+            handle: object.cast_mut().cast::<c_void>(),
+            shape: (),
+        }
+    }
+}
+
+/// The handle of the cell at `cell`: null for an empty one.
 ///
 /// # Safety
-/// `dst` is null or a writable owned block of the type `facts` describes, whose first word is its
-/// handle; `src` is null or a loaned element `keep` reads.
+/// `cell` points at a cell.
+#[inline]
+unsafe fn cell_handle(cell: *const u8) -> Handle {
+    cell.cast::<Handle>().read()
+}
+
+/// Whether `cell` points at an empty cell, the loan of a null owned element, which its readers
+/// read as an empty element: `false` for a null pointer, which names no cell.
+///
+/// # Safety
+/// `cell` is null or points at a cell.
+pub(crate) unsafe fn empty_cell(cell: *const c_void) -> bool {
+    !cell.is_null() && cell_handle(cell.cast()).is_null()
+}
+
+/// What keeps a copy of the element the loaned cell at `src` names in a place of its own, and
+/// writes at `dst`, nulled before, the owned cell that holds it: its handle and what a program
+/// reads after it ([`Cell`]). A refusal leaves `dst` null and answers its code.
+pub(crate) type KeepCopy = unsafe fn(*mut u8, *const c_void) -> crate::result::ZResult;
+
+/// How a loaned cell holds what its handle names, which decides what a take of it does: zenoh-pico
+/// moves the element out of the loan and leaves the loan empty
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @ `return f_move((&obj->_val), src);`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// The cell is the one owner of what it names, an owned element's block: a take moves the cell
+    /// whole and leaves it empty, and nothing is copied.
+    Owns,
+    /// The cell lends what another holds alone: a callback's cell over what the engine lends for
+    /// the call, or a cell inside an object one owner holds, naming a part of it. A take keeps a
+    /// copy, one owner of it, and leaves the cell empty, so what lent it lets go of nothing more.
+    Lends,
+    /// The cell names a part of an object several owned elements hold (a kept reply's sample or
+    /// error): a take keeps a copy and leaves the cell, as emptying it would empty that part for
+    /// every owner, where each of zenoh-pico's copies is its own.
+    #[cfg(feature = "query")]
+    Shares,
+}
+
+/// How the loaned cell at its argument, of a handle that is not null, holds what it names.
+pub(crate) type HoldingOf = unsafe fn(*const c_void) -> Holding;
+
+/// The one body of every door that copies a loaned element into an owned block (`z_*_clone` of a
+/// sample, a reply, a reply error and a query, and a placed channel's keep): the block at `dst`, of
+/// the type `facts` describes, nulled, then holding the copy `keep` makes of `src`. `Z_ERR_NULL`
+/// for a null `dst`, or for a null `src` with `dst` left null; an empty cell copies as an empty
+/// element, as zenoh-pico copies an empty value, `dst` left null; `keep`'s refusal with `dst` left
+/// null.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes; `src` is null or a
+/// loaned cell `keep` reads.
 #[inline(always)]
 pub(crate) unsafe fn element_copy_into(
     dst: *mut u8,
@@ -494,13 +590,71 @@ unsafe fn copy_into_block(
     if src.is_null() {
         return crate::result::Z_ERR_NULL;
     }
-    match keep(src) {
-        Ok(handle) => {
-            dst.cast::<*mut c_void>().write(handle);
-            crate::result::Z_OK
-        }
-        Err(code) => code,
+    if cell_handle(src.cast()).is_null() {
+        return crate::result::Z_OK;
     }
+    keep(dst, src)
+}
+
+/// The one body of every `z_*_take_from_loaned` of a sample, a reply, a reply error and a query:
+/// the element the loaned cell at `src` names moved into the owned block at `dst`, of the type
+/// `facts` describes, as [`Holding`] says for how `src` holds it, the cell `cell` bytes long.
+/// `Z_ERR_NULL` for a null `dst`, or for a null `src` with `dst` left null; an empty cell moves
+/// as an empty element, `dst` left null; a take of a cell into itself takes nothing and leaves it as
+/// it is; `keep`'s refusal with `dst` left null and `src` as it was.
+///
+/// # Safety
+/// `dst` is null or a writable owned block of the type `facts` describes; `src` is null or a
+/// writable loaned cell of `cell` bytes that `holding` and `keep` read.
+#[inline(always)]
+pub(crate) unsafe fn element_take_into(
+    dst: *mut u8,
+    src: *mut u8,
+    facts: TypeFacts,
+    cell: usize,
+    holding: HoldingOf,
+    keep: KeepCopy,
+) -> crate::result::ZResult {
+    take_into_block(dst, src, usize::from(facts.size), cell, holding, keep)
+}
+
+/// [`element_take_into`]'s body.
+///
+/// # Safety
+/// As [`element_take_into`]'s, for a block of `size` bytes.
+#[inline(never)]
+unsafe fn take_into_block(
+    dst: *mut u8,
+    src: *mut u8,
+    size: usize,
+    cell: usize,
+    holding: HoldingOf,
+    keep: KeepCopy,
+) -> crate::result::ZResult {
+    if dst.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    // A move onto itself leaves the element where it is: nulling `dst` first would lose it.
+    if core::ptr::eq(dst, src) {
+        return crate::result::Z_OK;
+    }
+    null_block(dst, size);
+    if src.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    if cell_handle(src).is_null() {
+        return crate::result::Z_OK;
+    }
+    let how = holding(src.cast_const().cast());
+    if how == Holding::Owns {
+        take_block(dst, src, cell);
+        return crate::result::Z_OK;
+    }
+    let code = keep(dst, src.cast_const().cast());
+    if code == crate::result::Z_OK && how == Holding::Lends {
+        null_block(src, cell);
+    }
+    code
 }
 
 /// The one body of the doors that copy a loaned element of a type nothing in this build makes (a
@@ -1104,52 +1258,65 @@ pub(crate) use impl_value_ownership;
 /// that would write past a program's storage. A 32-bit image pins that against pico's header
 /// (`csrc/pico_layout_pins.c`).
 pub(crate) const fn element_bytes(lp64: usize) -> usize {
+    element_bytes_holding(lp64, core::mem::size_of::<*mut core::ffi::c_void>())
+}
+
+/// [`element_bytes`] of an element whose block holds `least` bytes a program reads on any target:
+/// `lp64` on a 64-bit target, `least` on any other, which a 32-bit image pins against pico's header
+/// as it pins the handle (`csrc/pico_layout_pins.c`).
+pub(crate) const fn element_bytes_holding(lp64: usize, least: usize) -> usize {
+    assert!(
+        lp64 >= least,
+        "pico's block holds what a program reads of it"
+    );
     if cfg!(target_pointer_width = "64") {
         lp64
     } else {
-        core::mem::size_of::<*mut core::ffi::c_void>()
+        least
     }
 }
 
-/// Emit the OWNED-ELEMENT family for a plane whose LOANED form is a borrowed
-/// callback marshal (`sample`, `reply`, `query`).
+/// Emit the OWNED-ELEMENT family for a plane whose loaned form a callback is lent (`sample`,
+/// `reply`, `query`).
 ///
-/// These three differ from every type above in one structural way, and it is
-/// the reason they need their own emitter rather than
-/// [`impl_handle_ownership7`]. For a handle value type the loaned form has the
-/// SAME layout as the owned one, so `loan` is a pointer reinterpretation. Here
-/// the loaned form is a pointer to the marshal itself — that is what the
-/// existing accessors read, because that is what a subscriber/query/reply
-/// callback is handed — so `loan` must hand back the marshal the owned struct
-/// POINTS AT, not the owned struct's own address.
-///
-/// The owned struct is a `$size`-byte block (pico stack-allocates it, so the
-/// size is fixed by upstream's header and is pinned by the caller's
-/// `const _` assertion) carrying this crate's handle in slot 0. That
+/// The owned struct is a `$size`-byte block (pico stack-allocates it, so the size is fixed by
+/// upstream's header and is pinned by the caller's `const _` assertion) that is a [`Cell`] of
+/// shape `$Shape` and inert padding after it: this crate's handle in its first word, and after it
+/// the fields of pico's element a program reads as fields, which is all `$Shape` holds. That
 /// layout is `memcpy`-relocatable, which pico's channel machinery requires:
-/// `_z_<handler>_elem_move` copies `sizeof(z_owned_*_t)` bytes out of a heap
-/// cell and frees the original.
+/// `_z_<handler>_elem_move` copies `sizeof(z_owned_*_t)` bytes out of a heap cell and frees the
+/// original.
 ///
-/// `take_from_loaned` DEEP-COPIES rather than moving. Upstream can move because
-/// its loaned value is a full `_z_sample_t` the caller owns; wz's is a
-/// dispatcher-owned marshal that is still borrowed by the frame around the
-/// callback (and, when a session holds several matching subscriptions, by the
-/// next callback too). Copying is what makes the escape sound; the cost is one
-/// payload copy per channel push, which is the honest price of the borrow
-/// model this crate already uses everywhere else.
+/// The loan of an owned element is its own address, the cell, and a callback is lent a cell of the
+/// same shape, so every reader reads one form: the cell's handle, then what it names. A take
+/// (`$take_from_loaned`) moves as zenoh-pico's does, as [`Holding`] says for the cell: the cell of
+/// an owned element is moved whole and left empty; a callback's cell names what the engine lends
+/// for the call, so a copy is kept, one owner of it, and the cell left empty, so the engine lets go
+/// of nothing more after the call; a cell inside an object (a reply's sample or error) is handled as
+/// its object's owners hold it.
 macro_rules! impl_boxed_element {
-    ($Owned:ident, $Moved:ident, $Loaned:ty, $size:expr,
-     $free:path, $deep_copy:path,
+    ($Owned:ident, $Moved:ident, $Loaned:ty, $Shape:ty, $size:expr,
+     $free:path, $keep:path, $holding:path,
      $null:ident, $check:ident, $loan:ident, $loan_mut:ident,
      $mv:ident, $take:ident, $drop:ident, $take_from_loaned:ident) => {
-        /// Owned element: this crate's boxed marshal handle in slot 0, inert
-        /// padding to pico's measured size (`crate::abi::element_bytes`).
+        /// Owned element: a cell of this crate's handle and the fields a program reads
+        /// (`crate::abi::Cell`), inert padding to pico's measured size
+        /// (`crate::abi::element_bytes_holding`).
         #[repr(C)]
         pub struct $Owned {
             pub(crate) handle: *mut ::core::ffi::c_void,
-            pub(crate) _pad: [u8; $crate::abi::element_bytes($size)
-                - ::core::mem::size_of::<*mut ::core::ffi::c_void>()],
+            pub(crate) shape: $Shape,
+            pub(crate) _pad: [u8; $crate::abi::element_bytes_holding(
+                $size,
+                ::core::mem::size_of::<$crate::abi::Cell<$Shape>>(),
+            ) - ::core::mem::size_of::<$crate::abi::Cell<$Shape>>()],
         }
+
+        const _: () = assert!(
+            ::core::mem::offset_of!($Owned, shape)
+                == ::core::mem::offset_of!($crate::abi::Cell<$Shape>, shape),
+            "an owned element opens with its cell"
+        );
 
         /// Moved element (pico `z_moved_*_t`).
         #[repr(C)]
@@ -1158,16 +1325,13 @@ macro_rules! impl_boxed_element {
         }
 
         impl $Owned {
-            /// The kept copy of the loaned element at `src`, as `crate::abi::element_copy_into`
-            /// reads its type's copy.
-            ///
-            /// # Safety
-            /// `src` is a loaned element of this type a callback was lent, not null.
-            pub(crate) unsafe fn keep_copy(
-                src: *const ::core::ffi::c_void,
-            ) -> ::core::result::Result<*mut ::core::ffi::c_void, $crate::result::ZResult> {
-                $deep_copy(src.cast::<$Loaned>())
-            }
+            /// The bytes of this element's cell, which a take moves or empties.
+            pub(crate) const CELL: usize = ::core::mem::size_of::<$crate::abi::Cell<$Shape>>();
+
+            /// The kept copy of the element the loaned cell at `src` names, written as an owned
+            /// cell at `dst`, as `crate::abi::element_copy_into` reads its type's copy: the keep
+            /// itself, so no function of its own stands between a door and it.
+            pub(crate) const KEEP_COPY: $crate::abi::KeepCopy = $keep;
         }
 
         $crate::abi::impl_type_facts!(
@@ -1190,23 +1354,17 @@ macro_rules! impl_boxed_element {
             $crate::abi::obj_check(obj.cast())
         }
 
-        /// Borrow the marshal (pico `z_*_loan`). Hands back the POINTEE, which
-        /// is the same address a callback receives.
+        /// Borrow the owned element (pico `z_*_loan`): its own cell, an empty one for a null
+        /// element, as pico lends its null value.
         #[no_mangle]
         pub unsafe extern "C" fn $loan(obj: *const $Owned) -> *const $Loaned {
-            if obj.is_null() {
-                return ::core::ptr::null();
-            }
-            (*obj).handle as *const $Loaned
+            obj.cast::<$Loaned>()
         }
 
-        /// Borrow the marshal mutably (pico `z_*_loan_mut`).
+        /// Borrow the owned element mutably (pico `z_*_loan_mut`).
         #[no_mangle]
         pub unsafe extern "C" fn $loan_mut(obj: *mut $Owned) -> *mut $Loaned {
-            if obj.is_null() {
-                return ::core::ptr::null_mut();
-            }
-            (*obj).handle as *mut $Loaned
+            obj.cast::<$Loaned>()
         }
 
         /// Move-cast (pico `z_*_move`).
@@ -1229,19 +1387,20 @@ macro_rules! impl_boxed_element {
             $crate::abi::obj_drop(obj.cast(), <$Owned>::facts());
         }
 
-        /// Escape a borrowed marshal into an owned one
-        /// (pico `z_*_take_from_loaned`). See the macro doc for why this is a
-        /// deep copy.
+        /// Move the element a loan names into an owned one (pico `z_*_take_from_loaned`), the
+        /// loan left empty; see the macro doc for what each loan holds.
         #[no_mangle]
         pub unsafe extern "C" fn $take_from_loaned(
             dst: *mut $Owned,
             src: *mut $Loaned,
         ) -> $crate::result::ZResult {
-            $crate::abi::element_copy_into(
+            $crate::abi::element_take_into(
                 dst.cast(),
-                src.cast_const().cast(),
+                src.cast(),
                 <$Owned>::facts(),
-                <$Owned>::keep_copy,
+                <$Owned>::CELL,
+                $holding,
+                $keep,
             )
         }
     };
@@ -1450,26 +1609,35 @@ mod tests {
         unsafe { obj_drop(core::ptr::null_mut(), COUNTED) };
     }
 
-    /// The copy a test's `keep` makes: the source's address plus one, or a refusal for a source
-    /// of 1.
-    unsafe fn keep_plus_one(src: *const c_void) -> Result<*mut c_void, crate::result::ZResult> {
-        if src as usize == 1 {
-            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        } else {
-            Ok((src as usize + 1) as *mut c_void)
+    /// The copy a test's `keep` makes of the cell at `src`: its handle plus one, written as the
+    /// handle at `dst`, or a refusal for a handle of 1.
+    unsafe fn keep_plus_one(dst: *mut u8, src: *const c_void) -> crate::result::ZResult {
+        let handle = src.cast::<usize>().read();
+        if handle == 1 {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         }
+        dst.cast::<usize>().write(handle + 1);
+        crate::result::Z_OK
+    }
+
+    /// A cell of one word, its handle `handle`, as a loaned element's.
+    fn cell_of(handle: usize) -> [usize; 1] {
+        [handle]
     }
 
     /// The one copy body nulls the block before it reads the source, so a null source and a
-    /// refused copy each leave it null, and a kept copy is written as the handle. Turned red by a
-    /// body that reads the source before it nulls the block (the stale words stay) or writes the
-    /// copy past the handle word.
+    /// refused copy each leave it null, an empty cell copies as an empty element, and a kept copy
+    /// is written as the handle. Turned red by a body that reads the source before it nulls the
+    /// block (the stale words stay), one that hands an empty cell to `keep`, or one that writes
+    /// the copy past the handle word.
     #[test]
     fn an_element_copy_nulls_its_block_then_holds_the_copy() {
         const FACTS: TypeFacts = TypeFacts::of(SIZE, None);
+        let (refused, empty, named) = (cell_of(1), cell_of(0), cell_of(0x70));
+        let src = |cell: &[usize; 1]| cell.as_ptr().cast::<c_void>();
         let mut obj = block(0x60, [1, 2, 3]);
         let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
-        // SAFETY: a block of `SIZE` bytes and sources `keep_plus_one` reads as numbers.
+        // SAFETY: a block of `SIZE` bytes and cells of this frame `keep_plus_one` reads.
         unsafe {
             assert_eq!(
                 element_copy_into(at, core::ptr::null(), FACTS, keep_plus_one),
@@ -1479,25 +1647,154 @@ mod tests {
             obj = block(0x61, [4, 5, 6]);
             let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
-                element_copy_into(at, core::ptr::dangling::<c_void>(), FACTS, keep_plus_one),
+                element_copy_into(at, src(&refused), FACTS, keep_plus_one),
                 crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
             );
             assert_eq!(words(&obj), [0; 4], "a refused copy leaves the block null");
+            obj = block(0x62, [7, 8, 9]);
+            let at = (&mut obj as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
-                element_copy_into(at, 0x70 as *const c_void, FACTS, keep_plus_one),
+                element_copy_into(at, src(&empty), FACTS, keep_plus_one),
+                crate::result::Z_OK
+            );
+            assert_eq!(
+                words(&obj),
+                [0; 4],
+                "an empty cell copies as an empty element"
+            );
+            assert_eq!(
+                element_copy_into(at, src(&named), FACTS, keep_plus_one),
                 crate::result::Z_OK
             );
             assert_eq!(words(&obj), [0x71, 0, 0, 0]);
             assert_eq!(
-                element_copy_into(
-                    core::ptr::null_mut(),
-                    0x70 as *const c_void,
-                    FACTS,
-                    keep_plus_one
-                ),
+                element_copy_into(core::ptr::null_mut(), src(&named), FACTS, keep_plus_one),
                 crate::result::Z_ERR_NULL
             );
         }
+    }
+
+    /// The one take body, for each way a cell holds what it names: a cell that owns it is moved
+    /// whole and left empty, nothing kept; one that lends it keeps a copy and is left empty; one
+    /// that shares it keeps a copy and is left as it was; a refused copy leaves the destination
+    /// null and the source as it was; an empty cell takes as an empty element; a take of a cell
+    /// into itself leaves it as it is; a null destination or source is refused. Turned red by a
+    /// body that keeps a copy of an owning cell, leaves a lending cell naming what it lent, empties
+    /// a sharing cell, empties the source of a refused copy, or nulls a cell taken into itself.
+    #[test]
+    fn an_element_take_moves_keeps_or_shares_as_the_cell_holds() {
+        const FACTS: TypeFacts = TypeFacts::of(SIZE, None);
+        const CELL: usize = core::mem::size_of::<Handle>();
+        unsafe fn owns(_: *const c_void) -> Holding {
+            Holding::Owns
+        }
+        unsafe fn lends(_: *const c_void) -> Holding {
+            Holding::Lends
+        }
+        let take = |dst: &mut z_owned_config_t, src: *mut u8, holding: HoldingOf| {
+            let at = core::ptr::from_mut(dst).cast::<u8>();
+            // SAFETY: a block of `SIZE` bytes and a writable cell of this frame.
+            unsafe { element_take_into(at, src, FACTS, CELL, holding, keep_plus_one) }
+        };
+
+        let mut src = block(0x40, [1, 2, 3]);
+        let mut dst = block(0x50, [4, 5, 6]);
+        let from = core::ptr::from_mut(&mut src).cast::<u8>();
+        assert_eq!(take(&mut dst, from, owns), crate::result::Z_OK);
+        assert_eq!(
+            words(&dst)[0],
+            0x40,
+            "an owning cell is moved, nothing kept"
+        );
+        assert_eq!(words(&src)[0], 0, "and left empty");
+
+        let mut src = block(0x40, [1, 2, 3]);
+        let from = core::ptr::from_mut(&mut src).cast::<u8>();
+        assert_eq!(take(&mut dst, from, lends), crate::result::Z_OK);
+        assert_eq!(
+            words(&dst),
+            [0x41, 0, 0, 0],
+            "a lending cell's element is kept"
+        );
+        assert_eq!(words(&src)[0], 0, "and the cell left empty");
+
+        let mut refused = block(1, [1, 2, 3]);
+        let from = core::ptr::from_mut(&mut refused).cast::<u8>();
+        assert_eq!(
+            take(&mut dst, from, lends),
+            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            words(&dst),
+            [0; 4],
+            "a refused copy leaves the destination null"
+        );
+        assert_eq!(words(&refused), [1, 1, 2, 3], "and the source as it was");
+
+        let mut empty = block(0, [1, 2, 3]);
+        let from = core::ptr::from_mut(&mut empty).cast::<u8>();
+        dst = block(0x50, [4, 5, 6]);
+        assert_eq!(take(&mut dst, from, owns), crate::result::Z_OK);
+        assert_eq!(
+            words(&dst),
+            [0; 4],
+            "an empty cell takes as an empty element"
+        );
+
+        let mut itself = block(0x40, [1, 2, 3]);
+        let from = core::ptr::from_mut(&mut itself).cast::<u8>();
+        // SAFETY: as above, the destination the source itself.
+        let code = unsafe { element_take_into(from, from, FACTS, CELL, lends, keep_plus_one) };
+        assert_eq!(code, crate::result::Z_OK);
+        assert_eq!(
+            words(&itself),
+            [0x40, 1, 2, 3],
+            "a take into itself takes nothing"
+        );
+
+        // SAFETY: a null destination, which the body refuses before it reads anything.
+        let code = unsafe {
+            element_take_into(
+                core::ptr::null_mut(),
+                from,
+                FACTS,
+                CELL,
+                owns,
+                keep_plus_one,
+            )
+        };
+        assert_eq!(code, crate::result::Z_ERR_NULL);
+        assert_eq!(
+            take(&mut dst, core::ptr::null_mut(), owns),
+            crate::result::Z_ERR_NULL
+        );
+    }
+
+    /// A cell that shares what it names with other owners keeps a copy and is left as it was, as
+    /// emptying it would empty that part for every owner. Turned red by a body that empties a
+    /// sharing cell (`Holding::Shares`).
+    #[cfg(feature = "query")]
+    #[test]
+    fn an_element_take_of_a_shared_cell_keeps_a_copy_and_leaves_it() {
+        unsafe fn shares(_: *const c_void) -> Holding {
+            Holding::Shares
+        }
+        let mut src = block(0x40, [1, 2, 3]);
+        let mut dst = block(0x50, [4, 5, 6]);
+        // SAFETY: blocks of `SIZE` bytes of this frame.
+        let code = unsafe {
+            element_take_into(
+                core::ptr::from_mut(&mut dst).cast(),
+                core::ptr::from_mut(&mut src).cast(),
+                TypeFacts::of(SIZE, None),
+                core::mem::size_of::<Handle>(),
+                shares,
+                keep_plus_one,
+            )
+        };
+        assert_eq!(code, crate::result::Z_OK);
+        assert_eq!(words(&dst), [0x41, 0, 0, 0]);
+        assert_eq!(words(&src), [0x40, 1, 2, 3], "the shared cell is left");
     }
 
     static CALLED: AtomicUsize = AtomicUsize::new(0);

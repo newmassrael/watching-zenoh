@@ -11861,6 +11861,70 @@
       "carry_forward_bullets": [
         "Two dead-code lines were seen in one wide session-core form that no lane builds (driver_loop.rs test_batch, multicast_dispatch.rs lent_from); not from this change."
       ]
+    },
+    "Round 6451": {
+      "decision_summary": "Defect in the entity-holders gate: owners were read by their definition, so PeerRow<FaceRec> and PeerRow<GroupRec>, the rows of two entities, were one owner, and every type holding a link row was reported as holding the group's state. An owner or seed key with type arguments now names that instance alone: a type holds it only where a field gives it those arguments, through an alias or through a generic type passing its own parameter, found by a fixed point; a key without arguments still names every instance. A key whose arguments are not types, too many for the type or unclosed is refused.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs (instances of a generic owner) and tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs (keys with arguments); a test with Row<Face> and Row<Group> held by two entities."
+      ],
+      "verification_bullets": [
+        "On the tip 7e85cc1f90: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: wz-corpus tests 10 passed, fact_owner_gate_ --include-ignored 16 passed, clippy of wz-corpus and wz-verify rc 0, static gates 14 rc 0; merged on the link lane's f494a114a1 with the group owner keyed by its instance, the nine link types and PeerCommon leave the group's findings."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The link and group registers name their owners by instance in their own branches."
+      ]
+    },
+    "Round 6452": {
+      "decision_summary": "Defect in the size verdict: scripts/size-verdict.sh took one merge base of HEAD and main with git merge-base; when the two have more than one (a criss-cross after merging main into a branch whose commits then landed), it measured against one of them and counted commits main already holds as the branch's, as it did for a lane tip that carried 21 landed commits. It now lists the bases with git merge-base --all and, when there is more than one, measures nothing and exits 2, naming the bases and telling the reader to merge origin/main into HEAD so the base is one. It picks no base by a rule of its own.",
+      "changes_bullets": [
+        "scripts/size-verdict.sh (the base and its refusal, the header's exit line); scripts/lib/size_verdict.py (the selftest's crossed and one-base fixtures)."
+      ],
+      "verification_bullets": [
+        "On the tip d0cc1eef17: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: python3 scripts/lib/size_verdict.py --selftest ok (0 failures), the crossed fixture refused with no bx call and the one-base fixture measured against its base; static gates 14 rc 0. No land or verify path runs the script."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6453": {
+      "decision_summary": "A loaned element of the pico C ABI is always the address of an owned-shaped cell whose first word is the handle; a callback lends a cell of its own frame. Take from a loaned element moves as zenoh-pico's move does: the source cell is left null, a cell lent by a callback gives up its element to one owner with the received bytes shared, not copied. The sample cell keeps the payload view where zenoh-pico programs read it. A placed channel holds each element by its handle alone.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: abi, get, pubsub, query, lent_reply, scout, placed_channel: one cell representation, move on take, the old direct lending removed",
+        "csrc/pico_layout_pins.c: sample size and payload offset pinned; reply and reply error handles",
+        "scripts/lib/capi_pico_differential.py: a returned loan is compared by presence and reader, not by address"
+      ],
+      "verification_bullets": [
+        "size-verdict on new main: nostd +272, pdef +808, api +504, ship +312 flash; RAM +0 on all four (three minimising rounds)",
+        "named tests: door form 89 pass, placed_channel with multi-thread and model 26 pass; clippy -D warnings in five forms rc 0; i386 and Cortex-M7 syntax checks of the pins rc 0, with altered pins failing"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "model-checked tests share a process with host session tests in an unfiltered lib run and can deadlock there (base too); a lane moves them into their own test target",
+        "a 32-bit querier block and the transport, transport event and link reliability enums do not follow the short-enum C ABI; a lane follows"
+      ]
+    },
+    "Round 6454": {
+      "decision_summary": "Defect fix: a wz-capi-coop form without the threads feature stopped building on main (E0046, takes_units missing in the EventSink impl of DirectSink). The landing that made the trait method required so that every sink states its take left DirectSink's one impl behind cfg(feature = \"threads\"), where a take keeps the lock's hold. Without threads no lock is taken and no hold is kept, so that form now states a take that keeps nothing, which is what it did through the removed default.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs (the EventSink impl of DirectSink: takes_units without threads)."
+      ],
+      "verification_bullets": [
+        "On the commit: cargo check -p wz-capi-coop --no-default-features --features query --target thumbv7em-none-eabihf rc 0 (it failed with E0046 on origin/main); cargo clippy -p wz-capi-coop --tests -- -D warnings rc 0 in the default form. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

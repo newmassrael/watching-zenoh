@@ -204,7 +204,9 @@ The outcome of a cell is a record: the return value; for each out and in-out par
 child died. The observation of a value is defined once per family from the readers the inventory
 holds: for an owned value, its check and, when live, the readers of its loan (lengths, bytes,
 strings, the encoding's text, the key's view); a pointer is observed as a relation only (NULL, the
-caller's buffer, inside an argument, other), never as an address. A reader observes only after
+caller's buffer, inside an argument, other), never as an address; a returned loan only as NULL or
+not, and through its readers, as where a loan points is a library's representation, of which
+zenoh-pico's header promises nothing. A reader observes only after
 its own cells are green, and an input of a class is made only by calls whose cells are green: the
 harness checks its own fixtures first, constructors and readers before verbs.
 
@@ -500,7 +502,7 @@ cells run are the cells counted. A cell's varied parameter takes its class, ever
 the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
 A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
-`inside-argN`, `other`), the readers of a returned loan, an owned target's check and readers, a
+`inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's check and readers, a
 moved source's check, whether an out value or view was left untouched, and the signal or exit of a
 child that did not end by itself. A cell whose row exempts it is not run.
 
@@ -509,7 +511,9 @@ out values, every owned type's gravestone, moved-from and dropped states, and th
 one-byte values of strings, slices and payloads. A value only a session makes (a reply error's live
 states) is unmade and says so, as is a length past its buffer (`LENGTH_OF`, the first of the roles
 of 3.2): neither library owns that memory, so such a cell is an exemption row, never a comparison.
-An unmade cell must read alike on the two arms.
+A loaned-write argument of the class aliased is the mutable loan of the object another argument
+of its type holds, so the call reads and writes one object through both; a function with no such
+other argument has that class unmade. An unmade cell must read alike on the two arms.
 
 `--compare REFERENCE WZ` judges the two records by each cell's row: `compared` holds them equal,
 `stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's
@@ -524,8 +528,12 @@ The test runs by name in the `wz_integration_tests_it` target of `wz-integration
 cells of ten functions, gave every cell of `z_keyexpr_is_canon`, `z_entity_global_id_new` and
 `z_slice_copy_from_buf` a row (equal cells `compared`, the NULLs zenoh-pico crashes on
 `stronger`, the lengths past their buffer `exempt`, the empty copy `pico-defect`), and those
-three left the list. The other seven stay listed: a reply error's live states need a session
-(step 6), and the rest differ in cells still to be triaged (9.2).
+three left the list. Triaged next (9.2), `z_bytes_get_contiguous_view` and
+`z_string_copy_from_str` left it too: the empty text's copy is a `pico-defect` (zenoh-c at its
+pin answers 0 for any text but NULL), and a copy past the largest payload block of wz's memory
+plan, which zenoh-pico's heap does not bound, is an exemption, as an allocation's size is not a
+contract (section 10). The five reply-error functions stay listed: their live states need a
+session (step 6).
 
 ## 10. What each part would have caught, and what it still would not
 

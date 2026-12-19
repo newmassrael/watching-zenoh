@@ -47,9 +47,9 @@ const LET_GO: Option<unsafe fn(*mut c_void)> = Some(crate::get::free_reply_marsh
 #[cfg(not(feature = "query"))]
 const LET_GO: Option<unsafe fn(*mut c_void)> = None;
 
-/// The copy of the loaned error reply at `src` into the owned one at `dst`: the one body every door
-/// that keeps a loaned element goes through (`crate::abi::element_copy_into`), over the get's copy
-/// of a reply, as the reply and its error lend the one marshal.
+/// The copy of the error the loaned cell `src` names into the owned one at `dst`: the one body
+/// every door that keeps a loaned element goes through (`crate::abi::element_copy_into`), over the
+/// get's keep of a reply, as the reply's cells and an owned error's all name a reply marshal.
 ///
 /// # Safety
 /// `dst` is null or writable storage; `src` is null or a live loaned error reply.
@@ -63,68 +63,45 @@ unsafe fn copy_reply_err(
         dst.cast(),
         src.cast(),
         <z_owned_reply_err_t>::facts(),
-        <crate::get::z_owned_reply_t>::keep_copy,
+        keep_reply_err,
     )
+}
+
+/// The kept reply of the error the cell `src` names, written as an owned error's cell at `dst`.
+///
+/// # Safety
+/// `dst` is a nulled owned error reply; `src` an error reply's cell whose handle is not null.
+#[cfg(feature = "query")]
+unsafe fn keep_reply_err(dst: *mut u8, src: *const c_void) -> ZResult {
+    match crate::abi::handle_ref::<c_void, crate::get::ReplyMarshal>(src) {
+        Some(marshal) => crate::get::keep_reply_into(dst, marshal),
+        None => crate::result::Z_ERR_GENERIC,
+    }
 }
 
 /// The copy of a loaned error reply in a build without gets: `dst` nulled and no copy
 /// (`crate::abi::element_copy_none`), as of a loaned error that names none, since nothing there
-/// makes one.
+/// makes one; an empty cell, the loan of a null owned error, copies as an empty error.
 ///
 /// # Safety
-/// `dst` is null or writable storage.
+/// `dst` is null or writable storage; `src` is null or points at a cell.
 #[cfg(not(feature = "query"))]
 #[inline]
 unsafe fn copy_reply_err(
     dst: *mut z_owned_reply_err_t,
     src: *const z_loaned_reply_err_t,
 ) -> ZResult {
+    let named = if crate::abi::empty_cell(src.cast()) {
+        crate::result::Z_OK
+    } else {
+        crate::result::Z_EINVAL
+    };
     crate::abi::element_copy_none(
         dst.cast(),
         src.cast(),
         <z_owned_reply_err_t>::facts(),
-        crate::result::Z_EINVAL,
+        named,
     )
-}
-
-/// What the loan of a null owned error reply lends: zenoh-pico's null value is an empty value its
-/// loan lends as any other (`vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @
-/// `return &obj->_val;`), whose payload is empty and whose encoding is the default. Its words are
-/// a null payload, which reads as empty, and the payload its readers lend.
-#[repr(transparent)]
-struct EmptyError(z_loaned_bytes_t);
-
-// SAFETY: its words are null and no door writes them, so a thread reading them sees what every
-// other does.
-unsafe impl Sync for EmptyError {}
-
-static EMPTY_ERROR: EmptyError = EmptyError(z_loaned_bytes_t {
-    handle: core::ptr::null_mut(),
-    _pad: [core::ptr::null_mut(); 3],
-});
-
-/// The address of [`EMPTY_ERROR`], as a loaned error reply.
-fn empty_error() -> *mut z_loaned_reply_err_t {
-    core::ptr::from_ref(&EMPTY_ERROR)
-        .cast_mut()
-        .cast::<z_loaned_reply_err_t>()
-}
-
-/// The error the owned error reply at `err` lends: its marshal, [`EMPTY_ERROR`] for a null one,
-/// none for no object.
-///
-/// # Safety
-/// `err` must be null or a valid owned reply error.
-unsafe fn lend(err: *const z_owned_reply_err_t) -> *mut z_loaned_reply_err_t {
-    if err.is_null() {
-        return core::ptr::null_mut();
-    }
-    let handle = (*err).handle;
-    if handle.is_null() {
-        empty_error()
-    } else {
-        handle.cast()
-    }
 }
 
 // --- opaque loaned reply ---------------------------------------------------
@@ -241,8 +218,9 @@ pub unsafe extern "C" fn z_reply_err_payload(
     reply_err: *const z_loaned_reply_err_t,
 ) -> *const z_loaned_bytes_t {
     guard_val(|| {
-        if reply_err == empty_error().cast_const() {
-            return core::ptr::from_ref(&EMPTY_ERROR.0);
+        // An empty error's payload is empty bytes, as zenoh-pico's empty value holds them.
+        if crate::abi::empty_cell(reply_err.cast()) {
+            return crate::abi::empty_bytes();
         }
         match reply_err_sample(reply_err) {
             Some(sample) => crate::pubsub::z_sample_payload(sample),
@@ -282,9 +260,8 @@ const _: () = {
 
 /// The ENCODING of an error reply's value (pico `z_reply_err_encoding`).
 ///
-/// Reads through the SAME `ReplyMarshal` both producers point at — see
-/// [`z_reply_err_loan`] for why the owned form loans its POINTEE rather than
-/// itself, which is what makes one accessor serve both. The encoding lives on
+/// Reads the `ReplyMarshal` the cell names, whichever producer lent it
+/// ([`z_reply_err_loan`]), so one accessor serves both. The encoding lives on
 /// the marshal's sample half because that is where the reply body's E-flag is
 /// decoded, so this and `z_sample_encoding` read one field rather than two.
 ///
@@ -295,7 +272,7 @@ pub unsafe extern "C" fn z_reply_err_encoding(
     reply_err: *const z_loaned_reply_err_t,
 ) -> *const crate::encoding::z_loaned_encoding_t {
     guard_val(|| {
-        if reply_err == empty_error().cast_const() {
+        if crate::abi::empty_cell(reply_err.cast()) {
             return crate::encoding::z_encoding_loan_default();
         }
         match reply_err_sample(reply_err) {
@@ -306,8 +283,8 @@ pub unsafe extern "C" fn z_reply_err_encoding(
 }
 
 /// An owned error reply of a loaned one (pico `z_reply_err_clone`): a copy of one lent to a
-/// callback, one owner more of one kept already (`clone_reply_marshal`), a null one of the empty
-/// error a null owned one lends.
+/// callback, one owner more of one kept already (`crate::get::keep_reply_into`), a null one of an
+/// empty one, as the loan of a null owned one is.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned reply
@@ -319,31 +296,18 @@ pub unsafe extern "C" fn z_reply_err_clone(
 ) -> ZResult {
     // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
     // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
-    // The reply and its error lend the one marshal, so the reply's keep keeps either.
-    if src != empty_error().cast_const() {
-        return copy_reply_err(dst, src);
-    }
-    // A copy of the empty error is a null one, as zenoh-pico's copy of an empty value is empty.
-    if dst.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
-    crate::abi::obj_null(dst.cast(), <z_owned_reply_err_t>::facts());
-    crate::result::Z_OK
+    // The reply's cells and an owned error's name the one marshal, so the reply's keep keeps
+    // either. A copy of an empty error is a null one, as zenoh-pico's copy of an empty value is
+    // empty.
+    copy_reply_err(dst, src)
 }
 
-/// Borrow an owned reply error (pico `z_reply_err_loan`).
+/// Borrow an owned reply error (pico `z_reply_err_loan`): its own cell, as the loans of a sample
+/// and a reply are (`impl_boxed_element!`). The OTHER producer of a `z_loaned_reply_err_t` is
+/// `z_reply_err(reply)`, which hands back the reply's error cell; both cells name a
+/// `ReplyMarshal`, so `z_reply_err_payload` and `z_reply_err_encoding` are ONE reader each.
 ///
-/// Hands back the POINTEE — the boxed `ReplyMarshal` — not the owned struct's
-/// own address, which is the same shape `z_reply_loan` and `z_sample_loan` take
-/// (`impl_boxed_element!`). It is load-bearing rather than stylistic: the OTHER
-/// producer of a `z_loaned_reply_err_t` is `z_reply_err(reply)`, which hands
-/// back the dispatcher's marshal, and an accessor cannot tell two different
-/// pointee types apart behind one C pointer type. Loaning the pointee makes
-/// both producers yield a `ReplyMarshal`, so `z_reply_err_payload` and
-/// `z_reply_err_encoding` are ONE reader each rather than two arms that could
-/// disagree — or, worse, one arm reading a `bool` field as a pointer.
-///
-/// A null owned error lends the empty error, whose payload is empty and whose encoding is the
+/// A null owned error lends its empty cell, whose payload is empty and whose encoding is the
 /// default, as zenoh-pico lends its null value.
 ///
 /// # Safety
@@ -352,7 +316,7 @@ pub unsafe extern "C" fn z_reply_err_clone(
 pub unsafe extern "C" fn z_reply_err_loan(
     err: *const z_owned_reply_err_t,
 ) -> *const z_loaned_reply_err_t {
-    guard_val(|| lend(err).cast_const())
+    err.cast()
 }
 
 /// Mutably borrow an owned reply error (pico `z_reply_err_loan_mut`).
@@ -363,7 +327,7 @@ pub unsafe extern "C" fn z_reply_err_loan(
 pub unsafe extern "C" fn z_reply_err_loan_mut(
     err: *mut z_owned_reply_err_t,
 ) -> *mut z_loaned_reply_err_t {
-    guard_val(|| lend(err))
+    err.cast()
 }
 
 /// Move-cast an owned reply error (pico `z_reply_err_move`).
@@ -403,12 +367,11 @@ pub unsafe extern "C" fn z_reply_err_drop(err: *mut z_moved_reply_err_t) {
     crate::abi::obj_drop(err.cast(), <z_owned_reply_err_t>::facts());
 }
 
-/// Escape a borrowed reply error into an owned one (pico
-/// `z_reply_err_take_from_loaned`).
-///
-/// A copy of an error lent to a callback, as `z_sample_take_from_loaned` makes and for the same
-/// reason: the loaned form is a dispatcher-owned marshal still borrowed by the frame around the
-/// callback. Of an error kept already, one owner more of it, which leaves `src` as it was.
+/// Move the error a loan names into an owned one (pico `z_reply_err_take_from_loaned`), the loan
+/// left empty: an owned error's cell is moved whole; the error cell of a reply is a copy kept, one
+/// owner of the reply more, with the cell left empty, or left as it is where several owned replies
+/// hold the reply (`crate::abi::Holding`). A build without gets makes no error, so its take is its
+/// copy.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned reply
@@ -418,7 +381,17 @@ pub unsafe extern "C" fn z_reply_err_take_from_loaned(
     dst: *mut z_owned_reply_err_t,
     src: *mut z_loaned_reply_err_t,
 ) -> ZResult {
-    z_reply_err_clone(dst, src as *const z_loaned_reply_err_t)
+    #[cfg(feature = "query")]
+    return crate::abi::element_take_into(
+        dst.cast(),
+        src.cast(),
+        <z_owned_reply_err_t>::facts(),
+        core::mem::size_of::<crate::abi::Cell<()>>(),
+        crate::get::reply_err_holding,
+        keep_reply_err,
+    );
+    #[cfg(not(feature = "query"))]
+    return copy_reply_err(dst, src.cast_const());
 }
 
 /// Zero an owned reply error (pico `z_internal_reply_err_null`).
