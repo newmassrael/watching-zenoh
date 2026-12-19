@@ -7795,7 +7795,8 @@ struct PlanInputs {
 /// the part is read as cheaply as a count would be, the part itself (whether a port is to be
 /// asked, when the router's next tick is due). The rest of what the due is read off (the session's wake, a clock the program moves,
 /// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
-/// second (`Timing::left_due_us`).
+/// second (`Timing::left_due_us`), so a let-go that finds it equal to the last one that wrote the
+/// word leaves that word as it stands.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DueInputs {
@@ -7893,18 +7894,6 @@ impl LetGoInputs {
         ))]
         |at| at.due.router_tick_us ^= 1,
     ];
-}
-
-/// The session's own due as a hold leaves it (`Timing::left_dues`): the word every hold writes as
-/// it lets go (`direct::SessionDue`), in microseconds from the session's epoch, and its timers'
-/// part, when a
-/// periodic job or a port refused after the open is next due, in microseconds of the session's
-/// clock (`u64::MAX` for neither), which a read's wait is bounded by as well (`Timing::dues`).
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-#[derive(Clone, Copy)]
-struct LeftDue {
-    word_us: u64,
-    timers_us: u64,
 }
 
 /// The engine's half of the session's state under its one lock ([`SessionParts::Engine`]): everything of
@@ -8012,11 +8001,8 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// thread runs, or where the session's queue does not batch.
     #[cfg(feature = "lease-beside-read")]
     paced_wake: Option<alloc::sync::Arc<dyn Fn() + Send + Sync>>,
-    /// The session's own due as the last hold that read it left it, with what it was read off
-    /// (`Timing::left_dues`): a hold that changed none of that leaves the same due unread again.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    due_left: core::cell::Cell<Option<(DueInputs, LeftDue)>>,
-    /// How often the session's own due was read (`Timing::quiet_due_us`), which the tests count.
+    /// How often a let-go wrote the session's own due (`direct::SessionDue::leave`), which the
+    /// tests count.
     #[cfg(all(
         test,
         all(feature = "threads", any(feature = "listen", feature = "group"))
@@ -8148,7 +8134,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
     /// When the engine's router next ticks, on the session's clock in microseconds: a due of the
-    /// session's own entry (`Timing::quiet_dues`), `u64::MAX` until a router is made, zero once it
+    /// session's own entry (`Timing::own_timers_us`), `u64::MAX` until a router is made, zero once it
     /// is, and moved a period on by the bookkeeping that takes each tick
     /// (`Session::router_turn`).
     #[cfg(feature = "router")]
@@ -13211,15 +13197,17 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
     /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
     /// the bookkeeping's due and its timers' (a periodic job, a refused port), `NO_DUE` for none:
-    /// what the end of a read's pass reads (`Session::end_pass`), read once for every reading
-    /// of the clock. The timers' due is kept beside the word for a read's wait (`Self::dues`),
-    /// which so reads them once with the word and not again.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_dues(&self) -> LeftDue;
-
-    /// The word of [`Self::quiet_dues`], its timers due at `timers_us`.
+    /// what the end of a read's pass reads (`Session::end_pass`), its timers due at `timers_us`
+    /// (`Self::own_timers_us`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_due_us(&self, timers_us: u64) -> u64;
+
+    /// When the session's own timers are next due: a periodic job, a port refused after the open
+    /// and the router's tick, in microseconds of the session's clock, `u64::MAX` for none. Read
+    /// as they stand, for the session's word (`Self::left_due_us`) and for a read's wait
+    /// (`Self::dues`).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn own_timers_us(&self) -> u64;
 
     /// What the session's own due is read off as this hold leaves it (`DueInputs`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -13231,16 +13219,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn due_unmoved(&self, at: &DueInputs) -> bool;
 
-    /// The session's own due as this hold leaves it: read anew (`Self::quiet_dues`) only where
-    /// what it is read off moved since the last hold that read it, and otherwise the due that hold
-    /// read, which is the same. A hold that changes nothing the due depends on (a sample's
-    /// dispatch, a put's decision) reads no due, as zenoh-pico's read task reads no timer of its
-    /// session per message.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn left_dues(&self) -> LeftDue;
-
-    /// The word of the session's own due as this hold leaves it (`Self::left_dues`), which every
-    /// hold writes as it lets go (`direct::SessionDue`).
+    /// The word of the session's own due as this hold leaves it, which a hold writes as it lets go
+    /// (`direct::SessionDue`), except where nothing the verdicts and the due are read off moved
+    /// since the last let-go that wrote them (`CoreGuard::let_go_unmoved`): a hold that changes
+    /// nothing the due depends on (a sample's dispatch, a put's decision) reads no due, as
+    /// zenoh-pico's read task reads no timer of its session per message.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn left_due_us(&self) -> u64;
 
@@ -13335,7 +13318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn quiet_dues(&self) -> LeftDue {
+    fn own_timers_us(&self) -> u64 {
         let timers_us = u64::MAX;
         #[cfg(feature = "ticker")]
         let timers_us = self
@@ -13357,19 +13340,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The router's tick, taken where the session's own entry is served.
         #[cfg(feature = "router")]
         let timers_us = timers_us.min(self.engine.router_tick_us);
-        LeftDue {
-            word_us: self.quiet_due_us(timers_us),
-            timers_us,
-        }
+        timers_us
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_due_us(&self, timers_us: u64) -> u64 {
         use wz_session_core::due_word::{DUE_READING, DUE_READ_ANEW, NO_DUE};
-        #[cfg(test)]
-        self.engine
-            .due_readings
-            .set(self.engine.due_readings.get() + 1);
         #[cfg(feature = "time-base")]
         if self.engine.wake.is_none() && self.engine.config.clock_moves.is_some() {
             return DUE_READ_ANEW;
@@ -13450,21 +13426,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    fn left_dues(&self) -> LeftDue {
-        let inputs = self.due_inputs();
-        match self.engine.due_left.get() {
-            Some((left, due)) if left == inputs => due,
-            _ => {
-                let due = self.quiet_dues();
-                self.engine.due_left.set(Some((inputs, due)));
-                due
-            }
-        }
-    }
-
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn left_due_us(&self) -> u64 {
-        self.left_dues().word_us
+        self.quiet_due_us(self.own_timers_us())
     }
 
     #[inline(always)]
@@ -13502,10 +13465,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .joins()
                 .filter(move |group| !lent.holds(group.at())),
         );
-        // Where every hold leaves the session's own due, its timers (a periodic job, a port
-        // refused after the open) are read with it, once, and not again here.
+        // Where a hold's let-go writes the session's own due, its timers (a periodic job, a port
+        // refused after the open) are part of it, and read here as they stand.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let timers_us = self.left_dues().timers_us;
+        let timers_us = self.own_timers_us();
         // Those kept in whole milliseconds are read at the microsecond they begin.
         let at_us = |due_ms: u64| due_ms.saturating_mul(1_000);
         let due_us = [
@@ -15555,8 +15518,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
             left_empty(addr_of_mut!((*at).engine.let_go_runs));
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            addr_of_mut!((*at).engine.due_left).write(core::cell::Cell::new(None));
             #[cfg(all(
                 test,
                 all(feature = "threads", any(feature = "listen", feature = "group"))
@@ -15669,11 +15630,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             group_pace: _,
                         ledger: _,
                         ended_by: _,
-                        #[cfg(all(
-                            feature = "threads",
-                            any(feature = "listen", feature = "group")
-                        ))]
-                            due_left: _,
                         #[cfg(all(
                             test,
                             all(feature = "threads", any(feature = "listen", feature = "group"))

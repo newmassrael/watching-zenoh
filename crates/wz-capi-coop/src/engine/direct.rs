@@ -3202,6 +3202,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     /// Write the due `core` leaves, under the hold that lets it go.
     #[inline]
     pub(super) fn leave(&self, core: &EngineState<L, C, Abi>) {
+        #[cfg(test)]
+        core.engine
+            .due_readings
+            .set(core.engine.due_readings.get() + 1);
         wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core));
     }
 
@@ -16724,10 +16728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = {
             let held = self.lock();
             let core = &held.0;
-            core.engine
-                .ledger
-                .next_due_us()
-                .min(core.left_dues().timers_us)
+            core.engine.ledger.next_due_us().min(core.own_timers_us())
         };
         (left_us, self.due.due_us(self.epoch_us), self.epoch_us)
     }

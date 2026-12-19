@@ -133,8 +133,8 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
 /// A job's time bounds what a read waits for, read with the session's own due (`Timing::dues`):
 /// a job started ends the session's dues at its time, the clock moved on brings that time nearer,
 /// and a job stopped bounds them no longer. CONTROL: before any job nothing is due as soon. Turned
-/// red by dues that leave the jobs out (the wait runs past the job's time), or by a due kept from
-/// before the job stopped (`Timing::left_dues` reading a stale timers' due).
+/// red by dues that leave the jobs out (`Timing::own_timers_us`: the wait runs past the job's
+/// time), or that hold a job's time past its stop.
 #[test]
 fn the_sessions_dues_end_at_the_next_jobs_time() {
     const PERIOD_MS: u32 = 50;
