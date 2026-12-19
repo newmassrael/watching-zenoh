@@ -2467,10 +2467,9 @@ struct RxHalf<C: CellFlag> {
     /// receive starts behind them, and moves what follows them to the front only when it must
     /// read the stream for the rest of a batch.
     spent: Cell<usize>,
-    /// What lies behind the spent bytes, as the last receive left the buffer: a whole batch, which
-    /// the next receive hands over without a read, or the part of one, for which it reads the
-    /// stream without reading the front again. Kept apart from the buffer so that asking it does
-    /// not touch the bytes a lent batch may still be read from.
+    /// What lies behind the spent bytes, as the last receive left the buffer. Kept apart from the
+    /// buffer so that asking it does not touch the bytes a lent batch may still be read from. What
+    /// the part of a batch needs is not kept: the bytes held say it again.
     behind: Cell<Behind>,
     /// The bytes the receive moved within its buffer, which the tests count.
     #[cfg(test)]
@@ -2516,44 +2515,26 @@ impl Asked {
     }
 }
 
-/// What a receive found behind the bytes it spent, for the next receive, as zenoh-pico's peer
-/// keeps the state of its stream and the size it read between two reads
-/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `case _Z_FLOW_STATE_PENDING_SIZE:`): the
-/// front not read ([`Self::UNREAD`]), a whole batch ([`Self::WHOLE`]), or the part of a unit and
-/// the bytes it needs ([`Self::part`]). One `u16`, so the state takes the room the receive's
-/// flags leave in the link.
+/// What a receive found behind the bytes it spent, for what asks before the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Behind(u16);
+enum Behind {
+    /// Not read, or read as what no receive goes on from: a length past the buffer, or the peer's
+    /// end inside the framing.
+    Unread,
+    /// The part of a unit, or nothing.
+    Part,
+    /// A whole batch, an empty one included: the next receive hands it over with no read.
+    Whole,
+}
 
 impl Behind {
-    /// Not read, or read as what no receive goes on from (a length past the buffer, the peer's
-    /// end inside the framing): the next receive reads the front.
-    const UNREAD: Self = Self(0);
-    /// A whole batch, an empty one included: the next receive hands it over with no read.
-    const WHOLE: Self = Self(u16::MAX);
-
-    /// The part of a unit, or nothing, that holds `need` bytes from its start once the front can
-    /// answer otherwise ([`Front::Partial`]): the next receive reads the stream for the rest, and
-    /// asks the front again only once that many lie behind the spent bytes. A need past what the
-    /// state holds is held as the most it holds, a bound below the need and so a front asked once
-    /// more, never one skipped.
-    fn part(need: usize) -> Self {
-        Self(u16::try_from(need).unwrap_or(u16::MAX).clamp(1, 0xFFFE))
-    }
-
-    /// The bytes the part of a unit needs, `None` when the state is no part.
-    fn need(self) -> Option<usize> {
-        (self != Self::UNREAD && self != Self::WHOLE).then_some(usize::from(self.0))
-    }
-
     /// What a receive leaves behind its spent bytes when `last` is the front it read last, or
-    /// `None` when it leaves the front to be read again. One conversion at the receive's one end,
-    /// so the clamp of a part's need is made once in its body.
+    /// `None` when it leaves the front to be read again.
     fn after(last: Option<Front>) -> Self {
         match last {
-            Some(Front::Batch { .. } | Front::Skip(_)) => Self::WHOLE,
-            Some(Front::Partial { need }) => Self::part(need),
-            Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::UNREAD,
+            Some(Front::Batch { .. } | Front::Skip(_)) => Self::Whole,
+            Some(Front::Partial { .. }) => Self::Part,
+            Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::Unread,
         }
     }
 }
@@ -2973,7 +2954,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 pool: Cell::new(None),
                 held: Cell::new(held.min(rx_len)),
                 spent: Cell::new(0),
-                behind: Cell::new(Behind::UNREAD),
+                behind: Cell::new(Behind::Unread),
                 #[cfg(test)]
                 moved: Cell::new(0),
                 #[cfg(test)]
@@ -3138,9 +3119,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return true;
         }
         match self.rx.behind.get() {
-            Behind::WHOLE => true,
-            Behind::UNREAD => false,
-            _ => self.rx.held.get() == self.rx.len.get(),
+            Behind::Whole => true,
+            Behind::Unread => false,
+            Behind::Part => self.rx.held.get() == self.rx.len.get(),
         }
     }
 
@@ -3167,7 +3148,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.stream_socket().completes_into_buffer() && !pooled {
             // SAFETY: a read is posted only here, into a buffer of the link's own, which it never
             // gives back, by the receive's read for the rest of a batch, after the part was moved
-            // to the front of the buffer, and the receive then ends on that part (`Behind::part`)
+            // to the front of the buffer, and the receive then ends on that part
             // with nothing spent before it; so the next receive goes straight to this read again,
             // moves nothing (nothing lies before the part) and hands it the same room of the same
             // buffer (its end fixed by the part, `Self::room_end`), which it does not lend, since
@@ -3193,9 +3174,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// once the read completes the part, and goes back once they are handed over. A buffer that
     /// holds nothing yet, and one of the link's own, is read to its end. The end is fixed by
     /// `held`, the part's bytes and what the front answered them with (`need`) alone, so a read
-    /// posted into the room is handed the same room again while the part waits for it. A need kept
-    /// between two receives may be below the part held (`Behind::part`): a byte more is read then,
-    /// and the front asked again.
+    /// posted into the room is handed the same room again while the part waits for it.
     #[inline(always)]
     fn room_end(&self, bytes: &[u8], held: usize, need: usize, pooled: bool) -> usize {
         // A unit read through is read to its end and no further: the bytes behind it are the next
@@ -3209,7 +3188,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if pooled && held > 0 {
             let part = bytes.get(..held).unwrap_or_default();
             if let Some(end) = self.framing().unit_end(part, need) {
-                return end.max(held.saturating_add(1)).min(bytes.len());
+                return end.min(bytes.len());
             }
         }
         #[cfg(not(feature = "session-unicast-accept"))]
@@ -3261,22 +3240,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return false;
         }
         // Once a batch is lent, the front is read once more and only to say what lies behind it
-        // for the next receive (`behind`): one reading of the front serves both. The part of a
-        // batch the last receive found there is what a reading would find again, nothing having
-        // been read since, so this receive reads the stream for the rest first.
+        // for what asks before the next receive (`behind`).
         // A batch the session asks to be read on from (`SessionDatagramLink::read_on`) is followed
         // by the next where the buffer holds it whole: the stream is not read for it.
         //
         // What was lent is kept in the link and not in a flag of the loop: a flag the first turn
         // sets has the compiler copy the whole loop for the first.
         self.rx.asked.set(Asked::Lend);
-        // The front is read at the end of a turn, so a receive that knows nothing of it starts as
-        // past a unit of no bytes. A flag the first turn clears instead, false from the second
-        // turn on, has the compiler copy the whole loop for the first.
-        let mut unit = match self.rx.behind.get().need() {
-            Some(need) => Front::Partial { need },
-            None => Front::Skip(0),
-        };
+        // The front is read at the end of a turn, so a receive starts as past a unit of no bytes. A
+        // flag the first turn clears instead, false from the second turn on, has the compiler copy
+        // the whole loop for the first.
+        let mut unit = Front::Skip(0);
         // The loop ends with the front it read last, or none where the next receive reads it again.
         let last = loop {
             match self.rx.asked.get() {
@@ -5053,7 +5027,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.datagram().is_some() {
             return self.datagram_held();
         }
-        self.rx.behind.get() == Behind::WHOLE
+        self.rx.behind.get() == Behind::Whole
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -6917,7 +6891,7 @@ mod tests {
     /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
     /// buffer even where its part fills the buffer to its end; once the share goes it reads the
     /// batch where the buffer lies. Turned red by a receive that, finding no buffer free, moves the
-    /// part over the kept bytes anyway, or one that leaves its part held (`Behind::part`), which
+    /// part over the kept bytes anyway, or one that leaves its part held (`Behind::Part`), which
     /// the full buffer answers as input to take at once.
     #[cfg(feature = "session-unicast-accept")]
     #[test]
@@ -7138,22 +7112,6 @@ mod tests {
             }
         }
         assert_eq!(lacks(framing, wire), None, "the unit is whole");
-    }
-
-    /// A need kept between two receives may lie below the part held (`Behind::part` holds less than
-    /// the longest batch needs): the room still takes a byte, where a room of none would read as
-    /// the peer's end. The CONTROLS are the need of the batch held part of, the buffer's end past
-    /// it, and a buffer of the link's own, read to its end. Turned red by a room that ends where
-    /// the kept need does.
-    #[cfg(feature = "session-unicast-accept")]
-    #[test]
-    fn a_need_below_the_part_held_leaves_room_for_a_byte() {
-        let link = pooled(pool(1));
-        let bytes = [0xFF; 32];
-        assert_eq!(link.room_end(&bytes, 10, 4, true), 11);
-        assert_eq!(link.room_end(&bytes, 10, 20, true), 20, "CONTROL");
-        assert_eq!(link.room_end(&bytes, 10, 40, true), 32, "CONTROL");
-        assert_eq!(link.room_end(&bytes, 10, 20, false), 32, "CONTROL");
     }
 
     /// Over a pool of one buffer, a link that holds part of a batch, its length cut in two, reads
@@ -8215,27 +8173,22 @@ mod tests {
         assert_eq!(long.lost(), Some(LostCause::Unreadable));
     }
 
-    /// A receive reads the front of its buffer once for the batch it lends and once for what lies
-    /// behind it, and the part of a batch found there is not read again before the stream is: the
-    /// next receive reads the stream first. Turned red by a receive that reads again a front it
-    /// found to be the part of a batch, before reading the stream.
+    /// A receive reads the front of its buffer before it reads the stream, once more for the batch
+    /// it lends and once for what lies behind it; one the stream brings nothing to reads it once.
+    /// Turned red by a receive that asks the front again after a read that brought nothing.
     #[test]
-    fn a_receive_does_not_read_again_the_part_of_a_batch_it_found() {
+    fn a_receive_reads_the_front_before_the_stream_and_behind_the_batch_it_lends() {
         let link = link();
         queue(&link, &batch(b"one"));
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         let first = link.rx.fronts.get();
-        assert_eq!(first, 3, "a front never read, the batch, and behind it");
+        assert_eq!(first, 3, "before the read, the batch, and behind it");
         queue(&link, &batch(b"two"));
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
-        assert_eq!(link.rx.fronts.get(), first + 2, "the batch, and behind it");
+        assert_eq!(link.rx.fronts.get(), first + 3);
         let reads = link.pipe().reads.get();
         assert_eq!(received(&link), None, "nothing more was sent");
-        assert_eq!(
-            link.rx.fronts.get(),
-            first + 2,
-            "no front is read when the stream brings nothing"
-        );
+        assert_eq!(link.rx.fronts.get(), first + 4, "before the read alone");
         assert_eq!(link.pipe().reads.get(), reads + 1, "the stream is read");
         queue(&link, &batch(b"three")[..3]);
         assert_eq!(received(&link), None, "part of a batch");
@@ -8263,32 +8216,23 @@ mod tests {
         assert_eq!(received(&link), None, "still short of the batch");
         assert_eq!(
             link.rx.fronts.get(),
-            fronts,
-            "no front is asked while short"
+            fronts + 1,
+            "asked before the read, and not after one that leaves it short"
         );
         assert!(link.pipe().reads.get() > reads, "the stream is read");
         queue(&link, &whole[7..]);
         assert_eq!(received(&link).as_deref(), Some(&b"twelve bytes"[..]));
-        assert_eq!(link.rx.fronts.get(), fronts + 2, "the batch, and behind it");
-    }
-
-    /// The state of a part holds its need, a need past the state as the most it holds, and is
-    /// never read as the front not read or a whole batch. Turned red by a need that wraps, or one
-    /// held as one of the two other states.
-    #[test]
-    fn a_parts_need_is_held_below_or_at_what_it_is() {
-        assert_eq!(Behind::part(10).need(), Some(10));
-        assert_eq!(Behind::part(70_000).need(), Some(usize::from(u16::MAX - 1)));
-        assert_eq!(Behind::part(0).need(), Some(1));
-        assert_ne!(Behind::part(usize::MAX), Behind::WHOLE);
-        assert_eq!(Behind::UNREAD.need(), None);
-        assert_eq!(Behind::WHOLE.need(), None);
+        assert_eq!(
+            link.rx.fronts.get(),
+            fronts + 4,
+            "before the read, the batch, and behind it"
+        );
     }
 
     /// A receive that ends on a whole unit leaves it whole for the next, one that ends on the part
-    /// of one leaves its need, and one that ends on any other front, or on none, leaves the front
-    /// to be read again. Turned red by a unit passed over left as unread, or a length past the
-    /// buffer left as a whole batch.
+    /// of one leaves a part, and one that ends on any other front, or on none, leaves the front to
+    /// be read again. Turned red by a unit passed over left as unread, or a length past the buffer
+    /// left as a whole batch.
     #[test]
     fn a_receive_leaves_what_the_front_it_read_last_says() {
         let batch = Front::Batch {
@@ -8296,16 +8240,16 @@ mod tests {
             len: 3,
             used: 5,
         };
-        assert_eq!(Behind::after(Some(batch)), Behind::WHOLE);
-        assert_eq!(Behind::after(Some(Front::Skip(2))), Behind::WHOLE);
+        assert_eq!(Behind::after(Some(batch)), Behind::Whole);
+        assert_eq!(Behind::after(Some(Front::Skip(2))), Behind::Whole);
         assert_eq!(
             Behind::after(Some(Front::Partial { need: 9 })),
-            Behind::part(9)
+            Behind::Part
         );
-        assert_eq!(Behind::after(Some(Front::TooLong)), Behind::UNREAD);
-        assert_eq!(Behind::after(Some(Front::Closed)), Behind::UNREAD);
-        assert_eq!(Behind::after(Some(Front::Refused)), Behind::UNREAD);
-        assert_eq!(Behind::after(None), Behind::UNREAD);
+        assert_eq!(Behind::after(Some(Front::TooLong)), Behind::Unread);
+        assert_eq!(Behind::after(Some(Front::Closed)), Behind::Unread);
+        assert_eq!(Behind::after(Some(Front::Refused)), Behind::Unread);
+        assert_eq!(Behind::after(None), Behind::Unread);
     }
 
     #[test]
