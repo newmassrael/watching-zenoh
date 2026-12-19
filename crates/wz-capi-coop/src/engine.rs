@@ -18165,6 +18165,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
             .placed()
+            // A join that ended is closed with its last counts as its end is read
+            // (`EngineState::read_group_end`), and stays in its row until the group is joined again.
+            .filter(|(_, group)| !group.has_ended())
             .filter_map(|(at, group)| {
                 let (metrics, departed) = group.registry_partitions()?;
                 Some((at, metrics, departed))
