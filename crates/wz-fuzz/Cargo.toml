@@ -22,9 +22,8 @@
 # The network ingress is fuzzed too: the bytes a peer sends into a session,
 # read by `wz-session-core`'s decoders, record walks and reassembly with no
 # session (`ingress_frames`, `codec_roundtrip`, here) and by a session of each
-# profile behind them (the packages `session-heap`, `session-slot` and
-# `coop-engine` of this workspace; `README.md` says why each is a package of
-# its own).
+# profile behind them (the packages `session-heap` and `coop-engine` of this
+# workspace; `README.md` says why each is a package of its own).
 #
 # One target holds a door to a PROPERTY as well: `selector_term` holds the
 # sentence a node of the field document offers to the soundness oracle
@@ -54,7 +53,7 @@ publish = false
 cargo-fuzz = true
 
 [workspace]
-members = [".", "ingress-common", "session-heap", "session-slot", "coop-engine", "pico-ext"]
+members = [".", "ingress-common", "session-heap", "coop-engine", "pico-ext"]
 
 [dependencies]
 libfuzzer-sys = "0.4.10"

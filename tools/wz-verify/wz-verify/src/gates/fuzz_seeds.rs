@@ -57,11 +57,10 @@ const MAX_PAYLOADS: usize = 256;
 const MAX_UNITS: usize = 64;
 const MAX_STREAM: usize = 16 * 1024;
 
-const INGRESS: [&str; 5] = [
+const INGRESS: [&str; 4] = [
     "ingress_frames",
     "codec_roundtrip",
     "session_unicast",
-    "slot_session",
     "coop_read",
 ];
 const PICO_EXT: [&str; 14] = [
@@ -108,7 +107,6 @@ fn targets() -> Vec<&'static str> {
 fn packages() -> Vec<(&'static str, &'static str)> {
     let mut out = vec![
         ("session_unicast", "wz-fuzz-session-heap"),
-        ("slot_session", "wz-fuzz-session-slot"),
         ("coop_read", "wz-fuzz-coop-engine"),
     ];
     out.extend(PICO_EXT.iter().map(|t| (*t, "wz-fuzz-pico-ext")));
@@ -120,11 +118,10 @@ const RESOLVED_PACKAGES: [(&str, &str); 1] =
 const FORWARDED_TO: &str = "wz-capi-pico";
 
 /// `INGRESS_HEADS`: the argument bytes in front of an ingress seed, taken in turn.
-const INGRESS_HEADS: [(&str, &[&[u8]]); 6] = [
+const INGRESS_HEADS: [(&str, &[&[u8]]); 5] = [
     ("ingress_frames", &[&[0, 0], &[0x07, 0x10], &[0x0D, 0]]),
     ("codec_roundtrip", &[&[0]]),
     ("session_unicast", &[&[0], &[5]]),
-    ("slot_session", &[&[0], &[5]]),
     ("coop_read", &[&[0], &[5]]),
     ("pico_transport", &[&[0], &[1], &[7 << 1]]),
 ];
@@ -804,7 +801,7 @@ mod tests {
         // payloads (`abc` and the framed segment); three unit streams with the synthetic one.
         let want = "pcap 4\nlive 6\ntransport 4\ntext 19\nproto 4\ne2e 4\nreplay 8\nconfig 8\n\
                     sender 6\nselector_term 5\ningress_frames 3\ncodec_roundtrip 3\n\
-                    session_unicast 3\nslot_session 3\ncoop_read 3\npico_transport 3\n\
+                    session_unicast 3\ncoop_read 3\npico_transport 3\n\
                     pico_config 4\npico_e2e 6\npico_instance_key 3\npico_catalog 5\n\
                     pico_payload 6\npico_stream_supervisor 4\npico_node 4\npico_statements 3\n\
                     pico_session 4\npico_replies 3\npico_tls 6\npico_links 6\npico_transfer 9";

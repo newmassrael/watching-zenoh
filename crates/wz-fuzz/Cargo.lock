@@ -1304,18 +1304,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-fuzz-session-slot"
-version = "0.1.0"
-dependencies = [
- "critical-section",
- "libfuzzer-sys",
- "wz-fuzz-ingress-common",
- "wz-runtime-coop",
- "wz-session-core",
- "wz-session-mcu",
-]
-
-[[package]]
 name = "wz-heap"
 version = "0.1.0"
 dependencies = [
@@ -1513,7 +1501,6 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "wz-admin",
- "wz-own",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",

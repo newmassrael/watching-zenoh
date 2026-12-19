@@ -35,8 +35,8 @@ Each seed is the input layout its target's header comment states:
 - `config`, `sender`: config texts of the line form `zc_config_from_str` reads
   and the sender calls of `crates/wz-capi-c/tests/e2e_sender_roundtrip.rs`,
   written here in the target's layout.
-- `ingress_frames`, `codec_roundtrip`, `session_unicast`, `slot_session`,
-  `coop_read`, `pico_transport`: a few bytes of arguments, then the units a
+- `ingress_frames`, `codec_roundtrip`, `session_unicast`, `coop_read`,
+  `pico_transport`: a few bytes of arguments, then the units a
   session reads off its link, each behind its two-byte little-endian length:
   each UDP payload of the captures is one, a TCP payload holds them already
   framed so, and a few written here (an empty Frame each way, a KeepAlive)
@@ -80,7 +80,7 @@ MAX_PAYLOADS = 256
 # The targets that read what a peer sends into a session (`crates/wz-fuzz`'s
 # README): the bytes as units of a link, and the session's own decoders,
 # walks and engines behind them.
-INGRESS = ("ingress_frames", "codec_roundtrip", "session_unicast", "slot_session", "coop_read")
+INGRESS = ("ingress_frames", "codec_roundtrip", "session_unicast", "coop_read")
 
 # The targets of the pico C ABI's own doors (`zext_*`), built as the release
 # package builds the library (`crates/wz-fuzz/pico-ext`). `pico_transport`
@@ -95,12 +95,11 @@ TARGETS = ("pcap", "live", "transport", "text", "proto", "e2e", "replay", "confi
 # The package of the fuzz workspace each target is a binary of, where it is
 # not `wz-fuzz` itself. Cargo unifies the features of the packages one
 # invocation builds, and these targets each build the session shell on a
-# profile of its own (the heap profile, the per-session slot profile, the C
-# ABI's engine), which must meet neither another's nor the dissector's;
+# profile of its own (the heap profile and the C ABI's engine), which must
+# meet neither another's nor the dissector's;
 # `fuzz.sh build` builds each package by itself.
 PACKAGES = {
     "session_unicast": "wz-fuzz-session-heap",
-    "slot_session": "wz-fuzz-session-slot",
     "coop_read": "wz-fuzz-coop-engine",
     **{target: "wz-fuzz-pico-ext" for target in PICO_EXT},
 }
@@ -127,7 +126,6 @@ INGRESS_HEADS = {
     "ingress_frames": (bytes([0, 0]), bytes([0x07, 0x10]), bytes([0x0D, 0])),
     "codec_roundtrip": (bytes([0]),),
     "session_unicast": (bytes([0]), bytes([5])),
-    "slot_session": (bytes([0]), bytes([5])),
     "coop_read": (bytes([0]), bytes([5])),
     # A stream handed in a unit at a time, a datagram link, a stream handed in
     # seven bytes at a time.
