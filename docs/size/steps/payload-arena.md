@@ -528,12 +528,15 @@ its three places; and the holder's side, the atomic flags and the masked room at
 in one body (`Tlsf::lay_free`, est. -250 to -350) and writes the holder's flags with the room
 when the arena hands the block out (`Tlsf::take_holding`), so the holder no longer writes the
 word (est. 0 to -60); the receive cell's branch in `room` (about 110 to 125) is the one left,
-as a receive cell's room is its cell's size, which no granule bounds.
+as a receive cell's room is its cell's size, which no granule bounds. Measured at `b13d328043`
+(the two together, est. -250 to -410): nostd +2,048, pdef +2,048, api +2,016, the commit -144,
+-128 and -160; RAM 0; ship not measured, for the same machine's failure.
 
 Where this leaves the replacement: the target at PA-5 is the net of 3.9, -300 to +1,450 in each
-image; from +2,192 now, this step's commit, PA-3 (-700 to -1,200), PA-4 (+300 to +700) and PA-5
-(-100 to +150) put the finish at about +800 to +1,900, within the target only at its better half,
-so PA-3 is also held to taking the receive branch of `room` or an equal cost out.
+image; from +2,048 at the end of this step, PA-3 (-700 to -1,200), PA-4 (+300 to +700) and PA-5
+(-100 to +150) put the finish at about +1,050 to +2,200, within the target only where PA-3 takes
+out at least 1,000, so PA-3 is also held to taking the receive branch of `room` or an equal cost
+out.
 
 ### 5.3 PA-3: chains bounded by the memory alone
 
