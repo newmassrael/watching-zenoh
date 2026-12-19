@@ -4845,6 +4845,26 @@
       "carry_forward_bullets": [
         "three older failures of the advanced form follow"
       ]
+    },
+    "Round 6514": {
+      "decision_summary": "Step four of the payload arena replacement, its first part: a zext channel reserves its slots when it is made, capacity times element bytes in one span of arena blocks, and refuses at its making when the arena cannot admit them, so a kept copy is laid in a claimed slot and never refused on the data path. The options gain element bytes; the default capacity is the fewer of the largest payloads a build holds and the most its empty arena admits at the worst-case element, the largest message and its key, so a default channel uses only the large class's budget and the small and medium budgets stay for other payloads, as the owner ruled. Ship grows by the reservation; the other images and RAM do not move; the replacement is judged at its completion.",
+      "changes_bullets": [
+        "wz-capi-pico placed_channel, reservation, process_pool: the slot reservation and the default capacity",
+        "zext memory header: element bytes in the channel options, the default capacity's meaning",
+        "payload-arena note 5.4 and 3.10, register row PA-4, ABI pending record, fact owners"
+      ],
+      "verification_bullets": [
+        "placed-channels tests of wz-capi-pico, among them the default capacity under both of its terms and owned payloads admitted beside a default channel",
+        "clippy -D warnings in the default and placed-channels forms",
+        "size verdict: nostd, pdef, api 0, ship +1,620, RAM 0 in all four",
+        "nondefault legs, prose feature and facade forward gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the readers' part of step four lends a session's own held pieces unflattened, then step five gives payload memory one limit"
+      ]
     }
   },
   "inventory_entries": {
