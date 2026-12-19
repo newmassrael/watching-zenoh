@@ -1,0 +1,14 @@
+title = "the link keys' names as one text and their readers by a match, no address in the table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.4"
+status = "branch"
+branch = "reloc-free-1219"
+change = "I609cb0c21826f699d3aec5c713edf2e91a4a81a1"
+families = ["links"]
+cases = ["*"]
+owner = "reloc-free-1219"
+after = ["RL-1"]
+# Step 2 of RL. The table of the keys a build reads held a name and a reader's address a row;
+# it holds the key's byte, the names are one text, and the four readers are calls in a match.
+estimate = [300, 1200]
+deletes = ["KeyRow", "LinkKey::reader"]

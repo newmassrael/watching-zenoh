@@ -36,9 +36,9 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | many-method trait vtables (`PlaceIo`/`PushIo`, `SendTo`, `FaceSets`, `SceSink`, `FormOut`, `ReplyOut`, `LinkReadiness`, ...) | ~3,100 | ~200 | the one implementor named (generic) where a build has one, a match of the few where it has several (3.6) | 0 | RL-8 |
 | `wz_capi_pico::encoding::VIEWS` (53 views of 40 B, each its own handle) | 2,120 | 53 | the constant's mark in its handle word (3.1) | 0 (+456 `.rodata`) | RL-1 |
 | `erased_socket` tables (`AppStream`, `AppDatagram`, `TlsStream`, `PosixTcp`, `UdpLinkSocket`, 240 B each) | 1,200 | ~150 | a match of the place's types (3.3) | 0 | RL-3 |
-| `locator_grammar` option table | 800 | ~100 | one text of the names and their offsets (3.4) | 0 | RL-4 |
-| `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4 |
-| `switch.table` (made of a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4 |
+| `locator_grammar` option table | 800 | ~100 | one text of the names and their offsets (3.4) | 0 | RL-4a |
+| `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4b |
+| `switch.table` (made of a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4b |
 | scout port's call table | 96 | 7 | the port's calls by name (3.3) | 0 | RL-3 |
 | pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | an index into one table of plain values; the order function a match (3.5) | 0 | RL-5 |
 | codec `*_EXTENSIONS_ADMIT` (10 x 64 B, generated) | 640 | 20 | asked of the code generator (3.7) | 0 | RL-7 |
@@ -101,11 +101,19 @@ implementor per build: it is called by its type.
 
 ### 3.4 Names as one text and offsets (RL-4)
 
-A table of `&str` holds an address and a length per name. The names of a table become one
-`&'static str` (one literal, read in place) and a table of `u16` ends: the name `i` is
-`TEXT[END[i-1]..END[i]]`. A `match` that answers names is written as an index into such a table,
-so the compiler makes no `switch.table` of addresses. The `locator_grammar` option table keeps its
-facts per option as integers beside the offsets.
+A table of `&str` holds an address and a length per name. The names of a table become one array
+of bytes and a table of `u16` ends, laid out when the build is compiled: the name `i` is
+`TEXT[END[i-1]..END[i]]`. The one type of it is `wz_session_core::name_text::NameText`, laid out
+of the table's names by its `const` constructor, so the names are still written once, where they
+are today. A `match` that answers names at run time is written as an index into such a table, so
+the compiler makes no `switch.table` of addresses; a `match` read only while the build is compiled
+(to lay a `NameText` out) stays as it is.
+
+RL-4a is the link keys of `locator_grammar`: the table a span is walked against holds the keys
+alone (a byte each), their names are a `NameText` at the same places, and each key's reader is a
+call in a `match` (`LinkKey::read_into`), not an address in the row. Deleted: `KeyRow`, its
+`RowReader`, `LinkKey::reader`. The `[&str]` arrays and the other `match`es that answer a name
+at run time follow as RL-4b, read off the library's symbols.
 
 ### 3.5 Entity descriptors by index (RL-5)
 
