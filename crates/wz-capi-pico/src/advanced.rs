@@ -786,7 +786,7 @@ pub(crate) unsafe fn retire_orphan_publisher(state: *mut AdvPubState) {
             let engine = crate::object_slot::entity_engine(state);
             (*core::ptr::addr_of_mut!((*state).block))
                 .retract(&*core::ptr::addr_of!((*state).publisher), engine);
-            core::ptr::drop_in_place(state);
+            crate::object_slot::drop_entity(state);
         }
         crate::object_slot::give_back_orphan::<AdvPubState, AdvPubKept>(state);
     }
@@ -1915,7 +1915,7 @@ pub(crate) unsafe fn retire_orphan_subscriber(state: *mut AdvSubState) {
     unsafe {
         if crate::object_slot::owner_holds::<AdvSubState, AdvSubKept>(state) {
             let _ = (*state).subscriber.assume_init_read().undeclare();
-            core::ptr::drop_in_place(state);
+            crate::object_slot::drop_entity(state);
         }
         crate::object_slot::give_back_orphan::<AdvSubState, AdvSubKept>(state);
     }
