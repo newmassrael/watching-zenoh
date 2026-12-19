@@ -262,9 +262,7 @@ impl<'a> PutOn<'a> {
         key: PutKey<'a>,
         facts: PutFacts<'a>,
         head: Option<lent_push::PutHead>,
-        #[cfg(not(wz_prepared_puts))] planned: Option<
-            wz_session_core::session_tables::PlannedPut<'a>,
-        >,
+        planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
         plans: bool,
     ) -> Decided<'a> {
         let (kind, meta, send) = match facts {
@@ -292,21 +290,15 @@ impl<'a> PutOn<'a> {
                 (opts.kind, meta, send)
             }
         };
-        let of_key = || {
-            key.reach_of(self.reach(
+        // A planned put names no set and no node: it reaches every face, as its plan was made for,
+        // a filter addressed to a node or limited to a set keeping no plan.
+        let reach = match planned {
+            Some(_) => self.reach(self.links(), None, None),
+            None => key.reach_of(self.reach(
                 statements::of_put(self.links(), key.links),
                 key.matching,
                 key.node,
-            ))
-        };
-        #[cfg(wz_prepared_puts)]
-        let reach = of_key();
-        // A planned put names no set and no node: it reaches every face, as its plan was made for,
-        // a filter addressed to a node or limited to a set keeping no plan.
-        #[cfg(not(wz_prepared_puts))]
-        let reach = match planned {
-            Some(_) => self.reach(self.links(), None, None),
-            None => of_key(),
+            )),
         };
         Decided {
             put: Publication {
@@ -5703,14 +5695,7 @@ mod put_record_tests {
         opts.attachment = Some(b"at");
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Options(&opts));
-        let decided = put.decided(
-            key(),
-            PutFacts::Options(&opts),
-            None,
-            #[cfg(not(wz_prepared_puts))]
-            None,
-            false,
-        );
+        let decided = put.decided(key(), PutFacts::Options(&opts), None, None, false);
         let body = &decided.put.body;
         let meta = opts.push_metadata();
         assert_eq!(body.kind, SampleKind::Del);
@@ -5744,14 +5729,7 @@ mod put_record_tests {
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));
-        let decided = put.decided(
-            key(),
-            PutFacts::Plain(params),
-            None,
-            #[cfg(not(wz_prepared_puts))]
-            None,
-            true,
-        );
+        let decided = put.decided(key(), PutFacts::Plain(params), None, None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);
         assert_eq!(body.meta.qos, params.qos);

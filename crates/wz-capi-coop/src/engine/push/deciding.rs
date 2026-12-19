@@ -123,12 +123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the record is made from, read in one place, so it is written once whichever way the
         // put goes: its facts, the head it is written from, its plan while that stands, and
         // whether it plans its way.
-        let (facts, head, planned, plans): (
-            _,
-            _,
-            Option<wz_session_core::session_tables::PlannedPut<'p>>,
-            _,
-        ) = 'found: {
+        let (facts, head, planned, plans) = 'found: {
             let plans = match (put.by, row) {
                 (PutBy::Bare(_), Some(row))
                     if key.matching.is_none()
@@ -192,18 +187,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (PutFacts::Plain(params), head, None, plans)
         };
-        #[cfg(wz_prepared_puts)]
-        let _ = planned;
         if to_links && crate::engine::refuses_unlinked(core) {
             return PutGoes::Unsent(Answer::Unlinked);
         }
-        PutGoes::Sent(put.decided(
-            key,
-            facts,
-            head,
-            #[cfg(not(wz_prepared_puts))]
-            planned,
-            plans,
-        ))
+        PutGoes::Sent(put.decided(key, facts, head, planned, plans))
     }
 }
