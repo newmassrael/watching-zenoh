@@ -920,6 +920,11 @@ mod tests {
     /// different one: the memo keeps one entry for it, and every thread's answer is that route
     /// (a miss races, so more than one may compute it, and never more than the threads that asked).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue \
+                  pointer in an integer, which strict provenance refuses"
+    )]
     fn threads_asking_for_one_key_at_one_input_all_get_its_route_and_it_is_kept_once() {
         const THREADS: usize = 8;
         let cache: Arc<RouteCache<Arc<[Zid]>>> = at(AT);

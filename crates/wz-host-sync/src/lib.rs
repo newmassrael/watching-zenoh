@@ -2475,6 +2475,10 @@ mod tests {
         not(feature = "thread-names")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter names a new thread none, where Linux has it keep its maker's"
+    )]
     fn a_thread_of_a_role_keeps_its_makers_name_without_thread_names() {
         static ROLE: ThreadRole = ThreadRole::new("zext-test");
         #[cfg(not(feature = "std-thread"))]
@@ -2507,6 +2511,11 @@ mod tests {
     /// two on their medians. Turned red by a pause rounded up to the host's millisecond or its
     /// timer's tick, one that ends at once, or a sleep for zero.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test bounds the host's pauses by the time they take, which the \
+                  interpreter's clock, moved by the instructions it runs, does not keep"
+    )]
     fn a_pause_is_as_long_as_it_asks() {
         let mut medians = [Duration::ZERO; 6];
         for (at, us) in [0u32, 1, 100, 999, 1_000, 2_000].into_iter().enumerate() {

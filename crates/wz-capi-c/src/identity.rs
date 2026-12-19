@@ -326,6 +326,11 @@ mod tests {
     /// (`wz_node.py --zid-of`, a reader of the DER written apart from the Rust one), so the text a
     /// lab writes into a node's commander list is the text this door gave.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the \
+                  interpreter keeps from its run"
+    )]
     fn the_door_makes_once_and_its_zid_is_the_one_wz_node_computes() {
         let dir = Dir::new("make");
         let (cert, key) = (dir.c_path("cert.pem"), dir.c_path("key.pem"));
@@ -383,6 +388,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test asks the host to make files under a directory that is not there, a \
+                  host file system the interpreter keeps from its run"
+    )]
     fn a_place_no_file_can_be_made_is_z_eio_and_a_null_argument_is_z_enull() {
         let path = CString::new("/nonexistent/wz/me.crt").unwrap();
         let (rc, out) = make(&path, &CString::new("/nonexistent/wz/me.key").unwrap());
@@ -561,6 +571,11 @@ mod tests {
     /// A dangling link at the key's place is a file that is there: half an identity, and the link
     /// is not followed. Turned red by a maker that writes through the link.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the \
+                  interpreter keeps from its run"
+    )]
     fn a_dangling_link_is_a_file_that_is_there_and_is_not_followed() {
         let dir = Dir::new("maker-link");
         let (cert, key) = files_of(&dir);

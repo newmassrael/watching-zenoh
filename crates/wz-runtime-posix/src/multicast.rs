@@ -2843,6 +2843,11 @@ mod tests {
     /// Turned red by a selector that reads an address in a build that has no such reading.
     #[cfg(not(feature = "interface-by-address"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn an_address_names_no_interface_in_a_build_that_reads_names() {
         for (address, v6) in [("127.0.0.1", false), ("::1", true), ("0.0.0.0", false)] {
             assert_eq!(
@@ -2857,6 +2862,11 @@ mod tests {
     /// An interface is named by its name in every build, for a link and for a scouting window, and
     /// an IPv4 group's socket is told its address. Turned red by a selector that answers no name.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn a_name_selects_its_interface() {
         let name = if cfg!(target_os = "linux") {
             "lo"
@@ -2874,6 +2884,11 @@ mod tests {
     /// before anything is looked up.
     #[cfg(feature = "interface-by-address")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn the_keys_resolve_against_the_groups_family() {
         let joins = [IpAddr::V4(Ipv4Addr::new(239, 1, 2, 3))];
         let cfg = SocketConfig {
@@ -2908,6 +2923,11 @@ mod tests {
     /// or that looks an address of the other family up as a name.
     #[cfg(feature = "interface-by-address")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn one_selector_reads_a_literal_of_either_family() {
         assert_eq!(
             iface_selector("127.0.0.1", false),
@@ -2929,6 +2949,11 @@ mod tests {
     /// reads `iface`: one no interface has is refused, whatever it reads like. Turned red by a plan
     /// that reads a word as anything but a name where no rule names it.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn with_no_rule_every_word_of_iface_is_a_name() {
         let cfg = SocketConfig {
             iface: Some("wz-rule-word"),
@@ -3031,6 +3056,11 @@ mod tests {
         /// the other family is still refused, and any other word is the name of an interface.
         /// Turned red by a plan that reads the rule's word as a name, or a name as the rule's word.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter \
+                      does not have"
+        )]
         fn the_word_a_rule_names_resolves_by_it_and_any_other_word_is_a_name() {
             const WORD: &str = "wz-rule-word";
             let cfg = |steps: &'static [RuleStep]| SocketConfig {
@@ -3315,6 +3345,11 @@ mod tests {
     /// the host names for the group's family, or the wildcard where it names none (a sandbox may
     /// list a loopback alone). Turned red by a plan that reads the host otherwise than the table.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn a_links_plan_on_this_host_is_laid_on_the_interface_it_names() {
         let named = interfaces::link_interface(false).ok().flatten();
         let link =
@@ -3614,6 +3649,11 @@ mod tests {
     /// interface holds. Turned red by a holder looked up otherwise than the host's list holds it.
     #[cfg(feature = "interface-by-address")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn a_window_is_asked_by_the_interface_that_holds_an_address() {
         let mut holders = [0u32; 1];
         interfaces::interface_indices_of_address(IpAddr::V6(Ipv6Addr::LOCALHOST), &mut holders)
@@ -3687,6 +3727,11 @@ mod tests {
     /// and the address the sender binds, filled from that interface. Turned red by a link plan that
     /// reads the sender's address otherwise than from the plan both sockets are made by.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn a_links_plan_holds_its_interface_hops_and_sender_address() {
         let cfg = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
@@ -3715,6 +3760,11 @@ mod tests {
     /// `#bind=` among them, which a link made as two calls read only once its group was joined.
     /// Turned red by a link that makes its joined socket before it reads the sender's keys.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's interfaces (getifaddrs), which the interpreter does \
+                  not have"
+    )]
     fn a_links_refusals_come_before_either_socket() {
         let requires = SocketConfig {
             link_requires_iface: true,
@@ -4445,6 +4495,11 @@ mod tests {
     #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets in a network namespace of its own, which the \
+                  interpreter does not have"
+    )]
     fn two_group_links_on_one_port_read_their_own_groups_alone() {
         if enter_network(
             "multicast-loopback",
@@ -4483,6 +4538,11 @@ mod tests {
     #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets in a network namespace of its own, which the \
+                  interpreter does not have"
+    )]
     fn two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing() {
         if enter_network(
             "multicast-loopback",
@@ -4516,6 +4576,11 @@ mod tests {
     #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets in a network namespace of its own, which the \
+                  interpreter does not have"
+    )]
     fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
         if enter_network(
             "multicast-loopback",
@@ -4551,6 +4616,11 @@ mod tests {
     #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets in a network namespace of its own, which the \
+                  interpreter does not have"
+    )]
     fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
         if enter_network(
             "multicast-loopback",

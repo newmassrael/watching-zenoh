@@ -744,6 +744,11 @@ fn composed_producer_beacon_drives_late_joiner_recovery() {
 /// mutex; the `if`-evict bounds it at one. The test COMPLETING is the proof
 /// of no-hang; the retained count is the zenoh-faithful degenerate 1.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the publisher stamps its samples with the host's date (CLOCK_REALTIME), which the \
+              interpreter keeps from its run"
+)]
 fn cache_max_samples_zero_does_not_hang() {
     use crate::observer::ApplicationLayerObserver;
     use crate::runtime_impl::TokioTime;

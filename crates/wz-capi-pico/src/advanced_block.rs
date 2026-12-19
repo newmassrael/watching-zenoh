@@ -1138,6 +1138,11 @@ mod time_number_tests {
     use wz_session_core::time_range::{core_float, DECIMAL_TEXT};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn the_c_librarys_reader_reads_a_time_as_core_does() {
         const HALF: &str = "1.00000000000000011102230246251565404236316680908203125";
         let zeros = "0".repeat(DECIMAL_TEXT);
@@ -1201,6 +1206,11 @@ mod time_number_tests {
 #[cfg(all(test, feature = "os-host", any(unix, windows)))]
 mod time_head_tests {
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn the_c_librarys_reader_reads_the_head_of_a_duration() {
         assert_eq!(super::time_head("10ms"), 10.0);
         assert_eq!(super::time_head("-1.5e3s"), -1_500.0);
@@ -1221,6 +1231,11 @@ mod time_head_tests {
 ))]
 mod time_locale_tests {
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn a_time_is_read_with_a_point_whatever_locale_the_program_set() {
         let test = concat!(
             "advanced_block::time_locale_tests::",
@@ -1234,6 +1249,11 @@ mod time_locale_tests {
 
     #[cfg(feature = "advanced-time-grammar")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn a_time_literal_is_read_with_a_point_whatever_locale_the_program_set() {
         let test = concat!(
             "advanced_block::time_locale_tests::",
