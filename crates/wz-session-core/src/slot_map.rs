@@ -1816,7 +1816,10 @@ impl SpanCols {
     /// The first of the slots' metadata and of their rows, from `lend`, the set's handle; `None`
     /// where the set lent none.
     fn columns(&self, lend: SetHandle) -> Option<(NonNull<Meta>, NonNull<u8>)> {
-        let base = lend.get()?;
+        let Some(base) = lend.get() else {
+            debug_assert_eq!(self.slots, 0, "a table lent no rows made a slot");
+            return None;
+        };
         // SAFETY: `base` is the set's handle, written by the open that wrote both spans with it,
         // each inside the block it starts.
         let (meta, rows) = unsafe { (self.meta.first(base), self.rows.first(base)) };
@@ -1829,7 +1832,6 @@ impl SpanCols {
     #[inline(never)]
     fn place(&self, lend: SetHandle) -> SlotsAt<Flat> {
         let Some((meta, rows)) = self.columns(lend) else {
-            debug_assert_eq!(self.slots, 0, "a table lent no rows made a slot");
             return SlotsAt::none();
         };
         SlotsAt {
@@ -1850,10 +1852,12 @@ impl SpanCols {
         handle: RawHandle,
         retired_too: bool,
     ) -> Option<NonNull<u8>> {
-        let at = self.place(lend);
+        // The spans read here and not through [`Self::place`], whose three words a lookup would take
+        // back through memory.
+        let (meta, rows) = self.columns(lend)?;
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
-        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
-        find_row(meta, at.rows, stride, handle, retired_too)
+        let meta = unsafe { core::slice::from_raw_parts(meta.as_ptr(), self.slots as usize) };
+        find_row(meta, Flat::at(rows), stride, handle, retired_too)
     }
 
     /// [`SlotColumns::next`] of every table whose set lends it its rows, whatever their type: one
@@ -1867,10 +1871,10 @@ impl SpanCols {
         cursor: &mut usize,
         retired: bool,
     ) -> Option<(NonZeroU32, NonNull<u8>)> {
-        let at = self.place(lend);
+        let (meta, rows) = self.columns(lend)?;
         // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
-        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
-        next_row(meta, at.rows, stride, cursor, State::walked(retired))
+        let meta = unsafe { core::slice::from_raw_parts(meta.as_ptr(), self.slots as usize) };
+        next_row(meta, Flat::at(rows), stride, cursor, State::walked(retired))
     }
 }
 
