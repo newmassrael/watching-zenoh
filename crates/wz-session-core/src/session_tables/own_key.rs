@@ -718,7 +718,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         told: &mut KeyTold,
     ) -> Result<KeyexprDeclared, Unnamed> {
         let made = match self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)) {
-            Err(RegisterError::TableFull) => {
+            Err(RegisterError::TableFull) if super::RETIRES => {
                 told.evicted = self.evict_retired_keyexpr();
                 match told.evicted {
                     Some(_) => self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)),

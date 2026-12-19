@@ -23575,6 +23575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// retraction goes as ever, and a key whose last holder goes is not retracted, the close that
     /// follows taking it with the links (`SessionTables::begin_close_undeclarations`). Nothing for
     /// a session closed already.
+    #[cfg(feature = "close-undeclarations")]
     pub fn begin_close_undeclarations(&self, begun: bool) {
         if let Some(mut held) = self.live() {
             tables_mut(&mut held.0.app).begin_close_undeclarations(begun);
@@ -26601,6 +26602,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Session::begin_close_undeclarations`].
+    #[cfg(feature = "close-undeclarations")]
     pub fn begin_close_undeclarations(&self, begun: bool) {
         self.engine_ref().begin_close_undeclarations(begun)
     }

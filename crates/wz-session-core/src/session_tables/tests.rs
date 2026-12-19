@@ -14917,6 +14917,7 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
 /// before the close began. Turned red by a release that reads no close
 /// (`release_keyexpr`), or a rule of the open that clears a close begun
 /// (`SessionTables::rule`).
+#[cfg(feature = "close-undeclarations")]
 #[test]
 fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
@@ -16468,12 +16469,34 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
         (stated.made(), stated.retires(), stated.again()),
         (KeyexprStage::Local, true, true)
     );
-    let closing = KeyexprRules::of(&upstream_policy(), true);
-    assert_eq!(
-        (closing.made(), closing.retires(), closing.again()),
-        (KeyexprStage::OnWire, true, false),
-        "a close begun retires"
-    );
+    #[cfg(feature = "close-undeclarations")]
+    {
+        let closing = KeyexprRules::of(&upstream_policy(), true);
+        assert_eq!(
+            (closing.made(), closing.retires(), closing.again()),
+            (KeyexprStage::OnWire, true, false),
+            "a close begun retires"
+        );
+    }
+}
+
+/// A build that can retire no key, `declared-key-retire` fixed to `at-undeclare` and no close
+/// that retires, retracts a told key with its last holder even where a close's mark is set, keeps
+/// no row of it, and evicts none from a full table. Turned red by a release or an eviction that
+/// reads no `RETIRES` (`release_keyexpr`, `SessionTables::evict_retired_keyexpr`).
+#[cfg(not(any(feature = "close-undeclarations", feature = "policy-selection")))]
+#[test]
+fn a_build_that_retires_no_key_retracts_each_with_its_last_holder() {
+    assert!(!RETIRES, "CONTROL: the build retires no key");
+    let mut tables = of_build::<Calls>();
+    tables.keyexpr_rules.close_begun = true;
+    let told = tables.declare_keyexpr("demo/kept").unwrap();
+    let gone = tables
+        .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
+        .expect("retracted");
+    assert_eq!((gone.id, gone.told), (told.id, true));
+    assert!(tables.keyexprs().is_empty(), "no row is kept");
+    assert_eq!(tables.evict_retired_keyexpr(), None);
 }
 
 /// A key whose canon form was not kept is refused as a key: a text with no form as one past the

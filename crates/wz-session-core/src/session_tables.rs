@@ -1133,6 +1133,15 @@ pub enum KeyexprStage {
     Retired,
 }
 
+/// Whether a told declaration is ever kept `Retired` in this build: where `declared-key-retire`
+/// may be `at-close`, or where a close's undeclarations retire the keys they let go of
+/// (`close-undeclarations`). zenoh-pico keeps no such row: its last holder's going sends the key's
+/// undeclaration (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `z_result_t _z_undeclare_resource(_z_session_t *zn, uint16_t rid) {`), so where neither holds
+/// no row is retired, and neither the revival of one nor the eviction of one is linked.
+const RETIRES: bool = cfg!(feature = "close-undeclarations")
+    || DeclaredKeyRetire::DOMAIN.contains_index(DeclaredKeyRetire::AtClose as usize);
+
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
 /// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
 /// build fixes to a value is held in no byte and read as a constant, and the branches of its other
@@ -1198,7 +1207,7 @@ impl KeyexprRules {
 
     /// Whether a told declaration's last holder retires it rather than retracting it.
     fn retires(self) -> bool {
-        self.retire.get() == DeclaredKeyRetire::AtClose || self.close_begun
+        RETIRES && (self.retire.get() == DeclaredKeyRetire::AtClose || self.close_begun)
     }
 
     /// Whether a told declaration held once more is told again.
@@ -4909,7 +4918,7 @@ fn release_keyexpr<P: Storage>(
         links: row.links(),
         told: row.told(),
     };
-    if retires && row.stage == KeyexprStage::OnWire {
+    if RETIRES && retires && row.stage == KeyexprStage::OnWire {
         if let Some(row) = entry.get_mut() {
             row.stage = KeyexprStage::Retired;
         }
@@ -5807,7 +5816,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // A retired declaration of the key is the peers' still, under its id: held again, it is
         // told nothing.
-        if let Some((handle, KeyexprStage::Retired)) = found {
+        if let Some((handle, KeyexprStage::Retired)) = found.filter(|_| RETIRES) {
             if let Some(row) = self.keyexpr_mut(handle) {
                 row.stage = KeyexprStage::OnWire;
                 row.head.count().first_hold(handle);
@@ -5909,6 +5918,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// peers before it lets go of any declaration, so no key's retraction goes
     /// (`zenoh/src/api/session.rs` @ `let primitives = zwrite!(self.0.state).primitives.take();`).
     /// A declaration kept so stays one under its id after a close that stopped.
+    #[cfg(feature = "close-undeclarations")]
     pub fn begin_close_undeclarations(&mut self, begun: bool) {
         self.keyexpr_rules.close_begun = begun;
     }
@@ -5941,8 +5951,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Take a `Retired` declaration out of a full table, to make room for another: what its
-    /// retraction is told by, now that the peers are to forget it; `None` when none is retired.
+    /// retraction is told by, now that the peers are to forget it; `None` when none is retired,
+    /// and in a build that retires none (`RETIRES`).
     pub fn evict_retired_keyexpr(&mut self) -> Option<KeyexprGone> {
+        if !RETIRES {
+            return None;
+        }
         let handle = self
             .keyexpr_rows()
             .find(|(_, row)| row.stage == KeyexprStage::Retired)

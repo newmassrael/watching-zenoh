@@ -187,6 +187,7 @@ wz-shm-host = { path = "../wz-shm-host", optional = true }
 default = [
     "std",
     "key-matching-listener",
+    "close-undeclarations",
     "threads",
     "tx-expiry-run",
     "tx-fragment-credit",
@@ -495,6 +496,10 @@ zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # no such rows; without it the engine refuses the listener as not built, and the session core's
 # tables keep no column, bound or undeclaration for one.
 key-matching-listener = ["wz-session-core/key-matching-listener"]
+# A close that undeclares the session's entities one by one, retracting none of the keys they held
+# (`Session::begin_close_undeclarations`), as a C ABI's close of its declarations does. The pico C
+# ABI names it with `open-declared` alone; without it a key's last holder retracts it always.
+close-undeclarations = ["wz-session-core/close-undeclarations"]
 # The listening role: a session that takes inbound links off the ports it listens on, each as a
 # face of its own beside the dial role's (`CoopConfig::listen`). The link layer's listener is the
 # stack's (`SessionLinks::open_listener`); a stack that gives none answers the endpoint as
