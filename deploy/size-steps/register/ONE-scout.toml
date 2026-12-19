@@ -1,0 +1,12 @@
+title = "one owner of a scout's Hello: the hello's copies and the session's wrapper gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "folded"
+into = ["ONE-scout-1", "ONE-scout-2"]
+families = ["scouting"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# The owner is the core's decoded Hello (ScoutedHello). The pico ABI's kept hello stays whole:
+# zp_hello_locators answers a pointer into the hello (zenoh-pico src/api/api.c), so its array
+# and views live as long as it. The thread a session autoconnects on is the session's, not a
+# hello's (deploy/fact_owners.json, the session's seeds_from).

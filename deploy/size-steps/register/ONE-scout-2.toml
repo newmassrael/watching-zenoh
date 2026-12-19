@@ -1,0 +1,12 @@
+title = "a session holds its autoconnect thread, not a wrapper of it"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "scout-1-1219"
+change = "I040f471f02d230fad477a48c1f5ca3bc09bcceac"
+families = ["scouting"]
+cases = ["*"]
+owner = "decl-ult-1218"
+estimate = [0, 100]
+deletes = ["Scouted"]
+after = ["ONE-scout-1"]

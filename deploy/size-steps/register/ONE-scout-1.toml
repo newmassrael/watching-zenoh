@@ -1,0 +1,12 @@
+title = "a C ABI hello keeps the Hello the scout decoded"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "scout-1-1219"
+change = "I54b709566197e703ec6c7a2bbc03273d3fe4bc4c"
+families = ["scouting"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# The hello's zid, role and locators were copied field by field off ScoutedHello on each
+# delivery; the hello holds it and its doors read zenoh-c's forms off it when asked.
+estimate = [0, 300]

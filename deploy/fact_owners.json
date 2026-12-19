@@ -1461,7 +1461,9 @@
       "kind": "record",
       "what": "a scout and the hellos it hears",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/protocol/core.h` @ `} _z_hello_t;`",
-      "owner": [],
+      "owner": [
+        "wz-session-core::scouting_host::ScoutedHello"
+      ],
       "placement": [],
       "lane": "ONE-scout",
       "lane_owner": "one-owner-1218",
