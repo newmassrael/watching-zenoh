@@ -901,6 +901,8 @@ async fn the_peer_region_rides_the_cookie_between_init_ack_and_open_syn() {
 
     let region = RegionName::new("eu-west").expect("a valid region name");
     let mut params = fixture_session_init_params();
+    // Unlike the acceptor's, which refuses an Init of its own zid.
+    params.zid = [0x5A; 4].into();
     params.region = Some(region.clone());
     let (_initiator, mut initiator_engine, initiator_wire) = fresh_setup_recording_with(params);
     initiator_engine.process_event(E::OutboundStart);
