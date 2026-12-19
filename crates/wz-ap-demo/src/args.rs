@@ -9462,7 +9462,7 @@ mod stock_config_tests {
                 batching_time_limit_us: 5_000,
                 allocation: wz::runtime_tokio::session_glue::QueueAllocation::Init,
                 ..wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-                    &wz::runtime_tokio::policy::SessionPolicy::defaults(),
+                    &resolve_policy(),
                     &wz::runtime_tokio::limits::SessionLimits::BUILD
                 )
             },
@@ -9487,7 +9487,7 @@ mod stock_config_tests {
         assert_eq!(
             bare.tx_queue,
             wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-                &wz::runtime_tokio::policy::SessionPolicy::defaults(),
+                &resolve_policy(),
                 &wz::runtime_tokio::limits::SessionLimits::BUILD
             )
         );
@@ -9757,7 +9757,7 @@ mod stock_config_tests {
                 max_wait_before_drop_fragments_us: 40_000,
                 wait_before_close_us: 7_000_000,
                 ..wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-                    &wz::runtime_tokio::policy::SessionPolicy::defaults(),
+                    &resolve_policy(),
                     &wz::runtime_tokio::limits::SessionLimits::BUILD
                 )
             }
