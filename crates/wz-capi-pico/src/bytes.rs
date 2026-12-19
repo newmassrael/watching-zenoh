@@ -4624,6 +4624,42 @@ pub(crate) mod block_tests {
         }
     }
 
+    /// A payload copied from a loaned string holds the string's bytes in a block of its own, its
+    /// terminator left out, and a null string or a null destination is refused. Turned red by a copy
+    /// that counts the terminator or shares the string's block.
+    #[test]
+    fn a_payload_copied_from_a_string_holds_its_bytes_without_the_terminator() {
+        // SAFETY: each pointer handed over points at a live value of its type, which outlives
+        // the call, and each owned value is dropped once.
+        unsafe {
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(z_string_copy_from_str(&mut string, c"text".as_ptr()), Z_OK);
+            let mut bytes = z_owned_bytes_t::null_value();
+            assert_eq!(
+                z_bytes_copy_from_string(&mut bytes, z_string_loan(&string)),
+                Z_OK
+            );
+            let payload = bytes_ref(z_bytes_loan(&bytes)).expect("a payload");
+            assert_eq!(payload.as_slice(), b"text");
+            assert_ne!(
+                start_of(payload),
+                (*z_string_loan(&string))._start,
+                "a copy"
+            );
+            z_bytes_drop(z_bytes_move(&mut bytes));
+            assert_eq!(
+                z_bytes_copy_from_string(&mut bytes, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert!(bytes.handle.is_null(), "left null");
+            assert_eq!(
+                z_bytes_copy_from_string(core::ptr::null_mut(), z_string_loan(&string)),
+                Z_ERR_NULL
+            );
+            z_string_drop(z_string_move(&mut string));
+        }
+    }
+
     /// A string's bytes are followed by a terminator its payload does not count, however many parts
     /// it is made of; an empty string holds no block and starts at a terminator. Turned red by
     /// `ByteBuf::text_of` or `Block::copy_of_parts` leaving the terminator out or counting it.
