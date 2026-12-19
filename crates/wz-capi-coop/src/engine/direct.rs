@@ -2553,10 +2553,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "threads"))]
         let _ = begun;
     }
-
-    // Without threads no lock is taken, so a take has no hold to keep.
-    #[cfg(not(feature = "threads"))]
-    fn takes_units(&mut self, _begun: bool) {}
 }
 
 #[cfg(wz_push_runs)]
