@@ -8248,9 +8248,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // When the program's declarations go on the wire, and whether they leave it before the
             // close, is the session's, stated before anything is declared.
             tables_mut(&mut core.app).rule(&core.engine.policy);
+            // A `udp/` port wakes the reader's seat as a link's read takes a new source off its
+            // socket, given before the first port opens. Where the ports wake through the
+            // session's cell (`EngineHalf::port_wake`), the cell rings it; elsewhere the wake
+            // comes only from a read of this session's links, which ends before the session does.
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
-            if let Some(owner) = core.engine.port_wake.as_ref() {
-                owner.wake_instead(self.direct.dial().words.reader.port_waker(self));
+            {
+                let waker = self.direct.dial().words.reader.port_waker(self);
+                #[cfg(any(feature = "quic", all(feature = "listen", feature = "serial-host")))]
+                if let Some(owner) = core.engine.port_wake.as_ref() {
+                    owner.wake_instead(waker);
+                }
+                #[cfg(not(any(
+                    feature = "quic",
+                    all(feature = "listen", feature = "serial-host")
+                )))]
+                core.engine.transport.links.wake_links_with(waker);
             }
             core.open_ports()?;
             #[cfg(not(feature = "group"))]

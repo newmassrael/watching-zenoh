@@ -1650,6 +1650,8 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// Keep `waker`, what wakes the listener of the stack's ports as a link's read takes a new
     /// source off the socket the link shares with its port (`LinkListener::wake_on_progress`): a listener given
     /// it while a source waits is woken at once.
+    // Out of line: each place that opens a port keeps it, and it runs once a port.
+    #[inline(never)]
     pub(crate) fn wake_listener_with(&self, waker: &core::task::Waker) {
         self.with_book(|book| book.wake = Some(waker.clone()));
         if self.holds_fresh() {
