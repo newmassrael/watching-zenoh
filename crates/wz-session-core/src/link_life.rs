@@ -355,6 +355,12 @@ fn wait_us_of(wait_ms: WaitMs) -> u64 {
     u64::from(wait_ms).saturating_mul(1000)
 }
 
+/// The shortest wait before a round of dials comes again, in microseconds: the smallest the engine
+/// counts. A first wait of 0, upstream's dial again at once, waits it, as a session's re-dial of no
+/// first wait does: a dial refused at once would otherwise be dialled again in the same turn.
+#[cfg(feature = "link-times")]
+const LEAST_WAIT_US: u64 = 1000;
+
 impl PaceRule {
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`] (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
@@ -419,13 +425,11 @@ impl PaceRule {
     }
 
     /// The wait, in microseconds, after a round of dials that ended with `rounds` rounds before
-    /// it, of an endpoint whose stated waits this rule paces ([`Self::of_endpoint`]). A first wait
-    /// of 0, upstream's dial again at once, waits the smallest wait the engine counts, as a
-    /// session's re-dial of no first wait does: a dial refused at once would otherwise be dialled
-    /// again in the same turn, round after round.
+    /// it, of an endpoint whose stated waits this rule paces ([`Self::of_endpoint`]), no shorter
+    /// than `LEAST_WAIT_US`.
     #[cfg(feature = "link-times")]
     pub fn round_wait_us(self, rounds: u32) -> u64 {
-        wait_us_of(self.wait_after(rounds)).max(1000)
+        wait_us_of(self.wait_after(rounds)).max(LEAST_WAIT_US)
     }
 
     /// The rule of the schedule `policy` states.
@@ -1047,10 +1051,11 @@ impl RoundWait {
     /// own is `session_us`.
     #[cfg(feature = "link-times")]
     fn over(self, session_us: u64) -> u64 {
+        let least_us = self.least_us.max(LEAST_WAIT_US);
         if self.unstated {
-            self.least_us.min(session_us)
+            least_us.min(session_us)
         } else {
-            self.least_us
+            least_us
         }
     }
 
@@ -1075,7 +1080,9 @@ impl LinkData {
     fn leave_row(&mut self) {
         match self.dial_retry.take() {
             Some(pace) => {
-                let wait_us = pace.round_wait_us(self.rounds);
+                // The wait as stated, a 0 kept: the hold reads it as a dial made once
+                // (`RoundWait::states_no_wait`), and the round's wait floors it (`RoundWait::over`).
+                let wait_us = wait_us_of(pace.wait_after(self.rounds));
                 self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
