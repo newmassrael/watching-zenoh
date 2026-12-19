@@ -3524,10 +3524,12 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 /// whose place another sender holds is not asked: the take may not wait for a place under the
 /// lock, so it keeps no plan, and the put still reaches the other face. Once the place is free the
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
-/// The place is held by the test's own thread, as a send holds it. Turned red by a try under the
-/// deciding take that a debug build fails on (`found_held`), by a plan kept past a face not
-/// asked, or by one not kept once the place is free. Run under each seed of `SEEDS`, every
-/// session handed to the world.
+/// The place is held by the test's own thread, as a send holds it. The session states
+/// `held-publish-drop = held-faces`, the one under which a droppable put is dropped on the held
+/// face alone: under the build's default, zenoh-pico's `every-face`, no face is sent it. Turned
+/// red by a try under the deciding take that a debug build fails on (`found_held`), by a plan kept
+/// past a face not asked, or by one not kept once the place is free. Run under each seed of
+/// `SEEDS`, every session handed to the world.
 #[cfg(all(
     debug_assertions,
     not(feature = "host-sys"),
@@ -3538,10 +3540,23 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 #[cfg(feature = "push")]
 fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
     use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the test build's domain holds every value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [

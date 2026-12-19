@@ -101,6 +101,7 @@ deploy/Kconfig.limits merge=wz-derived
 deploy/Kconfig.policies merge=wz-derived
 deploy/fixtures/manifests/index.json merge=wz-derived
 deploy/fixtures/manifests/synthetic/** merge=wz-derived
+deploy/image_forms.toml merge=wz-derived
 deploy/wz-config.schema.json merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
