@@ -1,0 +1,15 @@
+title = "a group's send part placed once by the open, its look one body under one take"
+design = "docs/size/steps/group-one-face.md"
+section = "2.8"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-join-open-1219"
+# The part of G0-s1 that needs no change of the join: the send part reaches whichever join the row
+# holds, so it is placed at the open, and the look reads what it will change before the lock, so no
+# look is made again for the place. The seat at a look stands until G0-s1 and G0-s1b. Basis:
+# group_life 5,793 B inclusive at 31acbd12b3, of it group_last 751, group_after 467,
+# place_group_tx 387 and group_first 235.
+estimate = [400, 1400]
+deletes = ["Session::group_life", "Session::group_first", "Session::group_moves", "Session::group_after", "Session::group_last", "DirectFace::seat_group_tx"]
+after = ["G0-f6"]

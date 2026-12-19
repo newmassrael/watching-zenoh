@@ -857,6 +857,13 @@ through the same body the join calls.
 
 **Steps, each landable and held by `wz-capi-coop`'s group tests.**
 
+0. **G0-s1a, the send part placed once.** The part reaches the group through its row, whichever
+   join the row holds, and sends nothing while that join's session is unopened, so the open places
+   it as it joins the group (`Session::open_groups`) and no look places one. A look reads before
+   the session's lock what it will change (the step's end, the stack's answer, the life's time) and
+   takes the row's place then, so no look is made again for the place: `group_life`,
+   `group_first`, `group_moves`, `group_after` and `group_last` are one `group_look`, under one
+   take of the session. The seat at a look stays for G0-s1 and G0-s1b.
 1. **G0-s1, the join opens its session.** Where the transport answers at the join
    (`GroupOpen::Joined`), `join_group` opens the session it wrote (`GroupPlace::open`) and
    its caller places the send part. The look's seat (`GroupPump::seat`, `group_after`'s
@@ -867,7 +874,9 @@ through the same body the join calls.
 2. **G0-s2, the row's one turn.** With no seat owed before a step, a group's row turns by
    `row_turn` (step, then look); `group_turn` and `group_look` go, and `group_step` is
    `walk`'s arm.
-3. **G0-s3, the leave as a close.** Section 2.7, probe 3.
+3. **G0-s3, the leave as a close.** Section 2.7, probe 3. **G0-s4** moves the group's joins by the
+   link's one life machine: `JoinLife` and `move_group_life` are a second copy of it, where
+   zenoh-pico reopens a lost group by the task that reopens a link (section 2.9).
 4. **G0-o's walks** (section 2.4.2, probes (a) to (e)) on the open as G0-s1 leaves it.
 
 Before G0-s1 the line read gives the bytes of each part named "in its 3,202" above. Each step's

@@ -1,0 +1,13 @@
+title = "a group's joins moved by the link's one life machine"
+design = "docs/size/steps/group-one-face.md"
+section = "2.8"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-join-open-1219"
+# The second life machine: move_group_life 2,626 B inclusive at 31acbd12b3, of it
+# GroupFace::look_life 1,177. zenoh-pico reopens a lost multicast transport by the task that
+# reopens a link (lease.c, _zp_multicast_failed_result).
+estimate = [1000, 2600]
+deletes = ["Session::move_group_life", "JoinLife::look"]
+after = ["G0-s1b"]
