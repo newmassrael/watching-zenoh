@@ -1010,6 +1010,17 @@ group's plan, the open's config) keeps no byte of it.
 This is not group-declare-writer (section 3): that step put one writer over the group's own arms;
 this one takes the group's own naming out.
 
+### 2.12 G0-r: every kind of reply offered to a group by one body
+
+A reply's parts, a declaration and a Final are each written by a writer of its own, and
+`GroupTxCore::offer_reply_body`, what offers the written message at once, was inlined behind each of
+them: once for the parts and the Final in `StageReplies::offer` and once more in the declaration's
+closure. It is one body out of line now. `StageReplies::offer` itself stays for G0-L3, whose reply
+goes through the face's sink.
+
+`api` -576 on 2.11's tip: `StageReplies::offer` -583 with its closure -360, the one body +384, the
+rest in the layout. `pdef` -576, `nostd` 0.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the

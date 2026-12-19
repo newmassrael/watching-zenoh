@@ -1,14 +1,13 @@
-title = "the group's job lines in no named body, each taken by the row whose body inlines it"
+title = "every kind of reply offered to a group by one body"
 design = "docs/size/steps/group-one-face.md"
-section = "0.7"
-status = "not-started"
+section = "2.12"
+status = "branch"
+branch = "one-reply-offer-1220"
+change = "I3a3d95a4843be7f4e68f1c423e6284f22c9050a0"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
 owner = "group-join-open-1219"
-# 3,472 B of the job multicast at f007cdd60b lie in bodies section 0.2 did not name (zenoh-pico's
-# 300); the line read of the job at main names them, and each moves to the row whose body
-# inlines it or stays here.
-estimate = [3000, 3172]
-after = ["G0-f"]
+# Read against the tip of G0-n.
+measured = ["pico-api-coop-nostd=-576"]
+deletes = ["GroupTxCore::offer_reply_body, as inlined once a kind of reply"]
+after = ["G0-n"]
