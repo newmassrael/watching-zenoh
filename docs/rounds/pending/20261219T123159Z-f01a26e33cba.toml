@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay the model checker's spin wait of the 2026-12-18 nightly (Layer C1mc, app_transport_doors): two liveness defects, each a wait that ended at once while the work it waited on could not move.
+'''
+changes = '''
+- AppWaits owes held bytes only while no other writer offers them; otherwise its waker sits in the writer slot and give_back_remainder or send_answered wakes it (latent since ca62cb61b9 and 4e739bf6bd, shown by 6c77933864).
+- A read step that finds a face's send half held by another holder leaves that holder a tell and waits for it, not for room the link already has (since 5da6ec0e5c).
+'''
+verification = '''
+- Worker: the model test a_wait_on_bytes_another_writer_offers_waits_for_the_offer_to_end and the faces test a_read_that_finds_the_send_half_held_waits_for_its_holder_not_for_room red before (rc 101) and green after; session-core app-link tests; clippy -D warnings in six forms; 14 static gates rc 0.
+- Coordinator: wz-capi-pico files::app_transport_doors:: with Layer C1mq's features, 5 runs through bx, 16 passed each; size-verdict against 13619cd1a8: nostd +16, pdef +144, api +144, ship +412, RAM 0.
+'''
+carry = '''
+- The doors tests vary run to run, so the red could not be bisected by them; the two deterministic tests carry the defects instead.
+'''
