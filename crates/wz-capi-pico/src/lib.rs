@@ -656,7 +656,7 @@ mod last_timestamp;
 // library too reads it by one path; that library compiles the same file for itself. Named where a
 // door that borrows the program's memory is built.
 #[cfg(any(
-    feature = "advanced",
+    feature = "advanced-lent-storage",
     feature = "memory-provider",
     feature = "object-pool-region",
     feature = "placed-channels",
@@ -1254,6 +1254,8 @@ mod layout_pins {
             "z_view_keyexpr_t" => size_of::<crate::abi::z_view_keyexpr_t>(),
             "z_view_string_t" => size_of::<crate::abi::z_view_string_t>(),
             "z_owned_encoding_t" => size_of::<crate::encoding::z_owned_encoding_t>(),
+            // What the layer writes of an owned sample is its cell; the block's padding is inert.
+            "z_owned_sample_t" => size_of::<crate::pubsub::SampleCell>(),
             "z_owned_closure_query_t" => size_of::<crate::query::z_owned_closure_query_t>(),
             "z_owned_queryable_t" => size_of::<crate::query::z_owned_queryable_t>(),
             "z_owned_querier_t" => size_of::<crate::querier::z_owned_querier_t>(),
@@ -1279,15 +1281,39 @@ mod layout_pins {
             assert_eq!(bytes / WORD, words, "{name}");
             checked += 1;
         }
-        assert_eq!(checked, 10, "every pin of the file was read");
+        assert_eq!(checked, 11, "every pin of the file was read");
     }
 
     #[test]
     fn an_element_pinned_by_its_handle_holds_the_handle_first() {
         let named: Vec<&str> = pins("WZ_PIN_HANDLE(").map(|(name, _)| name).collect();
-        assert_eq!(named, ["z_owned_sample_t", "z_owned_query_t"]);
+        assert_eq!(
+            named,
+            ["z_owned_query_t", "z_owned_reply_t", "z_owned_reply_err_t"]
+        );
         assert_eq!(offset_of!(crate::pubsub::z_owned_sample_t, handle), 0);
         assert_eq!(offset_of!(crate::query::z_owned_query_t, handle), 0);
+        assert_eq!(offset_of!(crate::get::z_owned_reply_t, handle), 0);
+        assert_eq!(
+            offset_of!(crate::lent_reply::z_owned_reply_err_t, handle),
+            0
+        );
+    }
+
+    /// The one field pin: a sample's payload, which the layer writes into its cell where pico's
+    /// header puts `_z_sample_t::payload`, in words from the cell's start.
+    #[test]
+    fn a_pinned_field_is_where_the_cell_holds_it() {
+        let fields: Vec<(&str, &str)> = pins("WZ_PIN_FIELD(").collect();
+        assert_eq!(fields, [("_z_sample_t", " payload, 6")]);
+        let at = offset_of!(crate::pubsub::SampleCell, shape)
+            + offset_of!(crate::pubsub::SampleShape, payload);
+        assert_eq!(at, 6 * WORD);
+        assert_eq!(
+            offset_of!(crate::pubsub::z_owned_sample_t, shape)
+                + offset_of!(crate::pubsub::SampleShape, payload),
+            at
+        );
     }
 
     #[cfg(target_pointer_width = "64")]

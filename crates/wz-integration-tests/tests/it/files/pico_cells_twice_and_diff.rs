@@ -19,6 +19,10 @@
 //!   allocation that failed; wz answers 0 and an empty slice. The header documents only "0 if
 //!   creation is successful"; zenoh-c at its pin documents the call as failing for a NULL start
 //!   with a length above zero only, and 0 otherwise, so an empty copy succeeds.
+//! - `z_string_copy_from_str 2 empty`: zenoh-pico answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (-78) and
+//!   leaves the gravestone, as its copy of no byte is the null slice its check reads as a failed
+//!   allocation; wz answers 0 and an empty string. The header documents only "0 if creation is
+//!   successful"; zenoh-c at its pin answers -1 for a NULL text alone, and 0 otherwise.
 //!
 //! Run by name: `cargo test -p wz-integration-tests --test wz_integration_tests_it
 //! cells_of_the_named_functions -- --ignored --nocapture`.

@@ -99,8 +99,9 @@ bool zext_internal_channel_K_check(const zext_owned_channel_K_t *channel);
 ```
 
 **The storage.** `zext_channel_K_storage_size` answers the bytes a channel of these options takes: the
-channel's state (its lock, its condition variable, its counts) and `capacity` places of
-`sizeof(z_owned_K_t)` each. `zext_channel_K_new_in` lays the channel out over the program's
+channel's state (its lock, its condition variable, its counts) and `capacity` places of one
+word each: a place holds the handle of the element kept, and a receive lays the owned element out
+again in the program's `z_owned_K_t`, so a place takes the same word on every target. `zext_channel_K_new_in` lays the channel out over the program's
 `storage` of `len` bytes, aligned to 16, and writes the callback, a closure of the kind, and the
 handle. From then on the storage is the library's until both the handle and the callback have been
 dropped; `zext_channel_storage_held` answers whether it still is. Answers of `new_in`: `Z_OK`;
