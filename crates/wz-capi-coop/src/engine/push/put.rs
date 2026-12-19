@@ -2363,12 +2363,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// zenoh-pico's put writes each peer under its transmit lock
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). The one
     /// walk of every put's legs in this form, a prepared put's and a take's alike
-    /// (`Self::put_by_passes`), inlined where each is sent, with no trait object and no walk of a
-    /// pass. A face whose place holds no link by now, or one its take did not find, passes by, as
-    /// the leg answers it (`LegAfterTake::on_no_link`). What the last face that failed came to,
-    /// else `Ok(0)`; `wait` is told which links took it.
+    /// (`Self::put_by_passes`), with no trait object and no walk of a pass. A face whose place
+    /// holds no link by now, or one its take did not find, passes by, as the leg answers it
+    /// (`LegAfterTake::on_no_link`). What the last face that failed came to, else `Ok(0)`; `wait`
+    /// is told which links took it.
+    // Out of line: one body for both callers, each face's send inlined in it once.
     #[cfg(all(wz_send_lock, wz_in_place))]
-    #[inline(always)]
+    #[inline(never)]
     fn write_lane(
         &self,
         leg: &LinkLeg<'_>,
