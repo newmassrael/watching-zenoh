@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key's retirement is linked only where a build can retire one: zenoh-pico undeclares a key when its last holder goes, so the pico preset links no Retired stage.
+'''
+changes = '''
+wz-session-core and wz-capi-coop: the Retired revival in declare_keyexpr_on, the evict-and-redeclare of declare_own and the Retired mark of release_keyexpr compile under one constant (the close-undeclarations feature, on by default in both crates, or an at-close retire domain); wz-capi-pico's open-declared turns close-undeclarations on. evict_retired_keyexpr leaves the api image. The feature model sources/features/wz-session-core.scxml is written again for the new feature.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3: nostd -560, pdef -704, api -560, ship -16, RAM +0 in all four. Named tests: session-core default 31/31 and 4/4, no-default alloc 1/1, wz-capi-pico open_declared_sessions 8/8 in the form that retires keys. clippy -D warnings rc 0 in four forms; upstream_feature_census, feature_public_surface_census, nondefault_feature_legs and no_allocator_link_gate --population rc 0; static gates rc 0.
+'''
+carry = '''
+declare 4878, undeclare 2565 and admit_listener 1366 are read against zenoh-pico next.
+'''
