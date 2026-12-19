@@ -1516,7 +1516,6 @@
         "wz-capi-pico::bytes::Flat",
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
-        "wz-capi-pico::get::ReplyParts",
         "wz-capi-pico::pubsub::Moved",
         "wz-capi-pico::pubsub::SampleParts",
         "wz-capi-pico::query::EscapedParts"
@@ -1541,7 +1540,6 @@
     {"kind": "name", "types": ["wz-capi-pico::bytes::Flat", "wz-session-core::slot_map::Flat"]},
     {"kind": "name", "types": ["wz-capi-pico::door::Retraction", "wz-capi-port::engine::Retraction", "wz-session-core::multicast_member_scope::Retraction", "wz-session-core::reconnect::Retraction", "wz-session-core::session_tables::Retraction"]},
     {"kind": "name", "types": ["wz-capi-pico::encoding::HeldEncoding", "wz-capture::field_values::HeldEncoding"]},
-    {"kind": "name", "types": ["wz-capi-pico::get::ReplyParts", "wz-session-core::reply_stage::ReplyParts"]},
     {"kind": "name", "types": ["wz-capi-pico::pubsub::Moved", "wz-capture::field_values::Moved"]},
     {"kind": "name", "types": ["wz-capture::agg::KeyexprRow", "wz-session-core::session_tables::KeyexprRow"]},
     {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]},
