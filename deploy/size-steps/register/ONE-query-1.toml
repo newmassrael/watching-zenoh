@@ -1,0 +1,13 @@
+title = "one owner of a get, its first landing: a get's call ended at one place"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "one-query-q1"
+change = "I13e25dc055ea38328de3b306dbd90c026a427aaf"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Step 1 of ONE-query: a reply's call and an ended get's call end through one call site of the
+# pinned hand-out, where each arm inlined the end of a get's call (get_call_ended, 394 bytes in
+# the api image) of its own. Judged with the replacement, at ONE-query.
+estimate = [0, 394]

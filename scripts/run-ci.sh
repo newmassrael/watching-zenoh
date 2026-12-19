@@ -4710,6 +4710,12 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
+    # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
+    # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
+    # --check holds the cases and the declared command of bx.toml to the module. A text read.
+    _runci_leg measure_tier.selftest -- python3 scripts/lib/measure_tier.py --selftest
+    _runci_leg measure_tier --after measure_tier.selftest -- python3 scripts/lib/measure_tier.py --check
     # The quarantine list of flaky lanes (deploy/quarantine.json, RFC 0001, 8.3) against the lane
     # declaration and the calendar: an entry with no expiry is refused, and one past its date turns
     # this leg red on its own. A text read.

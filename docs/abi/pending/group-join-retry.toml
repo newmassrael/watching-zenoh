@@ -1,3 +1,0 @@
-summary = '''A group's join given up by the open's timeout and tried again at the open's listen retry before any join was up, in a build with group-join-retry (off by default, as in the zenoh-pico preset); without it a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once.'''
-change = "addition"
-adds = ["group-join-retry"]

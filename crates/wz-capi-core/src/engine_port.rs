@@ -631,7 +631,7 @@ impl wz_capi_port::SessionApi for SharedSession {
                 if put != FilteredPut::NotPlain {
                     return put;
                 }
-                let opts = facts.options(wz_session_core::sample::SampleKind::Put, || {
+                let opts = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
                     // SAFETY: the entry keeps the schema while the filter stands, which it does
                     // while its entity writes through it, as this write does.
                     SharedSession::filter_schema(self, filter).map(|view| unsafe { view.bytes() })

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4fb86f77e5d1d5ba21e7583a18953399302e88b9a2c06d0a5f2ca0f7f2c5a8b7
+// source-hash: 604e2030572ff6c884baed13aaf34e48b9ccbe4303bb173cc26268c9d85f80e5
 // source: clock_quality.scxml
 
 
@@ -1279,8 +1279,6 @@ compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, w
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "face-listener-rows", not(feature = "alloc")))]
 compile_error!("feature `face-listener-rows` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "group-role", not(feature = "link-dial-walk")))]
-compile_error!("feature `group-role` requires `link-dial-walk`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "growing-chains", not(feature = "alloc")))]
 compile_error!("feature `growing-chains` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "growing-chains", not(feature = "reassembly")))]

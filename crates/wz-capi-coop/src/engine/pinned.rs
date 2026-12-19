@@ -322,27 +322,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let past_close = cfg!(feature = "liveliness") && past_close;
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
+        // A get's walk ends the call it made at one place below, so the end of a get's call, the
+        // let-go of its row under the lock among it, is one body here whatever walk made it.
         #[cfg(feature = "query")]
-        let mut walk = match walk {
+        let walk = match walk {
             Walk::Reply(reply, call) => {
                 self.deliveries.hand(|| call.hand(reply));
-                // A get retired while this call ran is let go of as its last call ends.
-                self.get_call_ended(call.end());
-                return 0;
+                Ok(Some(call))
             }
             Walk::Ended(taken) => {
                 if get::hands_ended::<Abi>(taken) {
                     self.deliveries.hand(|| get::hand_ended::<Abi>(taken));
                 }
-                // The callback its row left is dropped here, with no lock held, and a call ends by
-                // the one end of a get's calls.
+                // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());
-                if let Some(call) = taken.call.take() {
-                    self.get_call_ended(GetCall::<Abi>::new(call).end());
+                Ok(taken.call.take().map(GetCall::<Abi>::new))
+            }
+            walk => Err(walk),
+        };
+        #[cfg(feature = "query")]
+        let mut walk = match walk {
+            Ok(call) => {
+                // A get retired while this call ran is let go of as its last call ends.
+                if let Some(call) = call {
+                    self.get_call_ended(call.end());
                 }
                 return 0;
             }
-            walk => walk,
+            Err(walk) => walk,
         };
         #[cfg(not(feature = "query"))]
         let mut walk = walk;

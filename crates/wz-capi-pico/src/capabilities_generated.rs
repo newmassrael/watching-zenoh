@@ -187,6 +187,7 @@ capabilities! {
     184 "declaration-repeats-once"
     185 "sourced-tokens"
     186 "unknown-retraction-count"
+    187 "group-join-retry"
 }
 
 retired_capabilities! {

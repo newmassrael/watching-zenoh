@@ -1341,13 +1341,11 @@
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-session-core::reply_hold::HeldReply",
-        "wz-session-core::get_legs::OwedLegs",
-        "wz-capi-pico::get::KeptReply"
+        "wz-session-core::get_legs::OwedLegs"
       ],
       "seeds_from": "entity-holders-1218, read from the query rows",
       "identity": [],
       "holders": [
-        "wz-capi-pico::get::KeptReply",
         "wz-session-core::get_legs::OwedLegs",
         "wz-session-core::reply_hold::HeldReply",
         "wz-session-core::session_tables::SessionTables",

@@ -3736,7 +3736,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
     /// The bare puts not plain on the session, sent the general way by their row's facts
-    /// (`Session::publish_as_kept`).
+    /// (`Session::put_as_kept`).
     #[cfg(feature = "push")]
     pub(crate) kept: core::sync::atomic::AtomicUsize,
     /// The takes of input by the pump of the one link the read steps itself that read a unit
@@ -19825,12 +19825,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     EntityCallback::Queries(none) => match none {},
                 };
                 // The key step and the row in one take of the tables, every kind written by the
-                // tables' one declaration, judged whole before anything is kept: refused at
-                // either, nothing of the tables changed, and what the order handed is let go of
-                // after the lock. A full table, a plane at its own bound (a publisher's
-                // MAX_PUBLISHERS, a querier's MAX_QUERIERS, in the one table lent for both), a key
-                // the session cannot hold, or an Interest it cannot hold or number refuses a write
-                // filter, with nothing held, asked or numbered; its row holds the declaration its key is named by, so the entity keeps
+                // tables' one declaration. Refused at either, what the step took is given back
+                // there and what the order handed is let go of after the lock. A full table, a
+                // plane at its own bound (a publisher's MAX_PUBLISHERS, a querier's MAX_QUERIERS,
+                // in the one table lent for both), a key the session cannot hold, or an Interest it
+                // cannot hold or number refuses a write filter, with nothing held, asked or
+                // numbered; its row holds the declaration its key is named by, so the entity keeps
                 // no hold of its key and lends it from the row.
                 let made = match key_step(core, |tables, usable, mut side| {
                     let made = tables.declare(&ask, entity, make, usable, &mut side);
@@ -19841,7 +19841,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     made
                 }) {
                     Ok(made) => made,
-                    Err(refused) => return Err(step_refusal(refused)),
+                    // The declarations that went as the tables gave back what the step took are
+                    // retracted, the one a full table evicted on the way first.
+                    Err(refused) => {
+                        for gone in refused.gone.into_iter().flatten() {
+                            core.tell_key_gone(&gone, legs);
+                        }
+                        return Err(step_refusal(refused.at));
+                    }
                 };
                 let declared = made.entity;
                 let row = declared.row;
