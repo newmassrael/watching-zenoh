@@ -1762,7 +1762,7 @@ mod under_way {
     #[test]
     fn a_group_refused_at_the_open_is_judged_as_one_refused_after_it() {
         let group_at = crate::tests::group_stack::GROUP;
-        let config = |persistence, listen| {
+        let config = |persistence, listen: Vec<String>| {
             crate::tests::group_stack::member_config(1, group_at)
                 .with(|config| CoopConfig {
                     redial_ms: core::num::NonZeroU64::new(1_000),

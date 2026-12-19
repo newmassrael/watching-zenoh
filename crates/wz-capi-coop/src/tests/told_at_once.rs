@@ -46,7 +46,7 @@ fn opened_keeping(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
                     no_progress_us: None,
                     expiry_keeps_session: keeps,
                     batching: false,
-                    ..config.tx_queue
+                    ..base.tx_queue
                 },
                 ..base
             })
@@ -252,7 +252,7 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
                         no_progress_us: None,
                         expiry_keeps_session: true,
                         batching: false,
-                        ..config.tx_queue
+                        ..base.tx_queue
                     },
                     redial_ms: core::num::NonZeroU64::new(50),
                     open_timeout_ms: 300,
@@ -323,7 +323,7 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
                     no_progress_us: None,
                     expiry_keeps_session: true,
                     batching: false,
-                    ..config.tx_queue
+                    ..base.tx_queue
                 },
                 ..base
             })

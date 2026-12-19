@@ -1850,7 +1850,7 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
                         zid: config_zid(id),
                         ..config
                     })
-                    .dial(dial.into_iter())
+                    .dial(dial)
                     .listen(vec![format!("tcp/{at}:0")]),
             );
             let made = made.clone();
@@ -1944,7 +1944,7 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
                     },
                     ..config
                 })
-                .dial(dial.into_iter())
+                .dial(dial)
                 .listen(vec![format!("tcp/{at}:0")]),
             );
             declare(&engine, key, move |engine, query, row| {
