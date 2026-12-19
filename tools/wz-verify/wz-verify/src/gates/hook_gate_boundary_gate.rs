@@ -106,7 +106,8 @@ static WORKTREE_CMD: LazyLock<Vec<Re>> = LazyLock::new(|| {
     [
         r"cargo\s+(test|build|check|clippy|fmt)",
         r"run-ci\.sh",
-        r"(python3|bash)\s+scripts/",
+        // An interpreter's own flags (`python3 -I -B`) stand between it and the script it runs.
+        r"(python3|bash)(\s+-[A-Za-z]+)*\s+scripts/",
         r"mnemosyne-cli",
         r"--show-toplevel",
     ]
@@ -489,6 +490,16 @@ fn cases() -> Vec<Case> {
                 w,
             ),
             s("runs no command that reads the checkout"),
+        ),
+        (
+            "worktree declared, the checkout read by a script run with interpreter flags",
+            true,
+            sec(
+                "gate 5 — x",
+                "if ! python3 -I -B scripts/lib/x.py --check; then\n    echo \"pre-push: [gate 5] x refused.\" >&2\n    exit 1\nfi\n",
+                w,
+            ),
+            None,
         ),
         (
             "not-a-file, and it really is not",
