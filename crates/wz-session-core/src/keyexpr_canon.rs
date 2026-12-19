@@ -154,61 +154,11 @@ pub fn canonize_keyexpr_as<P: Storage>(
     Ok(out)
 }
 
-/// The verdict [`canonize_keyexpr_in`] gives `input`, without the canonical form: the same
-/// refusal, of the same kind, for the same text, and `Ok` where it would canonize. Nothing is
-/// written, so a caller that needs only the verdict holds no
-/// buffer and allocates nothing on any profile.
-pub fn canon_verdict(input: &str, dialect: KeyexprDialect) -> Result<(), KeyexprCanonError> {
-    if is_plain_canon(input) {
-        return Ok(());
-    }
-    verdict_walk(input, dialect)
-}
-
-/// Whether `input` is a text of literal chunks that is its own canonical form, read in one pass
-/// over its bytes: every chunk holds a byte, no byte is `*`, `$`, `#` or `?`, and the byte and
-/// chunk bounds the pass applies admit it. Such a text has no wild run, no `$*` and no chunk the
-/// dialects split on, so [`canon_pass`] hands it back as it is in both dialects, and with no `**`
-/// chunk no zenoh-pico canonizer aborts on it. `false` says only that the pass is to judge the
-/// text, and gives no refusal of its own, so every refusal is still the pass's.
-// The pass reads a byte at a time through a writer's calls, which suits a key judged once; a key
-// a session names is judged at the door and again for each face it is announced on, and is mostly
-// literal.
-fn is_plain_canon(input: &str) -> bool {
-    if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-        return false;
-    }
-    let mut chunks = 1usize;
-    let mut in_chunk = false;
-    for &byte in input.as_bytes() {
-        match byte {
-            b'*' | b'$' | b'#' | b'?' => return false,
-            b'/' if !in_chunk => return false,
-            b'/' => {
-                chunks = chunks.saturating_add(1);
-                in_chunk = false;
-            }
-            _ => in_chunk = true,
-        }
-    }
-    in_chunk && chunks <= chunk_bound::<Profile>()
-}
-
-/// The pass [`canon_verdict`] runs, writing nothing.
-fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<(), KeyexprCanonError> {
-    if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-        return Err(KeyexprCanonError::ExceedsCapacity);
-    }
-    let mut read = OfText::new(input.as_bytes(), None);
-    canon_pass(&mut read, dialect, chunk_bound::<Profile>())
-}
-
-/// Whether `input` is already the canonical form `dialect` writes: what comparing
-/// [`canonize_keyexpr_in`]'s answer with `input` says, decided as the pass writes each byte,
-/// against the text where it lies, so nothing is written and nothing is allocated on any profile.
-/// `false` for a text the pass refuses.
-pub fn is_canon(input: &str, dialect: KeyexprDialect) -> bool {
-    is_plain_canon(input) || is_canon_walked(input, dialect)
+/// Whether `input` is in canon form, its own canonical form: what [`canon_status`] answers of it,
+/// for a text of any length. Nothing is bounded or written. The two dialects write some texts
+/// otherwise and keep the same ones as they are, so this is the answer in both.
+pub fn is_canon(input: &str) -> bool {
+    canon_status(input.as_bytes()).is_ok()
 }
 
 /// Why zenoh-pico's canon walk stops on a text: a rewrite its canonizer makes there, or a refusal.
@@ -235,7 +185,7 @@ pub enum CanonStop {
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
 /// `zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {`). Its bytes are
 /// any, as zenoh-pico reads them, each judged as the canon pass judges it; nothing is bounded or
-/// written. `Ok` exactly where [`is_canon`] holds in the pico dialect, for a text of any length.
+/// written. `Ok` exactly where the canonizer, with no bound, writes the text back as it is.
 ///
 /// Two steps of zenoh-pico's walk are not taken: they are zenoh-pico defects, and upstream zenoh
 /// 1.10.2 answers as this walk and the canon pass do. A chunk of one byte other than `*` is judged
@@ -276,17 +226,6 @@ pub fn canon_status(text: &[u8]) -> Result<(), CanonStop> {
     Ok(())
 }
 
-/// [`is_canon`] as the pass answers it, for any text: the form is held to the text byte by byte
-/// as it is written, and the pass stops at the first byte the text does not hold.
-fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
-    if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-        return false;
-    }
-    let mut against = OfText::new(input.as_bytes(), Some(input.as_bytes()));
-    let walked = canon_pass(&mut against, dialect, chunk_bound::<Profile>());
-    walked.is_ok() && against.len == input.len()
-}
-
 /// The canonical form of `input` written into `out` from its first byte, and its length: the
 /// form [`canonize_keyexpr_in`] gives, refused with its refusals, bounded only by `out`. A text
 /// of any length is read, so a long text whose form is short is taken, and a form longer than
@@ -310,7 +249,7 @@ pub fn canonize_into(
 /// as it is, which the matcher answers alike for a text and its canon form.
 #[cfg(feature = "keyexpr-includes")]
 pub fn keyexpr_includes_as_canon(superset: &str, subset: &str) -> bool {
-    if is_canon(superset, KeyexprDialect::Pico) {
+    if is_canon(superset) {
         return crate::keyexpr_match::keyexpr_includes(superset, subset);
     }
     includes_by_form(superset, subset)
@@ -341,7 +280,7 @@ fn includes_by_form(superset: &str, subset: &str) -> bool {
 /// is read on the canon form ([`keyexpr_includes_as_canon`]).
 #[cfg(feature = "alloc")]
 pub fn into_canon_form(text: alloc::string::String) -> Option<alloc::string::String> {
-    if is_canon(&text, KeyexprDialect::Pico) {
+    if is_canon(&text) {
         return Some(text);
     }
     let mut bytes = text.into_bytes();
@@ -514,59 +453,6 @@ fn collapsed_len(input: &str) -> usize {
     }
 }
 
-/// The form of a text that lies in one place, held to bytes it is judged against (the text itself
-/// for the canon check) or to nothing (the verdict):
-/// nothing is written.
-struct OfText<'t> {
-    text: &'t [u8],
-    at: usize,
-    /// The bytes of the form so far, each the held bytes' own at its place where some are held.
-    len: usize,
-    against: Option<&'t [u8]>,
-}
-
-impl<'t> OfText<'t> {
-    fn new(text: &'t [u8], against: Option<&'t [u8]>) -> Self {
-        Self {
-            text,
-            at: 0,
-            len: 0,
-            against,
-        }
-    }
-
-    fn put(&mut self, bytes: &[u8]) -> bool {
-        let end = self.len.saturating_add(bytes.len());
-        if self
-            .against
-            .is_some_and(|held| held.get(self.len..end) != Some(bytes))
-        {
-            return false;
-        }
-        self.len = end;
-        true
-    }
-}
-
-impl FormOut for OfText<'_> {
-    fn read(&mut self) -> Option<u8> {
-        let byte = *self.text.get(self.at)?;
-        self.at = self.at.saturating_add(1);
-        Some(byte)
-    }
-
-    fn keep(&mut self) -> bool {
-        match self.at.checked_sub(1).and_then(|at| self.text.get(at)) {
-            Some(&byte) => self.put(&[byte]),
-            None => false,
-        }
-    }
-
-    fn spell(&mut self, spelling: &'static str) -> bool {
-        self.put(spelling.as_bytes())
-    }
-}
-
 /// The form written over the text it is read from.
 struct OverText<'t> {
     text: &'t mut [u8],
@@ -665,7 +551,24 @@ impl FormOut for IntoRoom<'_, '_, '_> {
 /// writing nothing.
 #[cfg(test)]
 fn chunk_shape(chunk: &[u8]) -> Result<ChunkShape, KeyexprCanonError> {
-    let mut nothing = OfText::new(&[], None);
+    /// A writer that keeps nothing: the shape is read off the pass.
+    struct Nothing;
+
+    impl FormOut for Nothing {
+        fn read(&mut self) -> Option<u8> {
+            None
+        }
+
+        fn keep(&mut self) -> bool {
+            true
+        }
+
+        fn spell(&mut self, _spelling: &'static str) -> bool {
+            true
+        }
+    }
+
+    let mut nothing = Nothing;
     let mut pass = pass::Pass::new(KeyexprDialect::Pico, usize::MAX);
     for &byte in chunk {
         pass.byte(byte, &mut nothing)?;
@@ -937,7 +840,7 @@ mod tests {
 
     /// [`canon_status`] stops where zenoh-pico's walk stops, at the first chunk that needs a
     /// rewrite or is refused, so a refusal later in the text is not answered before a rewrite
-    /// earlier in it; it is `Ok` exactly where the pico dialect's [`is_canon`] holds; and it
+    /// earlier in it; it is `Ok` exactly where the canonizer writes the text back as it is; and it
     /// answers as upstream zenoh where zenoh-pico's walk is defective, so a chunk of one byte is
     /// judged (`a/#`, `a/$`) and ends a wild run (`**/a/*`). Turned red by a rewrite answered as a refusal,
     /// by the chunks read in another order, or by a status that disagrees with the canon pass.
@@ -974,7 +877,8 @@ mod tests {
             assert_eq!(canon_status(text.as_bytes()), status, "{text}");
             assert_eq!(
                 status.is_ok(),
-                is_canon(text, KeyexprDialect::Pico),
+                canonize_keyexpr_in(text, KeyexprDialect::Pico)
+                    .is_ok_and(|form| form.as_str() == text),
                 "{text}: the canon pass agrees"
             );
         }
@@ -1015,7 +919,7 @@ mod tests {
             for input in inputs {
                 let compared =
                     canonize_keyexpr_in(input, dialect).is_ok_and(|form| form.as_str() == input);
-                assert_eq!(is_canon(input, dialect), compared, "{input:?} {dialect:?}");
+                assert_eq!(is_canon(input), compared, "{input:?} {dialect:?}");
                 canon = canon.saturating_add(usize::from(compared));
             }
         }
@@ -1412,7 +1316,7 @@ mod tests {
 
         use super::super::{
             caps, exceeds_byte_bound, write_bytes, BoundedString, ChunkShape, KeyexprCanonError,
-            KeyexprDialect, Profile, Storage, MAX_KEYEXPR_CHUNKS,
+            KeyexprDialect, Storage, MAX_KEYEXPR_CHUNKS,
         };
 
         /// The text the walk reads a byte at a time: the parts of a text, in order, read as the one text
@@ -1838,44 +1742,18 @@ mod tests {
             Ok(out.as_str().to_owned())
         }
 
-        /// `verdict_walk` as it stepped the walk.
-        pub(super) fn verdict(
-            input: &str,
-            dialect: KeyexprDialect,
-        ) -> Result<CanonWalk, KeyexprCanonError> {
-            if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-                return Err(KeyexprCanonError::ExceedsCapacity);
-            }
-            let whole = input.as_bytes();
-            let text = Parts(core::slice::from_ref(&whole));
-            let mut walk = CanonWalk::new(
-                dialect,
-                <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
-            );
-            while let Some(piece) = walk.next(&text) {
-                piece?;
-            }
-            Ok(walk)
-        }
-
-        /// `is_canon_walked` as it stepped the walk.
+        /// The canon check as it stepped the walk, with no bound.
         pub(super) fn is_canon_walked(input: &str, dialect: KeyexprDialect) -> bool {
-            if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
-                return false;
-            }
             let mut rest = input;
-            let walked = walk_canonical(
-                input,
-                dialect,
-                <<Profile as Storage>::Scratch as Storage>::ENFORCES_CAPACITY,
-                &mut |piece: &str| match rest.strip_prefix(piece) {
-                    Some(after) => {
-                        rest = after;
-                        Ok(())
-                    }
-                    None => Err(KeyexprCanonError::ExceedsCapacity),
-                },
-            );
+            let walked = walk_canonical(input, dialect, false, &mut |piece: &str| match rest
+                .strip_prefix(piece)
+            {
+                Some(after) => {
+                    rest = after;
+                    Ok(())
+                }
+                None => Err(KeyexprCanonError::ExceedsCapacity),
+            });
             walked.is_ok() && rest.is_empty()
         }
 
@@ -2295,7 +2173,7 @@ mod tests {
 
     /// The pass writes what the walk wrote on `text`, form and refusal and the refusal's kind,
     /// through every writer, in both dialects: the canonizer on a policy with no bound and on one
-    /// with both bounds, the canon check, the verdict, the writer
+    /// with both bounds, the canon check, the writer
     /// into rooms of the text's length, half of it and three bytes, the writer of the text cut
     /// into three parts at `cuts`, and the writer over the text.
     #[cfg(feature = "alloc")]
@@ -2316,14 +2194,9 @@ mod tests {
                 "the canonizer, both bounds, {label}"
             );
             assert_eq!(
-                is_canon_walked(text, dialect),
+                is_canon(text),
                 old::is_canon_walked(text, dialect),
                 "the canon check, {label}"
-            );
-            assert_eq!(
-                verdict_walk(text, dialect),
-                old::verdict(text, dialect).map(|_| ()),
-                "the verdict, {label}"
             );
             for room in [bytes.len(), bytes.len() / 2, 3] {
                 let mut new_room = vec![0u8; room];
@@ -2381,9 +2254,7 @@ mod tests {
     }
 
     /// Every writer of the form reads each byte of the text once: the reading that judges a chunk
-    /// is the reading that writes it, so a text is read in one pass whichever writer asks. The
-    /// texts hold a wildcard, so the canon check and the verdict read them through the pass and
-    /// not through the literal scan ahead of it.
+    /// is the reading that writes it, so a text is read in one pass whichever writer asks.
     #[cfg(feature = "alloc")]
     #[test]
     fn every_writer_reads_each_byte_of_the_text_once() {
@@ -2423,18 +2294,6 @@ mod tests {
                     let _ = canonize_in_place(&mut over, dialect);
                 });
                 assert_eq!(read, len, "the writer over the text, {label}");
-                let read = bytes_read_by(|| {
-                    let _ = canon_verdict(text, dialect);
-                });
-                assert_eq!(read, len, "the verdict, {label}");
-            }
-        }
-        for text in canonical {
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                let mut canon = false;
-                let read = bytes_read_by(|| canon = is_canon(text, dialect));
-                assert!(canon, "{text:?} {dialect:?} is canonical");
-                assert_eq!(read, text.len(), "the canon check, {text:?} {dialect:?}");
             }
         }
     }
@@ -2448,26 +2307,6 @@ mod tests {
         walk_alphabet(writers_agree_on);
     }
 
-    /// The verdict is the canonizer's, refusal kind included, on every text the walk is held to,
-    /// in both dialects.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_verdict_is_the_canonizers_without_the_output() {
-        let agree = |text: &str| {
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                assert_eq!(
-                    canon_verdict(text, dialect),
-                    canonize_keyexpr_in(text, dialect).map(|_| ()),
-                    "{text:?}, {dialect:?}"
-                );
-            }
-        };
-        for text in canon_corpus() {
-            agree(&text);
-        }
-        walk_alphabet(agree);
-    }
-
     /// A text is judged its own canonical form exactly when the canonizer writes it back as it is,
     /// in both dialects, a refused text being no canonical form. Turned red by a comparison that
     /// reads a prefix of the canonical form as the whole of it, or the other way round.
@@ -2477,8 +2316,9 @@ mod tests {
         let agree = |text: &str| {
             for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
                 assert_eq!(
-                    is_canon(text, dialect),
-                    canonize_keyexpr_in(text, dialect).is_ok_and(|canon| canon.as_str() == text),
+                    is_canon(text),
+                    canonize_keyexpr_as::<crate::bounded::Heap>(text, dialect)
+                        .is_ok_and(|canon| canon.as_str() == text),
                     "{text:?}, {dialect:?}"
                 );
             }
@@ -2493,42 +2333,24 @@ mod tests {
             ("a/*/**", true),
             ("a//b", false),
         ] {
-            assert_eq!(is_canon(text, KeyexprDialect::Pico), canon, "{text}");
+            assert_eq!(is_canon(text), canon, "{text}");
         }
     }
 
-    /// The one pass takes a text of literal chunks and nothing else: an empty text, an empty
-    /// chunk at either end or between two, and a chunk with a `*`, a `$`, a `#` or a `?` are
-    /// left to the walk. Turned red by a pass that reads `/` after `/` as a chunk, or any of
-    /// those four bytes as a literal one.
-    #[test]
-    fn the_one_pass_takes_literal_chunks_only() {
-        for text in ["thr", "a/b/c", "home/temp", "\u{e9}/x"] {
-            assert!(is_plain_canon(text), "{text:?}");
-        }
-        for text in [
-            "", "/", "a/", "/a", "a//b", "a/*", "**", "a/$*", "a$b", "a#b", "a?b",
-        ] {
-            assert!(!is_plain_canon(text), "{text:?}");
-        }
-    }
-
-    /// Every text judged canon intersects itself, in both dialects, so a get covers a
-    /// reply keyed with its own text with nothing split. Turned red by a canon check that takes
-    /// a text the matchers refuse (an empty chunk, or more chunks than the fixed backing holds).
+    /// Every text judged canon intersects itself, so a get covers a reply keyed with its own text
+    /// with nothing split, but for a key deeper than the fixed backing holds, which its matcher
+    /// refuses whatever made the key. Turned red by a canon check that takes a text the matchers
+    /// refuse (an empty chunk).
     #[cfg(feature = "alloc")]
     #[test]
     fn a_canon_key_intersects_itself() {
+        use crate::keyexpr_match::{keyexpr_intersects, REFUSES_DEEP_KEYS};
         let mut canon = 0usize;
         let mut agree = |text: &str| {
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                if is_canon(text, dialect) {
-                    canon = canon.saturating_add(1);
-                    assert!(
-                        crate::keyexpr_match::keyexpr_intersects(text, text),
-                        "{text:?} {dialect:?}"
-                    );
-                }
+            if is_canon(text) {
+                canon = canon.saturating_add(1);
+                let held = !REFUSES_DEEP_KEYS || text.split('/').count() <= MAX_KEYEXPR_CHUNKS;
+                assert_eq!(keyexpr_intersects(text, text), held, "{text:?}");
             }
         };
         for text in canon_corpus() {
@@ -2536,50 +2358,6 @@ mod tests {
         }
         walk_alphabet(&mut agree);
         assert!(canon > 0);
-    }
-
-    /// Each judgement of a text answers as the walk answers it, in both dialects: the canon check
-    /// and the verdict. A text the one pass takes the walk finds canonical and
-    /// keeps as it is; any other is the walk's to judge. Turned red by a pass that takes an empty
-    /// chunk (`a//b`), a `*` or a `$` as a literal byte, or that drops the chunk bound (the corpus
-    /// holds texts at and past it).
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_plain_text_is_judged_by_one_pass_as_the_walk_judges_it() {
-        let mut plain = 0usize;
-        let mut other = 0usize;
-        let mut agree = |text: &str| {
-            let taken = is_plain_canon(text);
-            for dialect in [KeyexprDialect::Pico, KeyexprDialect::ZenohC] {
-                if taken {
-                    assert!(is_canon_walked(text, dialect), "{text:?} {dialect:?}");
-                }
-                assert_eq!(
-                    is_canon(text, dialect),
-                    is_canon_walked(text, dialect),
-                    "{text:?} {dialect:?}"
-                );
-                assert_eq!(
-                    canon_verdict(text, dialect),
-                    verdict_walk(text, dialect),
-                    "{text:?} {dialect:?}"
-                );
-            }
-            if taken {
-                plain = plain.saturating_add(1);
-            } else {
-                other = other.saturating_add(1);
-            }
-        };
-        for text in canon_corpus() {
-            agree(&text);
-        }
-        walk_alphabet(&mut agree);
-        // Both answers are met, so a pass that took every text or none would fail.
-        assert!(
-            plain > 0 && other > 0,
-            "{plain} taken, {other} left to the walk"
-        );
     }
 
     /// A wild key, which only the passes canonize, is taken whole into a key of the lent policy.

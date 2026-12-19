@@ -714,7 +714,8 @@ mod how {
     pub(super) const VIEW: u8 = 1;
     /// `out` is an owned key (`z_owned_keyexpr_t`) holding the text's form.
     pub(super) const OWNED: u8 = 1 << 1;
-    /// A text not in canon form is refused, and so is one past the bound for an owned key.
+    /// A text not in canon form is refused, and so is one past the bound for an owned key. Never
+    /// with `CANONIZE`, whose form needs no check.
     pub(super) const CHECK: u8 = 1 << 2;
     /// The text's canonical form is taken: written over the caller's bytes where no owned key is
     /// made, into the owned key where one is.
@@ -723,6 +724,15 @@ mod how {
     pub(super) const NUL: u8 = 1 << 4;
     /// The text's length is read at `len_at`, and the form's length written back there.
     pub(super) const LEN_AT: u8 = 1 << 5;
+}
+
+/// Whether a key of `form`, in canon form, is deeper than the build's matcher relates
+/// (`MAX_KEYEXPR_CHUNKS`): such a key meets no other there, so a declaration and a put of it would
+/// answer success and reach nobody. Refused where the key is made, as one the build has no room
+/// for; a build whose tables grow relates a key of any depth and counts nothing.
+fn too_deep(form: &[u8]) -> bool {
+    use wz_session_core::keyexpr_match::{MAX_KEYEXPR_CHUNKS, REFUSES_DEEP_KEYS};
+    REFUSES_DEEP_KEYS && form.split(|&byte| byte == b'/').count() > MAX_KEYEXPR_CHUNKS
 }
 
 /// The one body of every door that makes a key of a caller's text (the view and owned
@@ -734,7 +744,8 @@ mod how {
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
 /// key cannot read; `Z_EINVAL` for a text that is not UTF-8; `Z_EINVAL` for an object of a text
 /// not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
-/// (`MAX_KEYEXPR_BYTES`); the canonizer's status for a text no canonizing makes a key of.
+/// (`MAX_KEYEXPR_BYTES`) and for a key deeper than the build relates ([`too_deep`]); the
+/// canonizer's status for a text no canonizing makes a key of.
 /// An owned key is null and a view empty before the text is read, so a refusal leaves them so; a
 /// checked view that does not canonize is left as it was, as zenoh-pico's is
 /// (`vendor/zenoh-pico/src/api/api.c` @
@@ -758,7 +769,7 @@ unsafe fn key_from(
     }
     if has(how::OWNED) {
         *out.cast::<z_owned_keyexpr_t>() = z_owned_keyexpr_t::null_value();
-    } else if has(how::VIEW) && flags & (how::CHECK | how::CANONIZE) != how::CHECK {
+    } else if has(how::VIEW) && !has(how::CHECK) {
         z_view_keyexpr_empty(out.cast());
     }
     if text.is_null() {
@@ -801,11 +812,10 @@ unsafe fn key_from(
             len_at,
         );
     }
-    let form = if !has(how::CANONIZE) {
-        read
-    } else {
+    let len = if has(how::CANONIZE) {
         // Over the caller's own bytes, as pico canonizes them, of any length: the form never
-        // grows, so it takes no buffer and no bound. `read` is not read again.
+        // grows, so it takes no buffer and no bound. What is written is in canon form, and is
+        // text, each cut being at an ASCII byte, so it is not read again.
         let bytes = core::slice::from_raw_parts_mut(text.cast::<u8>(), len);
         let written =
             match wz_session_core::keyexpr_canon::canonize_in_place(bytes, KeyexprDialect::Pico) {
@@ -818,20 +828,24 @@ unsafe fn key_from(
         if has(how::NUL) {
             *text.add(written) = 0;
         }
-        match crate::abi::text_of(core::slice::from_raw_parts(text.cast::<u8>(), written)) {
-            Some(form) => form,
-            None => return Z_EINVAL,
-        }
-    };
-    // A view is not held to the bound of a stored key. A door that checks here makes a view: an
-    // owned key returned above.
-    if has(how::CHECK) && !is_canon(form, KeyexprDialect::Pico) {
+        written
+    } else if has(how::CHECK) && !is_canon(read) {
+        // A view is not held to the bound of a stored key. A door that checks here makes a view:
+        // an owned key returned above.
         return Z_EINVAL;
-    }
+    } else {
+        len
+    };
     if has(how::VIEW) {
+        // A view made unchecked is its caller's to answer for, its depth with its form.
+        if has(how::CHECK | how::CANONIZE)
+            && too_deep(core::slice::from_raw_parts(text.cast::<u8>(), len))
+        {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
         *out.cast::<z_view_keyexpr_t>() = z_view_keyexpr_t {
-            _start: form.as_ptr(),
-            _len: form.len(),
+            _start: text.cast(),
+            _len: len,
             _pad: [0; 4],
         };
     }
@@ -1515,6 +1529,9 @@ unsafe fn key_make(
         }
         Err(_) => return Z_EINVAL,
     };
+    if too_deep(canon.as_bytes()) {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    }
     match DeclaredKeyexpr::made_of(declared_of(left), canon) {
         Ok(key) => owned_keyexpr_at(out, key),
         Err(code) => return code,
@@ -1771,7 +1788,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_str_autocanonize(
         name,
         0,
         core::ptr::null_mut(),
-        how::VIEW | how::CANONIZE | how::CHECK | how::NUL,
+        how::VIEW | how::CANONIZE | how::NUL,
     )
 }
 
@@ -1794,7 +1811,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_autocanonize(
         name,
         0,
         len,
-        how::VIEW | how::CANONIZE | how::CHECK | how::LEN_AT,
+        how::VIEW | how::CANONIZE | how::LEN_AT,
     )
 }
 
@@ -2648,14 +2665,14 @@ mod bound_tests {
     }
 
     /// The bound is the owned key's, not the view's: a key past it is out of memory for the
-    /// owned constructor, while a view of it answers what the canon walk answers of it on this
-    /// profile and `z_keyexpr_is_canon` what zenoh-pico's walk answers, which bounds nothing, and
-    /// the key is read as the view holds it, as zenoh-pico sends a view's text. Turned red by the
+    /// owned constructor, while a view of it is made and `z_keyexpr_is_canon` takes it, as
+    /// zenoh-pico's walk, which bounds nothing, does, and the key is read as the view holds it, as
+    /// zenoh-pico sends a view's text. Turned red by the
     /// view or its reader held to the bound of a stored key.
     #[test]
     fn a_key_past_the_bound_is_refused_only_where_it_is_stored() {
-        let past = key_of(MAX_KEYEXPR_BYTES + 1);
-        let walked = wz_session_core::keyexpr_canon::is_canon(&past, KeyexprDialect::Pico);
+        // One chunk: a key of many is refused for its depth where the build's matcher bounds it.
+        let past = "k".repeat(MAX_KEYEXPR_BYTES + 1);
         let mut view = z_view_keyexpr_t {
             _start: core::ptr::null(),
             _len: 0,
@@ -2665,11 +2682,9 @@ mod bound_tests {
         unsafe {
             assert_eq!(
                 z_view_keyexpr_from_substr(&mut view, past.as_ptr().cast(), past.len()),
-                if walked { Z_OK } else { Z_EINVAL }
+                Z_OK
             );
-            if walked {
-                assert_eq!(keyexpr_str(z_view_keyexpr_loan(&view)), Some(past.as_str()));
-            }
+            assert_eq!(keyexpr_str(z_view_keyexpr_loan(&view)), Some(past.as_str()));
             assert_eq!(
                 z_keyexpr_is_canon(past.as_ptr().cast(), past.len()),
                 Z_OK,
@@ -2678,6 +2693,72 @@ mod bound_tests {
             let (code, key) = owned(&past);
             assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
             assert!(!z_internal_keyexpr_check(&key));
+        }
+    }
+
+    /// A key deeper than the matcher relates (`MAX_KEYEXPR_CHUNKS`) is refused where it is made, by
+    /// every door that judges its text, in a build whose matcher refuses such a key, with nothing
+    /// left behind: taken there, its declaration and its put answer success and reach nobody. A
+    /// build whose tables grow relates it, and every door makes it. The CONTROL is a key at the
+    /// depth, made by every door in both. Turned red by a door that does not count the chunks, or
+    /// by one that counts them in a build that relates them all.
+    #[test]
+    fn a_key_deeper_than_the_build_relates_is_refused_where_it_is_made() {
+        use wz_session_core::keyexpr_match::{MAX_KEYEXPR_CHUNKS, REFUSES_DEEP_KEYS};
+        let past = if REFUSES_DEEP_KEYS {
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        } else {
+            Z_OK
+        };
+        for (chunks, code) in [(MAX_KEYEXPR_CHUNKS, Z_OK), (MAX_KEYEXPR_CHUNKS + 1, past)] {
+            let deep = ["k"; MAX_KEYEXPR_CHUNKS + 1][..chunks].join("/");
+            let (head, last) = deep.split_at(deep.len() - 2);
+            // SAFETY: views and owned keys of this frame, each owned key let go of once, and texts
+            // that outlive them.
+            unsafe {
+                let mut view: z_view_keyexpr_t = core::mem::zeroed();
+                let at = deep.as_ptr().cast::<c_char>();
+                let checked = z_view_keyexpr_from_substr(&mut view, at, deep.len());
+                assert_eq!(checked, code, "a checked view of {chunks} chunks");
+                assert_eq!(
+                    keyexpr_str(z_view_keyexpr_loan(&view)),
+                    (code == Z_OK).then_some(deep.as_str())
+                );
+                let mut text = deep.clone().into_bytes();
+                let mut len = text.len();
+                let canonized = z_view_keyexpr_from_substr_autocanonize(
+                    &mut view,
+                    text.as_mut_ptr().cast(),
+                    &mut len,
+                );
+                assert_eq!(canonized, code, "a canonized view of {chunks} chunks");
+
+                let (made, mut key) = owned(&deep);
+                assert_eq!(made, code, "an owned key of {chunks} chunks");
+                assert_eq!(z_internal_keyexpr_check(&key), code == Z_OK);
+                z_keyexpr_drop(z_keyexpr_move(&mut key));
+
+                let (rc_head, mut left) = owned(head);
+                let (rc_last, mut right) = owned(&last[1..]);
+                assert_eq!((rc_head, rc_last), (Z_OK, Z_OK));
+                let mut whole = z_owned_keyexpr_t::null_value();
+                let concat = z_keyexpr_concat(
+                    &mut whole,
+                    z_keyexpr_loan(&left),
+                    last.as_ptr().cast(),
+                    last.len(),
+                );
+                assert_eq!(concat, code, "a concatenation of {chunks} chunks");
+                assert_eq!(z_internal_keyexpr_check(&whole), code == Z_OK);
+                z_keyexpr_drop(z_keyexpr_move(&mut whole));
+                let join =
+                    z_keyexpr_join(&mut whole, z_keyexpr_loan(&left), z_keyexpr_loan(&right));
+                assert_eq!(join, code, "a join of {chunks} chunks");
+                assert_eq!(z_internal_keyexpr_check(&whole), code == Z_OK);
+                for key in [&mut whole, &mut left, &mut right] {
+                    z_keyexpr_drop(z_keyexpr_move(key));
+                }
+            }
         }
     }
 

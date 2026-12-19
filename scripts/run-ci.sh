@@ -11955,7 +11955,7 @@ layer_c1pc_capi_pico_engines() {
     # bound, and each asserts what that build does instead. They run again over a build whose
     # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
     # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
-    # changes what every test selecting a policy value reads, so only these five run, in a target
+    # changes what every test selecting a policy value reads, so only these run, in a target
     # directory of their own. Their doors are extensions a build names (`config-limits`,
     # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
     _runci_leg what-a-build-refuses -- _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" \
@@ -11966,7 +11966,8 @@ layer_c1pc_capi_pico_engines() {
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
         a_refused_statement_fails_the_open_and_opens_nothing \
         a_config_whose_policies_the_open_refuses_is_refused \
-        a_scout_refuses_a_config_whose_policies_the_open_refuses
+        a_scout_refuses_a_config_whose_policies_the_open_refuses \
+        a_key_deeper_than_the_build_relates_is_refused_where_it_is_made
     # The library of each profile a release ships (`RELEASE_PROFILES` of
     # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
     # policies the packager builds it with (`wz_config.py --resolve-build`): the multi-threaded arm,
