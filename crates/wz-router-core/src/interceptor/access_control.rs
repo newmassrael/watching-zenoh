@@ -922,6 +922,17 @@ mod tests {
         })
     }
 
+    /// The `ext_keyexpr` body naming the literal `keyexpr`, as a session writes the key of a
+    /// retraction it holds the text of: of every build that writes a declaration, a relaying one
+    /// or not.
+    fn literal_key(keyexpr: &str) -> wz_session_core::lent_control::NamedKeyexpr {
+        wz_session_core::lent_control::NamedKeyexpr::literal(
+            keyexpr,
+            wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held(),
+        )
+        .expect("a key a session holds")
+    }
+
     #[test]
     fn an_undeclare_carrying_the_ext_keyexpr_is_judged_by_the_rule() {
         // UndeclareSubscriber is now GOVERNED, under the SAME action as its
@@ -934,7 +945,7 @@ mod tests {
 
         let denied = wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
             id: 0,
-            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("admin/secret").ext()),
+            key: Some(literal_key("admin/secret").ext()),
         }
         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
         .read_back()
@@ -958,7 +969,7 @@ mod tests {
 
         let allowed = wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
             id: 0,
-            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("demo/data").ext()),
+            key: Some(literal_key("demo/data").ext()),
         }
         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
         .read_back()
@@ -1071,7 +1082,7 @@ mod tests {
 
         let undecl = wz_session_core::lent_control::LentDeclaration::UndeclareToken {
             id: 0,
-            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("admin/secret").ext()),
+            key: Some(literal_key("admin/secret").ext()),
         }
         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
         .read_back()
