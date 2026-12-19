@@ -1980,15 +1980,6 @@ impl PortWakeOwner {
     fn waker(&self) -> core::task::Waker {
         core::task::Waker::from(alloc::sync::Arc::clone(&self.0))
     }
-
-    /// Have the cell wake `waker` from now on in place of the session's wake: one that tells the
-    /// session its ports' entries are to be written anew as it rings that wake
-    /// (`direct::Session::port_wake_raw`).
-    #[cfg(feature = "udp-listen")]
-    fn wake_instead(&self, waker: core::task::Waker) {
-        let was = self.0 .0.lock().replace(waker);
-        drop(was);
-    }
 }
 
 #[cfg(all(
@@ -3843,10 +3834,6 @@ pub(crate) struct Takes {
     /// for it (`direct`).
     #[cfg(all(feature = "std", feature = "threads", feature = "udp-listen"))]
     pub(crate) ports_kept_out: core::sync::atomic::AtomicBool,
-    /// Tells a link's read left that it took a new source off a `udp/` port's socket
-    /// (`direct::Session::port_wake_raw`).
-    #[cfg(all(feature = "threads", feature = "udp-listen"))]
-    pub(crate) ports_told: core::sync::atomic::AtomicUsize,
     /// Whether a pass was held so (`Takes::holds_input_passes`).
     #[cfg(all(
         feature = "std",

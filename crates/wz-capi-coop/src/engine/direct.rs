@@ -5783,21 +5783,6 @@ impl LinkReader {
         self.waker_of(session, &Session::<L, C, Abi>::INPUT_VTABLE)
     }
 
-    /// The waker the session's ports wake as a link's read takes a new source off a `udp/` port's
-    /// socket, the record the dial role's (`Session::port_wake_raw`), for `session`, whose rows
-    /// hold it.
-    #[cfg(all(feature = "threads", feature = "udp-listen"))]
-    fn port_waker<
-        L: CoopLinks + 'static,
-        C: ClockSource + Clone + 'static,
-        Abi: EngineCallbacks,
-    >(
-        &self,
-        session: &Session<L, C, Abi>,
-    ) -> core::task::Waker {
-        self.waker_of(session, &Session::<L, C, Abi>::PORT_VTABLE)
-    }
-
     /// A waker of the record, for `session`, whose rows hold it, that does what `does` says.
     fn waker_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
         &self,
@@ -5857,44 +5842,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "udp-listen")]
     unsafe fn input_clone_raw(data: *const ()) -> core::task::RawWaker {
         core::task::RawWaker::new(data, &Self::INPUT_VTABLE)
-    }
-
-    /// What the waker the session's ports are given does (`LinkReader::port_waker`), as
-    /// [`Self::INPUT_VTABLE`] but that its wake tells the session, not a row.
-    #[cfg(all(feature = "threads", feature = "udp-listen"))]
-    const PORT_VTABLE: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
-        Self::port_clone_raw,
-        Self::port_wake_raw,
-        Self::port_wake_raw,
-        Self::reader_drop_raw,
-    );
-
-    /// # Safety
-    /// `data` is the place of a record a waker was made of for a session of this type
-    /// (`LinkReader::waker_of`).
-    #[cfg(all(feature = "threads", feature = "udp-listen"))]
-    unsafe fn port_clone_raw(data: *const ()) -> core::task::RawWaker {
-        core::task::RawWaker::new(data, &Self::PORT_VTABLE)
-    }
-
-    /// Tell the session that a link's read took a new source off a `udp/` port's socket, which
-    /// the port's entries the reader's seat keeps wait on no longer, so its next wait writes them
-    /// anew (`Self::seat_wait`), then ring the session's wake.
-    ///
-    /// # Safety
-    /// As [`Self::record_of`].
-    #[cfg(all(feature = "threads", feature = "udp-listen"))]
-    unsafe fn port_wake_raw(data: *const ()) {
-        // SAFETY: the caller's.
-        let Some((session, _)) = (unsafe { Self::record_of(data) }) else {
-            return;
-        };
-        session.direct.dial().words.read.marks.leave_port_tell();
-        #[cfg(test)]
-        session.takes.ports_told.fetch_add(1, Ordering::Relaxed);
-        if let Some(waker) = &session.reader_wake {
-            waker.wake_by_ref();
-        }
     }
 
     /// The session and the row of the record at `data`.
@@ -8238,22 +8185,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // When the program's declarations go on the wire, and whether they leave it before the
             // close, is the session's, stated before anything is declared.
             tables_mut(&mut core.app).rule(&core.engine.policy);
-            // A `udp/` port wakes the reader's seat as a link's read takes a new source off its
-            // socket, given before the first port opens. Where the ports wake through the
-            // session's cell (`EngineHalf::port_wake`), the cell rings it; elsewhere the wake
-            // comes only from a read of this session's links, which ends before the session does.
-            #[cfg(all(feature = "threads", feature = "udp-listen"))]
-            {
-                let waker = self.direct.dial().words.reader.port_waker(self);
-                #[cfg(any(feature = "quic", all(feature = "listen", feature = "serial-host")))]
-                if let Some(owner) = core.engine.port_wake.as_ref() {
-                    owner.wake_instead(waker);
-                }
-                #[cfg(not(any(
-                    feature = "quic",
-                    all(feature = "listen", feature = "serial-host")
-                )))]
-                core.engine.transport.links.wake_links_with(waker);
+            // A `udp/` port wakes the reader as a link's read takes a new source off its socket,
+            // given before the first port opens, so the reader's next wait asks the port for it.
+            // Where the ports wake through the session's cell (`EngineHalf::port_wake`), the
+            // cell's waker is theirs already.
+            #[cfg(all(
+                feature = "threads",
+                feature = "udp-listen",
+                not(any(feature = "quic", all(feature = "listen", feature = "serial-host")))
+            ))]
+            if let Some(waker) = &self.reader_wake {
+                core.engine.transport.links.wake_links_with(waker.clone());
             }
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
@@ -10567,22 +10509,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.due
             .due_us(self.epoch_us)
             .is_none_or(|due_us| due_us <= now_us)
-    }
-
-    /// Whether a link's read took a new source off a `udp/` port's socket since the reader's seat
-    /// was last written (`Self::port_wake_raw`): the port waits on that socket no longer, so the
-    /// seat's entries are to be written anew. One load; never in a build with no such port.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    #[inline(always)]
-    fn ports_told(&self) -> bool {
-        #[cfg(feature = "udp-listen")]
-        {
-            self.direct.dial().words.read.marks.port_told()
-        }
-        #[cfg(not(feature = "udp-listen"))]
-        {
-            false
-        }
     }
 
     /// The session's own entry (`SessionDue`) at the end of a read's pass (`Self::end_pass`),
