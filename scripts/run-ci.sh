@@ -6766,6 +6766,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
     _runci_leg get-timeout-dialling -- _runci_guarded_test "C1mc get-timeout-dialling" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers --test-threads=1
+    _runci_leg liveliness-gets -- _runci_guarded_test "C1mc liveliness-gets" \
+        cargo test -p wz-capi-pico --features "$features,liveliness-get,interest-answer,config-policy" --test model_sessions -- models::liveliness_gets:: --test-threads=1
     _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
