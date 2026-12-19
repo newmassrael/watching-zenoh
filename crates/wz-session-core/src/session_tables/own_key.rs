@@ -26,9 +26,9 @@ use crate::wire_id::EntityId;
 #[cfg(doc)]
 use super::EntityAsk;
 use super::{
-    DeclaredEntity, FilterAsk, InterestName, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
-    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
-    OwnDeclaration, Plane, Retraction, RowCallbacks, SessionTables,
+    DeclaredEntity, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared, KeyexprGone,
+    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, OwnDeclaration, Plane,
+    Retraction, RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::outbound_key_gate::OutboundKeyGate;
@@ -437,32 +437,6 @@ impl<'k> DeclareOrder<'k> {
             _ => Retraction::ById,
         }
     }
-
-    /// How a write filter's Interest names its key: by the entity's own declaration where that
-    /// names the key on the wire, with the rest past it, the whole key where it covers none;
-    /// as `name` says otherwise.
-    pub fn interest_name(
-        &self,
-        own: Option<KeyexprRef>,
-        name: InterestName<'k>,
-    ) -> InterestName<'k> {
-        match self.stated {
-            KeyStated::Own {
-                announced: false, ..
-            } => {
-                let (mapping_id, suffix) = match own {
-                    Some(own) if own.id != 0 => (own.id, self.rest()),
-                    _ => (0, self.key),
-                };
-                InterestName {
-                    mapping_id,
-                    suffix: crate::wire_key::KeyText::new(suffix),
-                    aggregate: name.aggregate,
-                }
-            }
-            _ => name,
-        }
-    }
 }
 
 /// Why a key step refused, by the step a caller answers it at.
@@ -503,8 +477,8 @@ pub enum RowAsk<'k, 's, C> {
     /// row's write. The order leaves the place only for the write; a refusal leaves it there.
     Listener(&'s mut Option<ListenerAsk<C>>),
     /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
-    /// session's own entities and the peers' declarations count, how its Interest names its key
-    /// where the filter's own declaration does not ([`DeclareOrder::interest_name`]), when the
+    /// session's own entities and the peers' declarations count, whether its Interest asks for
+    /// aggregated answers, when the
     /// session's faces are asked it, and the schema of its entity's encoding; and how a write of
     /// its entity that brings nothing of its own is sent plain, `None` for the general way, which
     /// its row keeps where the entity's own declaration names its key.
@@ -512,7 +486,7 @@ pub enum RowAsk<'k, 's, C> {
         plane: Plane,
         count_local: bool,
         count_peers: bool,
-        name: InterestName<'k>,
+        aggregate: bool,
         asks: Asking,
         schema: Option<&'k [u8]>,
         #[cfg(feature = "alloc")]
@@ -749,7 +723,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// way, which `told` names then too; an entity's order stays in the caller's place as the door
     /// made it, for the caller to let go of where it holds no lock. A write filter asks the faces
     /// its Interest as its rule says ([`Asking`]), whether a router is a peer read of `side` only
-    /// where the rule asks it; its row keeps the name each group is asked by, asked or not. `side`
+    /// where the rule asks it; its row keeps the id each group is asked by, asked or not. `side`
     /// says which entity an aggregate of its own stands for ([`DeclareSide::stands_on`]).
     // Out of line, every kind's declaration this one body: what it takes is written where it
     // keeps it, and what it answers is by value.
@@ -814,7 +788,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 plane,
                 count_local,
                 count_peers,
-                name,
+                aggregate,
                 asks,
                 schema,
                 #[cfg(feature = "alloc")]
@@ -834,7 +808,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "alloc")]
                     plain: plain.zip(step.own.filter(|own| own.id != 0)),
                 };
-                let name = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.
                 #[cfg(feature = "declaration-aggregation")]
@@ -847,12 +820,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     true => Asking::Always,
                     false => Asking::Never,
                 };
-                // The groups are asked by the name whether the faces are asked it or not.
-                let number = match name {
-                    Some(name) if asks.asks(|| side.router_peer()) => {
-                        super::FilterNumber::Asks(name)
-                    }
-                    name => super::FilterNumber::Spends(name),
+                // The groups are asked by the id whether the faces are asked by it or not.
+                let number = if rules.filters_ask_none() {
+                    super::FilterNumber::Spends
+                } else if asks.asks(|| side.router_peer()) {
+                    super::FilterNumber::Asks { aggregate }
+                } else {
+                    super::FilterNumber::Names
                 };
                 self.put_entity_filter(filter, number, form, order.links)
             }

@@ -916,7 +916,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
     let filter = declare_filter(&mut tables, "demo/told/b");
     let interest = tables
         .write_filter(filter.interest.expect("an Interest"))
-        .and_then(|row| row.interest())
+        .and_then(|row| tables.filter_interest(row))
         .expect("the filter holds its Interest")
         .id;
     let pay = |tables: &mut Tables, said: Said<'_>| {

@@ -334,10 +334,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 /// How many write filters of `tables` hold an Interest open.
 fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> usize {
     tables.kept_write_filters().map_or(0, |filters| {
-        filters
-            .iter()
-            .filter(|(_, row)| row.interest().is_some())
-            .count()
+        filters.iter().filter(|(_, row)| row.asks_peers()).count()
     })
 }
 
@@ -348,7 +345,7 @@ fn asked_id<F: RowCallbacks<FilterPresence = Present>, P: Storage>(
 ) -> EntityId {
     tables
         .write_filter(filter)
-        .and_then(|row| row.interest())
+        .and_then(|row| tables.filter_interest(row))
         .expect("the filter holds an Interest")
         .id
 }
@@ -2776,10 +2773,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
         "the Interest is told from its filter's row"
     );
     let interest = tables
-        .write_filters()
-        .get(first.handle)
-        .unwrap()
-        .interest()
+        .filter_interest(tables.write_filters().get(first.handle).unwrap())
         .unwrap();
     assert_eq!(
         (interest.id, interest.key, interest.kind),
@@ -3153,7 +3147,7 @@ fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
             plane,
             count_local: true,
             count_peers,
-            ask: Some(InterestName::whole("k")),
+            ask: Some(false),
             schema: None,
         };
         let own: WriteFilterHandle = tables
@@ -8895,7 +8889,7 @@ fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
     assert_eq!(held_interests(&tables), 0, "no Interest held");
     assert_eq!(tables.next_entity_id(), before, "no id spent");
     let row = tables.write_filters().get(quiet.handle).unwrap();
-    assert_eq!((row.interest(), row.key()), (None, "q"));
+    assert_eq!((tables.filter_interest(row), row.key()), (None, "q"));
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(tables.write_filter_open(quiet.handle, &peers), Some(true));
@@ -8971,7 +8965,7 @@ fn a_filters_key_goes_on_the_wire_by_the_declaration_its_row_holds() {
             Plane::Subscribers,
             "demo/pub",
             false,
-            Some(InterestName::whole("demo/pub")),
+            Some(false),
             Some(OwnDeclaration::held(declared.handle)),
         )
         .unwrap();
@@ -9047,7 +9041,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
             Plane::Subscribers,
             "demo/full",
             false,
-            Some(InterestName::whole("demo/full")),
+            Some(false),
             Some(OwnDeclaration::held(full.handle)),
         ),
         Err(RegisterError::KeyexprHoldsFull)
@@ -9084,7 +9078,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
             Plane::Subscribers,
             "demo/pub",
             false,
-            Some(InterestName::whole("demo/pub")),
+            Some(false),
             Some(OwnDeclaration::handed(own.handle)),
         )
         .unwrap();
@@ -9169,7 +9163,9 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
         opened, own,
         "the listener's own filter holds the Interest it opened"
     );
-    let interest = tables.write_filters().get(own).unwrap().interest().unwrap();
+    let interest = tables
+        .filter_interest(tables.write_filters().get(own).unwrap())
+        .unwrap();
     assert_eq!(interest.id, asked);
     assert_eq!(
         (interest.mapping_id, interest.suffix, interest.aggregate),
@@ -9238,7 +9234,7 @@ fn a_listeners_own_filter_is_no_entitys() {
         .declare_write_filter(Plane::Subscribers, "m", false)
         .unwrap();
     let listeners = tables.write_filters().get(own).unwrap();
-    assert!(listeners.interest().is_some());
+    assert!(listeners.asks_peers());
     assert!(!listeners.is_entitys());
     let publishers = tables.write_filters().get(filter.handle).unwrap();
     assert!(publishers.is_entitys());
@@ -9576,33 +9572,27 @@ fn own_entities_reach_a_key_on_the_plane_of_their_kind_alone() {
     }
 }
 
-/// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
-/// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
-/// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
-/// read from the wrong range, or one refused.
+/// An Interest names its filter's key by the declaration the filter's row holds, with the rest of
+/// the key past it, and whole where the row holds none or one the key does not start with; it asks
+/// for aggregated answers where its filter was declared to. Turned red by a name read of another
+/// declaration than the row's, or an `aggregate` the row does not keep
+/// (`SessionTables::filter_interest`).
 #[test]
-fn an_interest_names_its_rest_by_a_range_of_its_key() {
-    let rest = |text: &str| Some(std::string::String::from(text));
+fn an_interest_names_its_key_by_the_declaration_its_row_holds() {
     let mut tables = of_build::<Calls>();
-    let named = |tables: &mut Tables, key: &str, suffix: &str| {
+    let declared = tables.declare_keyexpr("a/b").unwrap();
+    let mut named = |key: &str, aggregate, own: Option<KeyexprHandle>| {
         let filter = tables
             .declare_write_filter_as(
                 Plane::Subscribers,
                 key,
                 false,
-                Some(InterestName {
-                    mapping_id: 5,
-                    suffix: crate::wire_key::KeyText::new(suffix),
-                    aggregate: true,
-                }),
-                None,
+                Some(aggregate),
+                own.map(OwnDeclaration::held),
             )
             .unwrap();
         let interest = tables
-            .write_filters()
-            .get(filter.handle)
-            .unwrap()
-            .interest()
+            .filter_interest(tables.write_filters().get(filter.handle).unwrap())
             .unwrap();
         (
             interest.mapping_id,
@@ -9610,56 +9600,24 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
             interest.aggregate,
         )
     };
+    let rest = |text: &str| Some(std::string::String::from(text));
+    let own = Some(declared.handle);
+    assert_eq!(named("a/b/c", true, own), (declared.id, rest("/c"), true));
     assert_eq!(
-        named(&mut tables, "a/b/c", "/c"),
-        (5, rest("/c"), true),
-        "the tail"
+        named("a/b", false, own),
+        (declared.id, None, false),
+        "the declaration's own key has no rest"
     );
     assert_eq!(
-        named(&mut tables, "x/y/x/y", "x/y"),
-        (5, rest("x/y"), true),
-        "the tail, where the rest lies twice"
+        named("a/b/c", false, None),
+        (0, rest("a/b/c"), false),
+        "CONTROL: a row that holds none"
     );
     assert_eq!(
-        named(&mut tables, "p/q/r", "q"),
-        (5, rest("q"), true),
-        "inside the key"
+        named("s/t", false, own),
+        (0, rest("s/t"), false),
+        "a key the declaration does not start"
     );
-    assert_eq!(
-        named(&mut tables, "s/t", "u"),
-        (0, rest("s/t"), true),
-        "nowhere in the key: the key whole"
-    );
-    assert_eq!(
-        named(&mut of_build::<Calls>(), "ä/ö/ü", "ö"),
-        (5, rest("ö"), true),
-        "inside the key, after characters of two bytes"
-    );
-    assert_eq!(
-        named(&mut of_build::<Calls>(), "s", "s/t"),
-        (0, rest("s"), true),
-        "a rest longer than the key: the key whole"
-    );
-    let plain = tables
-        .declare_write_filter_as(
-            Plane::Subscribers,
-            "n",
-            false,
-            Some(InterestName {
-                mapping_id: 9,
-                suffix: None,
-                aggregate: false,
-            }),
-            None,
-        )
-        .unwrap();
-    let interest = tables
-        .write_filters()
-        .get(plain.handle)
-        .unwrap()
-        .interest()
-        .unwrap();
-    assert_eq!((interest.mapping_id, interest.suffix), (9, None), "no rest");
 }
 
 /// A write filter on the very key its own declaration covers asks its Interest by that
@@ -9667,8 +9625,8 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
 /// Interest goes on the wire as the declaration's id alone, with no `N` flag, as zenoh-pico asks
 /// it (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
 /// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`). The CONTROL is a filter on
-/// a key past its declaration, which asks with the rest. Turned red by an Interest name that keeps
-/// an empty rest (`DeclareOrder::interest_name` making its suffix but by `KeyText::new`).
+/// a key past its declaration, which asks with the rest. Turned red by an Interest that keeps
+/// an empty rest (`SessionTables::filter_interest`).
 #[test]
 fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
     use crate::link_restriction::RowLinks;
@@ -9690,7 +9648,7 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 count_peers: true,
-                name: InterestName::whole(key),
+                aggregate: false,
                 asks: own_key::Asking::Always,
                 schema: None,
                 #[cfg(feature = "alloc")]
@@ -9703,7 +9661,7 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
         let interest = tables
             .write_filters()
             .get(handle)
-            .and_then(|row| row.interest())
+            .and_then(|row| tables.filter_interest(row))
             .map(|interest| {
                 (
                     interest.mapping_id,
@@ -10006,7 +9964,7 @@ fn a_filter_that_asks_nothing_holds_its_place_among_the_interests() {
         "the quiet filter lies between the two"
     );
     let row = tables.write_filters().get(quiet.handle).unwrap();
-    assert_eq!(row.interest(), None, "and holds no Interest to tell");
+    assert!(!row.asks_peers(), "and holds no Interest to tell");
     assert_eq!(
         DeclaredRow::of(first.handle).table,
         DeclaredTable::Interests,
@@ -12272,13 +12230,16 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         ..KeyForm::default()
     };
     let asking = tables
-        .declare_entity("demo/f", form, filter(Some(InterestName::whole("demo/f"))))
+        .declare_entity("demo/f", form, filter(Some(false)))
         .unwrap();
     assert_eq!(asking.row.table, DeclaredTable::Interests, "table");
     assert_eq!(asking.id, 1);
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
-    assert_eq!(row.interest().map(|interest| interest.id), Some(asking.id));
+    assert_eq!(
+        tables.filter_interest(row).map(|interest| interest.id),
+        Some(asking.id)
+    );
     assert_eq!(row.own(), Some(declared.handle), "held");
     assert_eq!(asking.key.held, Some(declared.handle));
     // SAFETY: the row the key was read off stands.
@@ -12289,12 +12250,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .unwrap();
     assert_eq!(quiet.id, 2, "spent");
     let handle: WriteFilterHandle = quiet.row.handle().unwrap();
-    assert!(tables
-        .write_filters()
-        .get(handle)
-        .unwrap()
-        .interest()
-        .is_none());
+    assert!(!tables.write_filters().get(handle).unwrap().asks_peers());
     let token = tables
         .declare_entity("demo/t", KeyForm::default(), EntityAsk::token())
         .unwrap();
@@ -12868,11 +12824,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         schema: None,
     };
     let asking = tables
-        .declare_entity(
-            "demo/a",
-            KeyForm::default(),
-            filter(Some(InterestName::whole("demo/a"))),
-        )
+        .declare_entity("demo/a", KeyForm::default(), filter(Some(false)))
         .unwrap();
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
     let gone = tables.undeclare_filter_alone(handle).unwrap();
@@ -13720,24 +13672,19 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
 fn a_write_filter_declared_on_a_set_is_told_through_that_set_alone() {
     use crate::link_restriction::{LinkRestriction, RowLinks};
     let mut tables = of_build::<Calls>();
-    let filter = |key| EntityAsk::WriteFilter {
+    let filter = || EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
         count_peers: true,
-        ask: Some(InterestName::whole(key)),
+        ask: Some(false),
         schema: None,
     };
     let one = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
     let limited = tables
-        .declare_entity_on("demo/set", KeyForm::default(), filter("demo/set"), one)
+        .declare_entity_on("demo/set", KeyForm::default(), filter(), one)
         .unwrap();
     let every = tables
-        .declare_entity_on(
-            "demo/every",
-            KeyForm::default(),
-            filter("demo/every"),
-            RowLinks::ANY,
-        )
+        .declare_entity_on("demo/every", KeyForm::default(), filter(), RowLinks::ANY)
         .unwrap();
     assert_eq!(limited.row.table, DeclaredTable::Interests);
     assert_eq!(
@@ -14529,14 +14476,12 @@ fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear(
 fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions_own() {
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
-    let aggregate = tables
-        .declare_aggregate_filter("a/**", InterestName::whole("a/**"))
-        .unwrap();
+    let aggregate = tables.declare_aggregate_filter("a/**").unwrap();
     assert_eq!(aggregate.row.table, DeclaredTable::Interests);
     let handle: WriteFilterHandle = aggregate.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert_eq!(
-        row.interest().map(|interest| interest.id),
+        tables.filter_interest(row).map(|interest| interest.id),
         Some(aggregate.id),
         "interest"
     );
@@ -14565,20 +14510,13 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
 #[test]
 fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one() {
     let mut tables = of_build::<Calls>();
-    let ask = |aggregate| {
-        Some(InterestName {
-            mapping_id: 0,
-            suffix: None,
-            aggregate,
-        })
-    };
     let mut filter = |ask| {
         tables
             .declare_write_filter_as(Plane::Subscribers, "demo/agg/a", false, ask, None)
             .unwrap()
             .handle
     };
-    let (aggregated, one_by_one, quiet) = (filter(ask(true)), filter(ask(false)), filter(None));
+    let (aggregated, one_by_one, quiet) = (filter(Some(true)), filter(Some(false)), filter(None));
     let peers = Peers::default();
     peers.declares.set(true);
     peers.aggregated.set(Some(false));
@@ -15257,7 +15195,7 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         plane: Plane::Subscribers,
         count_local: false,
         count_peers: true,
-        name: InterestName::whole("demo/f"),
+        aggregate: false,
         asks: own_key::Asking::Never,
         schema: None,
         #[cfg(feature = "alloc")]
@@ -15437,37 +15375,6 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     }
 }
 
-/// An order cuts its key once, where it is made, and a write filter's Interest names the rest
-/// off that cut: past the filter's own declaration where the key is within the session's bound,
-/// the whole key where the cut refused it, an order the key step refuses before any Interest is
-/// asked. Turned red by a rest read off another cut than the order's (`DeclareOrder::new`,
-/// `DeclareOrder::rest`).
-#[test]
-fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
-    use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::OwnPrefix;
-    use crate::wire_key::KeyText;
-    let named = |key, longest| {
-        let order = own_key::DeclareOrder::new(
-            key,
-            own_stated(OwnPrefix::NonWild, None, false),
-            longest,
-            KeyexprRef::default(),
-            KeyexprRef::default(),
-            false,
-            false,
-        );
-        let name = order.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole(key));
-        (name.mapping_id, name.suffix.map(KeyText::as_str))
-    };
-    assert_eq!(named("demo/a/**", Quota::UNBOUNDED), (7, Some("/**")));
-    assert_eq!(
-        named("demo/a/**", Quota::at_most(4)),
-        (7, Some("demo/a/**")),
-        "a key past the bound has no cut: its rest is the whole key"
-    );
-}
-
 /// An order moved onto another key reads that key alone: it is cut again, measured against the
 /// session's bound as an order made on it is, and keeps what it was made with beside the key, the
 /// links the take set among them. Turned red by `DeclareOrder::keyed` keeping the cut of the key
@@ -15477,7 +15384,6 @@ fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
     use crate::limit_binding::Quota;
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
-    use crate::wire_key::KeyText;
     let bound = Quota::at_most(8);
     let mut given = own_key::DeclareOrder::new(
         "demo/$*$*$*/a",
@@ -15501,12 +15407,6 @@ fn an_order_moved_onto_another_key_is_cut_and_measured_on_that_key() {
         form.refused(Unnamed::Closed),
         RefusedAt::Key(Unnamed::Closed),
         "the form is within the bound"
-    );
-    let name = form.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole("x"));
-    assert_eq!(
-        (name.mapping_id, name.suffix.map(KeyText::as_str)),
-        (7, Some("/*/a")),
-        "the rest past the form's own cut"
     );
 }
 
@@ -15595,7 +15495,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            name: InterestName::whole("demo/f"),
+            aggregate: false,
             asks: own_key::Asking::Never,
             schema: None,
             #[cfg(feature = "alloc")]
@@ -15945,23 +15845,21 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 }
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
-/// the rest of its key past it; one on a key the caller named asks as it was asked, its row
-/// named by the caller's declaration. The session's rules say whether it asks at all and whether
+/// the rest of its key past it; one on a key the caller named by the caller's declaration. The session's rules say whether it asks at all and whether
 /// it counts the session's own entities. Turned red by an Interest named by the whole key where a
 /// declaration covers it, a caller's key read as the entity's own, or a filter that asks or
-/// counts what the rules refuse (`DeclareOrder::interest_name`, `DeclareOrder::row_keys`,
-/// `SessionTables::declare`).
+/// counts what the rules refuse (`SessionTables::filter_interest`, `SessionTables::declare`).
 #[test]
 fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{KeyStated, OwnPrefix};
     let mut tables = of_build::<Calls>();
-    let filter = |name| {
+    let filter = |aggregate| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            name,
+            aggregate,
             asks: own_key::Asking::Always,
             schema: None,
             #[cfg(feature = "alloc")]
@@ -15978,14 +15876,10 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         restricted: false,
     };
     let own = own_stated(OwnPrefix::NonWild, None, false);
-    let asked = InterestName {
-        aggregate: true,
-        ..InterestName::whole("demo/f/**")
-    };
     let made = declare_in(
         &mut tables,
         ask("demo/f/**", own, KeyexprRef::default()),
-        filter(asked),
+        filter(true),
     )
     .expect("a filter with room");
     let mine = made.own.expect("its own declaration");
@@ -15993,7 +15887,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     let interest = tables
         .write_filters()
         .get(handle)
-        .and_then(|row| row.interest())
+        .and_then(|row| tables.filter_interest(row))
         .map(|interest| (interest.mapping_id, interest.suffix, interest.aggregate));
     assert_eq!(interest, Some((mine.id, Some("/**"), true)));
 
@@ -16004,17 +15898,18 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     let made = declare_in(
         &mut tables,
         ask("demo/f/b", KeyStated::Given { retraction: None }, given),
-        filter(InterestName::whole("demo/f/b")),
+        filter(false),
     )
     .expect("a second filter with room");
     assert_eq!(made.own, None, "a key the caller named");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert_eq!(
-        row.interest()
+        tables
+            .filter_interest(row)
             .map(|interest| (interest.mapping_id, interest.suffix)),
-        Some((0, Some("demo/f/b"))),
-        "asked as it was asked"
+        Some((mine.id, Some("/b"))),
+        "asked by the caller's declaration"
     );
     assert_eq!(row.own(), mine.row, "named by the caller's declaration");
     assert!(
@@ -16035,7 +15930,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             plane: Plane::Subscribers,
             count_local,
             count_peers: true,
-            name: InterestName::whole("demo/f/c"),
+            aggregate: false,
             asks: own_key::Asking::Always,
             schema: None,
             #[cfg(feature = "alloc")]
@@ -16046,7 +15941,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
-    assert!(row.interest().is_none(), "write-filter-scope off asks none");
+    assert!(!row.asks_peers(), "write-filter-scope off asks none");
+    assert!(tables.filter_group_ask(row).is_none(), "nor its groups");
     assert_eq!(
         row.count_local(),
         CountsOwn::new(Plane::Subscribers, true).get(),
@@ -16082,12 +15978,12 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
         express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
-    let filter = |key, plain| {
+    let filter = |plain| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            name: InterestName::whole(key),
+            aggregate: false,
             asks: own_key::Asking::Never,
             schema: None,
             plain,
@@ -16107,10 +16003,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", own, KeyexprRef::default()),
-        filter(
-            "demo/p",
-            Some(crate::publish_options::QosLevels::of_plain(&params)),
-        ),
+        filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a filter with room");
     let mine = made.own.expect("its own declaration");
@@ -16145,7 +16038,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/q", own, KeyexprRef::default()),
-        filter("demo/q", None),
+        filter(None),
     )
     .expect("a second filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
@@ -16159,10 +16052,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", KeyStated::Given { retraction: None }, given),
-        filter(
-            "demo/p",
-            Some(crate::publish_options::QosLevels::of_plain(&params)),
-        ),
+        filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
@@ -16274,7 +16164,7 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 /// and none under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
 /// are, the router read for a rule that does not ask it, a name kept where none is asked
 /// (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the faces
-/// are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
+/// are asked (`FilterName::Names`, `SessionTables::filter_group_ask`).
 #[test]
 fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     use crate::link_restriction::RowLinks;
@@ -16296,7 +16186,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 count_peers: true,
-                name: InterestName::whole(key),
+                aggregate: false,
                 asks,
                 schema: None,
                 #[cfg(feature = "alloc")]
@@ -16309,8 +16199,8 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
                 .expect("a filter with room");
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
             let row = tables.write_filters().get(handle).unwrap();
-            let faces = row.interest().is_some();
-            let asked = row.group_ask();
+            let faces = row.asks_peers();
+            let asked = tables.filter_group_ask(row);
             let groups =
                 asked.map(|ask| (ask.mapping_id, ask.suffix.map(std::string::String::from)));
             assert_eq!(
@@ -16417,7 +16307,7 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             plane,
             count_local: false,
             count_peers: true,
-            name: InterestName::whole(key),
+            aggregate: false,
             asks,
             schema: None,
             #[cfg(feature = "alloc")]
@@ -16433,8 +16323,11 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
         .expect("room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
         let row = tables.write_filters().get(handle).unwrap();
-        assert!(row.group_ask().is_some(), "{key}: its groups are asked");
-        row.interest().is_some()
+        assert!(
+            tables.filter_group_ask(row).is_some(),
+            "{key}: its groups are asked"
+        );
+        row.asks_peers()
     };
     let publishers = Plane::Subscribers;
     let queriers = Plane::Queryables {

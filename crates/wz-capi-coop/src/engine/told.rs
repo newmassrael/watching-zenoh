@@ -760,15 +760,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         for (_, filter) in app.kept_write_filters().into_iter().flat_map(|f| f.iter()) {
-            let Some(interest) = filter.interest().filter(|_| filter.is_entitys()) else {
+            if !filter.asks_peers() || !filter.is_entitys() {
                 continue;
-            };
-            match interest.kind {
-                wz_session_core::session_tables::InterestKind::Subscribers => {
-                    own.publishers.push(interest.key)
+            }
+            match filter.plane() {
+                wz_session_core::session_tables::Plane::Subscribers => {
+                    own.publishers.push(filter.key())
                 }
-                wz_session_core::session_tables::InterestKind::Queryables => {
-                    own.queriers.push(interest.key)
+                wz_session_core::session_tables::Plane::Queryables { .. } => {
+                    own.queriers.push(filter.key())
                 }
             }
         }

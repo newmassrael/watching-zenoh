@@ -117,10 +117,10 @@ use wz_session_core::session_tables::own_key::{
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
-    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going, InterestKind,
-    InterestName, KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle,
-    MatchingOn, Plane, Refused, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
-    Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
+    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going, InterestKind, KeyGoes,
+    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, MatchingOn, Plane, Refused,
+    Retracting, RowCallbacks, SessionTables, StaleWord, Undone, Watching, WriteFilterHandle,
+    WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -6569,8 +6569,8 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
 }
 
 /// The tables' order of the write filter of a publisher or a querier on `plane`, `None` where
-/// this build keeps no such filter ([`filter_built`]): its Interest named `name` where the
-/// filter's own declaration does not name its key, asked of the faces as `asks` says, and
+/// this build keeps no such filter ([`filter_built`]): its Interest asking for aggregated answers
+/// where `aggregate`, asked of the faces as `asks` says, and
 /// counting whose declarations its entity's `destination` says: the session's own where it
 /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
 /// alone. Its row keeps `schema`, the schema of the encoding its entity is declared with, and
@@ -6578,7 +6578,7 @@ fn hosted_as<C>(ask: &ListenerAsk<C>) -> Option<(Locality, router_role::HostAs)>
 fn filter_row<'k, C>(
     plane: FilterPlane,
     destination: Locality,
-    name: InterestName<'k>,
+    aggregate: bool,
     asks: Asking,
     schema: Option<&'k [u8]>,
     plain: Option<wz_session_core::publish_options::QosLevels>,
@@ -6587,21 +6587,11 @@ fn filter_row<'k, C>(
         plane: plane_of(plane),
         count_local: destination.allows_local(),
         count_peers: destination.allows_remote(),
-        name,
+        aggregate,
         asks,
         schema,
         plain,
     })
-}
-
-/// How `wire` names `key` in an Interest, asking for an aggregated answer where `aggregate`.
-fn named_by<'k>(wire: &'k WireKey, key: &'k str, aggregate: bool) -> InterestName<'k> {
-    let (mapping_id, suffix) = wire.names_in(key);
-    InterestName {
-        mapping_id,
-        suffix: suffix.and_then(wz_session_core::wire_key::KeyText::new),
-        aggregate,
-    }
 }
 
 /// The ids a key expression declaration of the session's own may take: none a dictionary of shared
@@ -13138,10 +13128,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     Err(why) => return Err(Declined::from(why.why)),
                 }
             }
-            // Named as the tokio engine's C ABI names it (`wz-capi-core`'s `filter_ask`): the
-            // aggregate's text, on no declaration of a key.
             aggregation::Side::Publishers => tables_mut(&mut self.app)
-                .declare_aggregate_filter(aggregate, InterestName::whole(aggregate))
+                .declare_aggregate_filter(aggregate)
                 .map_err(Declined::from)?,
         };
         if self.announce(declared.row, true, legs) {
@@ -22812,8 +22800,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             announced: false,
             gate: CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
         };
-        // Its Interest names the key by the literal, which the key step names by the filter's own
-        // declaration (`DeclareOrder::interest_name`).
         let literal = WireKey::literal();
         let asks = match interest {
             wz_capi_port::InterestRule::Aggregated | wz_capi_port::InterestRule::OneByOne => {
@@ -22825,11 +22811,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let filter = filter_row(
             plane,
             destination,
-            named_by(
-                &literal,
-                keyexpr,
-                interest == wz_capi_port::InterestRule::Aggregated,
-            ),
+            interest == wz_capi_port::InterestRule::Aggregated,
             asks,
             schema,
             // A filter addressed to one node below lets go of it: the plain way writes to every
@@ -23222,15 +23204,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             destination,
             schema,
         } = filter;
-        // Its Interest names the key as the wire does, to the faces and to the groups alike: `ask`
-        // says whether one is asked and whether its answer is aggregated.
+        // `ask` says whether an Interest is asked and whether its answer is aggregated; it names
+        // the key as the filter's row does, to the faces and to the groups alike.
         let asks = match ask {
             Some(_) => Asking::Always,
             None => Asking::Never,
         };
         let aggregate = ask.is_some_and(|ask| ask.aggregate);
-        let name = named_by(wire, keyexpr, aggregate);
-        let filter = filter_row(plane, destination, name, asks, schema, None);
+        let filter = filter_row(plane, destination, aggregate, asks, schema, None);
         // Its Interest's end names no key: its id alone does.
         let (declared, _) = self
             .declare_row(

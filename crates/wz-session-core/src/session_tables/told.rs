@@ -1281,7 +1281,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let (handle, row) = self.kept_write_filters()?.next_from(&mut at)?;
                 *from = FILTERS.saturating_add(at);
                 // A filter that holds no Interest asks the groups alone, which are no face's.
-                if row.interest().is_none()
+                if !row.asks_peers()
                     || !reaches(row.links())
                     || !wanted(ToldTable::Filters, handle.erase())
                 {
@@ -1325,7 +1325,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             ToldTable::Filters => {
                 let filters = self.kept_write_filters()?;
                 let found = filters.get(super::WriteFilterHandle::from_bits(row.row)?)?;
-                X::filter(found.plane(), found.interest(), found.group_ask())
+                X::filter(
+                    found.plane(),
+                    self.filter_interest(found),
+                    self.filter_group_ask(found),
+                )
             }
         }
     }

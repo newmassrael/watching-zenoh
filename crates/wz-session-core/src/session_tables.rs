@@ -2347,29 +2347,18 @@ impl<'a, Key, Cb> LivelinessSubscriberRow<'a, Key, Cb> {
     }
 }
 
-/// The Interest a write filter holds open, kept in the filter's row: the filter is its one holder,
-/// as zenoh-pico's filter context keeps its Interest's id, so the Interest's key and kind are the
-/// filter's own and the row keeps only what the Interest adds to them.
-#[derive(Clone, Copy, Debug)]
-struct HeldInterest {
-    id: EntityId,
-    mapping_id: ExprId,
-    aggregate: bool,
-    /// Where in the filter's key the rest of the key the Interest names lies, as a start and a
-    /// length, so the row keeps no copy of it; `None` for no rest.
-    suffix: Option<(u16, u16)>,
-}
-
 /// What names a write filter on the wire, kept in its row ([`FilterNumber`] at its declaration):
 /// the id a filter spent is the one the session's groups are asked by, so its row keeps it until
-/// the filter goes, whether or not the peers were asked an Interest by it, and with it the name
-/// its Interest names its key by wherever the groups are asked by that name.
+/// the filter goes, whether or not the peers were asked an Interest by it. The key it names is the
+/// row's, named by the declaration the row holds ([`SessionTables::filter_interest`]): its
+/// Interest's key and kind are the filter's own, and the row keeps only what the Interest adds.
 #[derive(Clone, Copy, Debug)]
 enum FilterName {
-    /// The Interest it asks the peers, numbered by the id it spent.
-    Asks(HeldInterest),
-    /// No Interest of the peers, and the name and id the session's groups are asked by.
-    Names(HeldInterest),
+    /// The Interest it asks the peers, numbered by the id it spent, for answers aggregated where
+    /// `aggregate`.
+    Asks { id: EntityId, aggregate: bool },
+    /// No Interest of the peers, and the id the session's groups are asked by.
+    Names(EntityId),
     /// No Interest, and the id it spent all the same.
     Spent(EntityId),
     /// No Interest and no id.
@@ -2380,14 +2369,13 @@ impl FilterName {
     /// The id the filter spent, `None` for one that spent none.
     fn spent(self) -> Option<EntityId> {
         match self {
-            Self::Asks(held) | Self::Names(held) => Some(held.id),
-            Self::Spent(id) => Some(id),
+            Self::Asks { id, .. } | Self::Names(id) | Self::Spent(id) => Some(id),
             Self::Quiet => None,
         }
     }
 }
 
-/// The Interest a write filter holds open, read off its row ([`WriteFilterRow::interest`]): what
+/// The Interest a write filter holds open, read off its row ([`SessionTables::filter_interest`]): what
 /// a link is asked, borrowed from the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilterInterest<'a> {
@@ -2403,73 +2391,6 @@ pub struct FilterInterest<'a> {
     pub aggregate: bool,
     /// The rest of the key it names after its declaration: the whole key when it names none.
     pub suffix: Option<&'a str>,
-}
-
-/// How an Interest names its key on the wire: a key expression declaration of the session and the
-/// rest of the key after it, or the whole key with `mapping_id` `0`, and whether it asks the peer
-/// for aggregated answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InterestName<'a> {
-    /// The declaration, `0` for none.
-    pub mapping_id: ExprId,
-    /// What follows the declaration's key, the whole key when `mapping_id` is `0`: text, never
-    /// empty, since an empty rest is no rest and the wire writes no suffix for it.
-    pub suffix: Option<crate::wire_key::KeyText<'a>>,
-    /// Ask the peer to answer aggregated.
-    pub aggregate: bool,
-}
-
-impl<'a> InterestName<'a> {
-    /// `key` whole, by no declaration, not aggregated: how a matching listener asks.
-    pub fn whole(key: &'a str) -> Self {
-        Self {
-            mapping_id: 0,
-            suffix: crate::wire_key::KeyText::new(key),
-            aggregate: false,
-        }
-    }
-}
-
-/// How the row of a write filter on `key` keeps the `name` of its Interest: its declaration, whether it aggregates, and
-/// where in `key` its rest lies, read there rather than copied. A rest is the tail of the key it
-/// names, so it is found at the end of `key`, else anywhere in it; one found nowhere is named as
-/// `key` whole by no declaration, the same key. `None` for a key too long to be told by a range.
-// Inlined into its one caller, the write filter's admission: out of line it adds a call and a
-// frame of its own to the bytes it was inlined as there.
-#[inline(always)]
-fn kept_name(key: &str, name: InterestName<'_>) -> Option<KeptName> {
-    let range = |at: usize, len: usize| Some((u16::try_from(at).ok()?, u16::try_from(len).ok()?));
-    let kept = |mapping_id, suffix| KeptName {
-        mapping_id,
-        aggregate: name.aggregate,
-        suffix,
-    };
-    let Some(rest) = name.suffix else {
-        return Some(kept(name.mapping_id, None));
-    };
-    let rest = rest.as_str();
-    // Searched as bytes: a text search brings the pattern searcher and the panic formatting of a
-    // text slice into every image that holds an Interest. A rest is whole UTF-8, so the place it
-    // starts at is a character boundary of `key`.
-    let (bytes, wanted) = (key.as_bytes(), rest.as_bytes());
-    let tail = key
-        .len()
-        .checked_sub(rest.len())
-        .filter(|_| bytes.ends_with(wanted));
-    let inside =
-        || (0..key.len()).find(|&at| bytes.get(at..).is_some_and(|from| from.starts_with(wanted)));
-    match tail.or_else(inside) {
-        Some(at) => Some(kept(name.mapping_id, Some(range(at, rest.len())?))),
-        None => Some(kept(0, Some(range(0, key.len())?))),
-    }
-}
-
-/// An [`InterestName`] as the row of its write filter keeps it ([`kept_name`]).
-struct KeptName {
-    mapping_id: ExprId,
-    aggregate: bool,
-    /// Where in the key the rest lies, as a start and a length; `None` for no rest.
-    suffix: Option<(u16, u16)>,
 }
 
 /// Whether a write filter's row keeps whether the peers' declarations count
@@ -2699,14 +2620,17 @@ fn quota_room(held: usize, kept: usize, bound: usize) -> Result<(), RegisterErro
 
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
 #[derive(Clone, Copy)]
-enum FilterNumber<'a> {
-    /// The Interest it asks the peers, named so and numbered by the id the filter takes.
-    Asks(InterestName<'a>),
+enum FilterNumber {
+    /// The Interest it asks the peers, numbered by the id the filter takes, for answers aggregated
+    /// where `aggregate`.
+    Asks { aggregate: bool },
     /// No Interest, and an id spent all the same, as zenoh-pico's `_z_add_interest` takes one
     /// before it decides whether to send: an entity's filter, which the session's groups are
-    /// asked for their members' declarations by, by the name its Interest would name its key by
-    /// where it holds one, and by none under `write-filter-scope = off`.
-    Spends(Option<InterestName<'a>>),
+    /// asked for their members' declarations by.
+    Names,
+    /// No Interest and no ask of the groups, and an id spent all the same: an entity's filter
+    /// under `write-filter-scope = off`.
+    Spends,
     /// No Interest and no id: nothing names the filter on the wire.
     Quiet,
 }
@@ -2841,50 +2765,19 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         }
     }
 
-    /// The Interest it holds, `None` when it asks the peers nothing.
-    pub fn interest(&self) -> Option<FilterInterest<'_>> {
-        let FilterName::Asks(held) = self.named else {
-            return None;
-        };
-        Some(self.asked_by(held))
-    }
-
-    /// What the session's groups are asked by for their members' declarations on what it counts:
-    /// the id it spent and the name its Interest names its key by, whether the peers are asked
-    /// that Interest or not. `None` for a filter that asks no group: one under
-    /// `write-filter-scope = off`, which names nothing, and one a matching listener or an
-    /// aggregate owns (`Self::group_ask_id`).
-    pub fn group_ask(&self) -> Option<FilterInterest<'_>> {
-        let (FilterName::Asks(held) | FilterName::Names(held)) = self.named else {
-            return None;
-        };
-        self.is_entitys().then(|| self.asked_by(held))
-    }
-
-    /// The Interest `held` names, of its key and of what it counts.
-    fn asked_by(&self, held: HeldInterest) -> FilterInterest<'_> {
-        let key = self.key.as_str();
-        FilterInterest {
-            id: held.id,
-            kind: self.plane.interest_kind(),
-            key,
-            mapping_id: held.mapping_id,
-            aggregate: held.aggregate,
-            suffix: held.suffix.and_then(|(at, len)| {
-                let at = usize::from(at);
-                key.get(at..at.checked_add(usize::from(len))?)
-            }),
-        }
+    /// Whether it holds an Interest of the peers ([`SessionTables::filter_interest`]).
+    pub fn asks_peers(&self) -> bool {
+        matches!(self.named, FilterName::Asks { .. })
     }
 
     /// Whether its Interest asked the peers for an aggregated answer.
     fn asks_aggregated(&self) -> bool {
         matches!(
             self.named,
-            FilterName::Asks(HeldInterest {
+            FilterName::Asks {
                 aggregate: true,
                 ..
-            })
+            }
         )
     }
 
@@ -4139,8 +4032,7 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
     Aggregate,
     /// The write filter of a publisher or a querier, counting what `plane` does, the session's
     /// own entities too with `count_local` and the peers' with `count_peers`, holding an Interest
-    /// named as `ask` says, or none for
-    /// one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
+    /// as `ask` says, or none for one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
     /// the Interests' table and holds the declaration its key is named by, the form's `prefix`;
     /// it is retracted as its Interest's end, so the form's `own` and `retraction` name nothing
     /// of it. It calls nothing.
@@ -4155,8 +4047,8 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
         /// `ctx->allow_remote = _z_locality_allows_remote(locality);`). A build whose rows keep
         /// no column for it counts them whatever this says ([`WRITE_FILTERS_KEEP_PEERS`]).
         count_peers: bool,
-        /// How its Interest is named, `None` for none.
-        ask: Option<InterestName<'a>>,
+        /// Whether its Interest asks for aggregated answers, `None` for no Interest.
+        ask: Option<bool>,
         /// The schema of the encoding its entity is declared with, kept in its row as given;
         /// `None` for none.
         schema: Option<&'a [u8]>,
@@ -6311,7 +6203,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return self
                     .put_entity_filter(
                         filter,
-                        ask.map_or(FilterNumber::Spends(None), FilterNumber::Asks),
+                        ask.map_or(FilterNumber::Spends, |aggregate| FilterNumber::Asks {
+                            aggregate,
+                        }),
                         form,
                         links,
                     )
@@ -6331,7 +6225,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn put_entity_filter(
         &mut self,
         filter: FilterAsk<'_>,
-        number: FilterNumber<'_>,
+        number: FilterNumber,
         form: KeyForm,
         links: RowLinks,
     ) -> Result<DeclaredEntity, RegisterError> {
@@ -6782,7 +6676,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (ended, quota) = {
             let row = self.kept_write_filter(filter)?;
             let interest = match row.named {
-                FilterName::Asks(held) => Some(held.id),
+                FilterName::Asks { id, .. } => Some(id),
                 FilterName::Names(_) | FilterName::Spent(_) | FilterName::Quiet => None,
             };
             let ended = InterestEnded {
@@ -6841,20 +6735,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // ---- write filters, the Interests they hold, and matching listeners --------------------
 
     /// Declare the write filter of a publisher or a querier on `key`, its Interest naming `key`
-    /// whole ([`InterestName::whole`]).
+    /// whole and asking for no aggregated answer.
     pub fn declare_write_filter(
         &mut self,
         plane: Plane,
         key: &str,
         count_local: bool,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
-        self.declare_write_filter_as(
-            plane,
-            key,
-            count_local,
-            Some(InterestName::whole(key)),
-            None,
-        )
+        self.declare_write_filter_as(plane, key, count_local, Some(false), None)
     }
 
     /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
@@ -6866,8 +6754,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         quota_room(held, kept, self.plane_bounds.of_filter(plane, owner))
     }
 
-    /// Declare the write filter of a publisher or a querier on `key`, holding an Interest named as
-    /// `ask` says, or none for a filter that asks the peers nothing, and `own`, the declaration the
+    /// Declare the write filter of a publisher or a querier on `key`, holding an Interest, its
+    /// answers aggregated where `ask` says so, or none for a filter that asks the peers nothing,
+    /// and `own`, the declaration the
     /// entity's key is named by, until it is undeclared. One no longer declared is not held; one
     /// whose count holds as many holders as it can refuses the filter
     /// ([`RegisterError::KeyexprHoldsFull`]), keeping nothing, unless the caller hands the row the
@@ -6878,7 +6767,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         plane: Plane,
         key: &str,
         count_local: bool,
-        ask: Option<InterestName<'_>>,
+        ask: Option<bool>,
         own: Option<OwnDeclaration>,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         self.declare_filter(plane, key, count_local, ask, own, FilterOwner::Entity)
@@ -6886,15 +6775,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Declare the write filter of the aggregate `key` of the session's `aggregation/publishers`,
     /// holding the one Interest about the subscribers that every publisher the aggregate includes
-    /// shares, named as `ask` says: told and ended as an entity's filter is, held to the
+    /// shares, on no declaration of a key: told and ended as an entity's filter is, held to the
     /// aggregates' bound, counting nothing of the session's own and asking no group. The
     /// publishers under it declare filters that ask nothing and judge by their own keys.
     #[cfg(feature = "declaration-aggregation")]
-    pub fn declare_aggregate_filter(
-        &mut self,
-        key: &str,
-        ask: InterestName<'_>,
-    ) -> Result<DeclaredEntity, RegisterError> {
+    pub fn declare_aggregate_filter(&mut self, key: &str) -> Result<DeclaredEntity, RegisterError> {
         let filter = FilterAsk {
             plane: Plane::Subscribers,
             key,
@@ -6907,7 +6792,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         self.put_filter(
             filter,
-            FilterNumber::Asks(ask),
+            FilterNumber::Asks { aggregate: false },
             None,
             FilterOwner::Aggregate,
             RowLinks::ANY,
@@ -6922,12 +6807,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         plane: Plane,
         key: &str,
         count_local: bool,
-        ask: Option<InterestName<'_>>,
+        ask: Option<bool>,
         own: Option<OwnDeclaration>,
         owner: FilterOwner,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         let asks = ask.is_some();
-        let number = ask.map_or(FilterNumber::Quiet, FilterNumber::Asks);
+        let number = ask.map_or(FilterNumber::Quiet, |aggregate| FilterNumber::Asks {
+            aggregate,
+        });
         // An entity declared here and a listener on a key count the peers: a listener that counts
         // none says so by its owner.
         let ask = FilterAsk {
@@ -6947,6 +6834,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             })
     }
 
+    /// The Interest the write filter `row` holds, `None` when it asks the peers nothing: of its
+    /// key, named by the declaration the row holds as an entity's is ([`Self::wire_of`]).
+    pub fn filter_interest<'t>(
+        &'t self,
+        row: &'t WriteFilterRow<P::Key>,
+    ) -> Option<FilterInterest<'t>> {
+        row.asks_peers().then(|| self.filter_ask(row)).flatten()
+    }
+
+    /// What the session's groups are asked by for their members' declarations on what the write
+    /// filter `row` counts: the id it spent and its key, named as its Interest names it, whether
+    /// the peers are asked that Interest or not. `None` for a filter that asks no group: one under
+    /// `write-filter-scope = off`, and one a matching listener or an aggregate owns
+    /// (`WriteFilterRow::group_ask_id`).
+    pub fn filter_group_ask<'t>(
+        &'t self,
+        row: &'t WriteFilterRow<P::Key>,
+    ) -> Option<FilterInterest<'t>> {
+        row.is_entitys().then(|| self.filter_ask(row)).flatten()
+    }
+
+    /// The Interest of the write filter `row`'s key and of what it counts, `None` for a filter
+    /// that names none.
+    fn filter_ask<'t>(&'t self, row: &'t WriteFilterRow<P::Key>) -> Option<FilterInterest<'t>> {
+        let (id, aggregate) = match row.named {
+            FilterName::Asks { id, aggregate } => (id, aggregate),
+            FilterName::Names(id) => (id, false),
+            FilterName::Spent(_) | FilterName::Quiet => return None,
+        };
+        let key = row.key.as_str();
+        let name = wire_form_under::<P>(self.keyexprs(), key, row.own);
+        Some(FilterInterest {
+            id,
+            kind: row.plane.interest_kind(),
+            key,
+            mapping_id: name.mapping,
+            aggregate,
+            suffix: Some(name.suffix).filter(|rest| !rest.is_empty()),
+        })
+    }
+
     /// Put the write filter of `plane` on `key` for `owner` as every entity is put: admitted by
     /// the one admission ([`Declaring::admit`]), which keeps its key, finds room for a hold of
     /// `own`, the declaration its key is named by, and takes its id, and written by the one insert
@@ -6955,12 +6883,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// for each filter, as zenoh-pico adds one for each write filter whatever is open on the same
     /// key already; one that asks none takes an id only where it is numbered all the same
     /// ([`FilterNumber`]). Refused, keeping nothing and spending no id, when the table or its
-    /// owner's bound has no room, or the name of its Interest, its key, its declaration or
+    /// owner's bound has no room, or its key, its declaration or
     /// `schema`, the schema of its entity's encoding, cannot be kept.
     fn put_filter(
         &mut self,
         ask: FilterAsk<'_>,
-        number: FilterNumber<'_>,
+        number: FilterNumber,
         own: Option<OwnDeclaration>,
         owner: FilterOwner,
         links: RowLinks,
@@ -6990,14 +6918,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
         // keeps it.
         let spends = !matches!(number, FilterNumber::Quiet);
-        let asks = matches!(number, FilterNumber::Asks(_));
-        // The Interest's name is read off the key before the admission, which takes the id last.
-        let name = match number {
-            FilterNumber::Asks(name) | FilterNumber::Spends(Some(name)) => {
-                Some(kept_name(key, name).ok_or(RegisterError::KeyexprTooLong)?)
-            }
-            FilterNumber::Spends(None) | FilterNumber::Quiet => None,
-        };
         // The schema is kept where the keys are before the admission, which then cannot take back
         // what it took; a refused admission lets it go with the closure that would have kept it.
         let schema = schema
@@ -7030,16 +6950,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let levels = 0;
         let declared = place.put((), |id, key, ()| WriteFilterRow {
             plane,
-            named: match name.map(|name| HeldInterest {
-                id,
-                mapping_id: name.mapping_id,
-                aggregate: name.aggregate,
-                suffix: name.suffix,
-            }) {
-                Some(held) if asks => FilterName::Asks(held),
-                Some(held) => FilterName::Names(held),
-                None if spends => FilterName::Spent(id),
-                None => FilterName::Quiet,
+            named: match number {
+                FilterNumber::Asks { aggregate } => FilterName::Asks { id, aggregate },
+                FilterNumber::Names => FilterName::Names(id),
+                FilterNumber::Spends => FilterName::Spent(id),
+                FilterNumber::Quiet => FilterName::Quiet,
             },
             key: key.key,
             own: key.prefix,
@@ -7136,7 +7051,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// declaration of every matching listener. One on a filter reads the filter's kind, key and
     /// Interest and goes with it, asking the peers nothing of its own
     /// ([`Self::declare_matching_listener`]). One on a key owns a filter of its own, whose
-    /// Interest names `key` whole ([`InterestName::whole`]) where it counts the peers, and which
+    /// Interest names `key` whole where it counts the peers, and which
     /// asks nothing and takes no id where it counts the session's own entities alone, as zenoh's
     /// status of an entity that sends to its own session alone reads that session's subscribers
     /// and queryables (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). Either starts
@@ -7188,7 +7103,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plane,
             key,
             count_local,
-            peers.then(|| InterestName::whole(key)),
+            peers.then_some(false),
             None,
             FilterOwner::KeyListener { peers },
         ) {
