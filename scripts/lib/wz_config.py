@@ -13319,7 +13319,7 @@ Close early.
     expect("a limit's `pico` has its bound and a reason, and cites the line where it is zenoh-pico's",
            limit_pico_problems("L", {"pico": none_said}) == []
            and limit_pico_problems("L", {}) == []
-           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/a.h` @ `#define A 1`"}}) == []
+           and limit_pico_problems("L", {"pico": {"bound": "same", "reason": "`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `ztu->_common._transmitted = false;`"}}) == []
            and all(limit_pico_problems("L", {"pico": stated}) != [] for stated in (
                "none", {"bound": "none"}, {**none_said, "value": 1}, {**none_said, "bound": "most"},
                {**none_said, "reason": " "}, {**none_said, "bound": "same"})))
