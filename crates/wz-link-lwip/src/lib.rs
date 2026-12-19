@@ -1725,13 +1725,13 @@ mod netif_key_tests {
     /// its digits, one not cut to a byte, or a refusal of `0` written out.
     #[test]
     fn a_netif_name_is_read_as_netif_find_reads_it() {
-        std::assert_eq!(netif_key(b"lo0\0\0\0"), Some(([b'l', b'o'], 0)));
-        std::assert_eq!(netif_key(b"en12"), Some(([b'e', b'n'], 12)));
-        std::assert_eq!(netif_key(b"en0x"), Some(([b'e', b'n'], 0)));
-        std::assert_eq!(netif_key(b"en 7"), Some(([b'e', b'n'], 7)));
-        std::assert_eq!(netif_key(b"en+3"), Some(([b'e', b'n'], 3)));
-        std::assert_eq!(netif_key(b"en-1"), Some(([b'e', b'n'], 255)));
-        std::assert_eq!(netif_key(b"en257"), Some(([b'e', b'n'], 1)));
+        std::assert_eq!(netif_key(b"lo0\0\0\0"), Some((*b"lo", 0)));
+        std::assert_eq!(netif_key(b"en12"), Some((*b"en", 12)));
+        std::assert_eq!(netif_key(b"en0x"), Some((*b"en", 0)));
+        std::assert_eq!(netif_key(b"en 7"), Some((*b"en", 7)));
+        std::assert_eq!(netif_key(b"en+3"), Some((*b"en", 3)));
+        std::assert_eq!(netif_key(b"en-1"), Some((*b"en", 255)));
+        std::assert_eq!(netif_key(b"en257"), Some((*b"en", 1)));
         std::assert_eq!(netif_key(b"en256"), None);
         std::assert_eq!(netif_key(b"en"), None);
         std::assert_eq!(netif_key(b"enx"), None);
