@@ -3380,20 +3380,6 @@ impl SendParts {
         }
     }
 
-    /// What the options state beside what they moved in, each field read once where it lies: the
-    /// stamps, the express flag and the levels where the row reads them.
-    // Out of line: the write doors' fold and every reply door read their options by this one body.
-    #[inline(never)]
-    pub(crate) fn stated(&self) -> Stated {
-        let is_express = self.is_express();
-        Stated {
-            timestamp: self.timestamp(),
-            source_info: self.source_info(),
-            is_express,
-            levels: self.levels_beside(is_express),
-        }
-    }
-
     /// The timestamp the options state, read where it lies and not taken.
     pub(crate) fn timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
         // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp.
@@ -3416,14 +3402,7 @@ impl SendParts {
     }
 
     /// The levels the options state, where the row reads them; none for NULL options.
-    #[cfg(test)]
     pub(crate) fn levels(&self) -> Option<QosLevels> {
-        self.levels_beside(self.is_express())
-    }
-
-    /// The levels the options state beside their express flag `is_express`, where the row reads
-    /// them; none for NULL options.
-    fn levels_beside(&self, is_express: bool) -> Option<QosLevels> {
         let levels = self
             .facts
             .levels
@@ -3445,7 +3424,7 @@ impl SendParts {
             Some(QosLevels::stated(
                 field(options, levels.priority),
                 field(options, levels.congestion_control),
-                is_express,
+                self.is_express(),
                 reliability,
                 destination,
             ))
@@ -3489,12 +3468,8 @@ impl SendParts {
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
         let attachment = self.sent_attachment().ok().flatten();
         let encoding = self.encoding();
-        let Stated {
-            timestamp,
-            source_info,
-            levels,
-            ..
-        } = self.stated();
+        let timestamp = self.timestamp();
+        let source_info = self.source_info();
         let carried = attachment.is_some()
             || encoding.is_some()
             || timestamp.is_some()
@@ -3514,23 +3489,11 @@ impl SendParts {
         if let Some(si) = source_info {
             opts.set_source_info(si);
         }
-        if let Some(levels) = levels {
+        if let Some(levels) = self.levels() {
             levels.apply(opts);
         }
         carried
     }
-}
-
-/// What a write or reply door's options state beside what they moved in ([`SendParts::stated`]).
-pub(crate) struct Stated {
-    /// The timestamp, read and not taken.
-    pub(crate) timestamp: Option<wz_session_core::sample::TimestampHint>,
-    /// The source info; none without the field.
-    pub(crate) source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The express flag: `false` where the struct has none.
-    pub(crate) is_express: bool,
-    /// The levels, where the row reads them.
-    pub(crate) levels: Option<QosLevels>,
 }
 
 impl Drop for SendParts {
@@ -3713,8 +3676,7 @@ mod put_options_tests {
     /// are read back through the one body at that row, and a field the struct has none of is
     /// read as nothing. Turned red by a row whose offset names another field than the struct
     /// holds the value in (`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`,
-    /// `PUBLISHER_DELETE_SEND`), a body that reads a field from another row's offsets, or a
-    /// `SendParts::stated` that reads a field otherwise than its reader.
+    /// `PUBLISHER_DELETE_SEND`), or a body that reads a field from another row's offsets.
     #[test]
     fn every_write_row_reads_its_own_struct() {
         use super::{PicoLevels, QosLevels};
@@ -3797,16 +3759,6 @@ mod put_options_tests {
                     reliability,
                     destination
                 ))
-            );
-            let stated = parts.stated();
-            assert_eq!(
-                (
-                    stated.timestamp.map(|ts| ts.time),
-                    stated.is_express,
-                    stated.levels
-                ),
-                (Some(11), true, parts.levels()),
-                "the one read of what the options state reads as each reader does"
             );
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x11));
