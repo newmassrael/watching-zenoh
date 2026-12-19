@@ -4181,11 +4181,12 @@ mod tests {
         let link = made(&mut slot, times, 2);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
         link.bound_dial(LifeTimes {
-            handshake_ms: None,
-            retry: Some(crate::link_settings::LinkRetry {
-                first_ms: 0,
-                most_ms: 0,
-            }),
+            retry: crate::link_settings::RetryStated {
+                first_ms: Some(0),
+                most_ms: Some(0),
+                factor_bits: None,
+            },
+            ..LifeTimes::default()
         });
         assert_eq!(
             link.input(LinkInput::DialRefused, 1).dial(),
