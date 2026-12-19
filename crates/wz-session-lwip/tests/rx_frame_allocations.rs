@@ -693,7 +693,7 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
 #[cfg(feature = "query-queryable")]
 mod query_and_reply {
     use super::*;
-    use wz_session_core::byte_run::RunRef;
+    use wz_session_core::byte_run::{Run, RunRef};
     use wz_session_core::reply_sink::ReplyRef;
     use wz_session_core::wire_id::RequestId;
 
@@ -712,7 +712,8 @@ mod query_and_reply {
         )
     }
 
-    fn record(payload: RunRef<'_>, keyexpr: &str, rid: RequestId) -> Handed {
+    // A reply's run and a put's are runs of different rests where no chain lends a reply one.
+    fn record<const R: usize>(payload: Run<'_, R>, keyexpr: &str, rid: RequestId) -> Handed {
         let mut bytes = [0u8; 8];
         assert_eq!(
             payload.copy_into(&mut bytes),
