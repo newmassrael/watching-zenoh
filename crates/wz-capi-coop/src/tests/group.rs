@@ -6979,13 +6979,12 @@ mod in_place {
         SessionDrive::close(&*member);
     }
 
-    /// A group joined at the open has its join's session built and its first JOIN sent by the open's
-    /// one turn of the group's row, as any turn builds a join the stack answered: the open joins every group first and builds none apart
-    /// from that turn. The turn looks at the row once before its step, opening the join, and once
-    /// after it. CONTROL: the stack was asked to join once. Turned red by a look that leaves the
-    /// join's opening to a look made again (`Session::group_look`), by a first turn that
-    /// leaves an answered join unbuilt (`Session::group_look` not seating it), whose first JOIN
-    /// then waits for a read, or by an open that turns a row more than once.
+    /// A group joined at the open has its session opened by its join and its first JOIN sent by the
+    /// open's one turn of the group's row, which looks at the row once before its step and once
+    /// after it. CONTROL: the stack was asked to join once. Turned red by a join that leaves its
+    /// session unopened (`Session::open_groups` not calling `open_group_join`), whose first JOIN
+    /// then waits for a read, by a look made again for the opening (`Session::group_look`), or by
+    /// an open that turns a row more than once.
     #[test]
     fn a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row() {
         use std::sync::atomic::Ordering::SeqCst;

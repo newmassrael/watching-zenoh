@@ -1289,7 +1289,7 @@ mod under_way {
     /// placed by the look that opens the session (`Session::open_groups` placing none), by a report
     /// read under the session's lock and opened by a second look (`Session::group_look`), by an open
     /// that fails on a join under way (`open_port` waiting as `open_link` does for a
-    /// group), by a session built on a join under way (`GroupPump::seat` not asking
+    /// group), by a session opened on a join under way (`open_group_join` not asking
     /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
     /// group under way counted as a transport (`TransportState::holds_transport` reading
     /// `joins_groups`, or `Session::has_transport` answering for any group it was told).
