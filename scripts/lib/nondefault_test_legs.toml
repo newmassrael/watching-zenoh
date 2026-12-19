@@ -779,7 +779,6 @@
 # leg holds is that the engine is unchanged by the switch; the table, its negotiation and the keys
 # it names are the session core's legs'.
 "wz-capi-coop:*:65147ded" = "wz-capi-coop|hook||"
-"wz-capi-coop:*:65147ded fragment-pacing" = ""
 "wz-capi-coop:*:65147ded static-key-ids" = ""
 "wz-capi-coop:*:6788cc2e" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:6788cc2e host-sys" = ""
@@ -837,6 +836,7 @@
 "wz-capi-coop:*:7ceb4a1c" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:7ceb4a1c advanced" = ""
 "wz-capi-coop:*:7ceb4a1c connectivity" = ""
+"wz-capi-coop:*:7ceb4a1c fragment-pacing" = ""
 "wz-capi-coop:*:7ceb4a1c interest-answer" = ""
 "wz-capi-coop:*:7ceb4a1c link-admission" = ""
 "wz-capi-coop:*:7ceb4a1c link-takeover" = ""
