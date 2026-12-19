@@ -3297,6 +3297,14 @@ pub struct Session<
     /// off, as upstream's, takes the lock no more often than in a build without the delivery.
     #[cfg(feature = "local-subscriber")]
     local_subscribers: bool,
+    /// Whether a put a link failed is told its failure and handed to none of the session's own
+    /// subscribers, as the `send-without-link` policy it opened under says (`refuse`): read with no
+    /// take of its lock, as a put dropped behind a holder of that lock must not wait for it
+    /// (`Session::hands_on`). In no byte where the build's domain leaves `refuse` out, whose answer
+    /// is then no.
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    refuses_unlinked:
+        [bool; wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED as usize],
     /// Whether the session's own get asks its own queryables, as the `local-queryable` policy it
     /// opened under says: read with no take of its lock, as `local_subscribers` is.
     #[cfg(feature = "local-queryable")]
@@ -15935,6 +15943,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             EVERY_FACE_ALLOWED as usize];
         #[cfg(feature = "local-subscriber")]
         let local_subscribers = core.engine.policy.local_subscriber();
+        #[cfg(all(feature = "push", feature = "local-subscriber"))]
+        let refuses_unlinked = [core.engine.policy.send_without_link().refuses_unlinked();
+            wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED as usize];
         #[cfg(feature = "local-queryable")]
         let local_queryables = core.engine.policy.local_queryable();
         #[cfg(feature = "interest-answer")]
@@ -16055,6 +16066,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).chain_senders).write(AtomicU64::new(0));
             #[cfg(feature = "local-subscriber")]
             addr_of_mut!((*at).local_subscribers).write(local_subscribers);
+            #[cfg(all(feature = "push", feature = "local-subscriber"))]
+            addr_of_mut!((*at).refuses_unlinked).write(refuses_unlinked);
             #[cfg(feature = "local-queryable")]
             addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(feature = "interest-answer")]
@@ -16238,6 +16251,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     chain_senders: _,
                 #[cfg(feature = "local-subscriber")]
                     local_subscribers: _,
+                #[cfg(all(feature = "push", feature = "local-subscriber"))]
+                    refuses_unlinked: _,
                 #[cfg(feature = "local-queryable")]
                     local_queryables: _,
                 #[cfg(feature = "interest-answer")]
@@ -23465,6 +23480,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "local_subscribers",
             self.local_subscribers == state.policy.local_subscriber(),
+        )]);
+        #[cfg(all(feature = "push", feature = "local-subscriber"))]
+        let copies = copies.chain([(
+            "refuses_unlinked",
+            self.refuses_unlinked.contains(&true)
+                == state.policy.send_without_link().refuses_unlinked(),
         )]);
         #[cfg(feature = "local-queryable")]
         let copies = copies.chain([(
