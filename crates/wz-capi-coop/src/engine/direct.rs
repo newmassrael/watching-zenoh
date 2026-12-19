@@ -3156,29 +3156,6 @@ pub(super) struct RowWord(LinkWord);
 #[cfg(any(feature = "listen", feature = "group"))]
 unsafe impl Sync for RowWord {}
 
-/// The gates of a face row's peer (`PeerRow::common`), in the session lock kind's words: judged
-/// by the row's receive, and readied by each placing of a link in the row.
-pub(super) struct RowCommon(PeerCommon<LinkWord>);
-
-// SAFETY: as `RowWord`'s: an atomic word is written and read from any thread: a link's receive
-// writes the gates under the read's slot, and a placing readies them under the session's lock. A
-// cell word is the form's of one thread (no `threads`), whose every reader and writer of it is that
-// thread.
-unsafe impl Sync for RowCommon {}
-
-impl RowCommon {
-    /// The gates of a row that holds no peer yet.
-    fn new() -> Self {
-        Self(PeerCommon::new(0))
-    }
-
-    /// The gates, as the receive and the placing read them.
-    #[inline(always)]
-    pub(super) fn peer(&self) -> &PeerCommon<LinkWord> {
-        &self.0
-    }
-}
-
 /// The session's timers over its face rows (`wz_session_core::session_timers`): the one bound
 /// of every due a read waits for, each row's entries (`ReadHalf::due`) and its link's due word
 /// (`RowWord`), which a wait reads in place of the rows (`Session::timers_due_us`), lowered by
@@ -4665,7 +4642,8 @@ struct LinkCells<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 pub(super) type RowSession<L, C, Abi> =
     wz_runtime_coop::transport::RowSessionOf<FaceRec<C, L, Abi>>;
 
-/// The place in a face's row its link's session lies in while the link is placed (`RowSession`).
+/// The place in a face's row its link's session lies in while the link is placed (`RowSession`),
+/// and the place of the gates of the row's peer (`PeerRow::common`), written with the row.
 /// Written by the placing (`Session::place_link_session`, `PumpPlace::session`) and dropped by
 /// the parts that hold the link's session as they go (`PlacedActions`). Every other holder of the
 /// actions (the pump and its binding, the records, the parts' session, the record's count) reaches them, and
@@ -4678,7 +4656,10 @@ pub(super) struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
 // actions, held under the holds a counted cell's handles on them were held under (the face's read
 // slot, its send place, the session's lock); the actions and the kernel are of the session's lock
 // kind (`SessionLock`), as they were in their cell of the session's table, which every thread that
-// holds one of those reached.
+// holds one of those reached. The room of the row's gates holds words of that kind
+// (`LinkWord`): the target's atomic word wherever a thread but the program's reaches them
+// (`crate::form::UnderCoreLock`'s and `UnderFaceLocks`' holders), a cell only in the form of
+// one thread (no `threads`), whose every reader and writer of them is that thread.
 unsafe impl<V> Send for RowRoom<V> {}
 // SAFETY: as `Send`.
 unsafe impl<V> Sync for RowRoom<V> {}
@@ -6368,8 +6349,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).session).write(RowRoom::empty());
             addr_of_mut!((*at).body).write(RowRoom::empty());
             addr_of_mut!((*at).group).write(());
-            // No link is placed yet: each placing readies the gates for its own link.
-            addr_of_mut!((*at).common).write(RowCommon::new());
+            // No link is placed yet: each placing readies the gates for its own link. Written once
+            // here, for the row's life, and never dropped: the gates hold words and nothing else.
+            addr_of_mut!((*at).common).write(RowRoom::empty());
+            (*at).common.place().as_ptr().write(PeerCommon::new(0));
             #[cfg(wz_face_joins)]
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));
@@ -12965,7 +12948,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> Option<Walked> {
         // The row's receive judges each unit by the gates of the row's peer.
-        let as_rx = |rx| RowRx::of(rx, face.common.peer());
+        // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+        let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         #[cfg(not(feature = "router"))]
         let walked = read.walk_beside(input, now_ms, as_rx, |records| {
             self.hand_of(
@@ -14411,7 +14395,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = placed;
         slot.rx_mut().placed = Some(link_cell.place());
         // The row's gates are the new link's from here: nothing admitted until its Open is.
-        session.actions.reopen_peer(face.common.peer());
+        // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+        session
+            .actions
+            .reopen_peer(unsafe { face.common.place().as_ref() });
         // The face's place among the rooms is made with its link, not as the face comes up: an
         // accepting face comes up after its last answer, which its peer's open may return on.
         #[cfg(wz_on_use)]
