@@ -486,7 +486,6 @@ use standing::{FacesStanding, HeldFacts};
 // The session's declarations under the aggregates of its plan's `aggregation/*`.
 #[cfg(feature = "open-plan")]
 mod aggregation;
-use wz_session_core::session_init_params::OutboundKeyGate;
 
 #[cfg(feature = "listen")]
 mod faces_added;
@@ -14536,7 +14535,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "region-name"))]
             region: None,
             // A key is judged where it is made, so a link's session sends it as it is held.
-            key_gate: OutboundKeyGate::AsHeld,
         };
         Ok(params)
     }

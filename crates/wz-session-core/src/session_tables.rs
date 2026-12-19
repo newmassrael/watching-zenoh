@@ -1038,11 +1038,6 @@ pub struct EntityKey<Key> {
     /// names after every other holder may have let it go.
     named: Option<KeyexprHandle>,
     retraction: Retraction,
-    /// Whether the key passed the wire's pre-emit gate when the row was made: judged once there,
-    /// so the key is not walked again at each link it is announced or replayed on
-    /// (`NamedKey::check_outbound`). A build without the gate keeps no judgement.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    proven: bool,
 }
 
 impl<Key: KeyBacking> EntityKey<Key> {
@@ -5114,18 +5109,12 @@ fn admit_key<'a, P: Storage>(
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
     };
-    // A key the gate refuses is kept unproven, and each send of it judges it and refuses it as
-    // before.
-    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-    let proven = crate::keyexpr_canon::is_outbound_pico_safe(text);
     Ok(KeyAdmitted {
         key: EntityKey {
             key,
             prefix: prefix.map(|prefix| prefix.handle),
             named: named.map(|named| named.handle),
             retraction: form.retraction,
-            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-            proven,
         },
         id,
         hold,
@@ -6142,12 +6131,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .and_then(|prefix| self.keyexpr(prefix))
             .filter(|row| row.told())
             .and_then(|row| Some(Prefix::of(MappedId::new(row.id())?, text(&row.key))));
-        let named = NamedKey::under_or_whole(whole, declared)?;
-        #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
-        if key.proven {
-            return Some(named.proven());
-        }
-        Some(named)
+        NamedKey::under_or_whole(whole, declared)
     }
 
     /// `key`, which the program names by the declaration the wire calls `id` (`0` for none), as

@@ -68,7 +68,7 @@ use crate::keyexpr_match::MAX_KEYEXPR_CHUNKS;
 
 mod pass;
 
-#[cfg(any(feature = "storage-profile", test))]
+#[cfg(test)]
 use pass::ChunkShape;
 use pass::{canon_pass, write_canonical, FormOut};
 pub use pass::{KeyexprCanonError, KeyexprDialect};
@@ -156,13 +156,13 @@ pub fn canonize_keyexpr_as<P: Storage>(
 
 /// The verdict [`canonize_keyexpr_in`] gives `input`, without the canonical form: the same
 /// refusal, of the same kind, for the same text, and `Ok` where it would canonize. Nothing is
-/// written, so a caller that needs only the verdict (an outbound declaration's check) holds no
+/// written, so a caller that needs only the verdict holds no
 /// buffer and allocates nothing on any profile.
 pub fn canon_verdict(input: &str, dialect: KeyexprDialect) -> Result<(), KeyexprCanonError> {
     if is_plain_canon(input) {
         return Ok(());
     }
-    verdict_walk(input, dialect).map(|_| ())
+    verdict_walk(input, dialect)
 }
 
 /// Whether `input` is a text of literal chunks that is its own canonical form, read in one pass
@@ -194,15 +194,13 @@ fn is_plain_canon(input: &str) -> bool {
     in_chunk && chunks <= chunk_bound::<Profile>()
 }
 
-/// The pass [`canon_verdict`] runs, writing nothing: its reader, with what it followed on the
-/// way, or the refusal that stopped it.
-fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<OfText<'_>, KeyexprCanonError> {
+/// The pass [`canon_verdict`] runs, writing nothing.
+fn verdict_walk(input: &str, dialect: KeyexprDialect) -> Result<(), KeyexprCanonError> {
     if exceeds_byte_bound::<Profile, { caps::MAX_KEYEXPR_BYTES }>(input) {
         return Err(KeyexprCanonError::ExceedsCapacity);
     }
     let mut read = OfText::new(input.as_bytes(), None);
-    canon_pass(&mut read, dialect, chunk_bound::<Profile>())?;
-    Ok(read)
+    canon_pass(&mut read, dialect, chunk_bound::<Profile>())
 }
 
 /// Whether `input` is already the canonical form `dialect` writes: what comparing
@@ -525,12 +523,6 @@ struct OfText<'t> {
     /// The bytes of the form so far, each the held bytes' own at its place where some are held.
     len: usize,
     against: Option<&'t [u8]>,
-    /// The bytes of the chunk read so far.
-    #[cfg(feature = "storage-profile")]
-    chunk_len: usize,
-    /// zenoh-pico's abort, followed over the chunks read so far.
-    #[cfg(feature = "storage-profile")]
-    pico_abort: PicoAbortWatch,
 }
 
 impl<'t> OfText<'t> {
@@ -540,10 +532,6 @@ impl<'t> OfText<'t> {
             at: 0,
             len: 0,
             against,
-            #[cfg(feature = "storage-profile")]
-            chunk_len: 0,
-            #[cfg(feature = "storage-profile")]
-            pico_abort: PicoAbortWatch::START,
         }
     }
 
@@ -564,20 +552,7 @@ impl FormOut for OfText<'_> {
     fn read(&mut self) -> Option<u8> {
         let byte = *self.text.get(self.at)?;
         self.at = self.at.saturating_add(1);
-        #[cfg(feature = "storage-profile")]
-        if byte != b'/' {
-            self.chunk_len = self.chunk_len.saturating_add(1);
-        }
         Some(byte)
-    }
-
-    #[cfg(feature = "storage-profile")]
-    fn settle(&mut self, ended: Option<ChunkShape>) -> bool {
-        if let Some(shape) = ended {
-            self.pico_abort = self.pico_abort.see(shape, self.chunk_len);
-            self.chunk_len = 0;
-        }
-        true
     }
 
     fn keep(&mut self) -> bool {
@@ -954,341 +929,6 @@ pub fn validate_keyexpr(text: &str) -> Result<(), KeyexprRefusal> {
         return refuse(chunk, bytes.len(), Fault::EmptyChunk);
     }
     Ok(())
-}
-
-// ──────────────────────────────────────────────────────────────────
-// R300 — outbound-side gate guarding zenoh-pico bug #3 (SIGABRT)
-//
-// R311gb (Track 2) — this whole section stays `alloc`-gated: it guards
-// the outbound DECLARE *wire emit* path (consumed by the AP-only
-// `session_glue` send-declare builders), which is AP-retention per the
-// Track 2 borrow boundary. Only the inbound canon core above is
-// no-alloc.
-// ──────────────────────────────────────────────────────────────────
-
-#[cfg(feature = "alloc")]
-use alloc::string::String;
-
-/// The text an outbound-keyexpr refusal quotes ([`OutboundKeyexprError`]): a `String`
-/// on the heap profile, and on a build with no allocator a text of
-/// `DIAGNOSTIC_TEXT_BYTES`. It is DIAGNOSTIC: what a person reads in the refusal's
-/// message, never a value anything acts on, so a quote longer than the bound is cut at
-/// a character boundary rather than refused. The bound is small because the refusal
-/// is returned by value, and a keyexpr's whole 256 bytes twice would make every
-/// `Result` that can carry it large.
-#[cfg(feature = "alloc")]
-pub type DiagnosticText = String;
-/// See the heap form of this alias.
-#[cfg(all(feature = "storage-profile", not(feature = "alloc")))]
-pub type DiagnosticText = heapless::String<DIAGNOSTIC_TEXT_BYTES>;
-
-/// How much of a keyexpr a refusal quotes on a build with no allocator.
-#[cfg(all(feature = "storage-profile", not(feature = "alloc")))]
-pub const DIAGNOSTIC_TEXT_BYTES: usize = 48;
-
-/// `text` as a [`DiagnosticText`], or the empty text when the heap has no room for the copy: the
-/// refusal that quotes it stands without the quote, and a full heap never ends the program here.
-#[cfg(feature = "alloc")]
-fn diagnostic_text(text: &str) -> DiagnosticText {
-    let mut out = DiagnosticText::new();
-    // Refused, `out` is left empty, which is the answer.
-    let _ = crate::bounded::push_heap_text(&mut out, text);
-    out
-}
-
-/// `text` as a [`DiagnosticText`], cut at the last character boundary that fits.
-#[cfg(all(feature = "storage-profile", not(feature = "alloc")))]
-fn diagnostic_text(text: &str) -> DiagnosticText {
-    let mut end = text.len().min(DIAGNOSTIC_TEXT_BYTES);
-    // 0 is a boundary, so the walk stops there at the latest.
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    let mut out = DiagnosticText::new();
-    // Cannot fail: `end` is at most the capacity.
-    let _ = out.push_str(text.get(..end).unwrap_or_default());
-    out
-}
-
-/// Errors returned by [`check_outbound_keyexpr_pico_safe`] when an
-/// outbound DECLARE-side keyexpr (after mapping-table reconstruction)
-/// would either fail the structural canon or trip a known buggy
-/// zenoh-pico canon path on the receive side.
-///
-/// ## Scope
-///
-/// This error type sits one layer above [`KeyexprCanonError`]:
-///
-/// * [`KeyexprCanonError`] is the faithful mirror of zenoh-pico's
-///   `zp_keyexpr_canon_status_t` — "what does pico's canon reject".
-/// * [`OutboundKeyexprError`] adds a wz-side defensive variant
-///   ([`OutboundKeyexprError::PicoBugThreeFamily`]) that detects
-///   keyexpr shapes pico's canon ACCEPTS structurally but then
-///   CRASHES on at canonical rewrite time (R299 fixture documented
-///   bug #3 — `vendor/zenoh-pico/src/session/keyexpr.c:340`
-///   `assert(false)` SIGABRT).
-///
-/// The gate is NARROW (R300 scope): only the SIGABRT-prone shape
-/// (`** chunk` + literal chunk(s) + `*`-shape chunk) is rejected.
-/// The wire-interop-drift shapes (R299 bug #1 / bug #2 — wrong
-/// output but no crash) remain allowed; rejecting those is the
-/// architectural carry \[R299 #3\] that requires a separate decision
-/// round.
-///
-/// ## Where the SIGABRT comes from
-///
-/// pico's `__zp_canon_prefix` case-1 branch (single-byte chunk that
-/// is NOT `*` while `in_big_wild = true`) takes the
-/// `else { advance; continue; }` path which SKIPS the post-walk
-/// `in_big_wild = false` reset. A subsequent `*`-shape chunk then
-/// re-enters case-1 with stale `in_big_wild` and returns
-/// `SINGLE_STAR_AFTER_DOUBLE_STAR` with `*len` pointing at the `/`
-/// between the literal and the `*`. Main canonize then fails the
-/// `chunk_end - reader == 2` precondition and triggers
-/// `assert(false)`, aborting the receiving process via SIGABRT.
-///
-/// R311y544 — this paragraph used to say the trigger fires on
-/// multi-char literals as well (`**/foo/*`, `**/abc/*/def`), citing
-/// the R299 fixture `canon_known_pico_anomaly_double_star_literal_star_aborts`
-/// as empirical. That fixture never called pico on them; it says in so
-/// many words that it cannot, because an in-process abort would take
-/// the test binary with it. A SUBPROCESS can, and does
-/// (`layer3_keyexpr_canon::canon_pico_abort_family_is_single_byte_chunks_only_measured`):
-/// a real `_z_keyexpr_canonize` canonizes both of those to themselves.
-///
-/// Only a chunk of length ONE holds the window open, because
-/// `case 1:` (`keyexpr.c:130-138`) is the only branch that reaches the
-/// reset-skipping `else { advance; continue; }`. Anything longer falls
-/// through to the char-walk and runs `in_big_wild = false`
-/// (`keyexpr.c:206`). The window must ALSO have at least one
-/// intervening chunk: with the closer adjacent to the `**`, pico's
-/// `pos - 3` offset addresses the `**` chunk correctly and the result
-/// is bug #1 (wrong output) rather than an abort.
-#[cfg(feature = "storage-profile")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutboundKeyexprError {
-    /// Input failed the structural keyexpr grammar (empty chunk,
-    /// reserved character, unbound `$`, bare `*` mid-chunk, …). The
-    /// inner [`KeyexprCanonError`] carries the specific
-    /// pico-`zp_keyexpr_canon_status_t` mirror code.
-    NotCanonical(KeyexprCanonError),
-    /// Input would crash zenoh-pico's `_z_keyexpr_canonize` on the
-    /// receive side via SIGABRT (R299 bug #3 family). The shape is
-    /// `** chunk` followed by at least one non-`*`-shape chunk
-    /// followed by a `*`-shape chunk (single `*`, `**`, or any
-    /// `$*`-only run that canonizes to `*`).
-    PicoBugThreeFamily {
-        /// The full input keyexpr (post mapping-table
-        /// reconstruction), preserved verbatim for diagnostics.
-        keyexpr: DiagnosticText,
-        /// The trailing `*`-shape chunk that closed the bug window.
-        offending_chunk: DiagnosticText,
-    },
-}
-
-#[cfg(feature = "storage-profile")]
-impl fmt::Display for OutboundKeyexprError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotCanonical(inner) => {
-                write!(f, "outbound keyexpr non-canonical: {inner}")
-            }
-            Self::PicoBugThreeFamily {
-                keyexpr,
-                offending_chunk,
-            } => write!(
-                f,
-                "outbound keyexpr `{keyexpr}` would crash zenoh-pico via \
-                 SIGABRT (R299 bug #3 — `**` chunk followed by literal \
-                 then `*`-shape chunk `{offending_chunk}`)"
-            ),
-        }
-    }
-}
-
-#[cfg(feature = "storage-profile")]
-impl core::error::Error for OutboundKeyexprError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::NotCanonical(inner) => Some(inner),
-            Self::PicoBugThreeFamily { .. } => None,
-        }
-    }
-}
-
-/// Check whether an outbound DECLARE-side keyexpr is safe to send to
-/// a zenoh-pico peer.
-///
-/// Returns `Ok(())` when the input is both structurally canonical
-/// (per [`canonize_keyexpr`]) and outside the R299-documented
-/// SIGABRT pattern family. Returns
-/// [`OutboundKeyexprError::NotCanonical`] when the input violates
-/// the keyexpr grammar, and
-/// [`OutboundKeyexprError::PicoBugThreeFamily`] when the input would
-/// trigger the receive-side `assert(false)` at
-/// `vendor/zenoh-pico/src/session/keyexpr.c:340`.
-///
-/// The input is expected to be the FULL reconstructed keyexpr — the
-/// caller (e.g. `crate::session_glue::SessionLinkActions` outbound
-/// DECLARE paths) must resolve `(mapping_id, suffix)` to a literal
-/// before invoking this check; otherwise a cross-boundary bug #3
-/// pattern (prefix=`"**"` + suffix=`"/c/*"`) slips through.
-///
-/// # Examples
-///
-/// ```
-/// use wz_session_core::keyexpr_canon::{
-///     check_outbound_keyexpr_pico_safe, OutboundKeyexprError,
-/// };
-///
-/// // Safe — no `**` chunk.
-/// assert!(check_outbound_keyexpr_pico_safe("home/temp").is_ok());
-///
-/// // Safe — `**` directly followed by `*` (R299 bug #1, no crash;
-/// // wire-interop drift deferred to architectural carry R299 #3).
-/// assert!(check_outbound_keyexpr_pico_safe("**/*").is_ok());
-///
-/// // Reject — `**` + literal + `*` (R299 bug #3, SIGABRT on pico).
-/// assert!(matches!(
-///     check_outbound_keyexpr_pico_safe("**/c/*"),
-///     Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-/// ));
-/// ```
-// Out of line: what makes a refusal's text is laid out here and not at each caller.
-#[cfg(feature = "storage-profile")]
-#[inline(never)]
-pub fn check_outbound_keyexpr_pico_safe(input: &str) -> Result<(), OutboundKeyexprError> {
-    if is_outbound_pico_safe(input) {
-        return Ok(());
-    }
-    outbound_walked(input)
-}
-
-/// Whether [`check_outbound_keyexpr_pico_safe`] answers `Ok` for `input`: the same verdict for a
-/// caller that tells no one why, with no refusal's text made to be dropped.
-// Out of line: every door and the tables ask it.
-#[cfg(feature = "storage-profile")]
-#[inline(never)]
-pub fn is_outbound_pico_safe(input: &str) -> bool {
-    is_plain_canon(input) || matches!(offending_chunk(input), Ok(None))
-}
-
-/// [`check_outbound_keyexpr_pico_safe`] as the pass answers it, for any text.
-#[cfg(feature = "storage-profile")]
-fn outbound_walked(input: &str) -> Result<(), OutboundKeyexprError> {
-    match offending_chunk(input).map_err(OutboundKeyexprError::NotCanonical)? {
-        Some(offending) => Err(OutboundKeyexprError::PicoBugThreeFamily {
-            keyexpr: diagnostic_text(input),
-            offending_chunk: diagnostic_text(offending),
-        }),
-        None => Ok(()),
-    }
-}
-
-/// The chunk of `input` zenoh-pico's rewrite aborts on, or the refusal of a text not in canon
-/// form.
-// Out of line: the check that quotes its refusal and the one that answers yes or no walk the text
-// through this one body.
-#[cfg(feature = "storage-profile")]
-#[inline(never)]
-fn offending_chunk(input: &str) -> Result<Option<&'static str>, KeyexprCanonError> {
-    // The structural verdict and the abort shape are read in one walk of the text. The verdict
-    // comes first: the wire emit path uses the raw suffix verbatim (R300 NARROW scope; pre-emit
-    // canonization is the R299 carry #3 architectural decision), so no canonical form is built
-    // and the check allocates nothing.
-    match verdict_walk(input, KeyexprDialect::Pico)?.pico_abort {
-        PicoAbortWatch::Aborts(offending) => Ok(Some(offending)),
-        PicoAbortWatch::Open { .. } | PicoAbortWatch::Safe => Ok(None),
-    }
-}
-
-/// The bug #3 family, followed a chunk at a time as the pass judges each one: a direct
-/// model of pico's `__zp_canon_prefix` chunk loop
-/// (`vendor/zenoh-pico/src/session/keyexpr.c:121-209`), because that loop is what decides
-/// whether the abort fires.
-///
-/// ONLY a chunk of length 1 keeps the window open. pico reaches the reset-skipping
-/// `else { advance; continue; }` exclusively from `case 1:` (`keyexpr.c:130-138`); every chunk
-/// of length >= 2 that is not `**` falls through to the char-walk and runs
-/// `in_big_wild = false` (`keyexpr.c:206`). R311y544 measured this rather than reading it:
-/// `layer3_keyexpr_canon::canon_pico_abort_family_is_single_byte_chunks_only_measured` runs the
-/// real `_z_keyexpr_canonize` in a subprocess and pins the outcome for each shape, including the
-/// `**/ab/*` vs `**/a/*` boundary; `**/foo/*` and `**/abc/*/def` canonize to themselves on a
-/// real pico.
-///
-/// The closer must be an exact `*` or `**`. A `$*`-shape closer takes pico's LONE_DOLLAR_STAR
-/// branch, whose offset addresses the `$*` chunk itself, so it cannot trip the assert
-/// (measured: `**/c/$*` returns `**/c/*`).
-///
-/// The model stops at the first chunk for which pico's loop leaves `Z_KEYEXPR_CANON_SUCCESS`,
-/// because that is where `__zp_canon_prefix` returns. Past that point control is in the rewrite
-/// loop (`keyexpr.c:342-422`), which carries no assert, so nothing later in the keyexpr can
-/// abort.
-#[cfg(feature = "storage-profile")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PicoAbortWatch {
-    /// pico's loop is still running.
-    Open {
-        /// pico's `in_big_wild`, set by a `**` chunk.
-        big_wild: bool,
-        /// Whether a chunk has passed since that `**` while the window stayed open. It is
-        /// what separates an ABORT from bug #1: pico's rewrite offset is `pos(closer) - 3`,
-        /// which addresses the `**` chunk exactly when the closer is adjacent to it, and lands
-        /// mid-keyexpr otherwise (`keyexpr.c:132` / `:147` vs the `chunk_end - reader == 2`
-        /// precondition at `:330`).
-        intervening: bool,
-    },
-    /// pico's loop returned on a chunk that does not abort.
-    Safe,
-    /// pico's loop returns on this closer and the rewrite aborts.
-    Aborts(&'static str),
-}
-
-#[cfg(feature = "storage-profile")]
-impl PicoAbortWatch {
-    const START: Self = Self::Open {
-        big_wild: false,
-        intervening: false,
-    };
-
-    /// The watch once pico's loop has read one more chunk, of `shape` and `len` bytes as the
-    /// text holds it.
-    fn see(self, shape: ChunkShape, len: usize) -> Self {
-        let Self::Open {
-            big_wild,
-            intervening,
-        } = self
-        else {
-            return self;
-        };
-        match shape {
-            // SINGLE_STAR_AFTER_DOUBLE_STAR or DOUBLE_STAR_AFTER_DOUBLE_STAR: the loop ends here.
-            ChunkShape::SingleStar | ChunkShape::DoubleStar if big_wild => {
-                if !intervening {
-                    Self::Safe
-                } else if shape == ChunkShape::DoubleStar {
-                    Self::Aborts("**")
-                } else {
-                    Self::Aborts("*")
-                }
-            }
-            ChunkShape::DoubleStar => Self::Open {
-                big_wild: true,
-                intervening: false,
-            },
-            // pico's `case 1:` else-branch with the window closed: nothing to carry.
-            ChunkShape::SingleStar => self,
-            // LONE_DOLLAR_STAR, whose offset addresses this chunk itself.
-            ChunkShape::LoneDollarStar => Self::Safe,
-            // pico's `case 1:`: advance without resetting the window.
-            ChunkShape::Mixed if len == 1 => Self::Open {
-                big_wild,
-                intervening: big_wild,
-            },
-            // Any longer chunk reaches the char-walk, which resets it.
-            ChunkShape::Mixed => Self::START,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1770,8 +1410,6 @@ mod tests {
         use alloc::borrow::ToOwned;
         use alloc::string::String;
 
-        #[cfg(feature = "storage-profile")]
-        use super::super::PicoAbortWatch;
         use super::super::{
             caps, exceeds_byte_bound, write_bytes, BoundedString, ChunkShape, KeyexprCanonError,
             KeyexprDialect, Profile, Storage, MAX_KEYEXPR_CHUNKS,
@@ -1884,8 +1522,7 @@ mod tests {
         ///
         /// Every writer of the form steps this one walk (the canonizer, the verdict, the canon check,
         /// the writer into a caller's buffer and the writer over the text itself), so no two of them
-        /// can disagree on a text, and the outbound check reads the chunks it judges from the same
-        /// walk. It holds places and counts and no borrow of the text, which it is handed at each step.
+        /// can disagree on a text. It holds places and counts and no borrow of the text, which it is handed at each step.
         ///
         /// The form never grows: each chunk written stands for a chunk read that is at least as long,
         /// and each `/` for a `/` read. So when a piece is handed out, everything written before it
@@ -1923,9 +1560,6 @@ mod tests {
             singles: usize,
             double: bool,
             step: Step,
-            /// What a zenoh-pico canonizer would do with the chunks read so far.
-            #[cfg(feature = "storage-profile")]
-            pub(super) pico_abort: PicoAbortWatch,
         }
 
         impl CanonWalk {
@@ -1938,8 +1572,6 @@ mod tests {
                     singles: 0,
                     double: false,
                     step: Step::Read,
-                    #[cfg(feature = "storage-profile")]
-                    pico_abort: PicoAbortWatch::START,
                 }
             }
 
@@ -1982,11 +1614,6 @@ mod tests {
                                 Ok(shape) => shape,
                                 Err(refused) => return Some(Err(refused)),
                             };
-                            #[cfg(feature = "storage-profile")]
-                            {
-                                self.pico_abort =
-                                    self.pico_abort.see(shape, end.saturating_sub(start));
-                            }
                             // The ONE case the two dialects split on — see [`KeyexprDialect`]: pico ends
                             // the wild run at a `$*` chunk and writes `*` after whatever the run held;
                             // zenoh-c folds it into the run.
@@ -2668,7 +2295,7 @@ mod tests {
 
     /// The pass writes what the walk wrote on `text`, form and refusal and the refusal's kind,
     /// through every writer, in both dialects: the canonizer on a policy with no bound and on one
-    /// with both bounds, the canon check, the verdict (and the pico abort it reads), the writer
+    /// with both bounds, the canon check, the verdict, the writer
     /// into rooms of the text's length, half of it and three bytes, the writer of the text cut
     /// into three parts at `cuts`, and the writer over the text.
     #[cfg(feature = "alloc")]
@@ -2694,15 +2321,9 @@ mod tests {
                 "the canon check, {label}"
             );
             assert_eq!(
-                verdict_walk(text, dialect).map(|_| ()),
+                verdict_walk(text, dialect),
                 old::verdict(text, dialect).map(|_| ()),
                 "the verdict, {label}"
-            );
-            #[cfg(feature = "storage-profile")]
-            assert_eq!(
-                verdict_walk(text, dialect).map(|pass| pass.pico_abort),
-                old::verdict(text, dialect).map(|walk| walk.pico_abort),
-                "the pico abort, {label}"
             );
             for room in [bytes.len(), bytes.len() / 2, 3] {
                 let mut new_room = vec![0u8; room];
@@ -2828,7 +2449,7 @@ mod tests {
     }
 
     /// The verdict is the canonizer's, refusal kind included, on every text the walk is held to,
-    /// in both dialects: the outbound check that asks it refuses exactly what a canonize refuses.
+    /// in both dialects.
     #[cfg(feature = "alloc")]
     #[test]
     fn the_verdict_is_the_canonizers_without_the_output() {
@@ -2917,8 +2538,8 @@ mod tests {
         assert!(canon > 0);
     }
 
-    /// Each judgement of a text answers as the walk answers it, in both dialects: the canon check,
-    /// the verdict and the outbound check. A text the one pass takes the walk finds canonical and
+    /// Each judgement of a text answers as the walk answers it, in both dialects: the canon check
+    /// and the verdict. A text the one pass takes the walk finds canonical and
     /// keeps as it is; any other is the walk's to judge. Turned red by a pass that takes an empty
     /// chunk (`a//b`), a `*` or a `$` as a literal byte, or that drops the chunk bound (the corpus
     /// holds texts at and past it).
@@ -2940,22 +2561,10 @@ mod tests {
                 );
                 assert_eq!(
                     canon_verdict(text, dialect),
-                    verdict_walk(text, dialect).map(|_| ()),
+                    verdict_walk(text, dialect),
                     "{text:?} {dialect:?}"
                 );
             }
-            #[cfg(feature = "storage-profile")]
-            assert_eq!(
-                check_outbound_keyexpr_pico_safe(text),
-                outbound_walked(text),
-                "{text:?}"
-            );
-            #[cfg(feature = "storage-profile")]
-            assert_eq!(
-                is_outbound_pico_safe(text),
-                outbound_walked(text).is_ok(),
-                "{text:?}"
-            );
             if taken {
                 plain = plain.saturating_add(1);
             } else {
@@ -3234,309 +2843,6 @@ mod tests {
             let twice = canonize_keyexpr(once.as_str()).unwrap();
             assert_eq!(twice.as_str(), once.as_str(), "{text}");
         }
-    }
-
-    // ── R300 — check_outbound_keyexpr_pico_safe ────────────────
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_safe_for_canonical_literal_keyexpr() {
-        assert!(check_outbound_keyexpr_pico_safe("home/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("a/b/c").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("liveliness/devA").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_safe_for_canonical_wildcard_keyexpr() {
-        assert!(check_outbound_keyexpr_pico_safe("home/*/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("home/**").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("home/**/temp").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_safe_for_bug_one_family_immediate_star_after_double_star() {
-        // R299 bug #1 patterns — pico canon produces wrong output
-        // (`*/**` etc.) but does NOT SIGABRT. R300 NARROW scope
-        // allows these; wire-interop drift is the R299 carry #3
-        // architectural decision.
-        assert!(check_outbound_keyexpr_pico_safe("**/*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("home/**/*/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/$*/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/$*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/**").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_rejects_bug_three_family_double_star_literal_star() {
-        // R299 bug #3 — `**` + SINGLE-BYTE chunk(s) + `*`-shape chunk.
-        // Pico SIGABRTs on receive canonize; R300 rejects pre-emit.
-        //
-        // R311y544 removed `**/foo/*` and `**/abc/*/def` from this list.
-        // They were here on the strength of the word "empirically" in
-        // this module's doc, and the fixture it cited never called pico
-        // on them. A subprocess probe does, and a real
-        // `_z_keyexpr_canonize` canonizes both to themselves — a
-        // multi-byte chunk reaches pico's char-walk, which resets
-        // `in_big_wild`. They now live in
-        // `outbound_allows_multi_byte_chunk_after_double_star` below.
-        let cases = [("**/c/*", "*"), ("**/a/b/*", "*")];
-        for (input, expected_offending) in cases {
-            match check_outbound_keyexpr_pico_safe(input) {
-                Err(OutboundKeyexprError::PicoBugThreeFamily {
-                    keyexpr,
-                    offending_chunk,
-                }) => {
-                    assert_eq!(keyexpr, input, "keyexpr field mismatch for `{}`", input);
-                    assert_eq!(
-                        offending_chunk, expected_offending,
-                        "offending_chunk mismatch for `{}`",
-                        input,
-                    );
-                }
-                other => panic!(
-                    "expected PicoBugThreeFamily for `{}`, got {:?}",
-                    input, other
-                ),
-            }
-        }
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_rejects_bug_three_family_with_dsl_or_double_star_trailing() {
-        // Bug #3 also fires when the closer is `**` rather than `*` —
-        // pico's DOUBLE_STAR_AFTER_DOUBLE_STAR takes the same rewrite
-        // path with the same off-by-a-chunk offset.
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/c/**"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        // A `$*`-shape closer does NOT. R311y544 measured it: pico
-        // takes the LONE_DOLLAR_STAR branch, whose offset addresses the
-        // `$*` chunk itself, so the `chunk_end - reader == 2`
-        // precondition holds and no assert fires — `**/c/$*` comes back
-        // as `**/c/*`. Refusing it was a false positive.
-        assert!(check_outbound_keyexpr_pico_safe("**/c/$*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/c/$*$*").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_allows_multi_byte_chunk_after_double_star() {
-        // R311y544 — the half of the gate that was wrong, and the
-        // reason it mattered: `<base>/@adv/pub/**` for a `**`-tailed
-        // base is exactly this shape, and refusing it disabled the
-        // advanced subscriber's entire recovery plane for upstream's
-        // own default keyexpr.
-        //
-        // Only pico's `case 1:` (chunk length 1) skips the
-        // `in_big_wild = false` reset. Every chunk of length >= 2 that
-        // is not `**` falls through to the char-walk and closes the
-        // window. Measured, not read, by
-        // `layer3_keyexpr_canon::canon_pico_abort_family_is_single_byte_chunks_only_measured`.
-        assert!(check_outbound_keyexpr_pico_safe("**/foo/*").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/abc/*/def").is_ok());
-        // The boundary: two bytes is already enough.
-        assert!(check_outbound_keyexpr_pico_safe("**/ab/*").is_ok());
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/*"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        // An opened window is CLOSED again by a later long chunk.
-        assert!(check_outbound_keyexpr_pico_safe("**/a/foo/*").is_ok());
-        // The three derived `@adv` channels for a `**`-tailed base.
-        assert!(check_outbound_keyexpr_pico_safe("demo/example/**/@adv/pub/**").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("demo/example/**/@adv/**").is_ok());
-        assert!(
-            check_outbound_keyexpr_pico_safe("demo/example/**/@adv/*/a0b1c2d3e4f5/1/**").is_ok()
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_rejects_structurally_invalid_keyexpr() {
-        // Grammar violations pass through to NotCanonical. The
-        // inner KeyexprCanonError variant mirrors pico's
-        // zp_keyexpr_canon_status_t.
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("home//temp"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::EmptyChunk,
-            )),
-        );
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("home/foo?bar"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::ContainsSharpOrQmark,
-            )),
-        );
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("home/foo$"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::ContainsUnboundDollar,
-            )),
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_mixed_chunk_after_double_star_closes_the_bug_window() {
-        // A Mixed chunk (literal + `$*` + literal) is NOT star-shape,
-        // and it is longer than one byte, so on pico it reaches the
-        // char-walk and CLOSES the window rather than holding it open.
-        // R311y544 renamed and corrected this test: it previously
-        // asserted the opposite for `**/foo$*bar/*`, which a real pico
-        // canonizes to itself.
-        assert!(check_outbound_keyexpr_pico_safe("**/foo$*bar").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/foo$*bar/temp").is_ok());
-        assert!(check_outbound_keyexpr_pico_safe("**/foo$*bar/*").is_ok());
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn outbound_conservatively_rejects_double_star_after_literal_segment() {
-        // A `**` closer aborts as surely as a `*` one, so these stay
-        // rejected — but they are now rejected on a MEASUREMENT rather
-        // than on conservatism. This comment used to end "narrowing
-        // this false-positive zone ... is a future round, pending an
-        // empirical fork-based pico abort probe"; R311y544 built that
-        // probe (`probe_pico_canon`, a subprocess rather than a fork)
-        // and did the narrowing. What survives here is the part the
-        // probe CONFIRMED: a single-byte chunk between the `**` and
-        // the closer really does hold pico's window open.
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/**"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/**/b"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/a/**/b/*"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. }),
-        ));
-    }
-
-    /// The outbound check as it was written before it read the text once: the canon verdict,
-    /// then a second walk of the raw chunks split at `/`. Kept as the oracle the one walk is
-    /// held to.
-    #[cfg(feature = "alloc")]
-    fn reference_outbound(input: &str) -> Result<(), OutboundKeyexprError> {
-        canonize_keyexpr_in(input, KeyexprDialect::Pico)
-            .map_err(OutboundKeyexprError::NotCanonical)?;
-        let star_run =
-            |chunk: &str| !chunk.is_empty() && chunk.as_bytes().chunks(2).all(|t| t == b"$*");
-        let mut big_wild_open = false;
-        let mut intervening = false;
-        for chunk in input.split('/') {
-            let abort = |offending: &str| {
-                Err(OutboundKeyexprError::PicoBugThreeFamily {
-                    keyexpr: input.to_owned(),
-                    offending_chunk: offending.to_owned(),
-                })
-            };
-            if chunk == "**" {
-                if big_wild_open {
-                    return if intervening { abort(chunk) } else { Ok(()) };
-                }
-                big_wild_open = true;
-                intervening = false;
-            } else if chunk == "*" {
-                if big_wild_open {
-                    return if intervening { abort(chunk) } else { Ok(()) };
-                }
-            } else if star_run(chunk) {
-                return Ok(());
-            } else if chunk.len() == 1 {
-                intervening = big_wild_open;
-            } else {
-                big_wild_open = false;
-                intervening = false;
-            }
-        }
-        Ok(())
-    }
-
-    /// The outbound check that reads the text once answers what the canon verdict followed by a
-    /// split walk of the raw chunks answered, refusal and offending chunk included, on every text
-    /// the canon walk is held to and on the abort shapes with longer chunks.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_outbound_check_in_one_walk_agrees_with_the_two_walks() {
-        let agree = |text: &str| {
-            assert_eq!(
-                check_outbound_keyexpr_pico_safe(text),
-                reference_outbound(text),
-                "{text:?}"
-            );
-        };
-        for text in [
-            "**/a/$*$*/*",
-            "**/ab/a/*",
-            "x/**/a/b/c/**",
-            "**/a$*b/a/*",
-            "**/a/*/b/**",
-            "**/a/**/a/*",
-        ] {
-            agree(text);
-        }
-        for text in canon_corpus() {
-            agree(&text);
-        }
-        walk_alphabet(agree);
-        // The alphabet reaches the abort shape, so the agreement covers it.
-        let mut aborts = 0usize;
-        walk_alphabet(|text| {
-            aborts += usize::from(matches!(
-                check_outbound_keyexpr_pico_safe(text),
-                Err(OutboundKeyexprError::PicoBugThreeFamily { .. })
-            ));
-        });
-        assert!(aborts > 0);
-    }
-
-    /// A grammar fault behind the abort shape is the refusal the check gives: the whole text is
-    /// judged before the shape is. Turned red by a check that answers from the abort shape as
-    /// soon as it is read.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_grammar_fault_behind_the_abort_shape_is_the_refusal() {
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("**/c/*/b?"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::ContainsSharpOrQmark,
-            )),
-        );
-        assert_eq!(
-            check_outbound_keyexpr_pico_safe("**/c/**/b//d"),
-            Err(OutboundKeyexprError::NotCanonical(
-                KeyexprCanonError::EmptyChunk,
-            )),
-        );
-        // Control: the same shape with no fault behind it is the abort.
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/c/*/b"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. })
-        ));
-    }
-
-    /// The chunks the abort shape is read from are the shapes the canon walk judges: a run of
-    /// `$*` is a lone `$*`, which ends pico's loop, and a chunk with a `$*` and a literal is
-    /// a longer chunk, which closes the window.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_abort_shape_reads_a_dollar_star_run_as_one_chunk_shape() {
-        assert_eq!(check_outbound_keyexpr_pico_safe("**/c/$*$*$*/*"), Ok(()));
-        assert_eq!(check_outbound_keyexpr_pico_safe("**/c/$*x/*"), Ok(()));
-        assert!(matches!(
-            check_outbound_keyexpr_pico_safe("**/c/d/*"),
-            Err(OutboundKeyexprError::PicoBugThreeFamily { .. })
-        ));
     }
 
     // ── The validator ──

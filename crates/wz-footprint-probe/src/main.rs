@@ -23,8 +23,8 @@ use wz::runtime_tokio::session::{
     QueryOptions, QueryableOptions, SubscribeOptions, TokioSession,
 };
 use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal, EntropySource, KeepAliveConf, OsEntropy, OutboundKeyGate,
-    SessionInitParams, SessionTimeouts, SessionZid, SigningKey, TxQueueConf, WhatAmI,
+    drive_session_until_terminal, EntropySource, KeepAliveConf, OsEntropy, SessionInitParams,
+    SessionTimeouts, SessionZid, SigningKey, TxQueueConf, WhatAmI,
 };
 use wz::runtime_tokio::session_open::{
     dial_endpoint, initiate_and_open_session, DialConfig, DEFAULT_OPEN_TICK_MS,
@@ -93,7 +93,6 @@ fn client_params(zid: SessionZid, policy: SessionPolicy) -> Result<SessionInitPa
         cookie_signing_key,
         region: None,
         // Every key is sent as the program holds it, judged where it was made.
-        key_gate: OutboundKeyGate::AsHeld,
     })
 }
 

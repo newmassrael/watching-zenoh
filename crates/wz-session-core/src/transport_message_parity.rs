@@ -101,7 +101,6 @@ fn init_params(whatami: WhatAmI, zid: &[u8], lease_ms: u64) -> SessionInitParams
         policy: crate::policy::SessionPolicy::defaults(),
         limits: crate::limits::SessionLimits::BUILD,
         region: None,
-        key_gate: crate::session_init_params::OutboundKeyGate::Canon,
     }
 }
 

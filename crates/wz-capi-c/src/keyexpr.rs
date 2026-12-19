@@ -348,7 +348,7 @@ unsafe fn substr(s: *const c_char, len: usize) -> Option<&'static str> {
 /// reserved character, bare star mid-chunk — where wz's typed errors would
 /// naturally have mapped onto distinct ones. A drop-in that returned `-2`
 /// would break a caller comparing against `Z_EINVAL`.
-fn canonize(text: &str) -> Result<String, ZResult> {
+pub(crate) fn canonize(text: &str) -> Result<String, ZResult> {
     wz_session_core::keyexpr_canon::canonize_keyexpr_in(
         text,
         wz_session_core::keyexpr_canon::KeyexprDialect::ZenohC,

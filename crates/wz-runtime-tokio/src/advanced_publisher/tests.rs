@@ -916,8 +916,8 @@ fn a_miss_detection_request_overrides_the_sequencing_the_caller_named() {
 /// disagreement rather than removed it.
 ///
 /// The three bases violate the chunk grammar three different ways, so what
-/// refuses them is the seam's own checker rather than one hard-coded
-/// character. A fourth case below is CANONICAL and still unsafe, which is
+/// refuses them is the grammar's own checker rather than one hard-coded
+/// character. A fourth keeps the grammar and is not in canon form, which is
 /// what pins the checker's identity rather than merely its effect.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 #[tokio::test]
@@ -988,59 +988,17 @@ async fn an_ill_formed_adv_keyexpr_is_refused_at_declare_in_every_configuration(
         "a well-formed base stays declarable on the detection arm"
     );
 
-    // THE ARM THAT CAUGHT THIS CHECK'S OWN FIRST DRAFT, and the reason it is
-    // a separate case rather than a fourth string in the loop above: it is
-    // CANONICAL. `demo/**/c/*` parses fine, so a canon-only predicate
-    // accepts it — and MEASURED, the first draft of this check did exactly
-    // that while the detection arm refused with
-    // `PicoBugThreeFamily { offending_chunk: "*" }`. The defect this test
-    // exists to pin had survived inside a narrower band.
-    //
-    // ⚠ WHAT THAT BAND COSTS IS STATED AS MEASURED, NOT AS THE SCARIER
-    // VERSION. The first draft of THIS COMMENT said such a keyexpr "aborts a
-    // pico peer", which overstates it. `assert(false)` sits inside
-    // `vendor/zenoh-pico/src/session/keyexpr.c` @ `zp_keyexpr_canon_status_t _z_keyexpr_canonize(char *start, size_t *len) {`,
-    // and every caller of that function is an application-facing API entry
-    // (`z_keyexpr_canonize`, its null-terminated twin, the two
-    // `*_autocanonize` constructors, and `z_keyexpr_join`). NO receive path
-    // calls it. So arrival alone does not abort: the peer aborts when its
-    // APPLICATION canonizes or joins the keyexpr it was handed, which is an
-    // ordinary thing for an application to do with a key it received.
-    //
-    // It is asserted BOTH WAYS for the same reason as the loop: what must
-    // hold is the agreement, not either arm's value.
+    // The two configurations agree on the other texts too, whichever way: a key a pico peer's
+    // canonizer stops on is in canon form and is declared, a text a canonizer rewrites is not
+    // and is refused.
     for opts in [beacon_only(), detection_on()] {
-        assert!(
-            AdvancedPublisher::declare(&session, "demo/**/c/*", opts).is_err(),
-            "a base carrying the R299 bug-3 shape must be refused in EVERY \
-             configuration: it is canonical, so only the seam's own \
-             `check_outbound_keyexpr_pico_safe` catches it, and wz must not \
-             emit a shape whose canonizer a peer application aborts on"
-        );
+        assert!(AdvancedPublisher::declare(&session, "demo/**/c/*", opts).is_ok());
     }
-
-    // ANTI-VACUITY 2 — THE BOUNDARY, which a population of well-formed and
-    // ill-formed bases alone would never grade: the predicate is "parses",
-    // NOT "is already canonical". MEASURED: `canonize_keyexpr("demo/$*/data")`
-    // answers `Ok("demo/*/data")`, so input != canon while the grammar
-    // holds, and `declare_token` accepts that base today. Tightening this
-    // check to an equality would refuse it here and diverge the two legs
-    // again, in the opposite direction from the defect above.
-    //
-    // ⚠ ASSERTED ON BOTH ARMS ON PURPOSE. The claim above is about what the
-    // DECLARE seam accepts, so testing only the beacon arm would leave that
-    // half INFERRED — and it WAS inferred, from a sibling input
-    // (`demo/$*$*/data`, which collapses to this one) rather than from this
-    // string. The second arm is what makes "the two legs agree here too" a
-    // measurement instead.
     for opts in [beacon_only(), detection_on()] {
-        assert!(
-            AdvancedPublisher::declare(&session, "demo/$*/data", opts).is_ok(),
-            "a valid-but-non-canonical base stays declarable in EVERY \
-             configuration: the wire suffix is emitted verbatim, so \
-             canonizing it here would rewrite a keyexpr the caller and the \
-             subscriber both spell the other way"
-        );
+        assert!(matches!(
+            AdvancedPublisher::declare(&session, "demo/$*/data", opts),
+            Err(AdvancedPublisherError::InvalidAdvKeyexpr(_))
+        ));
     }
 }
 

@@ -1840,8 +1840,8 @@ transport-multilink = ["wz-open-plan/transport-multilink", "wz-session-core/tran
 #   keyexpr-canon — FOUNDATIONAL, not an excludable atomic. R311cf
 #     intended this to gate `pub mod keyexpr_canon` (structural
 #     canonicalize mirror of zenoh-pico `_z_keyexpr_canonize`), but the
-#     R311o type-ungating cascade made `OutboundKeyexprError` (hence
-#     `LivelinessAliasError::InvalidKeyexpr`) unconditional, and the dep
+#     refusal `LivelinessAliasError::InvalidKeyexpr` carries is
+#     unconditional, and the dep
 #     on `wz-session-core/alloc` is unconditional, so the module + its
 #     consumers are always present. The re-export gate (lib.rs) was thus
 #     a phantom that broke every keyexpr-canon-OFF subset (carry #3);

@@ -37,7 +37,7 @@ alone.
 | KF-1 | the doors' rewriting: `declared_form`, `form_within_bound`, `with_sent_key`, `canonized_then`, `SENDS_CANON_FORM`; the kept text of `keyexpr-canonical-only` off: `PartsForm::Verbatim`, `verbatim_parts` |
 | KF-2 | what carried the form to the engine: `carried_form`, `in_canon_form`, the order's and the request's `canon`, `publish_in_form`, `KeySpace::canon_key`, `BudgetKeys::canon_key`, `canon_len`, `is_form_of`, `CanonUnkept`, `DeclareOrder::keyed` |
 | KF-3 | the doors' gate: the capability and the session policy `outbound-key-canon`, `outbound_keyexpr`, `outbound_key`, `written_key`, `pico_safe_key`, `canon_key`, `judge_canon`, the marks of slot 2 (`proof_of_canon`, `proof_of`), the reply's `KeyVerdict`, `own_key` and `reply_key`, `CanonKey`, `canon_reply_intersects`, the tables' judgement (`DeclareRules::outbound`, `Unnamed::Outbound`) |
-| KF-4 | what judged a key for the other engines: `OutboundKeyGate` and the session's `key_gate`, `NamedKey::check_outbound`, the row's `proven`, the pico-abort filter |
+| KF-4 | what judged a key for the other engines: `OutboundKeyGate` and the session's `key_gate`, `NamedKey::check_outbound`, the row's `proven`, the pico-abort filter and `adv_ke_is_outbound_safe`, the zenoh-c doors' second judgement, the advanced subscriber's heartbeat left out |
 
 The policy `keyexpr-canonical-only` keeps its row, since the preset configurations and the built
 library state it, at `on`. A build that states it `off` is refused when it is compiled, by name:
