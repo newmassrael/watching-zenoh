@@ -2668,10 +2668,15 @@ mod asked {
     use wz_session_core::query_sink::QueryRef;
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
+    use super::super::group_stack::{open_in_world, WorldMember};
+    use super::super::sim::{SetClock, Sim};
     use super::{
         eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
         GROUP,
     };
+    use crate::tests::AppLinks;
+    use crate::{EngineHold, Session};
+    use wz_runtime_coop::ClockSource;
 
     /// What the legs of a get saw: each reply as its kind, key and payload, and whether every
     /// leg's callback is gone, which is when the get is over.
@@ -2725,8 +2730,8 @@ mod asked {
 
     /// [`ask_with`], what the get's legs see kept in `seen`, which the test may hand on before
     /// the call.
-    fn ask_into(
-        engine: &Engine,
+    fn ask_into<C: ClockSource + Clone + 'static>(
+        engine: &Session<AppLinks, C>,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
@@ -3386,35 +3391,85 @@ mod asked {
     /// A get of the group a member joins between the issue's first hold, of a group of one member,
     /// and the group's write, is owed the Finals of both: the members are counted in the hold that
     /// writes to them (`Session::ask_legs`), so the get stands until the joined member's answer and
-    /// Final come. The joined member answers once the get ended or a second passed, so a get
-    /// owed the first count alone has ended at the other member's Final, and the answer comes to
-    /// no get. The other member has no queryable for the key and owes its Final alone. The
-    /// CONTROL is the join, which the asker heard inside the issue. Turned red by Finals counted in
-    /// the first hold.
-    #[cfg(feature = "std")]
+    /// Final come, in every order the three members are stepped. Where the other member, which has
+    /// no queryable for the key and owes its Final alone, and the asker are stepped ahead of the
+    /// joined one, a get owed the first count alone has ended by the joined member's answer, and
+    /// the answer comes to no get. The members run on a simulated clock and are stepped by the test
+    /// alone, so no stall of the host reads as a lost answer. The CONTROL is the join, which the
+    /// asker heard inside the issue. Turned red by Finals counted in the first hold.
     #[test]
     fn a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final() {
-        use std::time::{Duration, Instant};
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            a_get_a_member_joins_before_its_write(order);
+        }
+    }
+
+    /// Step each of `members` once in `order` and move `clock` on, until `done`: at most as many
+    /// times as a lost answer is named by, well inside the members' lease and the get's deadline.
+    fn step_until(
+        what: &str,
+        members: [&EngineHold<WorldMember>; 3],
+        order: [usize; 3],
+        clock: &SetClock,
+        done: impl Fn() -> bool,
+    ) {
+        for _ in 0..256 {
+            if done() {
+                return;
+            }
+            for at in order {
+                SessionDrive::step_once(&**members[at], 0).expect("no read task steps a member");
+            }
+            clock
+                .0
+                .fetch_add(5_000, std::sync::atomic::Ordering::SeqCst);
+        }
+        panic!("{what} did not come in the order {order:?}");
+    }
+
+    /// The get of [`a_get_of_the_group_a_member_joins_before_its_write_is_owed_the_joined_members_final`],
+    /// its members stepped in `order`: the asker, the member it knew and the one that joins.
+    fn a_get_a_member_joins_before_its_write(order: [usize; 3]) {
         use wz_capi_port::PeerLists;
 
+        let sim = Sim::new(7);
+        let clock = sim.clock();
         let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
+        let first =
+            open_in_world(&network, 1, sim.clock(), sim.entropy()).expect("the first joins");
+        let second =
+            open_in_world(&network, 2, sim.clock(), sim.entropy()).expect("the second joins");
+        // Only two are there to step: the second stands in the third's turn as well.
+        step_until(
+            "each member to list the other",
+            [&first, &second, &second],
+            order,
+            &clock,
+            || {
+                first.group_member_zids() == [vec![2u8; 4]]
+                    && second.group_member_zids() == [vec![1u8; 4]]
+            },
+        );
 
         let seen = Arc::new(Mutex::new(Seen::default()));
         let joined = Arc::new(Mutex::new(None));
-        let (stack, asker, keeps, watched) = (
+        let (stack, asker, staying, keeps) = (
             Arc::clone(&network),
             first.clone(),
+            second.clone(),
             Arc::clone(&joined),
-            Arc::clone(&seen),
         );
+        let (hook_clock, entropy) = (sim.clock(), sim.entropy());
         *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
-            let third = open_member(&stack, 3, member_config(3, GROUP)).expect("the third joins");
-            SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+            let third =
+                open_in_world(&stack, 3, hook_clock.clone(), entropy).expect("the third joins");
             third
                 .declare_entity_on_wire(
                     "demo/group/**",
@@ -3424,14 +3479,7 @@ mod asked {
                         Locality::Remote,
                         false,
                         false,
-                        crate::tests::answering(&third, move |query, out| {
-                            let until = Instant::now() + Duration::from_secs(1);
-                            // A lock a failed assertion of the test poisoned reads as an end, so
-                            // this read task does not panic and abort the test's process.
-                            let ended = || watched.lock().map_or(true, |seen| seen.ended);
-                            while !ended() && Instant::now() < until {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
+                        crate::tests::answering(&third, |query, out| {
                             out.send(wz_session_core::query_sink::AnswerParts::keyed(
                                 query.keyexpr,
                                 b"from-the-joined",
@@ -3441,10 +3489,16 @@ mod asked {
                     ),
                 )
                 .expect("the engine has queryables in this build");
-            eventually("the asker and the third to list each other", || {
-                asker.group_member_zids().len() == 2
-                    && third.group_member_zids().contains(&vec![1u8; 4])
-            });
+            step_until(
+                "the asker and the third to list each other",
+                [&asker, &staying, &third],
+                order,
+                &hook_clock,
+                || {
+                    asker.group_member_zids().len() == 2
+                        && third.group_member_zids().contains(&vec![1u8; 4])
+                },
+            );
             *keeps.lock().unwrap() = Some(third);
         }));
         let mut opts = QueryOptions::get();
@@ -3457,7 +3511,13 @@ mod asked {
             .take()
             .expect("CONTROL: the third joined inside the issue");
         assert_eq!(issued, Ok(1), "one leg: the group");
-        eventually("the get to end", || seen.lock().unwrap().ended);
+        step_until(
+            "the get's end",
+            [&first, &second, &third],
+            order,
+            &clock,
+            || seen.lock().unwrap().ended,
+        );
         assert_eq!(
             seen.lock().unwrap().replies,
             vec![(
@@ -3465,7 +3525,7 @@ mod asked {
                 "demo/group/ask".to_owned(),
                 b"from-the-joined".to_vec()
             )],
-            "the joined member's answer reached the get"
+            "the joined member's answer reached the get in the order {order:?}"
         );
         SessionDrive::close(&*third);
         SessionDrive::close(&*second);
