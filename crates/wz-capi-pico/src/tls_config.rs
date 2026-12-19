@@ -905,6 +905,11 @@ mod tests {
     /// Roots given both ways are both trusted: the file's and then the base64 value's, in one
     /// bundle. Turned red by [`roots_pem`] keeping one of the two.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn roots_given_both_ways_are_one_bundle_of_both() {
         let path = std::env::temp_dir().join(format!(
             "wz-capi-pico-tls-config-roots-{}.pem",

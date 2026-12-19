@@ -4662,6 +4662,11 @@ mod tests {
     /// its bound, or a name zenoh would refuse.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn the_file_door_refuses_each_file_it_cannot_take() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_GENERIC};
         let mut config = Config::new();

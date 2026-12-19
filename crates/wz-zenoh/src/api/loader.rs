@@ -793,6 +793,11 @@ mod tests {
     /// Turned red by a lookup under any other file name than wz's prefix gives, or by one that
     /// leaves no record.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn a_plugin_looked_up_and_not_found_names_the_file_it_looked_for() {
         let mut libraries = Libraries::default();
         // A directory of the test's own, empty, so the lookup reads nothing of the checkout.

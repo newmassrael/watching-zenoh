@@ -6638,6 +6638,11 @@ mod tests {
     /// near nothing parked and most of the interval spinning.
     #[cfg(all(feature = "runtime-zero-copy", target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads /proc/thread-self, a host file the interpreter keeps from \
+                  its run"
+    )]
     fn a_lend_for_a_spent_class_parks_instead_of_spinning() {
         use std::sync::mpsc;
         use std::time::Duration;

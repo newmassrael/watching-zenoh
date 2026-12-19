@@ -2820,6 +2820,11 @@ mod tests {
 
     /// The wall clock reads the date the standard library reads, within a second.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn the_wall_clock_is_the_date() {
         let (secs, nanos) = wall_clock().expect("the host's date is after 1970");
         let std_secs = std::time::SystemTime::now()
