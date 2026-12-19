@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three small readings keep one body each instead of a copy at every caller.
+'''
+changes = '''
+wz-codecs, wz-runtime-posix and wz-session-core: read_judged_by, first_interface_in and from_wire are one body each. The note records the candidates that were measured and left out, with their values.
+'''
+verification = '''
+Against main at f02d751022: nostd -320, pdef -1312, api -1312, ship -1308, RAM +0 in all four. Instruction counts on host-peer-admin, net of the empty call, measured at ff5ecb7836, whose code is the same: put 2394.7 to 2394.7, a received declaration 3500.5 to 3502.8, get 13680.7 to 13638.9, the answering peer 11636.2 to 11614.2. The named tests of the three crates and their clippy pass.
+'''
+carry = '''
+None.
+'''
