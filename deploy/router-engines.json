@@ -1,0 +1,5 @@
+{
+  "about": "The two commits the router's engine pair is read from (bx.toml [checks.router-engines], docs/design/tokio-engine-exit.md section 3.9 row 2): tokio, the last commit of main whose router node runs on the tokio engine (its capic-router-node case is engine-tokio,router-node,peer-scouting); coop, the commit whose cooperative router is judged when a call names none (`bx --checks router-engines --source coop=<commit>` names it). Goes with the set when the tokio engine's exit closes.",
+  "tokio": "c2bb1886281ea81e735d6b99d0f8b0f04adb5182",
+  "coop": "1017f85acd18540b16f59ef4e7e1662661dc192f"
+}
