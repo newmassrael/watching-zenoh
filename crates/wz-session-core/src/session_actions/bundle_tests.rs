@@ -202,6 +202,7 @@ impl SessionRuntime for PlainRuntime {
     type Driver = dyn BoxedLinkDriver;
     type Shared<U> = Arc<U>;
     type IterationWork = ();
+    type KernelPeer = crate::peer_row::PeerCommon<core::sync::atomic::AtomicU64>;
     type EntropyDraw = NoEntropy;
     type Flag = core::sync::atomic::AtomicBool;
     type Word = core::sync::atomic::AtomicU64;
@@ -2190,7 +2191,7 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
     );
     #[cfg(feature = "session-reconnect")]
     {
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         assert!(
             !actions.compresses_batches(),
             "the reopen's handshake is written bare"
@@ -5638,7 +5639,7 @@ mod chain_cut_without_a_stop_fragment {
         for unit in link.sent.lock().expect("the sends").iter() {
             let path = crate::drive::dispatch_datagram_in(
                 crate::drive::LentDatagram::bytes(unit),
-                &*peer,
+                crate::drive::ReadFor::new(&*peer, peer.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 &mut face,
@@ -5711,6 +5712,7 @@ mod chain_cut_without_a_stop_fragment {
                     paths.push(rx.dispatch_datagram(
                         LentDatagram::bytes(&sent[at]),
                         &*peer,
+                        peer.kernel_peer(),
                         &mut engine,
                         0,
                         &mut |event: IterationEvent<'_, '_>| {
@@ -7314,7 +7316,7 @@ mod facts_lock {
         let (actions, _link) = bundle();
         actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         actions.fact_cookie_nonce(|slot| *slot = Some(7));
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         let (zid, nonce) =
             actions.with_facts(|facts| (facts.handshake.inbound_peer_zid, facts.cookie_nonce));
         assert_eq!(zid, None, "a handshake fact is the transport's, and goes");
@@ -7346,7 +7348,7 @@ mod facts_lock {
             actions.negotiated_tx_limits().is_some(),
             "the send limits are settled at establishment"
         );
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         let (zid, whatami, caps) = actions.with_facts(|facts| {
             (
                 facts.handshake.remote_peer_zid,
@@ -7463,7 +7465,9 @@ mod facts_lock {
         let (actions, _link) = bundle();
         let bound = peer_remote_bound(&[encode_remote_bound_ext(Bound::South)]);
         let mut admitted = None;
-        let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, bound)));
+        let holds = holds_in(|| {
+            admitted = Some(actions.admit_open_ack(actions.kernel_peer(), 5, 10, bound))
+        });
         assert_eq!(admitted, Some(true));
         assert_eq!(
             holds, 1,
@@ -7506,7 +7510,7 @@ mod facts_lock {
             let reading = actions.reads_handshake_regions();
             assert_eq!(reading, reads && cfg!(feature = "handshake-regions"));
             assert_eq!(
-                actions.admit_open_ack(5, 10, bound),
+                actions.admit_open_ack(actions.kernel_peer(), 5, 10, bound),
                 !reading,
                 "reads: {reads}"
             );
@@ -7547,33 +7551,6 @@ mod facts_lock {
         assert!(actions.fragmentation_markers_negotiated());
     }
 
-    /// The session keeps its peer as the one peer row a group keeps for each member: the ring its
-    /// frames are judged on and the patch level its chains are read under are that row's, so a
-    /// write to the row is what the session's receive reads. Turned red by a session that keeps
-    /// its gates or its chains' rule apart from the row.
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn the_sessions_peer_is_held_as_one_peer_row() {
-        let (actions, _link) = bundle();
-        let ring = crate::sn::mask_from_res(0x00);
-        assert_ne!(
-            actions.rx_ring(),
-            ring,
-            "CONTROL: the session's own ring is another"
-        );
-        actions.core.peer.gates().set_ring(ring);
-        assert_eq!(actions.rx_ring(), ring, "the row's ring is the session's");
-        assert!(!actions.rx_fragment_markers(), "CONTROL: no level read yet");
-        actions
-            .core
-            .peer
-            .read_chains_at(crate::extpatch::CURRENT_PATCH);
-        assert!(
-            actions.rx_fragment_markers(),
-            "the row's level is the rule the session's fragments are staged under"
-        );
-    }
-
     /// The rule a fragment is staged under is written into the receive state when the Open is
     /// admitted, from the level the facts hold then, in the admission's one hold: none before,
     /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
@@ -7585,26 +7562,31 @@ mod facts_lock {
         let (actions, _link) = bundle();
         actions.fact_negotiated_patch(|slot| *slot = Some(u8::MAX));
         assert!(
-            !actions.rx_fragment_markers(),
+            !actions.kernel_peer().honours_fragment_markers(),
             "no Open admitted, no rule written"
         );
         let mut admitted = None;
-        let holds = holds_in(|| admitted = Some(actions.admit_open_ack(5, 10, Ok(None))));
+        let holds = holds_in(|| {
+            admitted = Some(actions.admit_open_ack(actions.kernel_peer(), 5, 10, Ok(None)))
+        });
         assert_eq!(admitted, Some(true));
         assert_eq!(holds, 1, "the rule is read in the admission's hold");
         assert!(
-            actions.rx_fragment_markers(),
+            actions.kernel_peer().honours_fragment_markers(),
             "the admitted Open wrote the settled level's rule"
         );
         actions.fact_negotiated_patch(|slot| *slot = Some(crate::extpatch::NO_PATCH));
         assert!(
-            actions.rx_fragment_markers(),
+            actions.kernel_peer().honours_fragment_markers(),
             "written once: a later write of the facts does not reach it"
         );
         #[cfg(feature = "session-reconnect")]
         {
-            actions.reset_for_reopen();
-            assert!(!actions.rx_fragment_markers(), "a reopen clears it");
+            actions.reset_for_reopen(actions.kernel_peer());
+            assert!(
+                !actions.kernel_peer().honours_fragment_markers(),
+                "a reopen clears it"
+            );
         }
     }
 
@@ -7702,7 +7684,7 @@ mod facts_lock {
         );
         #[cfg(feature = "session-reconnect")]
         {
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(actions.open_initial_sn().map(crate::sn::to_wire), Some(9));
         }
     }
@@ -7726,7 +7708,7 @@ mod facts_lock {
         assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
         #[cfg(feature = "session-reconnect")]
         {
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
         }
     }
@@ -7750,7 +7732,7 @@ mod facts_lock {
         );
         #[cfg(feature = "session-reconnect")]
         {
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(actions.stated_send_wait_us(), Some(150_000));
         }
     }
@@ -7772,7 +7754,7 @@ mod facts_lock {
         );
         #[cfg(feature = "session-reconnect")]
         {
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(actions.stated_no_progress_us(), Some(900));
         }
     }
@@ -7910,7 +7892,7 @@ mod facts_lock {
                 };
                 read += 1;
                 actions.fact_cookie_nonce(|slot| *slot = Some(7));
-                actions.admit_open_syn(advertised, 10);
+                actions.admit_open_syn(actions.kernel_peer(), advertised, 10);
                 assert_eq!(
                     actions.fact_cookie_nonce(|slot| *slot),
                     None,
@@ -7946,7 +7928,7 @@ mod facts_lock {
                     continue;
                 };
                 read += 1;
-                assert!(actions.admit_open_ack(advertised, 0, Ok(None)));
+                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
                 if value == LinkLease::Peers {
                     assert_eq!(
                         actions.adopted_lease_ms(),
@@ -7987,7 +7969,7 @@ mod facts_lock {
                     own,
                     "{value:?}: its own before the Open"
                 );
-                assert!(actions.admit_open_ack(advertised, 0, Ok(None)));
+                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
                 assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
             }
         }
@@ -9109,7 +9091,7 @@ mod link_stamps {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(2));
         actions.link.fact_keepalive_tick_at(|slot| *slot = Some(3));
         establish(&actions.link);
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         assert_eq!(actions.link.stamps(), LinkStamps::default());
         #[cfg(feature = "transport-keepalive")]
         assert!(
@@ -10180,6 +10162,7 @@ mod rx_sn_gate {
     use alloc::vec::Vec;
 
     use super::{bundle, holds_in};
+    #[cfg(any(feature = "codec-open-body", feature = "session-reconnect"))]
     use crate::peer_init_caps::PeerInitCaps;
     use crate::peer_row::RxHead;
     use crate::qos::Priority;
@@ -10195,6 +10178,7 @@ mod rx_sn_gate {
     }
 
     /// The peer's capabilities with the sequence-number resolution `seq_num_res`.
+    #[cfg(any(feature = "codec-open-body", feature = "session-reconnect"))]
     fn caps(seq_num_res: u8) -> Option<PeerInitCaps> {
         Some(PeerInitCaps {
             seq_num_res,
@@ -10214,9 +10198,9 @@ mod rx_sn_gate {
         let mut verdicts = Vec::new();
         let holds = holds_in(|| {
             for sn in [5, 6, 6, 9] {
-                verdicts.push(actions.admit_rx_head(head(true, sn)));
+                verdicts.push(actions.admit_rx_head(actions.kernel_peer(), head(true, sn)));
             }
-            verdicts.push(actions.admit_rx_head(head(false, 5)));
+            verdicts.push(actions.admit_rx_head(actions.kernel_peer(), head(false, 5)));
         });
         assert_eq!(
             verdicts,
@@ -10234,25 +10218,37 @@ mod rx_sn_gate {
         );
     }
 
-    /// The gate judges on the ring the peer's capabilities give, followed as they are written:
-    /// a jump of 64 is stale on the seven-bit ring a peer names and a gap on the session's own
-    /// once the capabilities are withdrawn. Turned red by a ring the gate reads once, or one a
-    /// write of the capabilities does not move.
+    /// The gate judges on the ring the peer's capabilities give, set with the admitted Open's
+    /// seed: a write of the capabilities alone moves no ring, the seed moves it, so a jump of 64 is
+    /// stale on the seven-bit ring a peer names, and a reopen judges on the session's own ring
+    /// again. Turned red by a seed that leaves the ring where it was, a write of the capabilities
+    /// that moves it, or a reopen that keeps the peer's.
+    #[cfg(feature = "codec-open-body")]
     #[test]
-    fn the_gate_judges_on_the_ring_the_peers_capabilities_give() {
+    fn the_gate_judges_on_the_ring_the_admitted_opens_capabilities_give() {
         let (actions, _link) = bundle();
+        let peer = actions.kernel_peer();
+        let own = peer.gates().ring();
+        assert_ne!(
+            own,
+            crate::sn::mask_from_res(0x00),
+            "CONTROL: the session's own ring is wider"
+        );
         actions.set_peer_init_caps(caps(0x00));
-        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
+        assert_eq!(peer.gates().ring(), own, "a write alone moves no ring");
+        assert!(actions.admit_open_ack(peer, 5, 0, Ok(None)));
+        assert_eq!(peer.gates().ring(), crate::sn::mask_from_res(0x00));
+        assert_eq!(actions.admit_rx_head(peer, head(true, 0)), RxAdmit::Accept);
         assert_eq!(
-            actions.admit_rx_head(head(true, 64)),
+            actions.admit_rx_head(peer, head(true, 64)),
             RxAdmit::Stale,
             "past half the seven-bit ring"
         );
-        actions.set_peer_init_caps(None);
+        actions.reopen_peer(peer);
         assert_eq!(
-            actions.admit_rx_head(head(true, 64)),
-            RxAdmit::Gap { missing: 63 },
-            "within half the session's own 28-bit ring"
+            peer.gates().ring(),
+            own,
+            "a reopen judges on the session's own ring"
         );
     }
 
@@ -10264,16 +10260,16 @@ mod rx_sn_gate {
         use crate::sn::{mask_from_res, RxConduits};
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        assert!(actions.admit_open_ack(5, 0, Ok(None)));
+        assert!(actions.admit_open_ack(actions.kernel_peer(), 5, 0, Ok(None)));
         let mut expected = RxConduits::default();
         expected.seed(mask_from_res(0x00), 0);
         assert_eq!(
-            actions.rx_sn(),
+            actions.kernel_peer().gates().row(),
             expected,
             "one before 0 on the seven-bit ring is 127"
         );
         assert_eq!(
-            actions.admit_rx_head(head(false, 0)),
+            actions.admit_rx_head(actions.kernel_peer(), head(false, 0)),
             RxAdmit::Accept,
             "the first frame at the initial SN passes"
         );
@@ -10302,7 +10298,7 @@ mod rx_sn_gate {
 
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        assert!(actions.admit_open_ack(5, NEXT, Ok(None)));
+        assert!(actions.admit_open_ack(actions.kernel_peer(), 5, NEXT, Ok(None)));
         let mut group = MulticastDispatcher::<1>::new(MulticastConfig::new(5_000));
         assert!(group.create().open(), "the group asks for its link");
         let ready = group.notify_link_ready();
@@ -10333,7 +10329,7 @@ mod rx_sn_gate {
         ];
         for (step, (reliable, sn, verdict)) in table.into_iter().enumerate() {
             assert_eq!(
-                actions.admit_rx_head(head(reliable, sn)),
+                actions.admit_rx_head(actions.kernel_peer(), head(reliable, sn)),
                 verdict,
                 "the link, step {step}"
             );
@@ -10356,12 +10352,22 @@ mod rx_sn_gate {
 
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
-        actions.reset_for_reopen();
-        assert_eq!(actions.rx_sn(), RxConduits::default(), "no baseline left");
-        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         assert_eq!(
-            actions.admit_rx_head(head(true, 64)),
+            actions.admit_rx_head(actions.kernel_peer(), head(true, 0)),
+            RxAdmit::Accept
+        );
+        actions.reset_for_reopen(actions.kernel_peer());
+        assert_eq!(
+            actions.kernel_peer().gates().row(),
+            RxConduits::default(),
+            "no baseline left"
+        );
+        assert_eq!(
+            actions.admit_rx_head(actions.kernel_peer(), head(true, 0)),
+            RxAdmit::Accept
+        );
+        assert_eq!(
+            actions.admit_rx_head(actions.kernel_peer(), head(true, 64)),
             RxAdmit::Gap { missing: 63 },
             "judged on the session's own ring again"
         );
@@ -10701,6 +10707,7 @@ mod unicast_transport {
             &[wz_codecs::wire_const::T_MID_KEEP_ALIVE],
             &mut engine,
             &*actions,
+            actions.kernel_peer(),
             0,
             &mut |event: IterationEvent<'_, '_>| {
                 wakes.push(matches!(event, IterationEvent::AppWake));
@@ -10741,6 +10748,7 @@ mod unicast_transport {
             &frame,
             &mut engine,
             &*actions,
+            actions.kernel_peer(),
             7_000,
             &mut |_: IterationEvent<'_, '_>| {},
         );
@@ -10799,7 +10807,7 @@ mod unicast_transport {
             let mut refused = false;
             let _ = crate::drive::dispatch_datagram(
                 &close,
-                &*actions,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
@@ -10841,7 +10849,7 @@ mod unicast_transport {
             let mut reader = crate::drive::DatagramReader::new();
             let _ = crate::drive::dispatch_datagram(
                 &close,
-                &*actions,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
@@ -10864,7 +10872,7 @@ mod unicast_transport {
         let mut reader = crate::drive::DatagramReader::new();
         let _ = crate::drive::dispatch_datagram(
             &close,
-            &*actions,
+            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             0,
@@ -10916,7 +10924,12 @@ mod unicast_transport {
                     units: &[&[u8]]| {
             let (actions, _link) = super::bundle_gapping(Mode::Always, streamed)?;
             let mut engine = engine(&actions, OPEN);
-            assert!(actions.admit_open_ack(5, u64::from(ANNOUNCED), Ok(None)));
+            assert!(actions.admit_open_ack(
+                actions.kernel_peer(),
+                5,
+                u64::from(ANNOUNCED),
+                Ok(None)
+            ));
             before(&actions);
             let mut reader = crate::drive::DatagramReader::new();
             Some(
@@ -10926,7 +10939,7 @@ mod unicast_transport {
                         let mut lost = false;
                         let _ = crate::drive::dispatch_datagram(
                             unit,
-                            &*actions,
+                            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                             &mut engine,
                             &mut reader,
                             0,
@@ -11014,6 +11027,7 @@ mod unicast_transport {
             &[wz_codecs::wire_const::T_MID_KEEP_ALIVE],
             &mut engine,
             &*actions,
+            actions.kernel_peer(),
             7_000,
             &mut |_: IterationEvent<'_, '_>| {},
         );
@@ -11052,7 +11066,7 @@ mod unicast_transport {
             let mut told = Vec::new();
             let path = crate::drive::dispatch_datagram(
                 datagram,
-                &*actions,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
                 &mut engine,
                 &mut DatagramReader::new(),
                 0,
@@ -11149,6 +11163,7 @@ mod unicast_transport {
             &oam,
             &mut engine,
             &*actions,
+            actions.kernel_peer(),
             9_000,
             &mut |_: IterationEvent<'_, '_>| {},
         );
@@ -11223,7 +11238,13 @@ mod unicast_transport {
         let mut host = OneALend::default();
 
         let mut first = transport.input_at(0);
-        first.datagram(&datagram, &mut engine, &*actions, &mut host);
+        first.datagram(
+            &datagram,
+            &mut engine,
+            &*actions,
+            actions.kernel_peer(),
+            &mut host,
+        );
         assert_eq!(
             host.events, 1,
             "the first message, and no other in this lend"
@@ -11231,7 +11252,13 @@ mod unicast_transport {
         assert!(first.resumes_datagram(), "the link is to keep the datagram");
 
         let mut second = transport.input_at(0);
-        second.datagram(&datagram, &mut engine, &*actions, &mut host);
+        second.datagram(
+            &datagram,
+            &mut engine,
+            &*actions,
+            actions.kernel_peer(),
+            &mut host,
+        );
         assert_eq!(
             host.events, 2,
             "the second message, read on from where the first lend stopped"
@@ -11240,7 +11267,13 @@ mod unicast_transport {
 
         let mut third = transport.input_at(0);
         let holds = holds_in(|| {
-            third.datagram(&[], &mut engine, &*actions, &mut host);
+            third.datagram(
+                &[],
+                &mut engine,
+                &*actions,
+                actions.kernel_peer(),
+                &mut host,
+            );
         });
         assert_eq!(
             host.events, 2,
@@ -11311,6 +11344,7 @@ mod unicast_transport {
                 &[keep_alive, keep_alive],
                 &mut engine,
                 &*actions,
+                actions.kernel_peer(),
                 &mut ReadSink::new(holds, &mut session),
             );
             (session.events, turn.resumes_datagram())
@@ -11411,6 +11445,7 @@ mod unicast_transport {
                         &datagram,
                         &mut engine,
                         &*actions,
+                        actions.kernel_peer(),
                         &mut ReadSink::new(holds, &mut host),
                     );
                     (host.handed, turn.resumes_datagram(), host.empty_frames)
@@ -11505,6 +11540,7 @@ mod unicast_transport {
                         &datagram,
                         &mut engine,
                         &*actions,
+                        actions.kernel_peer(),
                         &mut ReadSink::new(true, &mut session),
                     );
                     (session.events, turn.resumes_datagram())
@@ -11610,7 +11646,7 @@ mod unicast_transport {
         assert_eq!(actions.end_cause().native, 104);
         actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
         assert_eq!(actions.end_cause(), lost, "the first cause is kept");
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         #[cfg(feature = "session-reconnect")]
         assert_eq!(
             actions.end_cause(),
@@ -11636,7 +11672,7 @@ mod unicast_transport {
         );
         actions.note_closed_whole();
         assert!(actions.closed_whole());
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         #[cfg(feature = "session-reconnect")]
         assert!(!actions.closed_whole(), "a reopen clears it");
     }
@@ -12474,7 +12510,7 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
         "CONTROL: before the reopen the blocked id's withdrawal is dropped"
     );
 
-    actions.reset_for_reopen();
+    actions.reset_for_reopen(actions.kernel_peer());
     let mut admit = NamespaceAdmit(&actions);
     assert!(
         admit.declare(&mut withdrawn(5)),
@@ -15135,7 +15171,7 @@ mod stray_init {
         let mut advanced = None;
         dispatch_datagram(
             message,
-            actions,
+            crate::drive::ReadFor::new(actions, actions.kernel_peer()),
             engine,
             &mut reader,
             0,
@@ -15244,11 +15280,15 @@ mod stray_init {
             return;
         };
         assert_eq!(engine.get_current_state(), S::GotInitAck);
-        let unseeded = actions.rx_sn();
+        let unseeded = actions.kernel_peer().gates().row();
         assert_eq!(deliver(&actions, &mut engine, &OPEN_ACK), Some(true));
         assert_eq!(engine.get_current_state(), S::Established, "CONTROL");
         assert_eq!(lease(&actions), Some(5), "CONTROL: its lease is taken");
-        assert_ne!(actions.rx_sn(), unseeded, "CONTROL: its initial SN seeds");
+        assert_ne!(
+            actions.kernel_peer().gates().row(),
+            unseeded,
+            "CONTROL: its initial SN seeds"
+        );
 
         let Some((actions, mut engine)) =
             failing_after(awaiting.into_iter().chain([E::OpenAckReceived]))
@@ -15259,7 +15299,11 @@ mod stray_init {
         assert_eq!(deliver(&actions, &mut engine, &OPEN_ACK), Some(false));
         assert_eq!(engine.get_current_state(), S::Established);
         assert_eq!(lease(&actions), None, "no lease is taken");
-        assert_eq!(actions.rx_sn(), unseeded, "the baseline is not moved");
+        assert_eq!(
+            actions.kernel_peer().gates().row(),
+            unseeded,
+            "the baseline is not moved"
+        );
     }
 }
 
@@ -15322,7 +15366,7 @@ mod no_unicast_use {
         let mut records = 0;
         dispatch_datagram(
             datagram,
-            &actions,
+            crate::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut DatagramReader::default(),
             7_000,
@@ -15605,7 +15649,7 @@ mod key_table_negotiation {
         let mut reader = DatagramReader::default();
         dispatch_datagram(
             wire,
-            actions,
+            crate::drive::ReadFor::new(actions, actions.kernel_peer()),
             engine,
             &mut reader,
             0,
@@ -15694,7 +15738,7 @@ mod key_table_negotiation {
             let mut reader = DatagramReader::default();
             dispatch_datagram(
                 &init_ack(&actions, announced),
-                &actions,
+                crate::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
@@ -15792,7 +15836,7 @@ mod key_table_negotiation {
         let (actions, _engine, _link) = awaiting_init_ack();
         actions.admit_peer_key_table(OWN_DIGEST);
         assert!(actions.key_table_agreed(), "CONTROL: the peer agreed");
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         assert!(!actions.key_table_agreed());
         let whole = NamedKey::literal("built/rig").expect("a key");
         assert_eq!(actions.named_by_key_table(whole), whole);

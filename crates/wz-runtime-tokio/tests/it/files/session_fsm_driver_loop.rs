@@ -362,7 +362,7 @@ async fn a_forward_gap_on_the_reliable_channel_ends_the_link_only_when_the_polic
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     // A known baseline on the reliable channel, whatever the handshake seeded.
-    assert!(actions.admit_rx_frame_sn(Priority::DEFAULT, true, 100));
+    assert!(actions.admit_rx_frame_sn(actions.kernel_peer(), Priority::DEFAULT, true, 100));
     let outcomes = deliver_frames(
         &actions,
         &mut engine,
@@ -622,7 +622,7 @@ async fn a_forward_gap_on_the_best_effort_channel_never_ends_the_link() {
 
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
-    assert!(actions.admit_rx_frame_sn(Priority::DEFAULT, false, 100));
+    assert!(actions.admit_rx_frame_sn(actions.kernel_peer(), Priority::DEFAULT, false, 100));
     let outcomes = deliver_frames(&actions, &mut engine, vec![craft_frame_wire(105, false)]).await;
     assert!(
         matches!(outcomes[0], DriverLoopOutcome::FramePayload { sn: 105, .. }),
@@ -643,7 +643,7 @@ async fn a_forward_gap_after_the_peers_declarations_are_final_follows_the_mode()
 
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
-    assert!(actions.admit_rx_frame_sn(Priority::DEFAULT, true, 100));
+    assert!(actions.admit_rx_frame_sn(actions.kernel_peer(), Priority::DEFAULT, true, 100));
     actions.note_peer_declarations_final();
     let outcomes = deliver_frames(&actions, &mut engine, vec![craft_frame_wire(105, true)]).await;
     match SessionPolicy::from_build().reliable_gap_reconnect() {
@@ -1501,7 +1501,14 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
             seen.push((rec.reliable(), rec.sn()));
         }
     };
-    let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
+    let path = dispatch_datagram(
+        &unit,
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut sink,
+    );
     assert!(
         matches!(path, DatagramPath::InPlace),
         "the datagram begins with an admissible Frame; got {path:?}"
@@ -1577,7 +1584,14 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     let mut lends = 0;
     loop {
         sink.handed = 0;
-        dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
+        dispatch_datagram(
+            &unit,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+            &mut engine,
+            &mut reader,
+            0,
+            &mut sink,
+        );
         lends += 1;
         if !reader.resumes() {
             break;
@@ -1721,8 +1735,22 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
         }
         _ => {}
     };
-    dispatch_datagram(&first, &actions, &mut engine, &mut reader, 0, &mut sink);
-    dispatch_datagram(&batch, &actions, &mut engine, &mut reader, 0, &mut sink);
+    dispatch_datagram(
+        &first,
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut sink,
+    );
+    dispatch_datagram(
+        &batch,
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut sink,
+    );
     // What follows the refused frame is read on where the datagram lies, in the same call.
     assert_eq!(refused, vec![(true, 1)], "the duplicate is refused");
     assert_eq!(
@@ -1765,7 +1793,14 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
             seen.push((rec.reliable(), rec.sn()));
         }
     };
-    let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
+    let path = dispatch_datagram(
+        &unit,
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut sink,
+    );
     assert_eq!(
         path,
         DatagramPath::Control,
@@ -1809,7 +1844,14 @@ async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     drive_to_sent_init_syn(&mut engine);
     let mut reported = 0usize;
     let mut lends = |_event: IterationEvent<'_, '_>| reported += 1;
-    let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut lends);
+    let path = dispatch_datagram(
+        &[],
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut lends,
+    );
     assert_eq!(
         path,
         DatagramPath::InPlace,
@@ -1820,7 +1862,14 @@ async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
     let mut keeps = Keeps::default();
-    let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut keeps);
+    let path = dispatch_datagram(
+        &[],
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut keeps,
+    );
     assert_eq!(
         path,
         DatagramPath::InPlace,
@@ -1855,7 +1904,14 @@ async fn a_frame_the_in_place_reader_refuses_is_a_framing_error_read_no_further_
                 parse_errors.push(matches!(outcome, DriverLoopOutcome::ParseError(_)));
             }
         };
-        let path = dispatch_datagram(&unit, &actions, &mut engine, &mut reader, 0, &mut sink);
+        let path = dispatch_datagram(
+            &unit,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+            &mut engine,
+            &mut reader,
+            0,
+            &mut sink,
+        );
         assert_eq!(path, DatagramPath::Refused(reason), "{unit:?}");
         assert_eq!(parse_errors, [parse_error], "{unit:?}: one outcome");
         assert_eq!(
@@ -2341,7 +2397,7 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
             "frame {sn} is delivered; got {outcome:?}"
         );
     }
-    let rx_before = actions.rx_sn();
+    let rx_before = actions.kernel_peer().gates().row();
 
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_openack_wire(1)))]);
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
@@ -2359,7 +2415,7 @@ async fn a_replayed_open_ack_after_established_is_not_admitted() {
         "the already-delivered frame 1 is a duplicate and stays one; got {outcome:?}"
     );
     assert_eq!(
-        actions.rx_sn(),
+        actions.kernel_peer().gates().row(),
         rx_before,
         "the replay did not move the RX baseline"
     );

@@ -267,6 +267,7 @@
         "wz-capi-coop::engine::owed::OwesMark.refused",
         "wz-capi-coop::engine::EngineParts.taken",
         "wz-capi-coop::engine::push::repeats",
+        "wz-capi-coop::engine::replay::PutOff",
         "wz-capi-coop::engine::path_tasks"
       ],
       "basis": {
@@ -1148,19 +1149,21 @@
       "what": "a link to a peer: its socket and flow, the remote id and kind, the rx sequence numbers, the lease, the defragmentation and the life",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_unicast_t;`",
       "owner": [
-        "wz-session-core::peer_row::PeerRow"
+        "wz-session-core::peer_row::PeerRow",
+        "wz-session-core::peer_row::PeerLocked",
+        "wz-session-core::link_life::FaceLife",
+        "wz-session-core::link_life::UnicastLink",
+        "wz-session-core::face_table::FaceUp"
       ],
       "placement": [],
       "lane": "ONE-link",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-session-core::peer_rx::PeerRx",
         "wz-session-core::link_life::UnicastLink",
         "wz-session-core::face_rejoin::FaceRejoin",
         "wz-session-core::face_table::FaceUp",
         "wz-runtime-coop::stream_link::StreamFlow",
         "wz-runtime-coop::session_drive::LinkSession",
-        "wz-capi-coop::engine::FaceUp",
         "wz-capi-coop::engine::direct::LinkRx"
       ],
       "seeds_from": "entity-holders-1218, read field by field",
@@ -1170,22 +1173,16 @@
         "wz-router-core::face::FaceId"
       ],
       "holders": [
-        "wz-capi-coop::engine::Face",
-        "wz-capi-coop::engine::FaceUp",
         "wz-capi-coop::engine::Session",
         "wz-capi-coop::engine::direct::Column",
-        "wz-capi-coop::engine::direct::DirectFace",
         "wz-capi-coop::engine::direct::DirectParts",
+        "wz-capi-coop::engine::direct::DirectWords",
         "wz-capi-coop::engine::direct::LinkCells",
         "wz-capi-coop::engine::direct::LinkRx",
         "wz-capi-coop::engine::direct::PlacedActions",
         "wz-capi-coop::engine::direct::ReadColumn",
         "wz-capi-coop::engine::direct::row_site::RowSite",
-        "wz-capi-coop::engine::group::GroupSlot",
-        "wz-capi-coop::engine::registry::RowHold",
-        "wz-capi-coop::engine::registry::placed::RegistryRegion",
         "wz-runtime-coop::link_body::LinkBody",
-        "wz-runtime-coop::owned_session::GatedActions",
         "wz-runtime-coop::owned_session::OwnedPump",
         "wz-runtime-coop::session_drive::LinkRecord",
         "wz-runtime-coop::session_drive::LinkSession",
@@ -1194,23 +1191,12 @@
         "wz-runtime-coop::session_drive::RouterSessionTask",
         "wz-runtime-coop::session_drive::SessionPump",
         "wz-runtime-coop::stream_link::StreamFlow",
-        "wz-runtime-coop::transport::state::ActionsCell",
-        "wz-runtime-coop::transport::state::RowSession",
-        "wz-runtime-coop::transport::state::RowWritten",
         "wz-session-core::face_rejoin::FaceRejoin",
-        "wz-session-core::face_row::FaceRow",
-        "wz-session-core::face_table::FacePlace",
         "wz-session-core::face_table::FaceUp",
         "wz-session-core::link_life::FaceLife",
         "wz-session-core::link_life::UnicastLink",
-        "wz-session-core::multicast_dispatch::PeerSlot",
-        "wz-session-core::multicast_peer_rows::PeerRows",
-        "wz-session-core::peer_rx::PeerRx",
-        "wz-session-core::session_actions::SessionCore",
-        "wz-session-core::session_actions::SessionLinkActions",
-        "wz-session-core::session_slot::SessionSlots",
-        "wz-session-core::session_slot::SlotCell",
-        "wz-session-core::table_growth::InlineRows"
+        "wz-session-core::peer_row::PeerLocked",
+        "wz-session-core::peer_row::PeerRow"
       ]
     },
     {

@@ -65,6 +65,7 @@ pub trait RxReassembly {
         &mut self,
         fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead;
@@ -90,10 +91,16 @@ impl RxReassembly for () {
         &mut self,
         fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
-        crate::drive::fragment_without_router(&fragment, actions, engine, on_event)
+        crate::drive::fragment_without_router(
+            &fragment,
+            crate::drive::ReadFor::new(actions, peer),
+            engine,
+            on_event,
+        )
     }
 
     #[cfg(feature = "codec-frame")]
@@ -122,10 +129,17 @@ where
         &mut self,
         fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
-        crate::drive::fragment_in_place(fragment, actions, engine, self, on_event)
+        crate::drive::fragment_in_place(
+            fragment,
+            crate::drive::ReadFor::new(actions, peer),
+            engine,
+            self,
+            on_event,
+        )
     }
 
     fn frame_dropped<R: SessionRuntime, T: TimeSource>(
@@ -152,10 +166,17 @@ where
         &mut self,
         fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
-        crate::drive::fragment_in_face(fragment, actions, engine, self, on_event)
+        crate::drive::fragment_in_face(
+            fragment,
+            crate::drive::ReadFor::new(actions, peer),
+            engine,
+            self,
+            on_event,
+        )
     }
 
     fn frame_dropped<R: SessionRuntime, T: TimeSource>(
@@ -209,12 +230,13 @@ impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
         &mut self,
         fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R2, T>,
+        peer: &crate::peer_row::PeerCommon<R2::Word>,
         engine: &mut SessionEngine<R2, T>,
         on_event: &mut F,
     ) -> UnitRead {
         match self {
-            Self::Router(router) => router.take_fragment(fragment, actions, engine, on_event),
-            Self::Own(own) => own.take_fragment(fragment, actions, engine, on_event),
+            Self::Router(router) => router.take_fragment(fragment, actions, peer, engine, on_event),
+            Self::Own(own) => own.take_fragment(fragment, actions, peer, engine, on_event),
         }
     }
 
@@ -336,11 +358,12 @@ where
         &mut self,
         fragment: FragmentUnit<'_>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead {
         let unreached = fragment.unreached();
-        self.with(|router| router.take_fragment(fragment, actions, engine, on_event))
+        self.with(|router| router.take_fragment(fragment, actions, peer, engine, on_event))
             .unwrap_or(unreached)
     }
 
@@ -549,6 +572,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         &mut self,
         datagram: crate::drive::LentDatagram<'_>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         engine: &mut SessionEngine<R, T>,
         now_ms: u64,
         on_event: &mut F,
@@ -556,7 +580,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         let path = if self.router.ready() {
             crate::drive::dispatch_datagram_in(
                 datagram,
-                actions,
+                crate::drive::ReadFor::new(actions, peer),
                 engine,
                 &mut self.reader,
                 &mut self.router,
@@ -667,10 +691,11 @@ mod tests {
                 &mut self,
                 fragment: FragmentUnit<'_>,
                 actions: &SessionLinkActions<R, T>,
+                peer: &crate::peer_row::PeerCommon<R::Word>,
                 engine: &mut SessionEngine<R, T>,
                 on_event: &mut F,
             ) -> UnitRead {
-                ().take_fragment(fragment, actions, engine, on_event)
+                ().take_fragment(fragment, actions, peer, engine, on_event)
             }
 
             fn frame_dropped<R: SessionRuntime, T: TimeSource>(

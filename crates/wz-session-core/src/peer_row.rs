@@ -159,6 +159,15 @@ impl<W: WordCell> PeerCommon<W> {
         self.patch.store(u64::from(patch), Ordering::Relaxed);
     }
 
+    /// The peer's link is gone and the next one is not yet admitted: every channel back to having
+    /// admitted nothing, on the ring of `mask`, and the chains read under no markers. The identity
+    /// and the lease are left to the admission that follows.
+    pub fn reopen(&self, mask: Sn) {
+        self.gates.clear();
+        self.gates.set_ring(mask);
+        self.read_chains_at(crate::extpatch::NO_PATCH);
+    }
+
     /// Whether the peer's fragment chains are read under the start and drop markers.
     #[inline]
     pub fn honours_fragment_markers(&self) -> bool {
@@ -194,6 +203,23 @@ impl<W: WordCell> PeerCommon<W> {
                 .heard_ms
                 .load(Ordering::Relaxed)
                 .saturating_add(lease_ms)
+    }
+}
+
+/// What a session's kernel keeps of its peer (`SessionRuntime::KernelPeer`): nothing where the
+/// peer's row keeps it, the peer itself where no row does.
+pub trait KernelPeer<W: WordCell> {
+    /// What the kernel keeps for a peer not yet admitted, its gates on the ring of `mask`.
+    fn of_ring(mask: Sn) -> Self;
+}
+
+impl<W: WordCell> KernelPeer<W> for () {
+    fn of_ring(_mask: Sn) -> Self {}
+}
+
+impl<W: WordCell> KernelPeer<W> for PeerCommon<W> {
+    fn of_ring(mask: Sn) -> Self {
+        Self::new(mask)
     }
 }
 
@@ -318,6 +344,29 @@ mod common_tests {
         peer.clear();
         assert!(!peer.honours_fragment_markers());
     }
+
+    /// A reopen leaves the gates admitting the first frame they see on the ring it names, the
+    /// chains under no markers, and the peer's identity as it was. Turned red by a reopen that keeps
+    /// a baseline, the old ring or the markers, or that forgets the peer.
+    #[test]
+    fn a_reopen_clears_the_gates_onto_its_ring_and_keeps_the_peer() {
+        let peer = admitted(100, 0);
+        peer.gates().seed(from_wire(5));
+        peer.read_chains_at(1);
+        assert_eq!(
+            peer.admit_head(head(true, 3)),
+            RxAdmit::Stale,
+            "CONTROL: seeded at 5"
+        );
+        peer.reopen(mask_from_res(0));
+        assert_eq!(peer.gates().ring(), mask_from_res(0));
+        assert_eq!(peer.admit_head(head(true, 3)), RxAdmit::Accept);
+        assert!(!peer.honours_fragment_markers());
+        assert!(
+            peer.zid().is_some(),
+            "the identity is the next admission's to write"
+        );
+    }
 }
 
 /// The types an engine lays one peer's row out of ([`PeerRow`]).
@@ -355,6 +404,9 @@ pub trait PeerParts: 'static {
     type Body: 'static;
     /// What the row holds of the group a group's row stands for: its members' rows.
     type Group: 'static;
+    /// What every transport keeps alike of the row's peer (`PeerCommon`), for a row that stands
+    /// for one peer; nothing for a row that stands for many.
+    type Common: 'static;
 
     /// Let go of what the row holds that its fields do not drop by themselves, before they drop:
     /// the row's last act ([`PeerRow`]'s drop).
@@ -414,6 +466,9 @@ pub struct PeerRow<K: PeerParts> {
     pub body: K::Body,
     /// What the row holds of the group a group's row stands for: its members' rows.
     pub group: K::Group,
+    /// What every transport keeps alike of the row's peer: its gates, read by the row's receive
+    /// under no hold of the session and lent to each step of the link's session.
+    pub common: K::Common,
     /// What the engine keeps beside the row's parts. Declared last, so the parts whose drop may
     /// reach the words (the read slot's, the send place's) go before them; what the words hold that
     /// must go before the send place, the engine lets go of first ([`PeerParts::drop_row`]).
@@ -432,6 +487,7 @@ where
     K::Session: Sync,
     K::Body: Sync,
     K::Group: Sync,
+    K::Common: Sync,
 {
 }
 
@@ -446,11 +502,36 @@ where
     K::Session: Send,
     K::Body: Send,
     K::Group: Send,
+    K::Common: Send,
 {
 }
 
 #[cfg(feature = "session-unicast")]
 impl<K: PeerParts> PeerRow<K> {
+    /// A row whose every part is its default, its locked part not yet written: written by the
+    /// first face that takes the row's place in the table of faces.
+    pub fn bare() -> Self
+    where
+        K::Slot: Default,
+        K::Site: Default,
+        K::Session: Default,
+        K::Body: Default,
+        K::Group: Default,
+        K::Common: Default,
+        K::Words: Default,
+    {
+        Self {
+            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            slot: Default::default(),
+            site: Default::default(),
+            session: Default::default(),
+            body: Default::default(),
+            group: Default::default(),
+            common: Default::default(),
+            words: Default::default(),
+        }
+    }
+
     /// The locked part of the row at `at`, reached from the row's own pointer, so a place the
     /// table of faces hands out keeps the row's provenance; nothing is read.
     ///
@@ -535,6 +616,58 @@ unsafe impl<K: PeerParts> crate::face_table::PlaceStore<PeerLocked<K>> for RowPl
         let row = self.row(at)?;
         // SAFETY: the row lies in the store's allocation (`Self::row`), aligned for a row.
         Some(unsafe { NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
+    }
+}
+
+/// A store of places each of which is the locked part of a row ([`PeerRow::locked_at`]): what a
+/// table of faces hands a face's row out of, beside its place, so no part of a row keeps a pointer
+/// to the row it lies in.
+///
+/// # Safety
+/// `row_of(at)` is `None` past the places and otherwise the row whose locked part
+/// `made(at)` is, standing where it lies for as long as the store does.
+#[cfg(feature = "session-unicast")]
+pub unsafe trait RowStore<K: PeerParts>:
+    crate::face_table::PlaceStore<PeerLocked<K>>
+{
+    /// The row of place `at`; nothing is read.
+    fn row_of(&self, at: usize) -> Option<NonNull<PeerRow<K>>>;
+}
+
+// SAFETY: each place is made from its row (`Self::made`), which lies where the store's maker
+// keeps it for as long as the store stands.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> RowStore<K> for RowPlaces<K> {
+    fn row_of(&self, at: usize) -> Option<NonNull<PeerRow<K>>> {
+        self.row(at)
+    }
+}
+
+#[cfg(feature = "session-unicast")]
+impl<K, S, const N: usize, M, GPl, G> crate::face_table::FaceTable<PeerLocked<K>, S, N, M, GPl, G>
+where
+    K: PeerParts,
+    S: RowStore<K>,
+    G: crate::face_table::PlaceStore<GPl>,
+{
+    /// The row of the face place `at` holds, its locked part reached through the table alone:
+    /// `None` for a free place and past the places.
+    pub fn row(&self, at: usize) -> Option<&PeerRow<K>> {
+        self.kind(at)?;
+        // SAFETY: a held place's row is made, where the store keeps it while the table stands
+        // (`RowStore`); the borrow is shared as the table's is, and the locked part it holds lies
+        // in a cell, reached through the table's places alone.
+        self.store().row_of(at).map(|row| unsafe { &*row.as_ptr() })
+    }
+
+    /// The locked part of the face place `at` holds, to write, beside its row, read: `None` for a
+    /// free place and past the places.
+    pub fn get_with_row_mut(&mut self, at: usize) -> Option<(&mut PeerLocked<K>, &PeerRow<K>)> {
+        let row = self.store().row_of(at)?;
+        let place = self.get_mut(at)?;
+        // SAFETY: as `Self::row`: the locked part written through `place` lies in the row's cell,
+        // which a shared borrow of the row does not read.
+        Some((place, unsafe { &*row.as_ptr() }))
     }
 }
 
@@ -693,6 +826,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     /// The times a test's row counts its life in: none of them is reached, as nothing steps the
@@ -784,6 +918,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
 
         fn drop_row(row: &mut PeerRow<Self>) {
             assert_eq!(row.words, 9, "the engine's drop sees the row whole");
@@ -805,6 +940,7 @@ mod tests {
             session: (),
             body: (),
             group: (),
+            common: (),
         };
         // SAFETY: the row is this test's alone and its locked part is written once through the
         // place, then read through the cell.
@@ -873,6 +1009,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     /// A group's row of the two ranges' test: a group part and nothing of a link.
@@ -894,6 +1031,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = u64;
+        type Common = ();
     }
 
     /// A table of a links' range and a groups' range over rows of two kinds: each range's places
@@ -919,6 +1057,7 @@ mod tests {
             session: (),
             body: (),
             group: (),
+            common: (),
             words,
         };
         let mut links = [link_row(1), link_row(2)];
@@ -929,6 +1068,7 @@ mod tests {
             session: (),
             body: (),
             group: 30,
+            common: (),
             words: (),
         }];
         let link_places: [*const PeerLocked<Linked>; 2] = [

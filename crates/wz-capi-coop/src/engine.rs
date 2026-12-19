@@ -3440,6 +3440,12 @@ pub struct Session<
     /// off drops an Interest with the session not taken, as a build without the answer does.
     #[cfg(feature = "interest-answer")]
     answers_link_interests: bool,
+    /// Whether a face of the session answers an Interest's id once while its answer is owed, as
+    /// the `repeated-current-interest` policy it opened under says (`answer-once`): read with no
+    /// take of its lock. In no byte where the build's domain leaves `answer-once` out, whose
+    /// answer is then no ([`Self::answers_current_once`]).
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -8834,6 +8840,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// A face's row stands for no group of its own: a group's members are the rows of the group's
     /// member table, which the group's face holds.
     type Group = ();
+    /// The gates of the face's peer, which the row's receive judges each frame of the link by
+    /// and every session placed in the row is lent: one for the row's life, ready again for each
+    /// link placed in it (`Session::place_link_session`).
+    type Common = wz_session_core::peer_row::PeerCommon<direct::LinkWord>;
     type Words = direct::DirectWords<L, C, Abi>;
 
     fn drop_row(row: &mut PeerRow<Self>) {
@@ -12298,12 +12308,12 @@ fn fallback_group<
     use wz_session_core::peer_target::{fallback_leg, names_node, FallbackLeg};
     // A face up whose peer declared nothing the write's filter counts, or whose gate is closed now,
     // still reaches the node, which then is to have no copy: no group is sent one on its behalf.
-    let face_up = state.faces.placed().any(|(_, place)| {
+    let face_up = state.faces.placed_rows().any(|(_, place, row)| {
         reach.uses_link(&place.row)
             && FaceRec::facts(place)
                 .and_then(|facts| facts.peer.as_ref())
                 .is_some_and(|peer| names_node(node.as_slice(), peer.as_slice()))
-            && FaceRec::up_wire(place).is_some()
+            && FaceRec::up_wire(place, row).is_some()
     });
     let lowest = holders.and_then(|holders| holders.next_from(0));
     let mut only = filter_scope::GroupPlaces::none(0);
@@ -12771,9 +12781,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn established_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
-        self.faces
-            .placed()
-            .filter_map(|(at, place)| Some((at, wz_runtime_coop::faces::established_wire(place)?)))
+        self.faces.placed_rows().filter_map(|(at, place, row)| {
+            Some((at, wz_runtime_coop::faces::established_wire(place, row)?))
+        })
     }
 
     #[cfg(all(feature = "group", wz_write_reports))]
@@ -12808,19 +12818,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-report")]
     #[inline(never)]
     fn note_leg(&self, report: &link_report::ReportedLegs<'_>, at: usize) {
-        let place = self.faces.face(at);
-        let (link, node, up) = place.as_ref().map_or(
+        let place = self.faces.face_with_row(at);
+        let (link, node, up) = place.map_or(
             (
                 wz_session_core::link_restriction::FaceLink::UNNAMED,
                 None,
                 false,
             ),
-            |place| {
+            |(place, row)| {
                 let facts = FaceRec::facts(place);
                 (
                     link_sets::face_link(&place.row),
                     facts.and_then(|facts| facts.peer.as_ref()),
-                    FaceRec::up_wire(place).is_some(),
+                    FaceRec::up_wire(place, row).is_some(),
                 )
             },
         );
@@ -12840,14 +12850,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_reach_asks_peer)]
         let asks = reach.asks_peer();
         self.faces
-            .placed()
-            .filter(move |(_, place)| {
+            .placed_rows()
+            .filter(move |(_, place, _)| {
                 let goes = reach.face(&place.row);
                 #[cfg(wz_reach_asks_peer)]
                 let goes = goes && (!asks || self.reaches_node(&reach, place));
                 goes
             })
-            .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
+            .filter_map(|(at, place, row)| Some((at, FaceRec::up_wire(place, row)?)))
     }
 
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
@@ -12870,9 +12880,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "queryable")]
     fn answer_wire(&self, at: usize, generation: u64) -> Option<FaceLink<'_, C, L, Abi>> {
-        let place = self.faces.face(at)?;
+        let (place, row) = self.faces.face_with_row(at)?;
         match place.facts.get() {
-            Some(facts) if facts.generation == generation => FaceRec::up_wire(place),
+            Some(facts) if facts.generation == generation => FaceRec::up_wire(place, row),
             _ => None,
         }
     }
@@ -14539,7 +14549,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "connectivity")]
         let watched = self.faces_watched();
         let mut peer = None;
-        if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+        if let Some((place, _row)) = self
+            .engine
+            .transport
+            .links
+            .face_with_row_mut(&mut self.faces, at)
+        {
             #[cfg(feature = "connectivity")]
             if watched {
                 // Why the link went: what the caller read off the link's session, else what the
@@ -14549,7 +14564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let ending = if told.is_stated() {
                     told
                 } else {
-                    wz_runtime_coop::faces::LinkWire::wire(&place.link)
+                    wz_runtime_coop::faces::LinkWire::wire(&place.link, _row)
                         .map_or(wz_session_core::link::LinkCause::UNSTATED, |wire| {
                             wire.end_cause()
                         })
@@ -14565,7 +14580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     {
                         row.closed_whole = closed_whole
                             || row.closed_whole
-                            || wz_runtime_coop::faces::LinkWire::wire(&place.link)
+                            || wz_runtime_coop::faces::LinkWire::wire(&place.link, _row)
                                 .is_some_and(|wire| wire.closed_whole());
                     }
                     self.watchers
@@ -16333,6 +16348,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let local_queryables = core.engine.policy.local_queryable();
         #[cfg(feature = "interest-answer")]
         let answers_link_interests = core.engine.policy.interest_answer();
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
+        let answers_current_once = [core.engine.policy.repeated_current_interest()
+            == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
+            replay::ANSWER_ONCE_ALLOWED as usize];
         #[cfg(wz_leaders)]
         let sole_reader = !core.engine.policy.concurrent_reads();
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -16451,6 +16470,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(feature = "interest-answer")]
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
+            #[cfg(any(feature = "interest-answer", feature = "group"))]
+            addr_of_mut!((*at).answers_current_once).write(answers_current_once);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(feature = "sample-verdict")]
@@ -16632,6 +16653,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     local_queryables: _,
                 #[cfg(feature = "interest-answer")]
                     answers_link_interests: _,
+                #[cfg(any(feature = "interest-answer", feature = "group"))]
+                    answers_current_once: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
                 #[cfg(feature = "sample-verdict")]
@@ -17398,11 +17421,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().map_or(0, |core| {
             core.0
                 .faces
-                .placed()
-                .filter(|(_, place)| {
-                    wz_runtime_coop::faces::LinkWire::wire(&place.link)
-                        .is_some_and(|wire| wz_runtime_coop::faces::FaceWire::owes_write(&wire))
-                })
+                .wires()
+                .filter(|(_, _, wire)| wz_runtime_coop::faces::FaceWire::owes_write(wire))
                 .count()
         })
     }
@@ -17988,6 +18008,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// about whether a session exists.
     pub fn declarations_synced(&self) -> bool {
         self.live().is_none_or(|core| core.0.told_every_link())
+    }
+
+    /// Whether a face of the session answers an Interest's id once while its answer is owed, its
+    /// CURRENT answers put off to the end of their frame, as the session's
+    /// `repeated-current-interest` says (`answer-once`): always no where the build's domain leaves
+    /// that value out.
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    #[inline]
+    fn answers_current_once(&self) -> bool {
+        self.answers_current_once.contains(&true)
     }
 
     /// Whether a link of the session answers its peer's Interest: in a build with this crate's
@@ -19463,8 +19493,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 from = at.saturating_add(1);
                 let wire = core
                     .faces
-                    .face(at)
-                    .and_then(|place| FaceRec::up_wire(place));
+                    .face_with_row(at)
+                    .and_then(|(place, row)| FaceRec::up_wire(place, row));
                 let Some(wire) = wire else {
                     LegAfterTake::<C, SinkOf<L>>::on_no_link(leg, at);
                     continue;
@@ -21004,9 +21034,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.note_leg(reported, at);
                     }
                     #[cfg(not(wz_request_after_take))]
-                    let place = core.faces.face(at);
+                    let place = core.faces.face_with_row(at);
                     #[cfg(not(wz_request_after_take))]
-                    let wire = place.and_then(|place| FaceRec::up_wire(place));
+                    let wire = place.and_then(|(place, row)| FaceRec::up_wire(place, row));
                     #[cfg(not(any(wz_one_lock, wz_request_after_take)))]
                     let sent = wire.and_then(|link| legs.own(at, &link, &mut entry));
                     // Sent under the take, and owed to the face past it where its link had no room.
@@ -23881,6 +23911,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "answers_link_interests",
             self.answers_link_interests == state.policy.interest_answer(),
+        )]);
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
+        let copies = copies.chain([(
+            "answers_current_once",
+            self.answers_current_once()
+                == (state.policy.repeated_current_interest()
+                    == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce),
         )]);
         #[cfg(wz_leaders)]
         let copies = copies.chain([(

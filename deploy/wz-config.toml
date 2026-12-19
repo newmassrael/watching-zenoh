@@ -11687,6 +11687,43 @@ zenoh-c = "on"
 zenoh-pico = "off"
 
 [[policy]]
+id = "repeated-current-interest"
+kind = "choice"
+kconfig = "WZ_POLICY_REPEATED_CURRENT_INTEREST"
+choices = ["answer-each", "answer-once"]
+default = "answer-each"
+upstream = "Answers each Interest a face sends as it handles it and keeps nothing of one that asks for the declarations held now alone, so each of two such Interests of one id that one frame carries is answered (`zenoh/src/net/routing/dispatcher/interests.rs` @ `pub(crate) fn interest(&self, msg: &mut Interest, send_declare: &mut SendDeclare) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a peer receives a second answer under the id, or does not, and which of
+# two Interests of one id in a frame is answered.
+wire = "visible"
+since = 2
+help = '''
+What a session answers when a peer asks again, under an id whose answer is
+not done, for the declarations held now. `answer-each`, as zenoh-pico and
+zenoh do, answers each Interest as it is read, with the declarations it
+reaches and its DeclareFinal. `answer-once` puts the answers of a frame's
+Interests off to the frame's end, so none of them is begun while the frame
+is read. One that asks what the answer not done under its id asks, from the
+same peer and under the same key, is not answered again; one that asks
+otherwise, or asks no current half, takes that answer's place, so of two
+Interests of one id and two keys in a frame the last is answered. What is
+put off is kept in the rows that keep a link's Interests while an answer is
+under way, and an Interest no row could keep is answered as it is read; a
+group keeps the one answer it keeps owed, so an Interest of another id in
+the frame first writes the answer put off before it. Decided when the
+session opens, and fixed for its life.
+'''
+
+[policy.original_default]
+# zenoh-pico answers the current half of each Interest a group's member sends as it handles the
+# message (`vendor/zenoh-pico/src/session/interest.c` @
+# `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`), and keeps nothing of its id.
+zenoh-pico = "answer-each"
+
+[[policy]]
 id = "lookup-after-loss"
 kind = "bool"
 kconfig = "WZ_POLICY_LOOKUP_AFTER_LOSS"
@@ -13529,6 +13566,7 @@ dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"
 interest-answer = "off"
+repeated-current-interest = "answer-each"
 listen-in-background = "off"
 lookup-after-loss = "on"
 reconnect = "as-mode"
@@ -13657,6 +13695,7 @@ dial-address-reader = "on"
 handshake-sieve = "on"
 interest-future = "on"
 interest-answer = "on"
+repeated-current-interest = "answer-each"
 listen-in-background = "on"
 lookup-after-loss = "on"
 reconnect = "as-mode"

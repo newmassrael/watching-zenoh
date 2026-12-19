@@ -116,7 +116,7 @@ use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
-use wz_session_core::peer_row::PeerRow;
+use wz_session_core::peer_row::{PeerCommon, PeerRow};
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
@@ -1838,7 +1838,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// no plane (`Dispatch::member_ask`): under the group row's send place and the session's lock,
     /// taken as every send on the row takes them (`PlaceTurn`), with the read's slot held, so
     /// the answer is written under that place whole or up to the reply its socket refused, and
-    /// owed from there (`group::GroupNotes::answer_member`). A closed session answers nothing.
+    /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
+    /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
+    /// its frame instead (`group::GroupNotes::put_off_member`), by a closure of its own, and an
+    /// Interest that asks no CURRENT half lets go of the one of its member's id. A closed session
+    /// answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         let Some(group) = &self.group else {
@@ -1854,12 +1858,34 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let notes = &group.notes;
         let face = self.records.face;
+        // Chosen before either closure is made: neither carries the other's code, and a build
+        // without `answer-once` makes the first alone.
+        let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
+        if !once {
+            notes.hold_row(
+                key,
+                super::group::LendTx::new(&mut |tx| {
+                    // Every Interest but its end, the CURRENT half answered or not.
+                    if record
+                        .interest()
+                        .is_some_and(|asked| asked.c() || asked.f())
+                    {
+                        tx.join_ahead();
+                    }
+                    if let Some(mut held) = session.live() {
+                        held.0.hand().member_ask(face, record, |tables, ask| {
+                            notes.answer_member(tx, tables, ask);
+                        });
+                    }
+                }),
+            );
+            return AfterRecord::NOTHING;
+        }
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
-                // Every Interest but its end, the CURRENT half answered or not.
                 if record
                     .interest()
                     .is_some_and(|asked| asked.c() || asked.f())
@@ -1867,8 +1893,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     tx.join_ahead();
                 }
                 if let Some(mut held) = session.live() {
+                    if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
+                        notes.let_go_member_ask(record.sender(), asked.interest_id);
+                    }
                     held.0.hand().member_ask(face, record, |tables, ask| {
-                        notes.answer_member(tx, tables, ask);
+                        notes.put_off_member(tx, tables, ask, record.sender());
                     });
                 }
             }),
@@ -1981,6 +2010,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(all(wz_plans, wz_face_places))]
             None,
         );
+    }
+
+    /// Write the answers the frame just read put off to its end, where its session answers an id
+    /// once while its answer is owed (`repeated-current-interest`): a group's under its row's send
+    /// place (`Session::answer_owed`), a link's under its face's (`Self::answer_under_place`),
+    /// the step's hold let go of first, as each takes the session's lock after its place, and a
+    /// link's taken again after it where the step is made under it.
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    #[inline(never)]
+    fn answer_put_off(&mut self) {
+        // A group's records owe through its notes, and never through the link's mark.
+        #[cfg(feature = "group")]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.notes.take_put_off())
+        {
+            #[cfg(feature = "threads")]
+            self.let_go();
+            if let Some(group) = &self.group {
+                self.engine.answer_owed(&group.notes);
+            }
+        }
+        #[cfg(feature = "interest-answer")]
+        if self.records.owed_answer.put_off.any() {
+            #[cfg(wz_one_lock)]
+            let link_held = self.link_held();
+            #[cfg(feature = "threads")]
+            self.let_go();
+            self.answer_under_place(
+                #[cfg(all(wz_plans, wz_face_places))]
+                None,
+            );
+            #[cfg(wz_one_lock)]
+            if link_held {
+                self.take_again();
+            }
+        }
     }
 
     /// Hand `record` where it is a Push and the step is made under a hold of the session's lock,
@@ -2399,8 +2466,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // A group's frame ends as a link's does: a member's answer was written as its record was
-    // handed, under the row's send place, so the end owes nothing the step's lock keeps out.
+    // handed, under the row's send place, so the end owes nothing the step's lock keeps out but
+    // the answers its frame put off (`Self::answer_put_off`).
     fn end_records(&mut self) {
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
+        if super::replay::ANSWER_ONCE_ALLOWED {
+            self.answer_put_off();
+        }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(false);
         #[cfg(wz_push_runs)]
@@ -2573,12 +2645,13 @@ const _: fn(
     core::convert::identity;
 
 /// The link of a face while it is up or in its handshake, as the session reads it: a view of what
-/// the session's record keeps of the link ([`DirectPlaced`]), which reaches the face's place, the
-/// link's parts in it, through its handle on the face's row; made for each read.
+/// the session's record keeps of the link ([`DirectPlaced`]) with the face's row the table of faces
+/// hands out beside it, which reaches the face's place and the link's parts in it; made for each
+/// read.
 pub(super) type DirectWire<'w, L, C, Abi> = SiteWire<'w, DirectFace<L, C, Abi>>;
 
-/// What the session's record of a face keeps of the link placed in the face's row: a handle on the
-/// row, the waits the session owns and what the link counts (`Session::place_link_session`).
+/// What the session's record of a face keeps of the link placed in the face's row: the waits the
+/// session owns and what the link counts (`Session::place_link_session`), and no handle on the row.
 pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectFace<L, C, Abi>>;
 
 /// The place of the one link's send part.
@@ -3576,47 +3649,67 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     }
 }
 
+/// A link's receive as one walk of its row reads it: the row's receive and the gates of the row's
+/// peer (`PeerRow::common`), which every unit of the link is judged by, lent for the walk alone.
+pub(super) struct RowRx<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+{
+    rx: &'r mut LinkRx<L, C, Abi>,
+    peer: &'r PeerCommon<LinkWord>,
+}
+
+impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    RowRx<'r, L, C, Abi>
+{
+    /// The receive `rx` of the row whose peer's gates are `peer`.
+    pub(super) fn of(rx: &'r mut LinkRx<L, C, Abi>, peer: &'r PeerCommon<LinkWord>) -> Self {
+        Self { rx, peer }
+    }
+}
+
 // A link's receive: a group's row is stepped by one walk of its own reads (`Session::step_group`).
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
-    for LinkRx<L, C, Abi>
+    for RowRx<'_, L, C, Abi>
 {
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        self.stepped(|pump| pump.take_input_now(now_ms, sink))
+        let peer = self.peer;
+        self.rx
+            .stepped(|pump| pump.take_input_now(peer, now_ms, sink))
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
-        unsafe { self.column.link_mut() }
+        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
+        unsafe { self.rx.column.link_mut() }
             .service_due(now_ms, sink)
             .is_some()
     }
 
     fn time_now(&mut self) -> (u64, bool) {
-        // SAFETY: as `Self::lent`'s: walked only while the pump is written.
-        let pump = unsafe { self.column.link_mut() };
+        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
+        let pump = unsafe { self.rx.column.link_mut() };
         let now_ms = pump.now_ms();
         let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
         (now_ms, due)
     }
 
     fn holds_input(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.link().holds_input() && !self.waits_for_chain_buffer()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
     }
 
     fn holds_whole_unit(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.link().holds_whole_unit() && !self.waits_for_chain_buffer()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.link().holds_whole_unit()
+            && !self.rx.waits_for_chain_buffer()
     }
 
     fn established(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.handshake_completed()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.handshake_completed()
     }
 
     fn stands(&self) -> bool {
-        // SAFETY: as `Self::lent`'s.
-        unsafe { self.column.link() }.is_established()
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.column.link() }.is_established()
     }
 }
 
@@ -6236,6 +6329,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).session).write(RowRoom::empty());
             addr_of_mut!((*at).body).write(RowRoom::empty());
             addr_of_mut!((*at).group).write(());
+            // No link is placed yet: each placing readies the gates for its own link.
+            addr_of_mut!((*at).common).write(PeerCommon::new(0));
             #[cfg(wz_face_joins)]
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));
@@ -6468,6 +6563,10 @@ impl LeftWord {
     }
 }
 
+/// The engine a face row's words are of, named by no value: what `DirectWords` owes its types to
+/// in a form where none of its words names them.
+type WordsOf<L, C, Abi> = fn() -> (L, C, Abi);
+
 /// What the engine keeps of a face's row beside its parts (`PeerRow::words`): the row's place in
 /// the table of faces, its marks, and the words its reads and sends share with no hold of the
 /// session.
@@ -6477,7 +6576,7 @@ pub(super) struct DirectWords<
     Abi: EngineCallbacks,
 > {
     /// The engine the row is of, whose types the words of some forms name.
-    _of: PhantomData<fn() -> (L, C, Abi)>,
+    _of: PhantomData<WordsOf<L, C, Abi>>,
     /// The face's row in the session's table of faces, which its life and its link lie at: fixed
     /// at the open, so it is read with no hold of the face.
     row: usize,
@@ -12759,10 +12858,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'_, L, C, Abi>>,
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> Option<Walked> {
-        #[cfg(not(any(wz_owes_answers, feature = "router")))]
-        let _ = face;
+        // The row's receive judges each unit by the gates of the row's peer.
+        let as_rx = |rx| RowRx::of(rx, &face.common);
         #[cfg(not(feature = "router"))]
-        let walked = read.walk_beside(input, now_ms, |records| {
+        let walked = read.walk_beside(input, now_ms, as_rx, |records| {
             self.hand_of(
                 #[cfg(wz_owes_answers)]
                 face,
@@ -12775,6 +12874,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let walked = read.walk_beside_through(
             input,
             now_ms,
+            as_rx,
             |records| {
                 self.hand_of(
                     #[cfg(wz_owes_answers)]
@@ -13607,8 +13707,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `held` through the face's actions (`Dispatch::step_link_answer`): `read`, an Interest it
     /// read, lent where its frame lies, or, with none, the rest of the answer `owed` says is under
     /// way. What the face owes them after it. An Interest's FUTURE half is kept where the face's
-    /// peer is a client of a session that asks its faces (`EngineHalf::asks_faces`). A group's
-    /// Interest is answered through its row's send place (`Self::answer_member`), never here.
+    /// peer is a client of a session that asks its faces (`EngineHalf::asks_faces`). Where the
+    /// session answers an id once while its answer is owed (`repeated-current-interest`), its
+    /// CURRENT half is put off to the end of its frame (`Dispatch::owe_link_interest_once`,
+    /// `DirectSink::answer_put_off`), or answered as it is read where no row could keep it owed. A
+    /// group's Interest is answered through its row's send place (`Self::answer_member`), never
+    /// here.
     #[cfg(feature = "interest-answer")]
     // Out of the record's dispatch, which a Push takes; where the answer is written under the face's
     // place, the body that tries it is out of it already and this is its one call.
@@ -13631,10 +13735,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return super::replay::OwedAnswers::default();
         };
         let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
+        // Put off out of line where the session answers an id once while its answer is owed; one
+        // no row could keep owed is answered as it is read, by the step every session makes.
+        let head = match read {
+            Some(record) if super::replay::ANSWER_ONCE_ALLOWED && self.answers_current_once() => {
+                let mut head = owed.head;
+                if let Some(put_off) =
+                    held.0
+                        .hand()
+                        .owe_link_interest_once(records.face, record, &mut head, keeps)
+                {
+                    return put_off;
+                }
+                head
+            }
+            _ => owed.head,
+        };
         held.0.hand().step_link_answer(
             records.face,
             read,
-            owed.head,
+            head,
             keeps,
             sink,
             #[cfg(all(wz_plans, wz_face_places))]
@@ -14184,6 +14304,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = Some(link_cell.place());
+        // The row's gates are the new link's from here: nothing admitted until its Open is.
+        session.actions.reopen_peer(&face.common);
         // The face's place among the rooms is made with its link, not as the face comes up: an
         // accepting face comes up after its last answer, which its peer's open may return on.
         #[cfg(wz_on_use)]
@@ -14243,22 +14365,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the step due at once below.
         #[cfg(feature = "udp-listen")]
         face.site.facts().hear_sorted();
-        // The record keeps a handle on the face's row, which every read of the link goes through
-        // (`PlacedLink::wire`). This is the one place the engine places a link, so the one place
-        // such a handle is made.
-        // SAFETY: the row outlives every read of the handle, by order. (1) The row lies in the
-        // engine's table of rows (`FaceSlots`), inline in the engine's fixed place, lent from the
-        // session's arena or in an allocation of its own made at its place's first use; each is
-        // made once and none moves or is let go of before the table goes, with the engine. (2) The
-        // record that keeps the handle is the session's state's, read only under the engine. (3)
-        // The handle goes with the record's link: a link let go of or placed over (`put_link`,
-        // the link's drop) takes it, and a link placed again is placed from the same row, here.
-        // (4) The engine's drop ends the links (`end_links`: each record's link let go of)
-        // before its fields go, the table of rows among them; the session's state goes with
-        // them, holding no placed link.
-        // The handle tells the row's facts the wait on the link's input, before the due below wakes
-        // the read that waits on the row (`SiteFacts::tell_wait`).
-        let placed = unsafe { DirectPlaced::new(face, input, room) };
+        // The record keeps no handle on the face's row: every read of the link is handed the row
+        // beside the record by the table of faces (`PlacedLink::wire`). Placing it tells the row's
+        // facts the wait on the link's input, before the due below wakes the read that waits on the
+        // row (`SiteFacts::tell_wait`).
+        let placed = DirectPlaced::new(face.site.facts(), input, room);
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);

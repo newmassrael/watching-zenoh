@@ -779,26 +779,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// keepalive deadlines read it at every step of the link, and a lock of the row there was a
     /// hold for each. Reached through [`Self::fact_peer_open_lease_ms`].
     peer_open_lease_ms: R::Word,
-    /// R311ke — the inbound Frame/Fragment SN gates ([`crate::sn::RxConduitWords`]): the
+    /// The peer's gates where the runtime keeps no row of the peer (`SessionRuntime::KernelPeer`);
+    /// nothing where it does. Every call that judges or seeds the gates is lent the peer
+    /// (`crate::peer_row::PeerCommon`), the row's or this, so the gates are one value: the
     /// zenoh-pico `_z_transport_peer_unicast_t._sn_rx_reliable` / `_sn_rx_best_effort` pair of
-    /// each conduit, and the ring they judge on, which the writer of the peer's capabilities keeps
-    /// in step with them (`SessionLinkActions::write_peer_init_caps`). Seeded by the admitted
-    /// OpenSyn/OpenAck's `initial_sn` (one before, so the first frame at exactly `initial_sn`
-    /// passes — peer.c:212-214); consulted by `SessionLinkActions::admit_rx_frame_sn` before a
-    /// Frame payload or Fragment reaches the application layer. Handshake-scoped: cleared by
-    /// `reset_for_reopen` and seeded again by the reopen's handshake.
-    ///
-    /// Words of the runtime's, as the peer's lease is, and not a fact of the row: every inbound
-    /// frame is judged here, and a hold of the row for each was a lock taken per message. Read
-    /// whole through [`Self::rx_sn()`].
-    ///
-    /// They are the gates of the session's one peer row (`crate::peer_row::PeerCommon`), the row a group
-    /// keeps for each member, beside the patch level its fragment chains are read under: written
-    /// from the negotiated level with the gates' seed when an Open is admitted, cleared with them by
-    /// a reopen, and read by a fragment under no lock. The peer's identity is in the facts, and its
-    /// receipts are each link's ([`LinkStamps`]): a link that aggregates keeps its own lease, so the
-    /// row's own instant and lease are left unread here.
-    peer: crate::peer_row::PeerCommon<R::Word>,
+    /// each conduit, seeded by the admitted Open (peer.c:212-214) and cleared by a reopen.
+    kernel_peer: R::KernelPeer,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
     /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller. A lock of
     /// its own ([`crate::link::OwnLocked`]): the read's step judges a handshake and a frame by
@@ -2191,24 +2177,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
         StampWords::<R::Word>::lend(&self.peer_open_lease_ms, f)
     }
 
-    /// The inbound SN gates as a row ([`crate::sn::RxConduits`]), each channel read once: a copy.
-    pub fn rx_sn(&self) -> crate::sn::RxConduits {
-        self.peer.gates().row()
-    }
-
-    /// The ring the inbound SN gates judge on, the one the peer's capabilities give: the ring a
-    /// fragment's chain is judged on too.
-    #[cfg(feature = "reassembly")]
-    #[inline]
-    pub(crate) fn rx_ring(&self) -> crate::sn::Sn {
-        self.peer.gates().ring()
-    }
-
-    /// Whether the peer marks its fragment chains' boundaries, as the admitted Open settled it.
-    #[cfg(feature = "reassembly")]
-    #[inline]
-    pub(crate) fn rx_fragment_markers(&self) -> bool {
-        self.peer.honours_fragment_markers()
+    /// What the kernel keeps of the peer where the runtime keeps no row of it
+    /// (`SessionRuntime::KernelPeer`): what such a runtime lends each call that judges the peer.
+    pub fn kernel_peer(&self) -> &R::KernelPeer {
+        &self.kernel_peer
     }
 }
 
@@ -4336,7 +4308,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
-                peer: crate::peer_row::PeerCommon::new(own_sn_mask),
+                kernel_peer: <R::KernelPeer as crate::peer_row::KernelPeer<R::Word>>::of_ring(
+                    own_sn_mask,
+                ),
                 // Every fact under one lock of its own (`SessionFacts`).
                 facts: R::own_lock(SessionFacts {
                     handshake: HandshakeFacts {
@@ -6148,6 +6122,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.sn_mask_for(peer)
     }
 
+    /// Make `peer` ready for the next link of this session: its gates admitting nothing yet, on
+    /// the ring of this end's own capabilities, and its chains read under no markers, until the
+    /// next admitted Open seeds them ([`crate::peer_row::PeerCommon::reopen`]).
+    pub fn reopen_peer(&self, peer: &crate::peer_row::PeerCommon<R::Word>) {
+        peer.reopen(self.sn_mask_for(None));
+    }
+
+    /// A peer not yet admitted, its gates on the ring of this end's own capabilities: what a
+    /// holder that keeps the peer of this session's link apart from a row of it starts from.
+    pub fn new_peer(&self) -> crate::peer_row::PeerCommon<R::Word> {
+        crate::peer_row::PeerCommon::new(self.sn_mask_for(None))
+    }
+
     /// The SN ring mask [`Self::negotiated_sn_mask`] answers, for the peer's capabilities
     /// `peer` as read by the caller.
     pub(crate) fn sn_mask_for(&self, peer: Option<PeerInitCaps>) -> crate::sn::Sn {
@@ -6346,18 +6333,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write the peer's capabilities ([`HandshakeFacts::inbound_peer_init_caps`]). The send
     /// limits are settled from them when the link is established ([`TxLimits`]), so a write
-    /// after establishment reaches the sends at the next establishment.
+    /// after establishment reaches the sends at the next establishment; the inbound gates take
+    /// the ring they give at the admitted Open's seed.
     pub fn set_peer_init_caps(&self, caps: Option<PeerInitCaps>) {
-        self.fact_inbound_peer_init_caps(|slot| self.write_peer_init_caps(slot, caps));
-    }
-
-    /// [`Self::set_peer_init_caps`] for a step that holds the facts' lock already, writing
-    /// the capabilities beside other facts of the same handshake message. Every write of them is
-    /// made here: the inbound SN gates judge on the ring they give, set here with them, so a
-    /// frame judged reads no row of the facts for it.
-    fn write_peer_init_caps(&self, slot: &mut Option<PeerInitCaps>, caps: Option<PeerInitCaps>) {
-        *slot = caps;
-        self.peer.gates().set_ring(self.sn_mask_for(caps));
+        self.fact_inbound_peer_init_caps(|slot| *slot = caps);
     }
 
     /// R311qh — the remote peer's zid as learned at handshake (from the inbound
@@ -7510,7 +7489,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     None
                 }
             };
-            self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, caps);
+            f.handshake.inbound_peer_init_caps = caps;
         });
     }
 
@@ -9739,10 +9718,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.handle_inbound_consuming(bytes).map(|(frame, _)| frame)
     }
 
-    /// R311ke — seed the RX SN gate baselines from the peer's announced
+    /// R311ke — seed the RX SN gate baselines of `peer` from the peer's announced
     /// `initial_sn` (peer.c:212-214: both channels one before, so the first
-    /// frame at `initial_sn` passes), on the ring the negotiated caps give, which
-    /// their writer set on the gates with them.
+    /// frame at `initial_sn` passes), on the ring the capabilities in `facts` give, set on the
+    /// gates here, before any frame of the link is judged.
     ///
     /// R2782 — called by the two admissions, [`Self::admit_open_syn`] and
     /// [`Self::admit_open_ack`], inside the hold in which they write the rest of what
@@ -9758,10 +9737,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    fn seed_rx_sn(&self, facts: &mut SessionFacts, initial_sn: u64) {
-        self.peer.gates().seed(crate::sn::from_wire(initial_sn));
+    fn seed_rx_sn(
+        &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
+        facts: &mut SessionFacts,
+        initial_sn: u64,
+    ) {
+        let gates = peer.gates();
+        gates.set_ring(self.sn_mask_for(facts.handshake.inbound_peer_init_caps));
+        gates.seed(crate::sn::from_wire(initial_sn));
         facts.handshake.peer_initial_sn = Some(initial_sn);
-        self.peer.read_chains_at(
+        peer.read_chains_at(
             facts
                 .handshake
                 .negotiated_patch
@@ -9795,7 +9781,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    pub(crate) fn admit_open_syn(&self, lease: u64, initial_sn: u64) {
+    pub(crate) fn admit_open_syn(
+        &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
+        lease: u64,
+        initial_sn: u64,
+    ) {
         // Under a held `handshake-cookie` the acceptor held what it negotiated and the
         // cookie carries nothing to restore, as in a build without the stateless acceptor
         // (`accept-cookie`), which holds every accept.
@@ -9807,7 +9798,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.cookie_nonce = None;
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
-            self.seed_rx_sn(f, initial_sn);
+            self.seed_rx_sn(peer, f, initial_sn);
             // The acceptor takes the OpenSyn's lease under `peers`; under `dialler-adopts` it keeps
             // its own, as zenoh-pico adds an accepted peer without the lease its accept computed.
             if matches!(
@@ -9945,6 +9936,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     pub(crate) fn admit_open_ack(
         &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         lease: u64,
         initial_sn: u64,
         bound: Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound>,
@@ -9961,7 +9953,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.peer_remote_bound = bound;
             // R311ke — pico captures `_initial_sn_rx` from either Open body
             // (transport.c:196/270).
-            self.seed_rx_sn(f, initial_sn);
+            self.seed_rx_sn(peer, f, initial_sn);
             // R311kv — the OpenAck mirror of the OpenSyn lease capture (pico
             // unicast/transport.c:193).
             self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
@@ -10127,7 +10119,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             f.handshake.answer_node(caps)
         };
-        self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
+        f.handshake.inbound_peer_init_caps = Some(caps);
     }
 
     /// The RX-activity stamp at a reading of the session's clock taken here ([`ReadClock`]).
@@ -10811,13 +10803,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// produce it, UDP unicast can). The reliable-channel reassembly
     /// chain is cleared by the drive helper on rejection, mirroring
     /// pico's dbuf-clear (rx.c:112-113).
-    pub fn admit_rx_frame_sn(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
+    pub fn admit_rx_frame_sn(
+        &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
+        priority: Priority,
+        reliable: bool,
+        sn: u64,
+    ) -> bool {
         !matches!(
-            self.admit_rx_head(crate::peer_row::RxHead {
-                priority,
-                reliable,
-                sn
-            }),
+            self.admit_rx_head(
+                peer,
+                crate::peer_row::RxHead {
+                    priority,
+                    reliable,
+                    sn
+                }
+            ),
             crate::sn::RxAdmit::Stale
         )
     }
@@ -10830,6 +10831,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-frame")]
     pub(crate) fn first_frame_since_open(
         &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         head: crate::peer_row::RxHead,
         missing: u32,
     ) -> bool {
@@ -10844,7 +10846,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let Some(initial_sn) = self.with_facts(|f| f.handshake.peer_initial_sn) else {
             return false;
         };
-        let gates = self.peer.gates();
+        let gates = peer.gates();
         let seed = crate::sn::decrement(gates.ring(), crate::sn::from_wire(initial_sn));
         gates.first_since_seed(
             seed,
@@ -10860,20 +10862,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
     /// pass. The head is judged by the session's one peer row, as a group's
     /// member's is by its own ([`crate::peer_row::PeerCommon::admit_head`]).
-    pub fn admit_rx_head(&self, head: crate::peer_row::RxHead) -> crate::sn::RxAdmit {
+    pub fn admit_rx_head(
+        &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
+        head: crate::peer_row::RxHead,
+    ) -> crate::sn::RxAdmit {
         // R311y215 — the SN gate is per-(priority, reliable) conduit; a non-QoS
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
-        self.peer.admit_head(head)
+        peer.admit_head(head)
     }
 
     /// Whether [`Self::admit_rx_frame_sn`] would admit `sn` on its conduit now: the gate's verdict
     /// read and not taken, its baseline left where it is. What a reader asks of a frame it may
     /// leave unread, so that one the gate would drop is not kept for later.
-    pub fn rx_frame_sn_admits(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
-        self.peer
-            .gates()
+    pub fn rx_frame_sn_admits(
+        &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
+        priority: Priority,
+        reliable: bool,
+        sn: u64,
+    ) -> bool {
+        peer.gates()
             .admits(priority, reliable, crate::sn::from_wire(sn))
     }
 
@@ -18685,7 +18696,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// R311g1 — signature-stability: silent no-op when
     /// `session-reconnect` is off.
-    pub fn reset_for_reopen(&self) {
+    pub fn reset_for_reopen(&self, peer: &crate::peer_row::PeerCommon<R::Word>) {
+        #[cfg(not(feature = "session-reconnect"))]
+        let _ = peer;
         #[cfg(feature = "session-reconnect")]
         {
             // R311y211 — reconnect×multilink coherence guard (replaces the y205
@@ -18750,7 +18763,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // that clear is `return_to_offer` below: the region joined the
                 // cookie's group, whose one writer puts back the offer, and the offer
                 // holds no peer's region. A second write here would be a second writer.
-                self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, None);
+                f.handshake.inbound_peer_init_caps = None;
                 // R2566 — the authenticated principal is HANDSHAKE-scoped and must
                 // not survive into the re-dial window. The `auth` dispatch itself
                 // persists here (its methods keep their configured credentials), so
@@ -18763,11 +18776,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 // R311ke — the RX SN gate is handshake-scoped: the reopen
                 // handshake's OpenSyn/OpenAck re-seeds both channels. Its words are cleared here,
-                // beside the capabilities whose ring they judge on.
-                self.peer.gates().clear();
+                // beside the capabilities whose ring they judge on, with the fragment rule the
+                // seed wrote: none until the reopen's Open is admitted.
+                self.reopen_peer(peer);
                 f.handshake.peer_initial_sn = None;
-                // And the fragment rule the seed wrote: none until the reopen's Open is admitted.
-                self.peer.read_chains_at(crate::extpatch::NO_PATCH);
                 // §5.21 routing-namespace — the per-session INGRESS correlation is
                 // handshake-scoped too: on reopen the remote re-handshakes with EMPTY
                 // declaration tables + a RESTARTED id space, so a stale blocked-id

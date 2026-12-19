@@ -1532,8 +1532,14 @@ impl<Router: RxReassembly> HandedRx for PushedRx<'_, Router> {
         now_ms: u64,
         sink: &mut F,
     ) {
-        self.rx
-            .dispatch_datagram(datagram, self.actions, self.engine, now_ms, sink);
+        self.rx.dispatch_datagram(
+            datagram,
+            self.actions,
+            self.actions.kernel_peer(),
+            self.engine,
+            now_ms,
+            sink,
+        );
     }
 }
 
@@ -3457,7 +3463,7 @@ mod tests {
             assert!(!actions.is_shm(), "the first link's peer offered no SHM");
         }
 
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
 
         assert!(
             !actions.patch_was_negotiated(),
@@ -3490,7 +3496,7 @@ mod tests {
                 !l.is_lowlatency(),
                 "the first link's peer offered no lowlatency"
             );
-            l.reset_for_reopen();
+            l.reset_for_reopen(l.kernel_peer());
             assert!(l.is_lowlatency(), "the offer, not the first link's refusal");
         }
 
@@ -3521,7 +3527,7 @@ mod tests {
                 first,
                 "the first link settled on the first acceptor's band"
             );
-            q.reset_for_reopen();
+            q.reset_for_reopen(q.kernel_peer());
             q.negotiate_qos_link_against_peer(true, &[encode_qos_ext_for(&second)])
                 .expect("a reopened initiator is unconfigured again, so it takes this band too");
             assert_eq!(q.qos_link_metadata(), second, "the second acceptor's band");
@@ -3580,7 +3586,7 @@ mod tests {
         {
             assert!(actions.admit_peer_region(&announcing));
             assert_eq!(actions.peer_region(), Some(south));
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(
                 actions.peer_region(),
                 None,
@@ -5407,7 +5413,7 @@ mod rx_sn_gate_tests {
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
             let _ = wz_session_core::drive::dispatch_datagram(
                 &wire,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut handshake,
                 0,
@@ -5420,19 +5426,39 @@ mod rx_sn_gate_tests {
             "the handshake completed, so the OpenAck was the admitted one"
         );
         assert!(
-            !actions.admit_rx_frame_sn(wz_session_core::qos::Priority::DEFAULT, true, 4),
+            !actions.admit_rx_frame_sn(
+                actions.kernel_peer(),
+                wz_session_core::qos::Priority::DEFAULT,
+                true,
+                4
+            ),
             "a frame BEFORE the announced initial_sn is stale"
         );
         assert!(
-            actions.admit_rx_frame_sn(wz_session_core::qos::Priority::DEFAULT, true, 5),
+            actions.admit_rx_frame_sn(
+                actions.kernel_peer(),
+                wz_session_core::qos::Priority::DEFAULT,
+                true,
+                5
+            ),
             "the first frame at exactly initial_sn passes (decrement seed)"
         );
         assert!(
-            !actions.admit_rx_frame_sn(wz_session_core::qos::Priority::DEFAULT, true, 5),
+            !actions.admit_rx_frame_sn(
+                actions.kernel_peer(),
+                wz_session_core::qos::Priority::DEFAULT,
+                true,
+                5
+            ),
             "and the duplicate of it is stale"
         );
         assert!(
-            actions.admit_rx_frame_sn(wz_session_core::qos::Priority::DEFAULT, false, 5),
+            actions.admit_rx_frame_sn(
+                actions.kernel_peer(),
+                wz_session_core::qos::Priority::DEFAULT,
+                false,
+                5
+            ),
             "the best-effort channel was seeded too and gates independently"
         );
     }
@@ -5482,7 +5508,7 @@ mod rx_sn_gate_tests {
                 };
                 dispatch_datagram_reassembling(
                     &unit,
-                    &actions,
+                    wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                     &mut engine,
                     &mut reader,
                     &mut reasm,
@@ -5532,7 +5558,7 @@ mod rx_sn_gate_tests {
             };
             dispatch_datagram_reassembling(
                 &unit,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 &mut reasm,
@@ -5586,7 +5612,7 @@ mod rx_sn_gate_tests {
             };
             dispatch_datagram_reassembling(
                 &unit,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 &mut reasm,
@@ -5623,7 +5649,7 @@ mod rx_sn_gate_tests {
         // A final reliable Fragment (`0x06 | R`) at SN 10 with one payload byte.
         let path = dispatch_datagram(
             &[0x26, 10, 0x01],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             0,
@@ -5641,7 +5667,14 @@ mod rx_sn_gate_tests {
             }
         };
         // A reliable Frame with no record (`0x05 | R`) at SN 9, behind the fragment's.
-        dispatch_datagram(&[0x25, 9], &actions, &mut engine, &mut reader, 0, &mut sink);
+        dispatch_datagram(
+            &[0x25, 9],
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+            &mut engine,
+            &mut reader,
+            0,
+            &mut sink,
+        );
         assert_eq!(rejected, 1, "the fragment's SN moved the reliable gate");
     }
 
@@ -5678,7 +5711,7 @@ mod rx_sn_gate_tests {
         // SN; the two SNs follow each other, so the channel's gate admits both.
         dispatch_datagram_reassembling(
             &[0x66, 10, 0x01],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut face,
@@ -5687,7 +5720,7 @@ mod rx_sn_gate_tests {
         );
         dispatch_datagram_reassembling(
             &[0x66, 11, 0x01],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut shared,
@@ -5763,7 +5796,7 @@ mod rx_sn_gate_tests {
         let mut door = Door::default();
         dispatch_datagram_reassembling(
             &[0x66, 10, 0xAB, 0xCD],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,
@@ -5785,7 +5818,7 @@ mod rx_sn_gate_tests {
         };
         dispatch_datagram_reassembling(
             &[0x66, 11, 0xEF],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,
@@ -5828,7 +5861,7 @@ mod rx_sn_gate_tests {
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
             let _ = wz_session_core::drive::dispatch_datagram(
                 &wire,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut handshake,
                 0,
@@ -5858,7 +5891,7 @@ mod rx_sn_gate_tests {
         // A reliable Fragment with more to come (`0x06 | R | M`) at the announced SN 5, unmarked.
         dispatch_datagram_reassembling(
             &[0x66, 5, 0xAB],
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             &mut reasm,
@@ -8444,7 +8477,7 @@ mod reconnect_tx_tests {
             .expect("liveliness subscriber interest");
         let original: Vec<Vec<u8>> = (0..3).map(|i| driver.frame_bytes(i)).collect();
 
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         // F2 — a send inside the post-reset window rejects typed: the
         // transport-availability gate stays closed until Established
         // re-entry (zenoh-pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE`).
@@ -8515,7 +8548,7 @@ mod reconnect_tx_tests {
     /// The session after a link loss and a re-handshake: the gate is open, nothing of the old peer
     /// is held, and the declarations are in the cache and owed to the new peer.
     fn reopened(actions: &super::SessionLinkActions) {
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         actions.enter_established();
     }
 
@@ -8539,7 +8572,7 @@ mod reconnect_tx_tests {
             let (actions, driver) = crate::test_fixtures::recording_actions();
             paced_fixture_declarations(&actions, &driver, 1);
             assert_eq!(named_id(&actions, "home/base/x", 7), 7, "CONTROL");
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(
                 named_id(&actions, "home/base/x", 7),
                 0,
@@ -9127,7 +9160,7 @@ mod reconnect_tx_tests {
             .set_close_reason(Some(wz_session_core::close_reason::CloseReason::Generic));
         assert!(actions.is_established());
 
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
 
         assert!(
             !actions.is_established(),
@@ -9225,7 +9258,7 @@ mod reconnect_tx_tests {
         // coverage where the behaviour exists.
         #[cfg(feature = "session-reconnect")]
         {
-            actions.reset_for_reopen();
+            actions.reset_for_reopen(actions.kernel_peer());
             assert_eq!(
                 actions.peer_auth_id(),
                 None,
@@ -9282,7 +9315,7 @@ mod reconnect_tx_tests {
         // GUARD: a reset while a link is live is a no-op on the shared core ->
         // the SN continues from 45 (NOT re-seeded to 42) and the link stays
         // live (the F2 gate is not closed).
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         assert_eq!(
             actions.live_link_count(),
             1,
@@ -9298,7 +9331,7 @@ mod reconnect_tx_tests {
         // reset IS the legal fresh-rebuild path and DOES re-seed the SN.
         assert_eq!(actions.del_link(&actions.link), 0);
         assert_eq!(actions.live_link_count(), 0);
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         assert_eq!(
             actions.next_outbound_frame_sn(wz_session_core::qos::Priority::DEFAULT, true, mask),
             42,
@@ -9320,7 +9353,7 @@ mod reconnect_tx_tests {
             .expect("declare over the first link");
         assert_eq!(first.frame_count(), 1, "the first link takes the send");
 
-        actions.reset_for_reopen();
+        actions.reset_for_reopen(actions.kernel_peer());
         assert!(
             super::place_next_link(&actions, second.clone()).is_ok(),
             "no send holds the first link"

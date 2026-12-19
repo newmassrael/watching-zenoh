@@ -548,6 +548,7 @@ mod tests {
         type Session = ();
         type Body = ();
         type Group = ();
+        type Common = ();
     }
 
     /// The head keeps no place of a face: its registry is the same bytes whatever the engine's
