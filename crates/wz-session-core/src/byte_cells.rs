@@ -528,11 +528,12 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
         let record = self.record.get();
         // SAFETY: the record is the table's own, written only by this task (the profile's rule),
         // and a shape of a `u32` each (`Self::new`); the links and the cells follow it as a lent
-        // table's do, so the class reads them where they lie.
+        // table's do, so the class reads them where they lie. The class is handed the whole table,
+        // whose bytes are all in cells, as it reads past the record into the links and the cells.
         unsafe {
             (*record)[2] = SIZE as u32;
             (*record)[3] = N as u32;
-            SharedChunks::at(NonNull::new_unchecked(record.cast::<u8>()))
+            SharedChunks::at(NonNull::from(self).cast::<u8>())
         }
     }
 }
