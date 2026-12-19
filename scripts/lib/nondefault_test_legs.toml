@@ -3285,6 +3285,13 @@
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 router" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 transport-shm" = ""
 
+# The spans of upstream's routing a session that is no node opens round what its link declares
+# (`tracing-spans`, which brings `router`), its queryable's among them (`queryable`), read by the
+# test's own subscriber in a child process (`tests::router_role::spans::`).
+"wz-capi-coop:tests::router_role::spans:::2e70d597" = "wz-capi-coop|hook|tests::router_role::spans::|"
+"wz-capi-coop:tests::router_role::spans:::2e70d597 queryable" = ""
+"wz-capi-coop:tests::router_role::spans:::2e70d597 tracing-spans" = ""
+
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-pubkey" = ""
