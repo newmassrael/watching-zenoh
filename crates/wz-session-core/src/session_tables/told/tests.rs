@@ -52,6 +52,7 @@ type Tables = SessionTables<Kept, Built>;
 const LINK: FaceLink = FaceLink::UNNAMED;
 
 /// Whether a row whose links are `links` is told to the face whose link is [`LINK`].
+#[cfg(feature = "declare-subscriber")]
 fn reach(links: RowLinks) -> bool {
     links.admits(LINK)
 }
@@ -225,11 +226,39 @@ fn tell_all(tables: &mut Tables, at: usize) -> std::vec::Vec<Owed> {
     told
 }
 
+/// A build that declares no subscriber tells a face none: the walk passes over its row and hands
+/// the rows on either side of it, after which the face is owed nothing, and the row's going owes
+/// the face no retraction. Turned red by a walk that hands a row with nothing said of it
+/// (`next_declared`).
+#[cfg(not(feature = "declare-subscriber"))]
+#[test]
+fn a_kind_the_build_declares_to_no_peer_is_passed_over() {
+    let mut tables = faces_up();
+    let key = declare_key(&mut tables, "demo/quiet");
+    let sub = subscribe(&mut tables, "demo/quiet/a");
+    let filter = declare_filter(&mut tables, "demo/quiet/b");
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [
+            Owed::Declared(DeclaredRow::of(key.handle)),
+            Owed::Declared(DeclaredRow::of(filter.handle)),
+        ]
+    );
+    assert!(!tables.owes_face(0), "the face is settled");
+    retract(&mut tables, &sub);
+    assert_eq!(
+        owed_to(&tables, 0),
+        None,
+        "no retraction of what was never told"
+    );
+}
+
 /// The walk of the rows that stand gives each from the place asked, in the order a face is told
 /// them, and moves past it; a row is told at the place just before the one the walk moves to. The
 /// CONTROL is the whole walk. Turned red by a place of a row the walk does not give there
 /// (`told_place`), by a walk that does not move past what it gave, or by one that gives a row it
 /// was not to (`wanted`).
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn the_rows_that_stand_are_walked_by_their_places() {
     let mut tables = faces_up();
@@ -278,6 +307,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
 /// owed nothing while another face is still owed all of it. The CONTROL is the first declaration
 /// owed. Turned red by a walk out of that order, by `settle_owed` not telling the row, or by a
 /// face's bit told on another's.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
     let mut tables = faces_up();
@@ -312,6 +342,7 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
 /// An entity that takes the session's own traffic alone is told to no face, and its undeclaration
 /// owes none a retraction. The CONTROL is the one beside it that takes a peer's, which the face is
 /// told. Turned red by `told_entity` reading no origin.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
     let mut tables = faces_up();
@@ -339,6 +370,7 @@ fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
 /// CONTROL is the debt owed to the told face. Turned red by a retraction owed to a face never
 /// told the declaration, by a debt kept after its last face took it, or by `owe_retraction`
 /// recording a debt no face is owed.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_retraction_is_owed_only_to_the_faces_told_its_declaration() {
     let mut tables = faces_up();
@@ -378,6 +410,7 @@ fn a_retraction_is_owed_only_to_the_faces_told_its_declaration() {
 /// new declaration under a new id, never the new id's retraction or the old id's declaration.
 /// The CONTROL is the old id told before the room went. Turned red by a retraction owed after a
 /// declaration, or by a declaration again under the retracted id.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_declaration_again_after_its_retraction_is_owed_after_it_under_a_new_id() {
     let mut tables = faces_up();
@@ -457,6 +490,7 @@ fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
 /// no retraction, and a retraction owed to it alone goes, with the slot that held it. The CONTROL
 /// is the face owed nothing before. Turned red by `forget_told` leaving a bit of the face, or a
 /// retraction no face is owed, or its slot kept.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
     let mut tables = faces_up();
@@ -495,6 +529,7 @@ fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
 /// that went while told to two faces keeps its slot, and its retraction owed to the other face,
 /// until that face is forgotten too. The CONTROL is the slot kept once the row went. Turned red by a
 /// forget that lets go of a slot another face still holds, or that leaves one no face holds.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_forgotten_face_lets_go_of_only_the_slots_no_other_face_holds() {
     let mut tables = faces_up();
@@ -531,6 +566,7 @@ fn a_forgotten_face_lets_go_of_only_the_slots_no_other_face_holds() {
 /// it as named or not, so a forget, which walks the rows told to some face, lets go of its slot.
 /// The CONTROL is the slot kept once the row went. Turned red by a tell that leaves its row
 /// unmarked after a forget took it out: the slot would stay kept.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
     let mut tables = faces_up();
@@ -560,6 +596,7 @@ fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
 /// told. The CONTROL is the first row's retraction owed first. Turned red by a retraction dropped
 /// or owed out of the order made, by a slot taken again before its retraction was told (the
 /// declaration made, the retraction lost), or by a slot kept after it was.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn every_retraction_is_held_by_its_rows_slot_in_the_order_made() {
     let mut tables = faces_up();
@@ -604,6 +641,7 @@ fn every_retraction_is_held_by_its_rows_slot_in_the_order_made() {
 /// full table. Turned red by kept slots counted under the table's rows alone (the subscriber takes
 /// the queryable's row), by the refusal named a full table, or by a slot still counted once its
 /// retraction was told.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_kinds_slots_kept_for_its_retractions_count_under_its_own_bound() {
     let mut tables = faces_up();
@@ -728,6 +766,7 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
 
 /// The places marked gone in each column, read off the column itself, against the set of gone
 /// places the tables keep beside it: the two are the same after every change.
+#[cfg(feature = "declare-subscriber")]
 fn assert_gone_index(tables: &Tables, when: &str) {
     for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
         let marked: std::vec::Vec<usize> = tables
@@ -750,6 +789,7 @@ fn assert_gone_index(tables: &Tables, when: &str) {
 /// owed first, the first made. Turned red by `went` not marking the gone set (no retraction is
 /// owed), by `take_gone` or `drop_entity_gone` leaving a paid place in it, or by `first_gone`
 /// reading the set in the tables' order (the key's retraction first).
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
     let mut tables = faces_up();
@@ -856,6 +896,7 @@ fn a_row_set_reads_each_tables_places_apart_across_their_words() {
 /// A row that takes the slot of one that went is told to no face, whatever its slot's last row
 /// was told. The CONTROL is the first row told. Turned red by a told set read without its row's
 /// generation.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
     let mut tables = faces_up();
@@ -1081,6 +1122,7 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
 /// then to every face: what a liveliness subscriber's Interest asked after its declaration marks.
 /// The CONTROL is the face not in the set, owed it at once. Turned red by `tell_faces` leaving a
 /// face of the set owed, or `tell_again` leaving one told.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     let mut tables = faces_up();
@@ -1156,6 +1198,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
 /// CONTROL is the marked row owed. Turned red by `owe_row` marking nothing, by a walk that does
 /// not start at the marked places (`owed_from` in `next_owed`), or by `forget` leaving the
 /// places unmarked.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_face_is_owed_the_rows_marked_owed_alone() {
     let mut tables: Tables = of_build();
@@ -1219,6 +1262,7 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
 /// a write of it walks no row after it. The CONTROL is the span of the declaration before it, kept
 /// while a face may be owed. Turned red by `went` joining the faces of the retraction without
 /// letting go of the span (`end_quiet`).
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
     let mut tables = faces_up();
@@ -1240,6 +1284,7 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
 /// CONTROL is the retraction owed to the face told its declaration. Turned red by `first_gone`
 /// answering from a set it reads empty when it is not (`RowPlaces::is_empty`), or by a
 /// retraction left in the set once taken.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn no_retraction_is_owed_by_tables_whose_rows_gone_were_all_taken() {
     let mut tables = faces_up();
@@ -1306,6 +1351,7 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
 /// again, and a row told to no face hands its retraction back, its slot held by none. The CONTROL
 /// is the retraction owed under the row's own id. Turned red by `went` writing the second
 /// retraction over the first, or by `owe_retraction` letting go of a slot that holds one owed.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_row_that_owes_its_retraction_keeps_it_when_said_to_go_again() {
     let mut tables = faces_up();
@@ -1337,6 +1383,7 @@ fn a_row_that_owes_its_retraction_keeps_it_when_said_to_go_again() {
 /// a retraction is handed to a walk that has handed no declaration. The CONTROL is the first
 /// row handed from the start. Turned red by a walk that starts again from the first row
 /// (`next_owed` not moving `from`), or that hands a retraction after a declaration.
+#[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     let mut tables = faces_up();
@@ -1379,6 +1426,11 @@ mod entity_change;
 /// The CONTROL is the slot order the kinds were declared in, which mixes them. Turned red by a step
 /// of `next_declared` that reads no `entity_pass` (the slot order), by a `told_place` other than
 /// the place the walk moves past, or by an `owe_row` span that leaves a later kind's row out.
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
 #[test]
 fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_the_next() {
     let mut tables = faces_up();
