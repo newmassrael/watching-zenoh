@@ -263,27 +263,49 @@ impl<D> Begun<D> {
 /// rest kept for the dial to pass to with `dial-in-flight`. Each address is begun as an address
 /// of `peer`, the endpoint and the row of the session's that holds it, so the stack makes the link
 /// of that endpoint's material, a link made at once written in `place`. Refused with why
-/// ([`DialAsk::Refused`]): the caller names the endpoint in the refusal it makes of it. The shell
-/// of [`dial_step`] over the stack: it does what the dial asks and nothing else, so its body is
-/// the stack's two calls and the loop.
-#[cold]
-#[inline(never)]
+/// ([`DialAsk::Refused`]): the caller names the endpoint in the refusal it makes of it.
 pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     peer: DialPeer<'_>,
     links: &L,
     place: &mut dyn BodyPlace<L::Body>,
 ) -> Result<Begun<DialBegun<L::Dial>>, Refusal> {
+    begin_planned(
+        &plan_over::<N, L>(peer, links),
+        |name, room| links.resolve(name, room),
+        |to| links.begin_initiator_for(to, peer, &mut *place),
+    )
+}
+
+/// The plan of a dial of `peer`'s endpoint over `links`: how its text is read, by whether their
+/// network resolves names and whether the session reads the addresses itself.
+pub(crate) fn plan_over<'a, N: CountKind, L: SessionLinks<N>>(
+    peer: DialPeer<'a>,
+    links: &L,
+) -> LinkPlan<'a> {
     #[cfg(feature = "dial-address-reader")]
     let reads_addresses = links.reads_dial_addresses();
     // A build without the reader holds the policy off alone.
     #[cfg(not(feature = "dial-address-reader"))]
     let reads_addresses = false;
-    let plan = LinkPlan::new(peer.endpoint(), links.resolves(), reads_addresses);
+    LinkPlan::new(peer.endpoint(), links.resolves(), reads_addresses)
+}
+
+/// The shell of [`dial_step`] over a stack's two calls, the resolver's (`resolve`) and the begin
+/// of a link at one address (`begin_at`): it does what the dial of `plan` asks and nothing else.
+/// Out of line and over the calls rather than a stack, so links that choose between two stacks
+/// walk a host's addresses by one copy of it (`crate::either_links`).
+#[cold]
+#[inline(never)]
+pub(crate) fn begin_planned<D>(
+    plan: &LinkPlan<'_>,
+    resolve: impl Fn(&NamedHost<'_>, &mut [SocketAddr]) -> usize,
+    mut begin_at: impl FnMut(Locator) -> Result<D, LinkOpenError>,
+) -> Result<Begun<D>, Refusal> {
     let mut at = DialCursor::START;
     let mut last = None;
     loop {
-        match dial_step(&plan, &mut at, last) {
-            DialAsk::Begin(to) => match links.begin_initiator_for(to, peer, place) {
+        match dial_step(plan, &mut at, last) {
+            DialAsk::Begin(to) => match begin_at(to) {
                 Ok(pending) => {
                     return Ok(Begun {
                         pending,
@@ -294,7 +316,7 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
                 Err(why) => last = Some(why),
             },
             DialAsk::Resolve(name) => {
-                let found = links.resolve(&name, at.room());
+                let found = resolve(&name, at.room());
                 at.resolved(found);
             }
             DialAsk::Refused(why) => return Err(why),

@@ -1032,21 +1032,32 @@ where
     where
         Self: Sized,
     {
-        // The stack's own begun dial, held as the side of the dial it is on.
-        let left = |begun: crate::dial::Begun<DialBegun<A::Dial>>| {
-            begun.map(|begun| begun.map(EitherDial::Left))
+        // The stack the whole dial is on: the first's, or the second's.
+        let on: Result<&A, &B> = match self {
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => Err(&both.program),
+            Self::Both(both) => Ok(&both.system),
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
         };
-        let right = |begun: crate::dial::Begun<DialBegun<B::Dial>>| {
-            begun.map(|begun| begun.map(EitherDial::Right))
+        let plan = match on {
+            Ok(links) => crate::dial::plan_over::<N, A>(peer, links),
+            Err(links) => crate::dial::plan_over::<N, B>(peer, links),
         };
-        match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
-                crate::dial::begin::<N, B>(peer, &both.program, place).map(right)
-            }
-            Self::Both(both) => crate::dial::begin::<N, A>(peer, &both.system, place).map(left),
-            Self::Left(links) => crate::dial::begin::<N, A>(peer, links, place).map(left),
-            Self::Right(links) => crate::dial::begin::<N, B>(peer, links, place).map(right),
-        }
+        crate::dial::begin_planned(
+            &plan,
+            |name, room| match on {
+                Ok(links) => links.resolve(name, room),
+                Err(links) => links.resolve(name, room),
+            },
+            |to| match on {
+                Ok(links) => links
+                    .begin_initiator_for(to, peer, &mut *place)
+                    .map(|begun| begun.map(EitherDial::Left)),
+                Err(links) => links
+                    .begin_initiator_for(to, peer, &mut *place)
+                    .map(|begun| begun.map(EitherDial::Right)),
+            },
+        )
     }
 
     #[cfg(feature = "link-settings")]
@@ -1105,6 +1116,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use core::cell::Cell;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1448,6 +1461,11 @@ mod tests {
     /// The second stack: it refuses every dial, takes any port, resolves names and listens with
     /// [`OneLink`].
     struct Second<const V6: bool>;
+    std::thread_local! {
+        /// How many names [`Second`]'s resolver was asked on this thread, which is one test's.
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+    }
+
     impl<const V6: bool> SessionLinks for Second<V6> {
         type Body = HeapBody;
         type Pump = OwnedHeapLink;
@@ -1456,6 +1474,15 @@ mod tests {
         type Listener = OneLink;
         const IPV6: bool = V6;
         const RESOLVES: bool = true;
+        fn resolve(
+            &self,
+            _: &crate::locator_text::NamedHost<'_>,
+            found: &mut [SocketAddr],
+        ) -> usize {
+            ASKED.set(ASKED.get() + 1);
+            found[0] = AT;
+            1
+        }
         type Waits = Room<false>;
         fn waits(&self) -> Room<false> {
             Room
@@ -2745,6 +2772,33 @@ mod tests {
                 links.begin_initiator(Locator::udp(AT)),
                 Err(LinkOpenError::Refused)
             ));
+        }
+
+        /// A host name is read and resolved by the stack its endpoint states: the system's, which
+        /// has no resolver, refuses the text and asks none, and the program's asks its own once
+        /// and is refused at the address it answered. Turned red by a dial planned or resolved by
+        /// the other stack.
+        #[cfg(target_has_atomic = "ptr")]
+        #[test]
+        fn a_host_name_is_resolved_by_the_stack_its_endpoint_states() {
+            use wz_session_core::transport_refusal::Refusal;
+            let links = both();
+            let peer = DialPeer::of("udp/router.example:7447");
+            let mut place = core::mem::MaybeUninit::uninit();
+            assert!(matches!(
+                links.begin_dial_on(peer, LinkCarrier::System, &mut place),
+                Err(Refusal::Locator(_))
+            ));
+            assert_eq!(
+                ASKED.get(),
+                0,
+                "no resolver is asked for the system's stack"
+            );
+            assert!(matches!(
+                links.begin_dial_on(peer, LinkCarrier::Program, &mut place),
+                Err(Refusal::Link(LinkOpenError::Refused))
+            ));
+            assert_eq!(ASKED.get(), 1, "the program's resolver is asked once");
         }
     }
 }
