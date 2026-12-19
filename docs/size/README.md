@@ -15,7 +15,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 125,648 to 254,604 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 125,448 to 254,354 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -552,7 +552,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | text-1: an address, a row's texts, a span's pairs and an asking socket one body each | landed `I8d455598389` | text, scouting, interfaces | pico-client-coop-nostd, pico-api-coop-nostd | - | -16 | - | -1680 | - | - | [steps/step-choice.md 4](steps/step-choice.md) | a27f |
 | text-2: one question of the interface walk, and names and metadata only where a link has them | landed `Ib32d5ee60f7` | text, scouting, interfaces | pico-client-coop-nostd, pico-api-coop-nostd | - | -352 | - | -4184 | - | - | [steps/step-choice.md 4](steps/step-choice.md) | a27f |
 | OL-2a: one relation: one declare and undeclare over the per-kind slot tables | branch `l3-decl-c` | declare, matching | * | 500 to 1,500 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | one-owner-1218 |
-| ONE-query-door-1: the get door reads what it is moved as the put does, its kept copy and NUL doors gone | branch `one-door-get-1219` | query | pico-api-coop-nostd | 250 to 450 | - | - | - | - | - | [docs/design/door-get-one-read.md 4](../design/door-get-one-read.md) | one-owner-1218 |
+| ONE-query-door-1: the get door reads what it is moved as the put does, its kept copy and NUL doors gone | branch `one-door-get-1219` | query | pico-api-coop-nostd | 50 to 200 | - | - | - | - | - | [docs/design/door-get-one-read.md 4](../design/door-get-one-read.md) | one-owner-1218 |
 | lopen-1: a dial's connect written once, bounded by the kernel's send timeout | branch `links-open-e2-1218` | links | * | 150 to 300 | - | - | - | - | - | [steps/links-open.md 5](steps/links-open.md) | one-owner-1218 |
 | lopen-2: a link's buffers claimed once its socket is made, by one body | branch `links-open-e1-1218` | links | * | 250 to 450 | - | - | - | - | - | [steps/links-open.md 5](steps/links-open.md) | one-owner-1218 |
 | AX-2b: one form a message: the codec's view the only reader, the layout the only writer | not-started | query, codec | pico-api-coop-nostd | 2,000 to 4,000 | - | - | - | - | - | [readings/api-twin-over-peer.md 4.2](readings/api-twin-over-peer.md) | one-owner-1218 |

@@ -3253,6 +3253,26 @@ impl_handle_ownership7!(
 
 // --- helpers ---------------------------------------------------------------
 
+/// Take a moved payload for a door that reads it for the call, nulling the source: `Ok(None)` for
+/// a null one. A borrow is read where its marshal holds it, which outlives the call, and a chain
+/// is joined in one piece ([`MovedBytes::joined_for_send`]), refused for want of room for the
+/// join (`Err`). Every arm nulls the source, so pico's consume-on-all-paths contract holds
+/// whatever the call answers.
+///
+/// # Safety
+/// As [`read_moved_bytes`].
+#[cfg(feature = "query")]
+// Out of line: a get takes its payload and its attachment by it, and the read and the join
+// inlined at each held a copy of both.
+#[inline(never)]
+pub(crate) unsafe fn take_moved_bytes(
+    payload: *mut z_moved_bytes_t,
+) -> Result<Option<SentBytes>, NoRoom> {
+    read_moved_bytes(payload)
+        .map(MovedBytes::joined_for_send)
+        .transpose()
+}
+
 /// A moved value as a call that only reads it holds it, for the length of that call: a borrow of
 /// a delivered sample's, read where its marshal holds it, or the caller's, taken out of its value.
 /// `B` is a payload as it was moved ([`MovedBytes`]) or one joined in one piece to be sent

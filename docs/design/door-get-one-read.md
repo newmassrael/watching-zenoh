@@ -66,14 +66,20 @@ struct), each the one write of its place.
 ## 4. The step and its target
 
 ONE-query-door-1 (register row `deploy/size-steps/register/ONE-query-door-1.toml`): the get takes
-a moved payload and attachment as the put does, `read_moved_bytes` then `joined_for_send`, and
-`z_get` and `z_querier_get` delegate to their substring doors.
+a moved payload and attachment as the put does, `read_moved_bytes` then `joined_for_send`, in its
+one out-of-line take (`take_moved_bytes`, now with no copy), and `z_get` and `z_querier_get`
+delegate to their substring doors.
 
-Deleted: `take_moved_bytes`, `MovedBytes::kept`, `SentBytes::kept`, `Flat::try_clone`; the
-bodies of `z_get` and `z_querier_get` as rows of `order_get` of their own.
+Deleted: `MovedBytes::kept`, `SentBytes::kept`, `Flat::try_clone` (the copy of a borrow, inlined
+into `take_moved_bytes`); the bodies of `z_get` and `z_querier_get` as rows of `order_get` of
+their own. The take stays one body out of line: written at its two calls in `order_get` it grew
+that body by 153 B (api) and 247 B (ship) against the 193 B of the take it deleted, measured
+at 6f2c8b2980.
 
-Target, api: `take_moved_bytes` 193, the two doors about 120 of their 227, the drops of a moved
-value now the put's one out-of-line `Moved::drop`: 250 to 450 B. The client and the peer cases
+Target, api: of `take_moved_bytes`'s 193 B the copy of a borrow and its drop, the drops of a
+moved value now the put's one out-of-line `Moved::drop`: 50 to 200 B. The NUL doors were
+already one body each in the api image (the substring door inlined into each), so their
+delegation is 0 B there. The client and the peer cases
 link the same door; the nostd, pdef and ship images take the same bodies where they link a get.
 RAM: none (no static moves; a get's frame holds a `SentBytes` where it held a `Flat`, the same
 words).

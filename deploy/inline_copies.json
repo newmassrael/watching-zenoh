@@ -1286,6 +1286,10 @@
         "copies": 4,
         "bytes": 667
       },
+      "wz_capi_pico::pubsub::take_moved_bytes": {
+        "copies": 6,
+        "bytes": 663
+      },
       "wz_capi_pico::encoding::view": {
         "copies": 30,
         "bytes": 655

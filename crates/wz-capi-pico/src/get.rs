@@ -1163,7 +1163,7 @@ impl z_get_options_t {
 }
 
 /// A payload or an attachment a get's options moved in, read for the call as a put reads it
-/// (`crate::pubsub::MovedBytes::joined_for_send`): where it lies, a borrow of a callback's sample
+/// (`crate::pubsub::take_moved_bytes`): where it lies, a borrow of a callback's sample
 /// included, as the get is asked within the call; a chain joined in one piece, and with no room
 /// for the join refused once the get's closure is adopted ([`adopted`]).
 type MovedBytes = Result<Option<crate::pubsub::SentBytes>, crate::bytes::NoRoom>;
@@ -1540,12 +1540,8 @@ pub(crate) unsafe fn order_get(
     // SAFETY: each pointer is null or a moved value of its kind, as the caller says.
     let (payload, attachment, encoding) = unsafe {
         (
-            crate::pubsub::read_moved_bytes(at.payload)
-                .map(crate::pubsub::MovedBytes::joined_for_send)
-                .transpose(),
-            crate::pubsub::read_moved_bytes(at.attachment)
-                .map(crate::pubsub::MovedBytes::joined_for_send)
-                .transpose(),
+            crate::pubsub::take_moved_bytes(at.payload),
+            crate::pubsub::take_moved_bytes(at.attachment),
             crate::encoding::take_moved_encoding(at.encoding),
         )
     };
@@ -3738,9 +3734,7 @@ mod tests {
         // As the get's body takes a moved payload or attachment.
         let take = |moved: *mut crate::abi::z_moved_bytes_t| {
             // SAFETY: `moved` is null or a moved value this test made.
-            unsafe { crate::pubsub::read_moved_bytes(moved) }
-                .map(crate::pubsub::MovedBytes::joined_for_send)
-                .transpose()
+            unsafe { crate::pubsub::take_moved_bytes(moved) }
         };
         // SAFETY: each pointer is null or a moved value this test made, taken as the get's body
         // takes it.
