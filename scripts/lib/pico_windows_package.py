@@ -2205,21 +2205,6 @@ def package_texts(pkg: dict) -> tuple[dict[pathlib.Path, pathlib.Path], list[str
     return texts, problems
 
 
-def core_crates(metadata: dict, crates_dir: pathlib.Path = CRATES) -> frozenset[tuple[str, str]]:
-    """The name and version of each crate of the core in `metadata`, the graph of wz's own workspace:
-    each member of the workspace, and each package no registry gave that lies in the core's crates
-    directory (`crates_dir`). A crate there is the core's whether or not it is a member: the
-    workspace leaves out the one a build puts a package's crate in place of (`wz-package-slot`),
-    since cargo patches no member, and that crate is no less the core's. A copy of another's package
-    carried elsewhere in the tree (`third-party/`, `vendor/`) is not the core's, and keeps its row."""
-    members = set(metadata["workspace_members"])
-    inside = crates_dir.resolve()
-    return frozenset((p["name"], p["version"]) for p in metadata["packages"]
-                     if p["id"] in members
-                     or (not p.get("source")
-                         and pathlib.Path(p["manifest_path"]).resolve().is_relative_to(inside)))
-
-
 def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.Path, ...],
                 first_party: frozenset[tuple[str, str]] = frozenset()) -> tuple[list[dict], list[str]]:
     """One row per third-party package of `ids`, and the problems: a package the manifest list does
@@ -6264,11 +6249,12 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     dependency = lib_crate.key
     libraries = (naming.library,) if form == "single" else (naming.library, naming.ext_library)
     # The additional library is wz's crate, built in wz's own workspace whichever builds the core.
-    # The core's own crates are the notices' to leave out (`notice_rows`, `core_crates`).
+    # Its workspace's members are the core's own crates, which the notices leave out (`notice_rows`).
     own_workspace = workspace.resolve() == ROOT.resolve()
     ext_metadata = metadata if own_workspace else json.loads(run(
         build_normalization.metadata_command(ROOT / "Cargo.toml", target), CRATES))
-    first_party = core_crates(ext_metadata)
+    first_party = frozenset((p["name"], p["version"]) for p in ext_metadata["packages"]
+                            if p["id"] in ext_metadata["workspace_members"])
     ext = next((p for p in ext_metadata["packages"]
                 if p["name"] == EXT_CRATE and p["id"] in ext_metadata["workspace_members"]), None)
     if form == "split" and ext is None:
@@ -8882,16 +8868,6 @@ def selftest() -> int:
         expect("a crate of the core's own workspace that no registry gave has no row in a pinning "
                "repository's notices, and a published crate of the same name keeps its row",
                problems == [] and [(row["name"], row["version"]) for row in rows] == [("core-crate", "0.2.0")])
-        slot = pkg("slot", "0.1.0", root / "crates" / "slot", {}, license="LicenseRef-x")
-        core_graph = {"workspace_members": ["ours@0.1.0"], "packages": packages + [slot]}
-        expect("the core's crates are its workspace's members and the crates of its crates directory no "
-               "registry gave, a member or not, and no copy of another's package carried in the tree",
-               core_crates(core_graph, root / "crates") == {("ours", "0.1.0"), ("slot", "0.1.0")})
-        rows, problems = notice_rows({("slot", "0.1.0"), ("patched", "4.5.6")},
-                                     {"workspace_members": [], "packages": packages + [slot]}, (root,),
-                                     core_crates(core_graph, root / "crates"))
-        expect("a crate of the core its workspace leaves out has no row, and a patched copy keeps its row",
-               problems == [] and [row["name"] for row in rows] == ["patched"])
         expect("a pipe in a licence cell does not split the table", cell("A | B") == "A \\| B")
 
         # A vendored workspace whose crates take their licence from it: the texts are at its root, beside
