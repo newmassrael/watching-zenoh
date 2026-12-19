@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The no-heap probe writes its token and final replies with the one declaration writer, LentDeclaration::write_into, instead of the reply builders deleted earlier; the probe turns on session-slot for it.
+'''
+changes = '''
+deploy/mcu-noheap-probe: session-slot on; token and final replies written as LentDeclaration::{TokenReply,FinalReply} into a stack buffer; QueryRef::new takes the profile's QoS. wz-session-core session_tables.rs: the TryUpdate import is cfg'd as its one use is.
+'''
+verification = '''
+size-verdict against merge-base 4bbe80fa50: nostd, pdef, api and ship +0, RAM +0. probe check and clippy -D warnings rc 0 on thumbv7m and thumbv6m; session-core clippy rc 0 in the default and thumbv6m slot forms; static gates and wz-verify gates rc 0.
+'''
+carry = '''
+The probe's bytes and stack are read by the next Layer Q run (Q.0 and Q.0n probe targets).
+'''

@@ -60,8 +60,9 @@ use core::cell::Cell;
 use core::fmt;
 // Chosen by what the target has and not by the profile, since the module is built on every core:
 // one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
-// for every core with no 64-bit atomic, and so for that one.
-#[cfg(not(target_has_atomic = "32"))]
+// for every core with no 64-bit atomic, and so for that one. Only a word the heap profile keeps
+// is updated by a loop.
+#[cfg(all(feature = "alloc", not(target_has_atomic = "32")))]
 use crate::atomic_update::TryUpdate;
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
