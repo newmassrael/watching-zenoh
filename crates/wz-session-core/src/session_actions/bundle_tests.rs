@@ -7266,11 +7266,15 @@ mod facts_lock {
     /// under zenoh's values of its two policies, a write filter's Interest and an end to no peer
     /// beside it, though a get still: read off its own role, the one the handshake told of the
     /// link's peer, the session's policies and what each asks (`InterestAsk::sent`). CONTROL: a
-    /// link whose peer's role has not arrived carries each. Turned red by `carries_interest`
-    /// reading the session's own role as the peer's, no role as a client's or the build's
-    /// policies for the session's, or by `InterestAsk::sent` reading no kind or no end.
+    /// link whose peer's role has not arrived carries each. A client gateway that told the peer
+    /// it holds it south is asked each, and a peer this one holds south by its own partition none,
+    /// the role, both bounds and the policies read in one hold. Turned red by `carries_interest`
+    /// reading the session's own role as the peer's, no role as a client's, the roles without the
+    /// bounds the handshake told or the build's policies for the session's, or by
+    /// `InterestAsk::sent` reading no kind or no end.
     #[test]
     fn a_peers_session_asks_a_clients_link_nothing() {
+        use crate::extbound::Bound;
         use crate::interest_build::{InterestAsk, InterestKinds};
         use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
         use crate::WhatAmI;
@@ -7319,6 +7323,29 @@ mod facts_lock {
                 zenohs.carries_interest(ask.sent()),
                 carried,
                 "a peer meeting a peer under zenoh's values, {ask:?}"
+            );
+        }
+        actions.fact_peer_whatami(|slot| *slot = Some(WhatAmI::Client.to_wire()));
+        actions.fact_peer_remote_bound(|slot| *slot = Some(Bound::South));
+        for ask in [subscriber, get, filter, InterestAsk::FINAL] {
+            let mut carried = false;
+            assert_eq!(
+                holds_in(|| carried = actions.carries_interest(ask.sent())),
+                1,
+                "one hold, {ask:?}"
+            );
+            assert!(
+                carried,
+                "a client gateway that holds the peer south, {ask:?}"
+            );
+        }
+        actions.fact_peer_remote_bound(|slot| *slot = None);
+        actions.fact_peer_whatami(|slot| *slot = Some(WhatAmI::Peer.to_wire()));
+        actions.fact_local_remote_bound(|slot| *slot = Some(Bound::South));
+        for ask in [subscriber, get, filter, InterestAsk::FINAL] {
+            assert!(
+                !actions.carries_interest(ask.sent()),
+                "a peer this one holds south, {ask:?}"
             );
         }
     }

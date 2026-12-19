@@ -1327,6 +1327,18 @@ pub struct HandshakeFacts {
 }
 
 impl HandshakeFacts {
+    /// The link's two ends as this row holds them, this node being of role `own`
+    /// ([`crate::extbound::LinkEnds`]): read off it by every reader of the link's direction, so
+    /// each reads both bounds the handshake told.
+    pub(crate) fn link_ends(&self, own: crate::WhatAmI) -> crate::extbound::LinkEnds {
+        crate::extbound::LinkEnds {
+            own,
+            own_bound: self.local_remote_bound,
+            peer: self.peer_whatami.and_then(crate::WhatAmI::from_wire),
+            peer_bound: self.peer_remote_bound,
+        }
+    }
+
     /// Whether the negotiated patch level has the peer mark its fragment chains' boundaries, read
     /// off this row by every reader that holds it already, so the rule is written once.
     pub(crate) fn fragmentation_markers(&self) -> bool {
@@ -8261,12 +8273,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether this link carries `sent`, an interest of this node's or the end of one, to its peer
     /// ([`crate::extbound::carries_interest`]): read off this node's role, the one the handshake
-    /// told it the peer has and the session's policies of what it asks the peers beside it. Asked
-    /// in the one send of both (`Self::send_interest`).
+    /// told it the peer has, the bounds each end announced for the other and the session's
+    /// policies of what it asks the peers beside it. Asked in the one send of both
+    /// (`Self::send_interest`).
     pub fn carries_interest(&self, sent: crate::extbound::InterestSent) -> bool {
+        let own = self.params.whatami;
         crate::extbound::carries_interest(
-            self.params.whatami,
-            self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire),
+            self.with_facts(|facts| facts.handshake.link_ends(own)),
             sent,
             crate::extbound::PeerAsks::of(&self.params.policy),
         )
@@ -16028,18 +16041,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether the key expression this session declared as `declared` may be told to this link
-    /// (`LinkKeys::asked_for`), whose peer the session stands north of as their announcements
-    /// say (`shared_key_ids::stands_north_of`).
+    /// (`LinkKeys::asked_for`), whose peer the session stands north of as the handshake placed
+    /// them (`extbound::LinkEnds::stands_north`).
     #[cfg(feature = "keyexpr-declare-on-interest")]
     fn asked_for_on_link(&self, declared: &str) -> bool {
         let own = self.params.whatami;
         self.with_facts(|facts| {
-            let peer = facts
-                .handshake
-                .peer_whatami
-                .and_then(crate::WhatAmI::from_wire);
-            let keys = &facts.link_keys;
-            keys.asked_for(declared, crate::shared_key_ids::stands_north_of(own, peer))
+            let south = facts.handshake.link_ends(own).stands_north();
+            facts.link_keys.asked_for(declared, south)
         })
     }
 
@@ -16050,12 +16059,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keeps_key_interests(&self) -> bool {
         let own = self.params.whatami;
         self.with_facts(|facts| {
-            let peer = facts
-                .handshake
-                .peer_whatami
-                .and_then(crate::WhatAmI::from_wire);
-            let keys = &facts.link_keys;
-            keys.keeps_key_interests() && crate::shared_key_ids::stands_north_of(own, peer)
+            facts.link_keys.keeps_key_interests() && facts.handshake.link_ends(own).stands_north()
         })
     }
 
