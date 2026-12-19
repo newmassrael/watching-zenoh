@@ -10755,7 +10755,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `own`'s rows, cleared first: the faces' entries read off their rows with nothing of the
     /// session held, then, under one take of the session's lock, the session's own entries put
     /// after them (`Timing::own_waits`) and the wait
-    /// bounded by what is due as the session stands (`Timing::dues`), for at most `most_us`
+    /// bounded by what is due as the session stands (`Timing::dues`), or with no take where the
+    /// session gives none and owes no turn (`Self::own_wait`), for at most `most_us`
     /// microseconds, each face whose row is `lent` to another read's step passed over; the turn
     /// at the pass's end serves what it owes (`Self::end_pass`). A session that joins groups waits
     /// in a group's receive where the group's half waits there (`group-face.md`); its answer is in
@@ -10832,104 +10833,96 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         // A session that gives the wait no entry of its own waits with nothing of it held.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        if let (Some(left_us), Some((session_us, beside)), false) = (left_us, self.own_wait, dials)
-        {
-            let left_us = left_us.min(session_us);
-            #[cfg(not(feature = "listen"))]
-            if left_us == 0 {
-                return Some((None, u64::MAX));
-            }
-            let bound = wait_bound(
-                &mut own.room,
-                lent,
-                left_us.min(faces_stack_us),
-                faces_look,
-                beside,
-            );
-            #[cfg(test)]
-            self.count_wait(&own.room, bound);
-            let ends_us = whole_bound_ends(bound, now_us, session_us.min(most_us));
-            return Some((bound, ends_us));
-        }
-        let mut held = self.live()?;
-        // Input a group holds is read at once, so no deadline is gathered and the clock is not
-        // read for a wait that would be none. What falls due meanwhile is served by the look at
-        // the life that follows, which reads the clock whether or not the read waited.
-        #[cfg(feature = "group")]
-        if held.0.groups_hold_input(lent) {
-            #[cfg(test)]
-            self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-            return Some((None, u64::MAX));
-        }
-        // Marked as a holder that holds no send, so a droppable publish that finds the session
-        // held for the wait tries it again at once (`LinkRooms::for_held`).
-        let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
-        let core = &mut held.0;
-        // A count a step with no look moved is settled by the look after this wait.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let bound_us = if settles && core.engine.ledger.counts_moved(core.seen()) {
-            0
-        } else {
-            most_us
-        };
+        let unheld = left_us.zip(self.own_wait).filter(|_| !dials);
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        let bound_us = most_us;
-        // A move of the links made after the reading above, which the look after this wait
-        // serves (`tests::listen_host`).
-        #[cfg(test)]
-        if self
-            .takes
-            .moves_at_waits
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok()
-        {
-            core.engine.transport.links.places_mut(&mut core.faces);
-        }
-        // A session whose transport is its group waits in the group's receive where the group's
-        // half waits there, its bound read off the session's dues with no wait over the rows
-        // gathered: the reactor with one handle (`Timing::group_receive_most_us`). The ports are
-        // not held for it: they are waited on only once a wait over the rows is gathered.
-        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if anew {
-            if let Some(bound) = core.group_receive_most_us(bound_us, lent) {
-                let dues = core.dues(faces_due_us, lent);
-                // No time where the group took a datagram its next step reads.
-                let us = if dues.group_took {
-                    0
-                } else {
-                    core.until_due_us(bound, dues.due_us)
-                };
-                *awaits = (us > 0).then_some(us);
-                return Some((None, u64::MAX));
-            }
-        }
-        // The ports are held, where the handshakes under way ask it, before what is due is read,
-        // which they are part of.
-        #[cfg(feature = "listen")]
-        core.hold_ports_while_handshaking();
-        // The session's half is put in the rows after the faces' before what is due is read,
-        // which reads the ports as that put left them (a port asked, one let sleep).
-        let (session_us, ports_stack_us, beside, session_look) =
-            core.own_waits(&mut own.room, lent);
-        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        let left_us = None;
-        let left_us = match left_us {
-            Some(left_us) => left_us,
+        let unheld: Option<(u64, (u64, Option<wz_runtime_coop::session_drive::LinkWait>))> = None;
+        let mut holds = None;
+        let _waiting;
+        let (left_us, session_us, ports_stack_us, beside, session_look) = match unheld {
+            Some((left_us, (session_us, beside))) => (left_us, session_us, u64::MAX, beside, false),
             None => {
-                let dues = core.dues(
-                    faces_due_us,
-                    #[cfg(feature = "group")]
-                    lent,
-                );
-                // A group's burst waits for nothing: each link's step reads its stack whatever a
-                // wait found there, so no link waits on the burst for its input to be read.
+                let held = holds.insert(self.live()?);
+                // Input a group holds is read at once, so no deadline is gathered and the clock is not
+                // read for a wait that would be none. What falls due meanwhile is served by the look at
+                // the life that follows, which reads the clock whether or not the read waited.
                 #[cfg(feature = "group")]
-                if dues.group_took {
+                if held.0.groups_hold_input(lent) {
+                    #[cfg(test)]
+                    self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
                     return Some((None, u64::MAX));
                 }
-                core.until_due_us(bound_us, dues.due_us)
+                // Marked as a holder that holds no send, so a droppable publish that finds the session
+                // held for the wait tries it again at once (`LinkRooms::for_held`).
+                _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
+                let core = &mut held.0;
+                // A count a step with no look moved is settled by the look after this wait.
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                let bound_us = if settles && core.engine.ledger.counts_moved(core.seen()) {
+                    0
+                } else {
+                    most_us
+                };
+                #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+                let bound_us = most_us;
+                // A move of the links made after the reading above, which the look after this wait
+                // serves (`tests::listen_host`).
+                #[cfg(test)]
+                if self
+                    .takes
+                    .moves_at_waits
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+                {
+                    core.engine.transport.links.places_mut(&mut core.faces);
+                }
+                // A session whose transport is its group waits in the group's receive where the group's
+                // half waits there, its bound read off the session's dues with no wait over the rows
+                // gathered: the reactor with one handle (`Timing::group_receive_most_us`). The ports are
+                // not held for it: they are waited on only once a wait over the rows is gathered.
+                #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+                if anew {
+                    if let Some(bound) = core.group_receive_most_us(bound_us, lent) {
+                        let dues = core.dues(faces_due_us, lent);
+                        // No time where the group took a datagram its next step reads.
+                        let us = if dues.group_took {
+                            0
+                        } else {
+                            core.until_due_us(bound, dues.due_us)
+                        };
+                        *awaits = (us > 0).then_some(us);
+                        return Some((None, u64::MAX));
+                    }
+                }
+                // The ports are held, where the handshakes under way ask it, before what is due is read,
+                // which they are part of.
+                #[cfg(feature = "listen")]
+                core.hold_ports_while_handshaking();
+                // The session's half is put in the rows after the faces' before what is due is read,
+                // which reads the ports as that put left them (a port asked, one let sleep).
+                let (session_us, ports_stack_us, beside, session_look) =
+                    core.own_waits(&mut own.room, lent);
+                #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+                let left_us = None;
+                let left_us = match left_us {
+                    Some(left_us) => left_us,
+                    None => {
+                        let dues = core.dues(
+                            faces_due_us,
+                            #[cfg(feature = "group")]
+                            lent,
+                        );
+                        // A group's burst waits for nothing: each link's step reads its stack whatever a
+                        // wait found there, so no link waits on the burst for its input to be read.
+                        #[cfg(feature = "group")]
+                        if dues.group_took {
+                            return Some((None, u64::MAX));
+                        }
+                        core.until_due_us(bound_us, dues.due_us)
+                    }
+                };
+                (left_us, session_us, ports_stack_us, beside, session_look)
             }
         };
         // Bounded at nothing, the wait is still made where a step reads only what a wait found
@@ -10951,7 +10944,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        if let Some(us) = bound {
+        if let (Some(us), Some(held)) = (bound, holds.as_ref()) {
             let core = &held.0;
             if let Some(most_us) =
                 super::group::awaited_alone(&mut own.room, us, core.wake_left_to_groups(), |only| {
