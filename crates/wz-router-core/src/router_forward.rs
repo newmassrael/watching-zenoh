@@ -9062,7 +9062,7 @@ impl<
         let form = self.declare_form();
         // Upstream's `register_subscriber` of a hat is an instrumented function, and a test of
         // upstream counts the events it makes (`routing_spans`).
-        let span = routing_spans::register_subscriber(&region, declared.keyexpr());
+        let span = routing_spans::register_subscriber(region, declared.keyexpr());
         let registered = match declared {
             Declared::Sourced(sourced) => self.commit_register(
                 inbound,
@@ -9249,7 +9249,7 @@ impl<
     {
         let form = self.declare_form();
         // The queryable twin of the span `register_subscriber` opens.
-        let span = routing_spans::register_queryable(&region, declared.keyexpr());
+        let span = routing_spans::register_queryable(region, declared.keyexpr());
         let registered = self.moving_queryables(|this| match declared {
             Declared::Sourced(sourced) => this.commit_register(
                 inbound,
