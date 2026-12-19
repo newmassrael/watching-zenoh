@@ -2152,6 +2152,14 @@ nothing would be a false surface, so the capability goes. Its header value of 0 
 arm said that arm had no such body, which now no arm has.
 '''
 
+[[revision]]
+revision = 123
+major = 1
+records = ["group-join-retry"]
+summary = '''
+A group's join given up by the open's timeout and tried again at the open's listen retry before any join was up, in a build with group-join-retry (off by default, as in the zenoh-pico preset); without it a join is waited for with no deadline and one that comes to nothing before any was up goes to the session at once.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3822,3 +3830,8 @@ since = 121
 id = 186
 name = "unknown-retraction-count"
 since = 121
+
+[[capability]]
+id = 187
+name = "group-join-retry"
+since = 123

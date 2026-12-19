@@ -510,3 +510,53 @@ fn a_table_written_in_place_holds_nothing_and_its_drop_lets_every_place_go() {
         "each held place, the last of the kinds among them"
     );
 }
+
+/// The groups' store is laid over other rows as the open makes them, the one it was over handed
+/// back, and the table neither takes a face into it nor drops what it holds: a group's row is its
+/// owner's. Turned red by a face taken past the faces' store, by a store still read off the one it
+/// was over, or by a row of the groups' store dropped by the table.
+#[test]
+fn the_groups_store_is_laid_over_rows_the_table_never_drops() {
+    type Table = FaceTable<Place, Strided<Place>, 4, (), Place, Strided<Place>>;
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let links = strided(&mut lender, 2, 0);
+    let first = strided(&mut lender, 1, 0);
+    let second = strided(&mut lender, 2, 0);
+    let second_at = second.made(1).expect("the second store's place 1");
+    // SAFETY: the place is the store's, valid for a write of a `Place` and holding nothing.
+    unsafe {
+        second_at.as_ptr().write(Place {
+            row: Row {
+                tag: 21,
+                dropped: Rc::clone(&dropped),
+            },
+            told: 0,
+        });
+    }
+    let mut table = MaybeUninit::<Table>::uninit();
+    // SAFETY: the place is a whole table's, aligned; written whole, it is read out once.
+    let mut table = unsafe {
+        Table::write_ranged_in(NonNull::from(&mut table).cast(), links, first, ());
+        table.assume_init()
+    };
+    let over = table.replace_group_store(second);
+    assert_eq!(over.places(), 1, "the store it was over is handed back");
+    assert_eq!(
+        table.group_store().made(1),
+        Some(second_at),
+        "the groups' rows are the new store's"
+    );
+    // SAFETY: `make` is never run for a place past the faces' store.
+    let past = unsafe { table.take(2, FaceKind::Group, |_, _| unreachable!("past the store")) };
+    assert!(past.is_none(), "no face is taken past the faces' store");
+    drop(table);
+    assert_eq!(
+        dropped.get(),
+        0,
+        "the table drops nothing of the groups' rows"
+    );
+    // SAFETY: the value was written above and nothing dropped it.
+    unsafe { core::ptr::drop_in_place(second_at.as_ptr()) };
+    assert_eq!(dropped.get(), 1, "CONTROL: the row's owner drops it");
+}

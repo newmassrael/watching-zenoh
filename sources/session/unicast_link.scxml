@@ -33,9 +33,7 @@
     Up          - established: the session's sends go through the link.
     Backoff     - no endpoint answered after the link had been up once, or the established
                   link was lost under a reconnect policy that waits before it dials again;
-                  every endpoint is dialled again when the wait the host armed is over. With
-                  `group-role`, also a group's established link that was lost: the group is
-                  joined again then.
+                  every endpoint is dialled again when the wait the host armed is over.
     Held        - the dial role's handshake reached a node another face holds, or its
                   established link was cut while another face holds that node: it stands by,
                   and dials again once no other face holds the node, from the first endpoint
@@ -94,9 +92,6 @@
                           `carries-reconnect-pace`, the only build whose policy waits.
     departure.waits     - the departure of a link that ended so is told: wait. Present only
                           with `face-departures` and `carries-reconnect-pace`.
-    link.dropped        - a group's established link ended, and the group is joined again
-                          once the wait the host arms is over: `link.lost` would join it at
-                          once. Present only with `group-role`.
     departure.told      - the lost link's departure is told, or was held for no watcher:
                           dial the first endpoint. Present only with `face-departures`.
     link.held           - the dial role's established link ended while another face holds its
@@ -218,14 +213,6 @@
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.waits" target="Backoff" sce:requires="carries-reconnect-pace">
-      <sce:action name="lose_link" effect="duty"/>
-    </transition>
-    <!-- A group lost once joined waits out the redial before it is joined again, where a dial
-         role's lost link is dialled again at once. Its own event and not `link.waits`: where
-         `face-departures` is built, `link.waits` goes through Departing, which only the told
-         departure of a face leaves, and a group's members are told gone from its face's peer
-         rows, so no departure of the group is ever told and a group there would stay. -->
-    <transition event="link.dropped" target="Backoff" sce:requires="group-role">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <!-- A link cut while another face holds its node, so the session with the node stands: the

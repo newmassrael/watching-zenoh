@@ -218,7 +218,7 @@ pub(in crate::engine) fn lend_session<
     // the chain buffers its Routers are made over are written. They hold no value and drop none,
     // so a refusal before then owes nothing for them.
     #[cfg(feature = "group")]
-    let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::laid_rows(
+    let group_rows = group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::laid_rows(
         &laid,
         plan.transport().group_rows_at(),
         plan.transport().group_rows(),
@@ -491,7 +491,7 @@ pub(in crate::engine) fn lend_session<
     // The table of the config's groups over the rows lent above, each made where it lies, their
     // member tables hashing under the keys drawn for them.
     #[cfg(feature = "group")]
-    let group_table = group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
+    let group_table = group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
         group_rows, groups.0, chains, groups.1,
     );
     // SAFETY: the state's places were placed above and its faces' field is reached by this write

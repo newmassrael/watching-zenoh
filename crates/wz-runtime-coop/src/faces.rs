@@ -320,6 +320,8 @@ fn counted<W: LinkCounts, M>(link: &Link<W, M>) -> Option<BuildMessageReading> {
 pub trait PeerLink<N: CountKind = OneTask>:
     PeerParts<
         Placed: LinkCounts + PlacedWire,
+        Life = wz_session_core::link_life::FaceLife,
+        Up = face_table::FaceUp,
         Replay: Default,
         Facts: Default,
         Ingress: Default,
@@ -387,7 +389,9 @@ pub trait PeerLink<N: CountKind = OneTask>:
 /// What the row keeps of its link while the link is established, whether or not the session's
 /// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
 /// over.
-pub fn established<K: PeerParts>(row: &PeerLocked<K>) -> Option<&K::Placed> {
+pub fn established<K: PeerParts<Life = wz_session_core::link_life::FaceLife>>(
+    row: &PeerLocked<K>,
+) -> Option<&K::Placed> {
     if row.life.phase() == LinkPhase::Up {
         row.link.placed()
     } else {
@@ -396,7 +400,7 @@ pub fn established<K: PeerParts>(row: &PeerLocked<K>) -> Option<&K::Placed> {
 }
 
 /// The wire of the row's link while it is established ([`established`]).
-pub fn established_wire<K: PeerParts>(
+pub fn established_wire<K: PeerParts<Life = wz_session_core::link_life::FaceLife>>(
     row: &PeerLocked<K>,
 ) -> Option<<K::Placed as PlacedWire>::Wire<'_>>
 where
@@ -3407,11 +3411,13 @@ where
     }
 }
 
-impl<K, N, S, const P: usize, M> FacePlaces<K, N> for FaceTable<PeerLocked<K>, S, P, M>
+impl<K, N, S, const P: usize, M, GPl, G> FacePlaces<K, N>
+    for FaceTable<PeerLocked<K>, S, P, M, GPl, G>
 where
     K: PeerLink<N>,
     N: CountKind,
     S: face_table::PlaceStore<PeerLocked<K>>,
+    G: face_table::PlaceStore<GPl>,
 {
     const TAKES: bool = P > 1;
 
@@ -5402,6 +5408,8 @@ mod tests {
         Replay = (),
         Facts = (),
         Ingress = (),
+        Life = FaceLife,
+        Up = FaceUp,
     >
     {
         /// The face's number, its link, its life and what its links lost.
@@ -5524,7 +5532,7 @@ mod tests {
         fn test_life(&mut self) -> &mut UnicastLink;
     }
 
-    impl<K: PeerParts> TestLife for PeerLocked<K> {
+    impl<K: PeerParts<Life = FaceLife>> TestLife for PeerLocked<K> {
         fn test_life(&mut self) -> &mut UnicastLink {
             self.life.unicast_mut()
         }
@@ -6231,6 +6239,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for TestFace {
@@ -7923,6 +7933,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for ApartFace {
@@ -8201,6 +8213,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for DrainFace {
@@ -10330,6 +10344,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     #[cfg(any(unix, windows))]
@@ -10619,6 +10635,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     #[cfg(feature = "lifetime-counts")]
@@ -10952,6 +10970,8 @@ mod tests {
         type Body = ();
         type Group = ();
         type Common = ();
+        type Life = wz_session_core::link_life::FaceLife;
+        type Up = wz_session_core::face_table::FaceUp;
     }
 
     impl PeerLink for Keeping {

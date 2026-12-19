@@ -1124,6 +1124,84 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// The rows of a session's arena that hold its group, and their bytes, in the form of one
+/// thread that reads its faces' changes (`--no-default-features --features
+/// std,group-host,connectivity`, a join life of zenoh-pico's with no `group-join-retry`), where
+/// each change of the declarations is told at once: the line the group's rows, held in one row,
+/// are held to. Turned red by a row of the group that grows or
+/// shrinks, which moves this line with the commit that moves it.
+#[cfg(all(
+    feature = "group-host",
+    feature = "connectivity",
+    not(feature = "threads"),
+    not(feature = "group-join-retry"),
+    not(wz_on_use),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
+#[test]
+fn the_rows_of_a_sessions_group_take_these_bytes() {
+    let plan = sim_plan(&CoopConfig {
+        groups: vec![group_join(2_048)],
+        ..client_config()
+    })
+    .expect("lays an arena out");
+    let rows: Vec<(&str, usize, usize)> = plan
+        .rows()
+        .filter(|row| row.part().contains("group"))
+        .map(|row| (row.part(), row.count, row.entry_bytes))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("link group receive record", 1, 32),
+            ("link group receive buffers", 1, 2_048),
+            ("group rows", 1, 11_000),
+        ],
+        "the rows that hold the group"
+    );
+    let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
+    assert_eq!(bytes, 13_080, "the bytes of the group's rows");
+}
+
+/// The bytes each holder of a group's state takes over the simulated world's links, in the form of
+/// `the_rows_of_a_sessions_group_take_these_bytes`, the three held apart first, and their sum:
+/// the line the holders, folded into one row, are held to. Turned red by a holder that grows or
+/// shrinks, which moves this line with the commit that moves it.
+#[cfg(all(
+    feature = "group-host",
+    feature = "connectivity",
+    not(feature = "threads"),
+    not(feature = "group-join-retry"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
+#[test]
+fn the_holders_of_a_sessions_group_take_these_bytes() {
+    let held = crate::Session::<SimLinks, SetClock>::GROUP_HELD_BYTES;
+    assert_eq!(
+        held,
+        [
+            ("group row", 11_000),
+            ("read slot", 64),
+            ("send part", 24),
+            ("join", 8),
+            ("session place", 144),
+            ("join row", 1_288),
+            ("transmit state", 1_128),
+            ("link cell", 16),
+            ("join facts", 64),
+            ("row cells", 80),
+            ("member table", 9_088),
+            ("member buffers", 88),
+            ("plan", 352),
+            ("join life", 16),
+        ]
+    );
+    let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
+    assert_eq!(apart, 11_088, "the three held apart");
+}
+
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
 /// after the rows its limits size: a row of the stack's port for each port its config lists, of
 /// the bytes the open's lend takes (`ListenRows::lent_bytes`), and none for a config

@@ -12,9 +12,10 @@
 //! (`crate::peer_row::RowPlaces`), wherever the row lies; or places a stride apart, written by
 //! nothing until a face first takes the place, so a place no face takes leaves its pages untouched
 //! ([`Strided::over`]).
-//! The table's places fall in two ranges ([`PeerRanges`]): the links' first, from the dial role's,
-//! then the groups', each range a store of its own whose places hold its kind of row, so a link's
-//! row holds nothing of a group and a group's nothing of a link.
+//! Beside its places the table holds the store of the session's groups' rows
+//! ([`FaceTable::group_store`]), reached as the table is borrowed: a group's face takes a place
+//! like any face ([`FaceKind::Group`]), and what the group alone has lies in its row of that store,
+//! which its owner makes and drops.
 //! The kinds are a column apart from the places, so a walk of the held faces reads no free place's
 //! bytes, and the column ends at the last place held, so a walk costs what the table holds and not
 //! the faces the build has places for, a thousand of them in a build of zenoh's bounds.
@@ -105,7 +106,7 @@ pub unsafe trait PlaceStore<Pl> {
     fn made(&self, at: usize) -> Option<NonNull<Pl>>;
 }
 
-/// The store of a range that has no places: a table's groups' range where the build joins no group.
+/// A store of no places: a table's groups' store where the build joins no group.
 pub struct NoPlaces;
 
 // SAFETY: no place is ever handed out.
@@ -120,61 +121,6 @@ unsafe impl<Pl> PlaceStore<Pl> for NoPlaces {
 
     fn made(&self, _at: usize) -> Option<NonNull<Pl>> {
         None
-    }
-}
-
-/// Which range a place of a face table lies in, and its place within that range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PeerAt {
-    /// A link's row, the `n`th of the links' range (the dial role's is the first).
-    Link(usize),
-    /// A group's row, the `n`th of the groups' range.
-    Group(usize),
-}
-
-/// The two ranges of a face table's places: `links` places of the links' rows from the first,
-/// then `groups` places of the groups' rows. A place's number is its range's offset plus its place
-/// in the range, so one number names a face of either kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PeerRanges {
-    links: usize,
-    groups: usize,
-}
-
-impl PeerRanges {
-    /// The ranges of `links` links' places and `groups` groups' places after them.
-    pub const fn new(links: usize, groups: usize) -> Self {
-        Self { links, groups }
-    }
-
-    /// The places of the links' range.
-    pub const fn links(&self) -> usize {
-        self.links
-    }
-
-    /// The places of the groups' range.
-    pub const fn groups(&self) -> usize {
-        self.groups
-    }
-
-    /// The range place `at` lies in and its place there: `None` past both ranges.
-    pub const fn at(&self, at: usize) -> Option<PeerAt> {
-        if at < self.links {
-            return Some(PeerAt::Link(at));
-        }
-        match at.checked_sub(self.links) {
-            Some(group) if group < self.groups => Some(PeerAt::Group(group)),
-            _ => None,
-        }
-    }
-
-    /// The place of the table the `group`th place of the groups' range is: `None` past it.
-    pub const fn group_place(&self, group: usize) -> Option<usize> {
-        if group < self.groups {
-            self.links.checked_add(group)
-        } else {
-            None
-        }
     }
 }
 
@@ -238,9 +184,9 @@ unsafe impl<Pl> PlaceStore<Pl> for Strided<Pl> {
     }
 }
 
-/// The table of the session's faces: at most `N` places, the links' range of the store `S`, each
-/// holding a link's value `Pl` while its kind is set, then the groups' range of the store `G`, each
-/// holding a group's value `GPl` while its kind is set ([`PeerRanges`]); `M`, what makes the value
+/// The table of the session's faces: at most `N` places of the store `S`, each holding a face's
+/// value `Pl` while its kind is set, and the store `G` of the groups' rows `GPl`, which no place
+/// holds and the table never drops; `M`, what makes the value
 /// of a link's place as a face takes it (the session's maker of each face's row). See the module.
 // `repr(C)`, the kinds last: every field the table's code reads lies at the same offset for every
 // `N`, which only the kinds' storage is sized by (R4800: a capacity is data, not code).
@@ -255,10 +201,10 @@ pub struct FaceTable<
 > {
     store: S,
     maker: M,
-    /// The places of the groups' range, after the links'.
+    /// The store of the groups' rows, reached as the table is borrowed.
     groups: G,
-    /// The table owns the value of each held place.
-    _values: PhantomData<(Pl, GPl)>,
+    /// The table owns the value of each held place, and none of the groups' store's.
+    _values: PhantomData<(Pl, fn() -> GPl)>,
     /// The kind of face each place holds, up to the last one held, `None` for a free one before
     /// it; a place past the rows is free. Walked through the count the rows keep, so the table's
     /// code is the same whatever `N` is.
@@ -275,7 +221,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize> FaceTable<Pl, S, N> {
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M> FaceTable<Pl, S, N, M> {
     /// A table of the places `store` has, none held, whose values `maker` makes as each place is
-    /// taken ([`Self::take`]), and no groups' range. Places past `N` are never held. Made as
+    /// taken ([`Self::take`]), and no groups' store. Places past `N` are never held. Made as
     /// [`Self::write_in`] makes one and moved out: a table kept in a place of its own is written
     /// there instead.
     pub fn made_by(store: S, maker: M) -> Self {
@@ -305,9 +251,9 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M> FaceTable<Pl, S, N, M> {
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
     FaceTable<Pl, S, N, M, GPl, G>
 {
-    /// Write at `place` a table of the links' places `store` has and the groups' places `groups`
-    /// has after them, none held, as [`FaceTable::write_in`] writes one of the links' alone. Places
-    /// past `N` are never held.
+    /// Write at `place` a table of the places `store` has, none held, beside the groups' store
+    /// `groups`, as [`FaceTable::write_in`] writes one with no groups' store. Places past `N` are
+    /// never held.
     ///
     /// # Safety
     /// As [`FaceTable::write_in`].
@@ -334,21 +280,9 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         &mut self.maker
     }
 
-    /// How many places the links' range has: the places a link's face takes, from the first.
+    /// How many places the table has, held or free.
     pub fn places(&self) -> usize {
         self.store.places().min(self.kinds.room())
-    }
-
-    /// The table's two ranges: the links' places, then the groups' places the column has room for
-    /// after them.
-    pub fn ranges(&self) -> PeerRanges {
-        let links = self.places();
-        PeerRanges::new(
-            links,
-            self.groups
-                .places()
-                .min(self.kinds.room().saturating_sub(links)),
-        )
     }
 
     /// The kind of face place `at` holds, `None` for a free place or one past the places.
@@ -420,7 +354,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         self.release(at)
     }
 
-    /// Every face and group goes, the dial role's too: each value is dropped where it lies, as the
+    /// Every face goes, the dial role's too: each value is dropped where it lies, as the
     /// table's drop does. What a session lets go of before the rows its places lie in go.
     pub fn let_go_all(&mut self) {
         // To the last place held, not to `N`: one walk whatever the capacity.
@@ -429,13 +363,20 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         }
     }
 
-    /// Lay the links' range over the places of `store` in place of the store's it was over, while
+    /// Lay the table over the places of `store` in place of the store's it was over, while
     /// no place is held: the store it was over, or `store` handed back where a place is held.
     pub fn replace_store(&mut self, store: S) -> Result<S, S> {
         if self.kinds.iter().any(Option::is_some) {
             return Err(store);
         }
         Ok(core::mem::replace(&mut self.store, store))
+    }
+
+    /// Lay the groups' store over the rows of `groups` in place of the one it was over, which is
+    /// handed back: what an open does once the groups' rows are made, after the table. No place
+    /// holds a group's row, so none is let go of.
+    pub fn replace_group_store(&mut self, groups: G) -> G {
+        core::mem::replace(&mut self.groups, groups)
     }
 
     /// The face of place `at` goes, whatever its kind: what `Self::let_go` does for every place
@@ -453,87 +394,17 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         while self.kinds.last().is_some_and(Option::is_none) {
             self.kinds.pop();
         }
-        match self.ranges().at(at) {
-            Some(PeerAt::Link(link)) => {
-                if let Some(place) = self.store.made(link) {
-                    // SAFETY: the place held a whole value, whose kind was set until now, and
-                    // nothing reaches it after this.
-                    unsafe { core::ptr::drop_in_place(place.as_ptr()) };
-                }
-            }
-            Some(PeerAt::Group(group)) => {
-                if let Some(place) = self.groups.made(group) {
-                    // SAFETY: as a link's.
-                    unsafe { core::ptr::drop_in_place(place.as_ptr()) };
-                }
-            }
-            None => {}
+        if let Some(place) = self.store.made(at) {
+            // SAFETY: the place held a whole value, whose kind was set until now, and nothing
+            // reaches it after this.
+            unsafe { core::ptr::drop_in_place(place.as_ptr()) };
         }
         true
     }
 
-    /// Take the free `group`th place of the groups' range for a group, its value written there by
-    /// `make`, and lend the value: `None`, with `make` not run, for a place held or past the range,
-    /// or one the store has no room to make.
-    ///
-    /// # Safety
-    /// `make` writes the place it is handed whole.
-    pub unsafe fn take_group(
-        &mut self,
-        group: usize,
-        make: impl FnOnce(&mut MaybeUninit<GPl>),
-    ) -> Option<&mut GPl> {
-        let at = self.ranges().group_place(group)?;
-        if self.kind(at).is_some() {
-            return None;
-        }
-        let place = self.groups.place(group)?;
-        // SAFETY: the store's contract: the place is valid for writes of a `GPl`, aligned, and no
-        // value lies there (no group took it), so it is handed out as uninitialised.
-        make(unsafe { &mut *place.as_ptr().cast::<MaybeUninit<GPl>>() });
-        self.kinds.make_to(at.saturating_add(1), |_| None);
-        if let Some(slot) = self.kinds.get_mut(at) {
-            *slot = Some(FaceKind::Group);
-        }
-        // SAFETY: `make` wrote the value whole (the caller's contract); borrowed as the table.
-        Some(unsafe { &mut *place.as_ptr() })
-    }
-
-    /// The store of the groups' range, which reaches a group's whole row where its places are the
-    /// rows' locked parts (`crate::peer_row::RowPlaces::row`).
+    /// The store of the groups' rows, borrowed as the table is.
     pub fn group_store(&self) -> &G {
         &self.groups
-    }
-
-    /// The value the `group`th place of the groups' range holds.
-    pub fn group(&self, group: usize) -> Option<&GPl> {
-        self.kind(self.ranges().group_place(group)?)?;
-        // SAFETY: a held place holds a whole value (`Self::take_group`), borrowed as the table.
-        self.groups.made(group).map(|at| unsafe { &*at.as_ptr() })
-    }
-
-    /// The value the `group`th place of the groups' range holds, to write.
-    pub fn group_mut(&mut self, group: usize) -> Option<&mut GPl> {
-        self.kind(self.ranges().group_place(group)?)?;
-        // SAFETY: as `Self::group`, borrowed alone as the table is.
-        self.groups
-            .made(group)
-            .map(|at| unsafe { &mut *at.as_ptr() })
-    }
-
-    /// The group of the `group`th place of the groups' range goes: its value is dropped where it
-    /// lies and the place is free. Whether a group went.
-    pub fn let_go_group(&mut self, group: usize) -> bool {
-        match self.ranges().group_place(group) {
-            Some(at) => self.release(at),
-            None => false,
-        }
-    }
-
-    /// The values of the groups' range's held places, to read, in place order, each with its
-    /// place in the range.
-    pub fn held_groups(&self) -> impl Iterator<Item = (usize, &GPl)> + '_ {
-        (0..self.ranges().groups()).filter_map(move |group| Some((group, self.group(group)?)))
     }
 
     /// The value of the face place `at` holds, to write, with the values of every other place
