@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Upstream watch on main is repaid by taking zephyr's new and withdrawn releases into the releases snapshot.
+'''
+changes = '''
+scripts/lib/upstream_releases.json fetched again with --fetch: zephyr v4.4.3 and v4.5.1 published, zephyr-v1.14.1 and zephyr-v2.0.0 withdrawn.
+'''
+verification = '''
+upstream_release_distance.py --fetch rc 0; Layer U (upstream_release_distance.py) against the new snapshot rc 0: nothing past the threshold, no repository a minor or greater step behind, no bump round owed.
+'''
+carry = '''
+none
+'''
