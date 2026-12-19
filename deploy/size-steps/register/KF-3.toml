@@ -1,0 +1,20 @@
+title = "the doors' own judgement of a key: retire outbound-key-canon"
+design = "docs/size/steps/key-form.md"
+section = "3"
+status = "branch"
+branch = "key-form-k3-1220"
+change = "Ib5f24ea3610f561cffe707a1a8b5025fb1705768"
+families = ["doors", "keyexpr"]
+cases = ["pico-api-coop-nostd"]
+owner = "key-form-1219"
+# The zenoh-pico bodies of what the step deletes are 0 bytes: its doors send the text a key holds.
+estimate = [300, 700]
+deletes = ["outbound_keyexpr", "outbound_key", "written_key", "pico_safe_key", "canon_key", "judge_canon", "proof_of_canon", "proof_of", "row_capacity", "KeyVerdict", "own_verdict", "own_key", "reply_key", "CanonKey", "canon_reply_intersects", "outbound_key_policy_faces"]
+after = ["KF-2"]
+# Its own share: the tip against origin/main less the steps it stands on (KF-1, KF-2 and the
+# declaration layer), read off the same receipts. The tip itself is nostd -2484, pdef -2800,
+# api -3428 against origin/main, the RAM of each +0. With what 8700c98209 had saved of the same
+# judgement before, that is nostd -4852, pdef -6384, api -7492 of the images before that commit.
+# The release's DLL has no number here: its build denies every warning, and the capability table the
+# landing writes still names the retired feature until the pending record is numbered.
+measured = ["nostd=-388", "pdef=-564", "api=-644"]
