@@ -103,13 +103,33 @@ By kind, at origin/main (row 2 gone) **R**:
 | the objects the program makes before the open (rows 4, 6, 10, 12, 14, 16, 18) | 496 / 8 | 208 / 3 |
 | already 0 (row 2) | 312 / 1 | 48 / 1 |
 
-### 1.3 Readings asked (M)
+### 1.3 The chain's frames, read (M1)
 
-- M1: the allocas of `place_session`, `Session::assemble` and `Session::engine_of` in the
-  comparison build, by size, and each function's frame in the linked library (its `sub rsp`).
-  Section 4's stack steps are written from it; until it is read they name the structure only.
-- M2: at each step's tip, the comparison run's stack peak and heap at open for both sessions, and
-  the size verdict's four images (`scripts/size-verdict.sh`).
+The comparison build compiled again with its IR kept (the same command, the same core), each
+frame read twice: in the linked program (its prologue: `sub rsp`, six pushes and the return
+address) and in the IR before link-time optimisation (the allocas, by size) **M**:
+
+| frame | linked | IR allocas | the largest values of the IR |
+|---|---:|---:|---|
+| `place_session` | 10,672 | 112, 18,042 B | the session's links (`EitherLinks`, 2,784) three times: the value made, the `Result` it came in, and the argument's temporary (8,352); `OpenInput` 1,376; `OpenSnapshots` 664; `Stated` 648; `SessionLimits` 584; `UdpEndpoint` 448 twice |
+| `Session::assemble` | 5,584 | 92, 10,891 B | the links' supervisor over them (`LinkSupervisor<EitherLinks>`, 2,824); `CoopConfig` 1,272; `registry::Sets` 616; the plan (`ArenaPlan<0>`) 600; `SessionLimits` 584; `EngineParts` 256; `PlacedNodeHlc` 168 twice |
+| `Session::engine_of` | 9,344 | 8, 385 B | nothing large: its linked frame is what link-time inlining brought into it, the engine's half (`EngineHalf`, 6,376) made by a call and then written |
+
+So the chain is three values moved, not three frames of work:
+
+- the session's links, 2,784 B, are made by value in the door's frame, moved through a `Result`
+  and an argument, and moved again into the supervisor (2,824 B) in the open's frame before they
+  reach their place in the engine: four copies on the chain where the place holds one;
+- the config (`CoopConfig` 1,272 B in `OpenInput` 1,376 B) is built in the door's frame and moved
+  into the open's;
+- the engine's half (6,376 B) is made by a call and returned into the frame that writes it.
+
+Each is made where it stays in the stack steps (section 5, OP-S1 to OP-S3).
+
+### 1.4 Readings asked (M2)
+
+At each step's tip: the comparison run's stack peak and heap at open for both sessions, and the
+size verdict's four images (`scripts/size-verdict.sh`).
 
 ## 2. The structure
 
@@ -178,7 +198,7 @@ the boundary of its cell (section 3). The main session is asked whether they are
 
 The heap figures are the rows of 1.2 taken out **R**; the session's image grows by the same bytes
 less each block's allocator head, so RAM does not grow. The stack target is the main session's;
-how the steps reach it is written once M1 is read (section 5, OP-S).
+the stack steps reach it by the values section 1.3 names (section 5, OP-S1 to OP-S3).
 
 Flash: each step adds a row to the plan's walk and a place's make, and deletes a take, a
 refusal and a give; estimated -50 to +100 per step in each image **E**, the deltas measured at each
@@ -199,9 +219,12 @@ Each step lands as soon as its tests are green, its measured deltas written in i
   table and its growth go.
 - **OP-6** the session's last timestamp in the ABI's session place.
 - **OP-7** the node clock's epoch source inline.
-- **OP-S1..** the stack: written from M1 (section 1.3). The structure (section 2) names three:
-  the config handed by reference and moved once, `engine_of`'s parts made through their fields'
-  pointers, and the lend's tables handed on by their places.
+- **OP-S1** the session's links made once, in their place in the engine (the supervisor's field),
+  by the door's maker writing there: no value of them in the door's frame, the open's, or a
+  `Result` (section 1.3: -5.5 K of the door's frame, -2.8 K of the open's, read from the IR).
+- **OP-S2** the engine's half made through its field's pointer (`EngineHalf::init_at`), not
+  returned by a call and written.
+- **OP-S3** the config handed by reference into the open and moved once, into the state's place.
 
 ## 6. Completion
 
