@@ -49,6 +49,7 @@
 "leg_output.py" = "5219"
 "lock-offline-grade.sh" = "5491"
 "lock_form_gate.py" = "5780"
+"measure_tier.py" = "6455"
 "merge_drivers.py" = "5569"
 "miri_inventory.py" = "6193"
 "night_dispatch.py" = "4982"

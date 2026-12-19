@@ -217,6 +217,86 @@ find_bx() {
     fi
 }
 
+# The plan of the lanes at HEAD: what each moved, judged against the store. It ends the run where
+# nothing is to run (and where no plan could be made); else `$work/ids` names the lanes.
+plan_at_head() {
+    head="$(git rev-parse HEAD)"
+    lap "tree"
+    # Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
+    if [[ "$base" == origin/* ]]; then
+        if git fetch -q --refmap= origin "${base#origin/}" 2>/dev/null; then
+            base="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+        else
+            echo "verify-once: could not fetch $base; it is judged as it is here" >&2
+        fi
+    fi
+    lap "fetch"
+
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+
+    plan_args=(plan --mode "$mode" --tier "$tier" --base "$base" --head "$head"
+        --ids-out "$work/ids" --flaky-out "$work/flaky")
+    if [[ -n "$reason" ]]; then
+        plan_args+=(--reason "$reason")
+    fi
+    plan_rc=0
+    python3 -I "$ledger" "${plan_args[@]}" || plan_rc=$?
+    lap "ledger plan"
+    case "$plan_rc" in
+    0)
+        keep_plan_time
+        echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest" \
+            "or is quarantined (above)"
+        exit 0
+        ;;
+    1) ;;
+    3)
+        exit 3
+        ;;
+    4)
+        echo "verify-once: no lane is to run, and a lane is flaky at its digest (above): it passed" >&2
+        echo "             and failed at these inputs, so it has no pass here; change its inputs" >&2
+        exit 1
+        ;;
+    *)
+        echo "verify-once: no plan was made (exit $plan_rc; the lines above say why)" >&2
+        exit 2
+        ;;
+    esac
+}
+
+# A plan or a check runs nothing in the fleet: it derives nothing and is planned at HEAD as it is.
+if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
+    plan_at_head
+    if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
+        # The expected time is a report from this machine's timings: it never refuses a plan.
+        python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
+            || echo "verify-once: the expected time could not be read (above)" >&2
+        lap "expected time"
+        if [[ $narrow -eq 1 ]]; then
+            python3 -I "$ledger" narrowings --base "$base" --head "$head" --ids "$(cat "$work/ids")" \
+                || echo "verify-once: the tests the branch moves could not be read (above)" >&2
+            lap "narrowings"
+        fi
+        if [[ $preflight -eq 1 ]]; then
+            bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
+                || echo "verify-once: the compile shapes could not be planned (above)" >&2
+            lap "shapes"
+        fi
+        keep_plan_time
+        echo "verify-once: plan seconds: $spent" >&2
+    fi
+    [[ $plan_only -eq 1 ]] || keep_plan_time
+    echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
+    exit 1
+fi
+# What runs below is a red main carries, run again on its repair, and the landings behind it
+# wait on it, so each bx call from here waits in the fleet's fair queue as landing work (bx RFC
+# 0046, 4), the shapes' call too, which inherits it. A plan or a check, above, runs no bx and is
+# charged nothing.
+export BX_CLASS=land
+
 # The derives of the landing (bx.toml `[land] derive`) whose outputs a build or a gate reads from
 # the tree: the declaration's generated files and the code SCE writes under out/**. A tree that
 # merged two branches is judged as the landing will hold it, so these run on it first: two
@@ -242,8 +322,9 @@ print(" ".join(a for a in sys.argv[1:] if a not in derive))' "${derive_actions[@
         exit 2
     fi
     find_bx
-    # Each action is served from its key where a run kept it, as the landing serves it.
-    BX_CLASS=land "$bx_bin" --actions -- "${derive_actions[@]}" || {
+    # Each action is served from its key where a run kept it, as the landing serves it; the call
+    # waits as landing work, the class exported above.
+    "$bx_bin" --actions -- "${derive_actions[@]}" || {
         echo "verify-once: the landing's derives failed on this tree (above); no lane judges a" >&2
         echo "             tree the landing could not derive" >&2
         exit 1
@@ -264,82 +345,8 @@ print(" ".join(a for a in sys.argv[1:] if a not in derive))' "${derive_actions[@
     echo "verify-once: committed what the landing's derives wrote (${#derived[@]} file(s)) as" \
         "$(git rev-parse --short HEAD); the lanes judge that commit"
 }
-# A plan or a check runs nothing in the fleet; a run derives first, and is planned at what it derived.
-if [[ $plan_only -eq 0 && $check_only -eq 0 ]]; then
-    derive_first
-fi
-head="$(git rev-parse HEAD)"
-lap "tree"
-# Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
-if [[ "$base" == origin/* ]]; then
-    if git fetch -q --refmap= origin "${base#origin/}" 2>/dev/null; then
-        base="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
-    else
-        echo "verify-once: could not fetch $base; it is judged as it is here" >&2
-    fi
-fi
-lap "fetch"
-
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-
-plan_args=(plan --mode "$mode" --tier "$tier" --base "$base" --head "$head"
-    --ids-out "$work/ids" --flaky-out "$work/flaky")
-if [[ -n "$reason" ]]; then
-    plan_args+=(--reason "$reason")
-fi
-plan_rc=0
-python3 -I "$ledger" "${plan_args[@]}" || plan_rc=$?
-lap "ledger plan"
-case "$plan_rc" in
-0)
-    keep_plan_time
-    echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest" \
-        "or is quarantined (above)"
-    exit 0
-    ;;
-1) ;;
-3)
-    exit 3
-    ;;
-4)
-    echo "verify-once: no lane is to run, and a lane is flaky at its digest (above): it passed" >&2
-    echo "             and failed at these inputs, so it has no pass here; change its inputs" >&2
-    exit 1
-    ;;
-*)
-    echo "verify-once: no plan was made (exit $plan_rc; the lines above say why)" >&2
-    exit 2
-    ;;
-esac
-if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
-    # The expected time is a report from this machine's timings: it never refuses a plan.
-    python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
-        || echo "verify-once: the expected time could not be read (above)" >&2
-    lap "expected time"
-    if [[ $narrow -eq 1 ]]; then
-        python3 -I "$ledger" narrowings --base "$base" --head "$head" --ids "$(cat "$work/ids")" \
-            || echo "verify-once: the tests the branch moves could not be read (above)" >&2
-        lap "narrowings"
-    fi
-    if [[ $preflight -eq 1 ]]; then
-        bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
-            || echo "verify-once: the compile shapes could not be planned (above)" >&2
-        lap "shapes"
-    fi
-    keep_plan_time
-    echo "verify-once: plan seconds: $spent" >&2
-fi
-if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
-    [[ $plan_only -eq 1 ]] || keep_plan_time
-    echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
-    exit 1
-fi
-# What runs below is a red main carries, run again on its repair, and the landings behind it
-# wait on it, so each bx call from here waits in the fleet's fair queue as landing work (bx RFC
-# 0046, 4), the shapes' call too, which inherits it. A plan or a check, above, runs no bx and is
-# charged nothing.
-export BX_CLASS=land
+derive_first
+plan_at_head
 
 if [[ -z "$bx_bin" ]]; then
     find_bx

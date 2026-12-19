@@ -837,6 +837,13 @@ impl EventSink for FirstOutcome {
             self.0.get_or_insert_with(|| outcome.clone());
         }
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// One input of a tokio link, read at `now_ms` by the session's receive `rx` into `hand`: the
@@ -1486,6 +1493,13 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.intake.admit(facts)
     }
+
+    // Holds nothing past a unit: each unit is a take of its own.
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
 }
 
 /// The host that states nothing of the records it is handed.
@@ -1696,6 +1710,14 @@ impl EventSink for DriveSink<'_> {
 
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.host.admit(facts)
+    }
+
+    fn runs_on(&mut self) -> bool {
+        self.host.runs_on()
+    }
+
+    fn takes_units(&mut self, begun: bool) {
+        self.host.takes_units(begun);
     }
 }
 
@@ -2968,6 +2990,13 @@ mod tests {
                     self.0.borrow_mut().carried += 1;
                 }
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
         impl RecordIntake for OwnHand<'_> {
             fn read_unit(
@@ -5748,6 +5777,13 @@ mod rx_sn_gate_tests {
             fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
                 self.told.push((fragment.sn(), fragment.payload().to_vec()));
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         let (actions, _driver) =
