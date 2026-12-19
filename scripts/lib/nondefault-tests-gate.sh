@@ -1384,9 +1384,18 @@ if [[ ${#uring_legs[@]} -gt 0 ]]; then
 fi
 
 # The build keys of this shard, each built once in this process's target slot, then their legs.
+# `WZ_LEGS_TIMES_DIR` (relative to the checkout) names where the run writes its time lines as well,
+# one file a shard, which a hosted shard keeps whatever its verdict, so every run can refresh the
+# weight tables.
+times=()
+if [[ -n "${WZ_LEGS_TIMES_DIR:-}" ]]; then
+    times_dir="$WZ_LEGS_TIMES_DIR"
+    [[ "$times_dir" == /* ]] || times_dir="$repo/$times_dir"
+    times=(--times "$times_dir/shard-$legs_shard-of-$legs_shards.log")
+fi
 python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
-    --slots "$WZ_ARTIFACTS/target/nondefault-legs" || rc=1
+    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the

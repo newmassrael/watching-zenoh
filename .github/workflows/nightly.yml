@@ -2322,6 +2322,7 @@ jobs:
     env:
       WZ_LEGS_SHARDS: "12"
       WZ_LEGS_SHARD: ${{ matrix.shard }}
+      WZ_LEGS_TIMES_DIR: target/c1bnl-times
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2421,6 +2422,17 @@ jobs:
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           ulimit -l
           bash scripts/run-ci.sh --layer C1bnl
+
+      # The time lines of every build and passed leg of the shard, kept whatever its verdict, so
+      # that `nondefault_legs.py weights-from-log` refreshes the weight tables from every run.
+      - name: Keep the times the shard measured
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c1bnl-times-${{ strategy.job-index }}
+          path: target/c1bnl-times
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Budget margin — this job's own clock
         # Floor 20, alarm 90, the `nondefault` and `dissect` settings: a job
