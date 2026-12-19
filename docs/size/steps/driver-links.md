@@ -210,7 +210,7 @@ It was proposed as three steps. Reading the code again before any spike closed t
 | step | crate | estimate (client) | verdict |
 |---|---|---:|---|
 | K1: the named interface bound from its entry | `wz-runtime-posix` | -500 to -800 | closed by reading (section 7.4) |
-| K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | closed by reading, about 100 to 200 B left (section 7.5) |
+| K2: a link built where it lives | `wz-runtime-coop` | -300 to -600 | closed by reading at about 100 to 200 B, then measured at 208 in api and built (section 7.5) |
 | K3: edge-PX1 | `wz-runtime-coop`, `wz-runtime-posix` | -300 to -450 | the replacement of this lane (section 7) |
 
 The excess also lies outside this scope:
@@ -307,12 +307,14 @@ bytes, within the noise of one image, so it is not opened. The walk's one body
 (`interfaces_in`) stays: it was made one body on purpose for the scout's, the unpinned link's
 and the named question.
 
-### 7.5 K2 closed by reading
+### 7.5 K2 closed by reading, then measured
 
 The link is already written field by field in its place (`StreamFlow::kind_in`,
 `link_body::write_tagged`), and `ip_link::open_link` asks for the place before the socket is
-made. What is left is moving a closure's captures, about 100 to 200 B in the client, which is
-within the noise of one image. It is not opened.
+made. What was left, the flow's state, was read as a closure's captures moved, about 100 to 200 B in
+the client and within the noise of one image, and was not opened. A build of it alone reads api 208 B
+smaller with its RAM the same: the state was made as a value in the open's frame and copied into the
+link. `kind_in` now hands its maker the field's place, and each opener writes the state there.
 
 ### 7.6 Targets and what it deletes
 
