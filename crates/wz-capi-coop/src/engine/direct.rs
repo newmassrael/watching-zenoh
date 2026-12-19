@@ -16264,8 +16264,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let row = face.words.read.due.earliest_us();
         let rejoin = self
             .live()
-            .and_then(|held| match group_at(&held.0.faces, at)?.join_phase() {
-                super::group::JoinPhase::Waiting { until_us } => Some(until_us),
+            .and_then(|held| match group_at(&held.0.faces, at)?.stand() {
+                (super::group::Stand::Waiting, until_us) => Some(until_us),
                 _ => None,
             });
         Some((row, rejoin))

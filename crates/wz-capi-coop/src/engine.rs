@@ -16603,7 +16603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter(|at| faces.kind(*at) == Some(FaceKind::Group))
                 .filter_map(|at| {
                     let group = group_at(faces, at)?;
-                    let up = group.join_phase() == group::JoinPhase::Up;
+                    let up = group.stand().0 == group::Stand::Up;
                     Some((at, group.at(), faces.face(at).is_none(), up))
                 })
                 .collect()
