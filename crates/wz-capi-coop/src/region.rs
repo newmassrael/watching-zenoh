@@ -86,7 +86,7 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 /// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
 /// engine's record gives it. The key arena is the last field, so a region dropped in place lets
 /// go of its keys after the registry, whose handle drops it first.
-pub struct StateRegion<Rec: 'static, Abi: EngineCallbacks> {
+pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     registry: RegistryRegion<Rec, Abi>,
     /// The values the state owns and its tasks reach by handles: its planes and its declaration
     /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
@@ -95,9 +95,12 @@ pub struct StateRegion<Rec: 'static, Abi: EngineCallbacks> {
 }
 
 // SAFETY: the registry's region, the places and the key arena are `ZeroEmpty`.
-unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StateRegion<Rec, Abi> {}
+unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> ZeroEmpty
+    for StateRegion<Rec, Abi>
+{
+}
 
-impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
+impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
     /// Open the key arena of the zeroed region at `region`, its keys at most `limits` long and
     /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
     /// arena it lends from is held), hand it to the registry's application's tables and hand it

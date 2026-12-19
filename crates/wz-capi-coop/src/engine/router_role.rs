@@ -802,12 +802,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let subject = self.live().and_then(|held| {
             self.direct.group_rows().find_map(|(at, _)| {
                 let row = super::group::group_row(at)?;
-                held.0
-                    .engine
-                    .groups
+                groups_of(&held.0.faces)
                     .slot(row)?
                     .governed()
-                    .map(|peer| peer.link_subject().clone())
+                    .and_then(|cells| cells.link_subject().cloned())
             })
         });
         if let Some(subject) = subject {
@@ -838,7 +836,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let faces = &held.0.faces;
             for (at, _) in self.direct.group_rows() {
-                if let Some(group) = super::group_at(faces, &held.0.engine.groups, at) {
+                if let Some(group) = super::group_at(faces, at) {
                     routers.extend(
                         group
                             .members()
@@ -2266,7 +2264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.live() else {
             return Vec::new();
         };
-        let Some(place) = held.0.faces.place_mut(face.row()) else {
+        let Some(place) = held.0.faces.face_mut(face.row()) else {
             return Vec::new();
         };
         place

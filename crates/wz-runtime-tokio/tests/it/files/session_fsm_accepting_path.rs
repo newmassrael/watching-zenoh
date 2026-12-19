@@ -660,7 +660,7 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     // still read `SentInitAck` because the FSM had never LEFT it, and the
     // assertion passed on that. `Engine::new` is what starts at
     // `P::initial_state()`.
-    actions.reset_for_reopen();
+    actions.reset_for_reopen(actions.kernel_peer());
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     assert_eq!(
@@ -1094,7 +1094,7 @@ async fn the_cookie_head_rides_between_init_ack_and_open_syn() {
     let mut expected = RxConduits::default();
     expected.seed(negotiated, 0);
     assert_eq!(
-        actions.rx_sn(),
+        actions.kernel_peer().gates().row(),
         expected,
         "the RX baseline is one before initial_sn on the NEGOTIATED ring"
     );
@@ -1139,7 +1139,7 @@ async fn a_replayed_open_syn_after_established_is_not_admitted() {
             "frame {sn} is delivered; got {outcome:?}"
         );
     }
-    let rx_before = actions.rx_sn();
+    let rx_before = actions.kernel_peer().gates().row();
     let lease_before = actions.fact_peer_open_lease_ms(|slot| *slot);
 
     // The same cookie, a different lease (VLE 5, where the admitted one
@@ -1164,7 +1164,7 @@ async fn a_replayed_open_syn_after_established_is_not_admitted() {
         "the already-delivered frame 1 is a duplicate and stays one; got {outcome:?}"
     );
     assert_eq!(
-        actions.rx_sn(),
+        actions.kernel_peer().gates().row(),
         rx_before,
         "the replay did not move the RX baseline"
     );

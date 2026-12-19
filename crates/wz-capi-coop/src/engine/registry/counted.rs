@@ -16,7 +16,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
 
-use super::{App, AppHold, FacePlaceStore, FaceTable};
+use super::{App, AppHold};
 use crate::arena::{ArenaRefused, FacePeers};
 
 impl<Abi: EngineCallbacks> AppHold<Abi> {
@@ -76,23 +76,6 @@ impl super::Sets {
     ) -> Self {
         Self::of(super::sets::SetSource::counted(keys, peers, *limits))
     }
-
-    /// Write at `at` the session's table of its faces, none held, of `places` places, each an
-    /// allocation of its own made as a face first takes it, these sets building each face's set as
-    /// the face takes a place: written where it lies, never in a frame.
-    ///
-    /// # Safety
-    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
-    /// what it held is overwritten without a drop.
-    pub(in crate::engine) unsafe fn write_face_table<Rec>(
-        self,
-        at: NonNull<FaceTable<Rec>>,
-        places: usize,
-    ) {
-        let store = FacePlaceStore::<Rec>::counted(places);
-        // SAFETY: the caller's contract.
-        unsafe { FaceTable::write_in(at, store, self) };
-    }
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -100,7 +83,7 @@ mod tests {
     use super::super::test_faces::TestFaces;
     #[cfg(any(feature = "listen", feature = "group"))]
     use super::super::FaceRow;
-    use super::super::DIAL_FACE;
+    use super::super::{FaceTable, DIAL_FACE};
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use wz_session_core::on_use::KeyBudget;
@@ -179,13 +162,13 @@ mod tests {
         // SAFETY: the budget outlives the table, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let sets = super::super::Sets::counted(keys, plan.peers(), &limits);
-        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+        let mut table = MaybeUninit::<FaceTable<super::super::NoLink>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
         let table = unsafe {
             sets.write_face_table(
-                NonNull::from(&mut table).cast::<FaceTable<()>>(),
-                plan.peers().sets(),
+                NonNull::from(&mut table).cast::<FaceTable<super::super::NoLink>>(),
+                super::super::test_faces::no_link_rows(plan.peers().sets()),
             );
             table.assume_init()
         };

@@ -9,4 +9,13 @@ owner = "one-owner-1218"
 # (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
 # the owner's one body. The spike of note 6.3 measures the new body before the next step.
 estimate = [3782, 32390]
+# Step 1a (the made link held by the face's link, one wait per read), measured by the coordinator on
+# pico-client-coop-nostd: 194,803 -> 194,323 (-480 B): seat_wait -978, IdleWait::wait -581, pump
+# 438 -> 1,517 (+1,079). Of pump's 1,517 B by line: one_face_wait 186, net.rs poll_on 171,
+# pass_books 96, direct.rs with no line 87, faces.rs placed_wait 63, net.rs descriptor 61,
+# WaitRows put 61, one_face_turn 56, session_drive wait_ms 43, unix sleep 43, pump 41, faces.rs
+# look_of 40, WaitRows of 39, net.rs drain 39, WaitRows clear 38, serve_ledger 31, session_drive
+# unpacked 30, read_ends 28, WaitRows rows 26, faces.rs owes_write 19, faces.rs read 14, faces.rs
+# of_word 11. The session's lock is taken twice per read (live() 48 B and 56 B): the fold's one
+# row reads its link's state with no second take.
 deletes = ["DirectFace", "DirectRows", "RowSession", "RowRead", "RowSite", "FaceRecord", "PlacedWire", "FaceWire", "FacePlace", "FaceUp", "FaceRow", "TransportState", "LinkPlace::link", "SessionLinks::begin_initiator_for", "SessionState::look", "Session::accept_links", "Session::open_links", "Session::begin_handshake", "Session::seat_wait", "Session::pump", "Session::engine_of", "StreamFlow::receive", "SessionLinkActions::dispatch_network_message_in"]

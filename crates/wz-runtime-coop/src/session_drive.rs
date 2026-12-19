@@ -60,6 +60,7 @@ use wz_session_core::locator_grammar::{
 };
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE_SCHEME};
+use wz_session_core::peer_row::PeerCommon;
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 #[cfg(feature = "dtls")]
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
@@ -3941,6 +3942,9 @@ pub struct SessionPump<
     runtime: CoopRuntime<C, D, K>,
     /// The loop's iteration cap (`SessionDriveConfig::max_iters`).
     cap: IterCap,
+    /// The gates of the link's peer, which the pump keeps for want of a row of the peer: the one
+    /// its receive judges each frame of the link by.
+    peer: PeerCommon<K::Word>,
 }
 
 /// The record of one link a driver steps: the link's session ([`LinkSession`]: the link, its
@@ -4167,12 +4171,14 @@ impl<
             &mut *core::ptr::addr_of_mut!((*at).record)
                 .cast::<MaybeUninit<LinkRecord<C, L, D, R, K>>>()
         };
-        LinkRecord::with_router_in(record, fields, make_router)?;
-        // SAFETY: the record is written; the runtime and the cap are written here, each once
-        // through its own address, so every field is.
+        let record = LinkRecord::with_router_in(record, fields, make_router)?;
+        let peer = record.session.actions().new_peer();
+        // SAFETY: the record is written; the runtime, the cap and the peer are written here, each
+        // once through its own address, so every field is.
         unsafe {
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).cap).write(IterCap::new(max_iters));
+            core::ptr::addr_of_mut!((*at).peer).write(peer);
             Some(place.assume_init_mut())
         }
     }
@@ -4237,8 +4243,10 @@ impl<
                 fields,
                 write_transport,
             );
+            let peer = (*at).record.session.actions().new_peer();
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).cap).write(IterCap::new(max_iters));
+            core::ptr::addr_of_mut!((*at).peer).write(peer);
         }
     }
 
@@ -4272,7 +4280,13 @@ impl<
         F: EventSink,
     {
         let LinkRecord { session, transport } = &mut self.record;
-        session.step(&self.runtime, &mut self.cap, transport, on_event)
+        session.step(
+            &self.runtime,
+            &mut self.cap,
+            transport,
+            &self.peer,
+            on_event,
+        )
     }
 
     /// The session's bookkeeping at `now_ms`, with no input taken ([`LinkSession::service_due`]),
@@ -4289,7 +4303,7 @@ impl<
     /// One unit of the link's input handed to the session at `now_ms`
     /// ([`LinkRecord::take_input_now`]): whether a unit was taken.
     pub fn take_input_now<F: EventSink>(&mut self, now_ms: u64, on_event: &mut F) -> bool {
-        self.record.take_input_now(now_ms, on_event)
+        self.record.take_input_now(&self.peer, now_ms, on_event)
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkRecord::due_ms`]).
@@ -4419,9 +4433,14 @@ impl<
 
     /// One unit of the link's input handed to the session at `now_ms`
     /// ([`LinkSession::take_input_now`]): whether a unit was taken.
-    pub fn take_input_now<F: EventSink>(&mut self, now_ms: u64, on_event: &mut F) -> bool {
+    pub fn take_input_now<F: EventSink>(
+        &mut self,
+        peer: &PeerCommon<K::Word>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> bool {
         self.session
-            .take_input_now(&mut self.transport, now_ms, on_event)
+            .take_input_now(&mut self.transport, peer, now_ms, on_event)
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
@@ -4559,6 +4578,7 @@ impl<
         runtime: &CoopRuntime<C, D, K>,
         cap: &mut IterCap,
         transport: &mut UnicastTransport<R>,
+        peer: &PeerCommon<K::Word>,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
         match self.open_step(Some(cap)) {
@@ -4578,6 +4598,7 @@ impl<
         FaceRead::over(PumpRx {
             session: self,
             transport,
+            peer,
         })
         .walk(ReadInput::Due, now_ms, on_event);
         None
@@ -4633,11 +4654,12 @@ impl<
     pub fn take_input_now<R: RxReassembly, F: EventSink>(
         &mut self,
         transport: &mut UnicastTransport<R>,
+        peer: &PeerCommon<K::Word>,
         now_ms: u64,
         on_event: &mut F,
     ) -> bool {
         let turn = transport.input_at(now_ms);
-        turn.ready() && matches!(self.take_or_lose(turn, on_event), Some((_, true)))
+        turn.ready() && matches!(self.take_or_lose(turn, peer, on_event), Some((_, true)))
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
@@ -4814,9 +4836,10 @@ impl<
     fn take_or_lose<'t, R: RxReassembly, F: EventSink>(
         &mut self,
         mut turn: InputTurn<'t, R>,
+        peer: &PeerCommon<K::Word>,
         on_event: &mut F,
     ) -> Option<(InputTurn<'t, R>, bool)> {
-        let took = self.take_input(&mut turn, on_event);
+        let took = self.take_input(&mut turn, peer, on_event);
         if took {
             return Some((turn, true));
         }
@@ -4835,6 +4858,7 @@ impl<
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
+        peer: &PeerCommon<K::Word>,
         on_event: &mut F,
     ) -> bool {
         // Inside the lend: what the observer does runs on the stack above the receive. A Push
@@ -4855,7 +4879,7 @@ impl<
             // datagram stays where it lies is the link's, read once for the datagram.
             let mut sink =
                 wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
-            turn.datagram(unit, engine, actions, &mut sink);
+            turn.datagram(unit, engine, actions, peer, &mut sink);
             // The unit that established the lean transport is the last one of the universal
             // framing: the link reads the front of the next one after this returns.
             #[cfg(feature = "transport-lowlatency")]
@@ -4894,6 +4918,7 @@ struct PumpRx<
 > {
     session: &'p mut LinkSession<C, L, D, K>,
     transport: &'p mut UnicastTransport<R>,
+    peer: &'p PeerCommon<K::Word>,
 }
 
 impl<
@@ -4905,7 +4930,8 @@ impl<
     > FaceRx for PumpRx<'_, C, L, D, K, R>
 {
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
-        self.session.take_input_now(self.transport, now_ms, sink)
+        self.session
+            .take_input_now(self.transport, self.peer, now_ms, sink)
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {

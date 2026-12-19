@@ -62,26 +62,23 @@ fn verdict<C: ClockSource + 'static, D: ?Sized + DynSink>(
     judge(chain, facts, actions, now, ask)
 }
 
-/// What the egress rules of the group `peer` governs answer of the message of `facts` the group
-/// is about to send at `now_us` on the group's clock: admitted where no rule judges what the
-/// session sends, else as a link's gate answers (`verdict`), the message handed with the key it
-/// names as a literal.
+/// What the egress rules `chain` of a group the session governs answer of the message of `facts`
+/// the group is about to send at `now_us` on the group's clock, the group read as `peer`: as a
+/// link's gate answers (`verdict`), the message handed with the key it names as a literal.
 #[cfg(feature = "access-acl-multicast")]
 pub(super) fn group_verdict(
-    peer: &super::ingress::GroupPeer,
+    chain: &InterceptorChain,
+    peer: &dyn super::ingress::FacePeer,
     facts: &JudgedFacts<'_>,
     now_us: u64,
 ) -> EgressVerdict {
-    match peer.egress() {
-        Some(chain) => judge(
-            chain,
-            facts,
-            peer,
-            Duration::from_micros(now_us),
-            EgressAsk::Admission,
-        ),
-        None => EgressVerdict::Admit,
-    }
+    judge(
+        chain,
+        facts,
+        peer,
+        Duration::from_micros(now_us),
+        EgressAsk::Admission,
+    )
 }
 
 /// What the rules `chain` answer of the message of `facts` that `peer`'s face sends at `now`, asked

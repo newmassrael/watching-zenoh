@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-group, step D, by deletion only: a group's row is held as its slot alone. The face table's group range never took a place (no caller of take_group in capi-coop); it only pointed at the group rows. Deleted: GroupRec, RecOf, GroupRec's PeerParts impl, GroupPeerRow (PeerRow<GroupRec>), GroupPlaces (RowPlaces<GroupRec>), the face table's take_group, group, group_mut, let_go_group, held_groups, release's Group arm, ranges, PeerAt and PeerRanges, and the dead refusal branch of replace_group_store. The group store is the existing Strided<GroupSlot>; GroupRows holds GroupSlot rows only. No new type. The register names the one holder by the place the gate now reads (GroupRows.rows) under the same fact and destination; the repay ceiling stays 152. Two merges were rebuilt to carry their conflict resolution only, with their adaptations as commits of their own; the tree equals 49e1004cf9.
+'''
+changes = '''
+crates/wz-session-core/src/face_table.rs, face_table/tests.rs, peer_row.rs; crates/wz-capi-coop/src/engine.rs, engine/group.rs, engine/registry.rs, engine/direct.rs, tests/arena.rs; deploy/fact_owners.json. +137/-426 lines.
+'''
+verification = '''
+Coordinator: fact_owner_gate --entities on the same tree (49e1004cf9): group GREEN, 4 holders (RED before this step); --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0 on 7c12042679. Lane: group row RAM host 11,008 -> 11,000 B, default+group 11,168 -> 11,152 B, face row unchanged (6,328 / 8,888 B) by the print test; face_table and peer_row tests 1 each, capi-coop engine::group:: 42, arena sessions_group_take_these_bytes 2, all passed; clippy -D warnings session-core default and session-unicast, capi-coop default, group and std,group-host,connectivity rc 0; static gates 14 rc 0. Code bytes not measured: the tip needs the out/ regeneration that the landing derives.
+'''
+carry = '''
+Code bytes of this step are read from the main tip's measure after landing.
+'''

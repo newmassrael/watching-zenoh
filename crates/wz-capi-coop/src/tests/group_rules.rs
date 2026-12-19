@@ -423,8 +423,8 @@ fn a_governed_group_is_not_sent_a_denied_key() {
 /// A group the session leaves ungoverned, the build's default and the only form a build without
 /// `access-acl-multicast` has, is sent a put on a key the session's egress rules deny, as upstream
 /// installs no egress interceptor on a multicast transport. Turned red by an ungoverned group's
-/// sends asked of the rules (`GroupPush::egress` answering other than `Admit` with no
-/// `GroupPeer`).
+/// sends asked of the rules (`GroupPush::egress` answering other than `Admit` with no rules
+/// written in the join's cells, `RowCells::govern`).
 #[test]
 fn an_ungoverned_group_is_sent_what_the_egress_rules_deny() {
     assert_eq!(

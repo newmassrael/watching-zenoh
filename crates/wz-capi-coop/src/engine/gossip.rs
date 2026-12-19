@@ -321,11 +321,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face that is not up.
     fn send_gossip_on(&self, face: FaceId, send: &dyn SendTo<C, SinkOf<L>>) {
         let _ = self.planned_with(Some(send), |core, legs| {
-            let up = core.faces.placed().find_map(|(at, place)| {
-                place
-                    .face
-                    .up_wire(place.row)
-                    .filter(|_| place.row.id == face)
+            let up = core.faces.placed_rows().find_map(|(at, place, row)| {
+                FaceRec::up_wire(place, row)
+                    .filter(|_| place.id == face)
                     .map(|wire| (at, wire))
             });
             if let Some((at, wire)) = up {
@@ -360,17 +358,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let faces = &core.faces;
         let held = faces.placed().any(|(_, place)| {
-            place
-                .face
-                .facts(place.row)
+            FaceRec::facts(place)
                 .and_then(|facts| facts.peer.as_ref())
                 .is_some_and(|peer| peer.as_slice() == zid)
         });
         let wanted = !held
             && core.engine.gossip.as_mut().is_some_and(|gossip| {
-                gossip.wants_dial(zid, |id| {
-                    faces.placed().any(|(_, place)| place.row.id == id)
-                })
+                gossip.wants_dial(zid, |id| faces.placed().any(|(_, place)| place.id == id))
             });
         if !wanted {
             return;

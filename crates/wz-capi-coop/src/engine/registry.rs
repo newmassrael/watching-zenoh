@@ -58,6 +58,15 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::key_arena::KeySpace;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::limits::SessionLimits;
+#[cfg(any(
+    wz_face_spans,
+    all(wz_on_use, any(feature = "listen", feature = "group")),
+    all(test, wz_on_use, feature = "std")
+))]
+use wz_session_core::peer_row::PeerRow;
+#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
+use wz_session_core::peer_row::RowPlaces;
+use wz_session_core::peer_row::{PeerLocked, PeerParts};
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(feature = "push")]
@@ -103,9 +112,6 @@ use wz_session_core::session_tables::{PeerDeclarations, Plane};
 use crate::prelude::*;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
-#[cfg(wz_face_spans)]
-use core::ptr;
-#[cfg(wz_face_spans)]
 use core::ptr::NonNull;
 
 /// A face of the session, named for as long as the session holds it.
@@ -282,32 +288,41 @@ impl Sets {
         self.source.places_at()
     }
 
-    /// Write at `at` the session's table of its faces over the places these sets reserved, none
-    /// held, these sets building each face's set as the face takes a place: written where it lies,
-    /// never in a frame.
-    ///
-    /// # Safety
-    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
-    /// what it held is overwritten without a drop.
+    /// The places of the session's table of faces in the rows of the blocks these sets reserved:
+    /// each the locked part of its block's row (`direct::FaceSlots`).
     #[cfg(wz_face_spans)]
-    pub(super) unsafe fn write_face_table<Rec>(self, at: NonNull<FaceTable<Rec>>) {
+    pub(super) fn row_places<Rec: PeerParts>(&self) -> FacePlaceStore<Rec> {
         const {
             assert!(
-                core::mem::align_of::<FacePlace<Rec>>() <= wz_session_core::bounded::ARENA_ALIGN,
-                "a block's place is aligned for a place"
+                core::mem::align_of::<PeerRow<Rec>>() <= wz_session_core::bounded::ARENA_ALIGN,
+                "a block's row is aligned for a row"
             )
         };
         let (blocks, stride, count) = self.source.places_at();
         debug_assert!(
-            stride >= core::mem::size_of::<FacePlace<Rec>>() || count == 0,
-            "a place's bytes come before the next place"
+            stride >= core::mem::size_of::<PeerRow<Rec>>() || count == 0,
+            "a row's bytes come before the next row"
         );
-        // SAFETY: the places were lent at the open, `count` of them `stride` bytes apart, each on
-        // the arena's alignment and of at least a place's bytes; the arena outlives the table, and
-        // only the table reaches a place.
-        let places = unsafe { wz_session_core::face_table::Strided::over(blocks, stride, count) };
+        // SAFETY: the blocks were lent at the open, `count` of them `stride` bytes apart, each on
+        // the arena's alignment and of at least a row's bytes, each holding its face's row; the
+        // arena outlives the table, and only the table reaches a row's locked part.
+        unsafe { RowPlaces::over(blocks.cast(), stride, count) }
+    }
+
+    /// Write at `at` the session's table of its faces over the places of `store`, the locked parts
+    /// of the faces' rows, none held, these sets building each face's set as the face takes a
+    /// place: written where it lies, never in a frame.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
+    /// what it held is overwritten without a drop.
+    pub(super) unsafe fn write_face_table<Rec: PeerParts + FaceGroups>(
+        self,
+        at: NonNull<FaceTable<Rec>>,
+        store: FacePlaceStore<Rec>,
+    ) {
         // SAFETY: the caller's contract.
-        unsafe { FaceTable::write_in(at, places, self) };
+        unsafe { FaceTable::write_ranged_in(at, store, Rec::no_groups(), self) };
     }
 
     /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
@@ -782,14 +797,13 @@ fn let_go_shm(set: &mut FaceRow) {
 }
 
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
-/// columns written where the place lies as the face is made ([`Sets::make_set`]), its number and life after ([`FaceRow::write_face`]), and released where it lies as
-/// the face goes ([`let_go_set`]).
+/// columns written where the place lies as the face is made ([`Sets::make_set`]), and released
+/// where it lies as the face goes ([`let_go_set`]).
 #[repr(transparent)]
-pub(super) struct RowHold(ManuallyDrop<FaceRow>);
+pub(crate) struct RowHold(ManuallyDrop<FaceRow>);
 
 impl RowHold {
-    /// The place of the row the hold at `at` holds: what the face's maker writes the face's number
-    /// and life into ([`FaceRow::write_face`]) once the set columns are made.
+    /// The place of the row the hold at `at` holds: what the maker of its set columns writes.
     pub(super) fn row_at(at: *mut Self) -> *mut FaceRow {
         // A hold is its row (`repr(transparent)` over `ManuallyDrop`, itself transparent).
         at.cast::<FaceRow>()
@@ -828,7 +842,7 @@ impl Drop for RowHold {
 /// form with `listen` or `group`), the row's peer is given back (`FaceRow::give_back`), which is
 /// its tables' whole release (`PeerTables::forget_peer`) with what they hold of the session's shared
 /// memory ([`let_go_shm`]), their rows lying in the session's pools for the next face's, so no
-/// drop glue of the peer's tables is compiled, and its life is dropped.
+/// drop glue of the peer's tables is compiled.
 /// Otherwise the row is dropped: where the tables take their memory on use its drop gives each
 /// table's allocation back, and a build of the dial role's face alone gives no row back while it
 /// runs.
@@ -843,8 +857,6 @@ unsafe fn let_go_set(row: &mut RowHold) {
         #[cfg(feature = "transport-shm")]
         let_go_shm(row);
         row.give_back();
-        // SAFETY: the caller's contract: the life, whole, is not read again.
-        unsafe { ptr::drop_in_place(&mut row.life) };
     }
     // SAFETY: the caller's contract.
     #[cfg(not(all(wz_face_spans, any(feature = "listen", feature = "group"))))]
@@ -864,7 +876,7 @@ pub(super) type JoinedLink = (
 /// What a face's watchers are still to be told of it, a column of its place: its arrival and
 /// departure not told yet, which the hand-out tells in the session's order of its faces' changes,
 /// and whether the face went and its place is kept for what it still owes (`place_is_owed`).
-pub(super) struct Told {
+pub(crate) struct Told {
     /// The face's arrival and departure its watchers are not told yet.
     #[cfg(feature = "connectivity")]
     pub(super) untold: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
@@ -952,7 +964,7 @@ impl Told {
     feature = "listen",
     any(feature = "connectivity", feature = "liveliness")
 ))]
-pub(super) fn place_is_owed<Rec>(place: &FacePlace<Rec>) -> bool {
+pub(super) fn place_is_owed<Rec: RowParts>(place: &FacePlace<Rec>) -> bool {
     #[cfg(feature = "connectivity")]
     let untold = place.told.owes_departure();
     #[cfg(not(feature = "connectivity"))]
@@ -970,21 +982,189 @@ pub(super) fn place_is_owed<Rec>(place: &FacePlace<Rec>) -> bool {
     feature = "listen",
     any(feature = "connectivity", feature = "liveliness")
 ))]
-pub(super) fn place_is_spent<Rec>(place: &FacePlace<Rec>) -> bool {
+pub(super) fn place_is_spent<Rec: RowParts>(place: &FacePlace<Rec>) -> bool {
     place.told.departed && !place_is_owed(place)
 }
 
-/// One place of the session's face table: the face's row, what its watchers are still to be told
-/// of it, and the engine's record of the face's link `Rec`, which no dispatch reads.
-pub(super) type FacePlace<Rec> = wz_session_core::face_table::FacePlace<RowHold, Told, Rec>;
+/// The parts of the rows of this engine's face table: each row's session half and what its
+/// watchers are still to be told are the engine's ([`RowHold`], [`Told`]), and what is kept of the
+/// face's link beside them is named by whoever lays the table out, none of it read by a dispatch.
+pub(super) trait RowParts:
+    PeerParts<
+        Row = RowHold,
+        Told = Told,
+        Life = wz_session_core::link_life::FaceLife,
+        Up = wz_session_core::face_table::FaceUp,
+        Replay: Default,
+        Facts: Default,
+        Ingress: Default,
+        Lost: Default,
+    > + FaceGroups
+{
+}
 
-/// See the lent form: an allocation of its own for each place, made at its first face.
-#[cfg(wz_on_use)]
-pub(super) type FacePlaceStore<Rec> =
-    wz_session_core::face_table::Allocated<FacePlace<Rec>, { crate::arena::MAX_FACE_SETS }>;
-/// See the lent form: the array of places the build's region lays out (`placed`).
-#[cfg(not(wz_on_use))]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
+impl<
+        K: PeerParts<
+                Row = RowHold,
+                Told = Told,
+                Life = wz_session_core::link_life::FaceLife,
+                Up = wz_session_core::face_table::FaceUp,
+                Replay: Default,
+                Facts: Default,
+                Ingress: Default,
+                Lost: Default,
+            > + FaceGroups,
+    > RowParts for K
+{
+}
+
+/// The groups' store of the session's table of faces, as the parts of its links' rows name it:
+/// what each of its places holds and where they lie ([`FaceTable`]'s groups' store). An engine
+/// that joins no group names a store of no place.
+pub(super) trait FaceGroups {
+    /// What a group's place holds: the group's row.
+    type Place;
+    /// Where the groups' rows lie, one after another, as their owner made them.
+    type Store: wz_session_core::face_table::PlaceStore<Self::Place>;
+
+    /// The store of no place, which the table is written over before the groups' rows are made
+    /// (`FaceTable::replace_group_store`).
+    fn no_groups() -> Self::Store;
+}
+
+/// One place of the session's face table: the face's row, what its watchers are still to be told
+/// of it, and what the engine keeps of the face's link beside them, laid out by `Rec`.
+pub(super) type FacePlace<Rec> = PeerLocked<Rec>;
+
+/// The parts of the rows of a face table that keeps nothing of a link beside each row's session
+/// half and what its watchers are still to be told: what names the parts of a session's state no
+/// engine's links take part in, and the table a test makes.
+pub(crate) struct NoLink;
+
+impl PeerParts for NoLink {
+    type Row = RowHold;
+    type Told = Told;
+    type Placed = ();
+    type Made = core::convert::Infallible;
+    type Dial = ();
+    type Replay = ();
+    type Facts = ();
+    type Ingress = ();
+    type Lost = ();
+    type Slot = ();
+    type Words = ();
+    type Site = ();
+    type Session = ();
+    type Body = ();
+    type Group = ();
+    type Common = ();
+    type Life = wz_session_core::link_life::FaceLife;
+    type Up = wz_session_core::face_table::FaceUp;
+}
+
+/// A table no engine's links take part in joins no group.
+impl FaceGroups for NoLink {
+    type Place = ();
+    type Store = wz_session_core::face_table::NoPlaces;
+
+    fn no_groups() -> Self::Store {
+        wz_session_core::face_table::NoPlaces
+    }
+}
+
+/// Where the places of the session's table of faces lie: each is the locked part of its face's
+/// row (`PeerRow::locked_at`), so a face's place and its row are one. The rows lie in the blocks
+/// of the face table's span, or inline in the engine's place where the build holds its dial role's
+/// face alone (`direct::FaceSlots`).
+#[cfg(not(all(wz_on_use, any(feature = "listen", feature = "group"))))]
+pub(super) type FacePlaceStore<Rec> = RowPlaces<Rec>;
+/// See the other forms: where the session's tables take their memory on use, each row is made in
+/// an allocation of its own at its place's first face (`direct::FaceSlots`), before the face
+/// takes the place.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+pub(super) type FacePlaceStore<Rec> = OnUsePlaces<Rec>;
+
+/// The places of the face table where each face's row is made on use: a view of the rows, each
+/// place the locked part of a row once the row is made, and none before.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) struct OnUsePlaces<Rec: PeerParts> {
+    rows: wz_runtime_coop::once_rows::OnceView<PeerRow<Rec>>,
+    /// The rows a test's table keeps itself, which the view is of.
+    #[cfg(all(test, feature = "std"))]
+    _kept: Option<OnUseRows<Rec>>,
+}
+
+/// The rows of a session's faces where they are made on use.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+pub(in crate::engine) type OnUseRows<Rec> =
+    wz_runtime_coop::once_rows::OnceRows<PeerRow<Rec>, { crate::arena::MAX_FACE_SETS }>;
+
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+impl<Rec: PeerParts> OnUsePlaces<Rec> {
+    /// The places of no row: what the open writes the table over before the rows are counted.
+    pub(in crate::engine) const fn none() -> Self {
+        Self {
+            rows: wz_runtime_coop::once_rows::OnceView::none(),
+            #[cfg(all(test, feature = "std"))]
+            _kept: None,
+        }
+    }
+
+    /// The places of the rows `rows` holds.
+    ///
+    /// # Safety
+    /// The rows stand, unmoved in their column, while the store does, and nothing but the store's
+    /// table reaches a row's locked part.
+    pub(in crate::engine) unsafe fn over(rows: &OnUseRows<Rec>) -> Self {
+        Self {
+            rows: rows.view(),
+            #[cfg(all(test, feature = "std"))]
+            _kept: None,
+        }
+    }
+
+    /// The places of `rows`, which the store keeps: a test's table.
+    #[cfg(all(test, feature = "std"))]
+    pub(in crate::engine) fn keeping(rows: OnUseRows<Rec>) -> Self {
+        Self {
+            rows: rows.view(),
+            _kept: Some(rows),
+        }
+    }
+}
+
+// SAFETY: each place is the locked part of its own row, each row a value in an allocation of its
+// own that stays where it lies while the rows stand (`Self::over`), so no two places overlap.
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+unsafe impl<Rec: PeerParts> wz_session_core::face_table::PlaceStore<FacePlace<Rec>>
+    for OnUsePlaces<Rec>
+{
+    fn places(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn place(&mut self, at: usize) -> Option<core::ptr::NonNull<FacePlace<Rec>>> {
+        self.made(at)
+    }
+
+    fn made(&self, at: usize) -> Option<core::ptr::NonNull<FacePlace<Rec>>> {
+        // SAFETY: the rows stand while the store does (`Self::over`); a made row lies in an
+        // allocation of its own, aligned for it.
+        let row = unsafe { self.rows.made(at) }?;
+        // SAFETY: as above.
+        Some(unsafe { core::ptr::NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
+    }
+}
+
+// SAFETY: each place is the locked part of the row made at it (`Self::made`), which stays where it
+// lies while the rows stand (`Self::over`).
+#[cfg(all(wz_on_use, any(feature = "listen", feature = "group")))]
+unsafe impl<Rec: PeerParts> wz_session_core::peer_row::RowStore<Rec> for OnUsePlaces<Rec> {
+    fn row_of(&self, at: usize) -> Option<core::ptr::NonNull<PeerRow<Rec>>> {
+        // SAFETY: as `Self::made`.
+        unsafe { self.rows.made(at) }
+    }
+}
 
 /// The places the face table has at most.
 #[cfg(wz_on_use)]
@@ -999,67 +1179,59 @@ pub(super) const FACE_PLACES: usize = FACE_SETS;
 /// ([`FaceSets`]), and by the link machine, which reads each face's life by its place. A group's
 /// members are no rows of it: they are the rows of the group's member table, which its face holds
 /// (`group::GroupFace`).
-pub(super) type FaceTable<Rec> =
-    wz_session_core::face_table::FaceTable<FacePlace<Rec>, FacePlaceStore<Rec>, FACE_PLACES, Sets>;
+pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
+    FacePlace<Rec>,
+    FacePlaceStore<Rec>,
+    FACE_PLACES,
+    Sets,
+    <Rec as FaceGroups>::Place,
+    <Rec as FaceGroups>::Store,
+>;
 
 /// Write in `place` the place of face `id` of the face table: its row's set columns by `make_row`,
 /// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
-/// which make the row whole, and the link `link` it is numbered by (`link_sets`), which its peer's
-/// messages are heard through for as long as the face stands; nothing told of the face yet, and the
-/// engine's record of the face's link by `make_record`. Each column is written where the place
-/// lies, so no frame holds the row.
+/// and the link `link` it is numbered by (`link_sets`), which its peer's messages are heard
+/// through for as long as the face stands; nothing told of the face yet, no link and no dial, held
+/// as a face by `held`. Each column is written where the place lies, so no frame holds the row.
 ///
 /// # Safety
 /// `make_row` writes the set columns of the row it is handed whole, or they lie written there
-/// already (a region's row, written at the open), `make_record` writes the record whole, and
-/// nothing else reaches the place.
-pub(super) unsafe fn make_place<Rec>(
+/// already (a region's row, written at the open), and nothing else reaches the place.
+pub(super) unsafe fn make_place<Rec: RowParts>(
     place: &mut MaybeUninit<FacePlace<Rec>>,
     id: FaceId,
     life: (LinkTimes, LinkRole, usize),
     link: wz_session_core::link_restriction::FaceLink,
+    held: bool,
     make_row: impl FnOnce(&mut MaybeUninit<RowHold>),
-    make_record: impl FnOnce(&mut MaybeUninit<Rec>),
 ) {
     let (times, role, endpoints) = life;
     let at = place.as_mut_ptr();
-    // A column added to the place and not written below would be read uninitialised. This names
-    // every column with no `..`, so adding one without naming it here does not compile.
-    let _every_column_is_written = |place: &FacePlace<Rec>| {
-        let wz_session_core::face_table::FacePlace {
-            row: _,
-            told: _,
-            up: _,
-            record: _,
-        } = place;
-    };
-    // SAFETY: the caller's contract; each column is written once through a pointer to it, the
-    // row's set columns by `make_row` (a `MaybeUninit<T>` has the layout of `T`), then its number
-    // and life by `write_face`, which make it whole.
+    // SAFETY: the caller's contract; the row's set columns are written by `make_row` (a
+    // `MaybeUninit<T>` has the layout of `T`), then its number and life by `write_face` and every
+    // other part by `write_parts`, which make the place whole.
     unsafe {
-        let row = core::ptr::addr_of_mut!((*at).row);
+        let row = PeerLocked::row_at(at);
         make_row(&mut *row.cast::<MaybeUninit<RowHold>>());
-        FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
+        PeerLocked::write_face(at, id, times, role, endpoints);
         super::link_sets::set_face_link(&mut *RowHold::row_at(row), link);
-        core::ptr::addr_of_mut!((*at).told).write(Told::default());
-        core::ptr::addr_of_mut!((*at).up).write(wz_session_core::face_table::FaceUp::default());
-        make_record(&mut *core::ptr::addr_of_mut!((*at).record).cast::<MaybeUninit<Rec>>());
+        PeerLocked::write_parts(at, held);
     }
 }
 
 /// Whether the place `place` holds face `id` for it: a place kept for its departed face holds
 /// none.
-fn holds<Rec>(place: &FacePlace<Rec>, id: FaceId) -> bool {
-    !place.told.departed() && place.row.id == id
+fn holds<Rec: RowParts>(place: &FacePlace<Rec>, id: FaceId) -> bool {
+    !place.told.departed() && place.id == id
 }
 
 /// The held places of a face table whose face is not departed, each with its place: what every
 /// walk of the faces' rows reads ([`FaceSets`]).
-struct Standing<'a, Rec> {
+struct Standing<'a, Rec: PeerParts> {
     held: wz_session_core::face_table::Held<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
 }
 
-impl<'a, Rec: 'a> Iterator for Standing<'a, Rec> {
+impl<'a, Rec: RowParts> Iterator for Standing<'a, Rec> {
     type Item = (usize, &'a FacePlace<Rec>);
 
     // Out of line: every walk of the rows steps through this one body, which passes over a place
@@ -1071,7 +1243,7 @@ impl<'a, Rec: 'a> Iterator for Standing<'a, Rec> {
 }
 
 /// The faces' rows of `table` that stand, not departed ([`Standing`]).
-fn standing<Rec>(table: &FaceTable<Rec>) -> Standing<'_, Rec> {
+fn standing<Rec: RowParts>(table: &FaceTable<Rec>) -> Standing<'_, Rec> {
     Standing {
         held: table.held_places(),
     }
@@ -1079,7 +1251,7 @@ fn standing<Rec>(table: &FaceTable<Rec>) -> Standing<'_, Rec> {
 
 /// The face table as a dispatch reaches it ([`FaceSets`]): each face's row at its place, where the
 /// place holds that face and was not kept for its departure untold.
-impl<Rec: 'static> FaceSets for FaceTable<Rec> {
+impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     #[cfg(wz_face_set_reads)]
     fn set(&self, face: HeldFace) -> Option<&FaceRow> {
         self.get(face.at())
@@ -1116,7 +1288,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     #[inline(never)]
     fn held(&self, id: FaceId) -> HeldFace {
         let at = standing(self)
-            .find(|(_, place)| place.row.id == id)
+            .find(|(_, place)| place.id == id)
             .map(|(at, _)| at);
         HeldFace::new(at.unwrap_or(usize::MAX), id)
     }
@@ -1126,7 +1298,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     #[cfg(wz_walks_face_sets)]
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
         for (_, place) in standing(self) {
-            each(place.row.id, &place.row);
+            each(place.id, &place.row);
         }
     }
 
@@ -1142,7 +1314,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
         let mut next: Option<FaceId> = None;
         for (_, place) in standing(self) {
-            let id = place.row.id;
+            let id = place.id;
             if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
                 next = Some(id);
             }
@@ -1172,12 +1344,12 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 
 /// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
 #[cfg(any(feature = "listen", feature = "group"))]
-struct BesideSets<'a, Rec>(
+struct BesideSets<'a, Rec: PeerParts>(
     wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
 );
 
 #[cfg(any(feature = "listen", feature = "group"))]
-impl<Rec> OtherSets for BesideSets<'_, Rec> {
+impl<Rec: RowParts> OtherSets for BesideSets<'_, Rec> {
     fn any(&self, holds: &mut dyn FnMut(&FaceRow) -> bool) -> bool {
         self.0
             .clone()
@@ -1477,12 +1649,12 @@ impl<Abi: EngineCallbacks> Drop for AppHold<Abi> {
 /// half, gets, departed part, declaration watches and delivery it reaches, borrowed for the
 /// dispatch: one borrow, however many of the state's parts it reads. One type, the engine's own
 /// state's, so its methods are compiled once, in this crate.
-pub(super) struct Dispatch<'a, Rec: 'static, Abi: EngineCallbacks, Eng = (), Held = ()> {
+pub(super) struct Dispatch<'a, Rec: RowParts, Abi: EngineCallbacks, Eng = (), Held = ()> {
     /// The session's state.
     pub(super) state: &'a mut super::SessionState<Rec, Abi, Eng, Held>,
 }
 
-impl<'a, Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, Eng, Held> {
+impl<'a, Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, Eng, Held> {
     /// The dispatch of the session's state `state`.
     pub(super) fn over(state: &'a mut super::SessionState<Rec, Abi, Eng, Held>) -> Self {
         Self { state }
@@ -1516,7 +1688,7 @@ impl<'a, Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, E
 /// The declaration watches a session's state holds of the callbacks `Abi`, whatever engine holds
 /// the state.
 type DeclWatchesOf<Abi> =
-    <super::CoopSession<(), Abi> as wz_session_core::session_state::SessionParts>::DeclWatches;
+    <super::CoopSession<NoLink, Abi> as wz_session_core::session_state::SessionParts>::DeclWatches;
 
 /// The parts of a session's state the control arms of a face's records read: the faces' sets, the
 /// application's half, the delivery, where the matching listeners were last read, and the
@@ -1881,7 +2053,7 @@ pub(super) struct Peers<'a> {
 impl<'a> Peers<'a> {
     /// What the peers of the faces the session's state `state` holds declared, read at its count of
     /// the faces' writes.
-    pub(super) fn of<Rec: 'static, Abi: EngineCallbacks, Eng, Held>(
+    pub(super) fn of<Rec: RowParts, Abi: EngineCallbacks, Eng, Held>(
         state: &'a super::SessionState<Rec, Abi, Eng, Held>,
     ) -> Self {
         Self {
@@ -2239,7 +2411,7 @@ fn declarations_final(faces: &dyn FaceSets, face: HeldFace) -> bool {
         .is_some_and(|face| face.peer.remote_subscribers().initial_declarations_final())
 }
 
-impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, Held> {
+impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, Held> {
     /// The next record's dispatch is of a link whose peer's zid `peer` reads: what
     /// the watches are told of it is held as that peer's events (`DeclWatches::hear_link`). A
     /// group's dispatch says nothing, and what it tells is held for no one.
@@ -3246,6 +3418,10 @@ pub(super) mod test_faces {
     use wz_session_core::face_table::FaceKind;
 
     /// The times the life of a test's face is counted in: nothing steps it.
+    #[cfg(any(
+        wz_face_spans,
+        all(feature = "std", feature = "liveliness", feature = "listen")
+    ))]
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1_000,
         redial_ms: None,
@@ -3310,10 +3486,10 @@ pub(super) mod test_faces {
     pub(in crate::engine) fn state_of(
         app: super::super::AppStore<wz_capi_port::PortCallbacks>,
         departed: Departed,
-        faces: FaceTable<()>,
+        faces: FaceTable<NoLink>,
         keys: super::super::KeyStore,
         gets: super::super::GetsStore,
-    ) -> super::super::SessionState<(), wz_capi_port::PortCallbacks> {
+    ) -> super::super::SessionState<NoLink, wz_capi_port::PortCallbacks> {
         #[cfg(feature = "queryable")]
         let plane = {
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(
@@ -3385,18 +3561,48 @@ pub(super) mod test_faces {
     /// The table of the faces of `sets`'s places, made by `sets`, taken on use: what the test of
     /// an on-use face that went keeping its place builds its state over (`counted`).
     #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
-    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<()> {
-        let places = sets.face_places();
-        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+    pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<NoLink> {
+        let rows = no_link_rows(sets.face_places());
+        let mut table = MaybeUninit::<FaceTable<NoLink>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
         unsafe {
             sets.write_face_table(
-                core::ptr::NonNull::from(&mut table).cast::<FaceTable<()>>(),
-                places,
+                core::ptr::NonNull::from(&mut table).cast::<FaceTable<NoLink>>(),
+                rows,
             );
             table.assume_init()
         }
+    }
+
+    /// The places of a test's table of `places` faces where the build's one row lies inline in the
+    /// engine: a row of its own for each, leaked.
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<NoLink> {
+        let mut rows = Vec::with_capacity(places);
+        rows.resize_with(places, MaybeUninit::<PeerRow<NoLink>>::uninit);
+        let rows: &'static mut [MaybeUninit<PeerRow<NoLink>>] = rows.leak();
+        // SAFETY: the rows are leaked, so they stay where they are; only the table reaches them.
+        unsafe {
+            RowPlaces::over(
+                NonNull::from(rows).cast(),
+                core::mem::size_of::<PeerRow<NoLink>>(),
+                places,
+            )
+        }
+    }
+
+    /// The places of a test's on-use table of `places` faces, each row made and kept by the store.
+    #[cfg(all(wz_on_use, feature = "std", any(feature = "listen", feature = "group")))]
+    pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<NoLink> {
+        let rows = OnUseRows::<NoLink>::counted(places).expect("the test allocator answers");
+        for at in 0..places {
+            // SAFETY: every part of a row of `NoLink` but its locked part is of no bytes, and the
+            // locked part holds any bytes until a face takes its place.
+            let made = unsafe { rows.made(at, |_| {}) };
+            assert!(made.is_some(), "the test allocator answers");
+        }
+        OnUsePlaces::keeping(rows)
     }
 
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
@@ -3407,7 +3613,7 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn put_in(
-        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
         at: usize,
         id: FaceId,
     ) -> HeldFace {
@@ -3424,10 +3630,8 @@ pub(super) mod test_faces {
                     id,
                     (TIMES, role, 0),
                     wz_session_core::link_restriction::FaceLink::UNNAMED,
+                    true,
                     |row| sets.make_set(at, row),
-                    |record| {
-                        record.write(());
-                    },
                 );
             })
         };
@@ -3441,7 +3645,7 @@ pub(super) mod test_faces {
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn add_in(
-        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
         id: FaceId,
     ) -> Option<HeldFace> {
         let at = (0..state.faces.places()).find(|at| state.faces.kind(*at).is_none())?;
@@ -3452,7 +3656,7 @@ pub(super) mod test_faces {
     /// that is owed nothing: its place with its row.
     #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     pub(in crate::engine) fn remove_in(
-        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
         state.departed.remove_face(
@@ -3469,7 +3673,7 @@ pub(super) mod test_faces {
     /// still owed (`EngineHalf::keep_departed`): its place kept, departed, with its set.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn depart_in(
-        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
@@ -3489,7 +3693,7 @@ pub(super) mod test_faces {
     /// departed face's owed nothing (`EngineHalf::let_go_if_spent`): whether it was.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn let_go_if_spent_in(
-        state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        state: &mut super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
         at: usize,
     ) -> bool {
         let spent = state.faces.get(at).is_some_and(super::place_is_spent);
@@ -3504,7 +3708,7 @@ pub(super) mod test_faces {
         all(wz_face_spans, any(feature = "listen", feature = "group")),
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
-    pub(in crate::engine) fn row_in(faces: &mut FaceTable<()>, id: FaceId) -> &mut FaceRow {
+    pub(in crate::engine) fn row_in(faces: &mut FaceTable<NoLink>, id: FaceId) -> &mut FaceRow {
         let held = faces.held(id);
         faces.set_mut(held).expect("the table holds the face")
     }
@@ -3537,16 +3741,7 @@ pub(super) mod test_faces {
             id: FaceId,
         ) -> HeldFace {
             assert!(self.ids[at].is_none(), "a free place");
-            let hold = &mut self.sets[at];
-            made.make_set(at, hold);
-            let role = if id == DIAL_FACE {
-                LinkRole::Dial
-            } else {
-                LinkRole::Taken
-            };
-            // SAFETY: `make_set` wrote the hold and its row's set columns; the row's number and
-            // life are written here once, as the engine's record writes them.
-            unsafe { FaceRow::write_face(RowHold::row_at(hold.as_mut_ptr()), id, TIMES, role, 0) };
+            made.make_set(at, &mut self.sets[at]);
             self.ids[at] = Some(id);
             HeldFace::new(at, id)
         }
@@ -3877,19 +4072,19 @@ mod tests {
     /// lie in. Where the tables lie in a region, its block last: the state's handles let go of
     /// what lies in it first.
     struct Held {
-        state: super::super::SessionState<(), wz_capi_port::PortCallbacks>,
+        state: super::super::SessionState<NoLink, wz_capi_port::PortCallbacks>,
         arena: SessionArena,
         _block: RegionMemory,
     }
 
     /// A zeroed region of a session whose engine keeps no record beside a face's row, given back
     /// when dropped.
-    struct RegionMemory(NonNull<crate::region::StateRegion<(), wz_capi_port::PortCallbacks>>);
+    struct RegionMemory(NonNull<crate::region::StateRegion<NoLink, wz_capi_port::PortCallbacks>>);
 
     impl RegionMemory {
         fn zeroed() -> Self {
             let layout = core::alloc::Layout::new::<
-                crate::region::StateRegion<(), wz_capi_port::PortCallbacks>,
+                crate::region::StateRegion<NoLink, wz_capi_port::PortCallbacks>,
             >();
             // SAFETY: the layout is of a type of some bytes.
             let at = unsafe { alloc::alloc::alloc_zeroed(layout) };
@@ -3907,7 +4102,7 @@ mod tests {
                 alloc::alloc::dealloc(
                     self.0.as_ptr().cast::<u8>(),
                     core::alloc::Layout::new::<
-                        crate::region::StateRegion<(), wz_capi_port::PortCallbacks>,
+                        crate::region::StateRegion<NoLink, wz_capi_port::PortCallbacks>,
                     >(),
                 );
             }
@@ -3968,11 +4163,15 @@ mod tests {
                 keys,
                 &peers,
                 limits,
-                core::mem::size_of::<FacePlace<()>>(),
+                core::mem::size_of::<PeerRow<NoLink>>(),
             )?;
             let app = placed::RegistryRegion::bind(registry, &limits, &rows);
-            let mut table = MaybeUninit::<FaceTable<()>>::uninit();
-            sets.write_face_table(NonNull::from(&mut table).cast::<FaceTable<()>>());
+            let mut table = MaybeUninit::<FaceTable<NoLink>>::uninit();
+            let places = sets.row_places();
+            sets.write_face_table(
+                NonNull::from(&mut table).cast::<FaceTable<NoLink>>(),
+                places,
+            );
             super::test_faces::state_of(
                 app,
                 Departed::default(),
@@ -4066,7 +4265,7 @@ mod tests {
             remote_decls: 16,
             interests: 16,
         };
-        let stride = Arena::span(core::mem::size_of::<FacePlace<()>>()).expect("a place has bytes");
+        let stride = Arena::span(core::mem::size_of::<PeerRow<NoLink>>()).expect("a row has bytes");
         for dial in [true, false] {
             let mut held = held_as(3, pools, dial);
             let peers = test_peers(3, pools, dial);
@@ -4078,11 +4277,16 @@ mod tests {
             let face = put_in(&mut held.state, last, 5);
             assert_eq!(face.at(), last, "CONTROL: the last place");
             let place = held.state.faces.get(last).expect("the place is held")
-                as *const FacePlace<()> as usize;
+                as *const FacePlace<NoLink> as usize;
+            let row = first
+                .as_ptr()
+                .wrapping_add(last * stride)
+                .cast::<PeerRow<NoLink>>();
+            // SAFETY: the row lies in the run; nothing is read.
+            let locked = unsafe { PeerRow::locked_at(row) } as usize;
             assert_eq!(
-                place,
-                first.as_ptr() as usize + last * stride,
-                "the last place lies in the run, dial {dial}"
+                place, locked,
+                "the last place is its row's locked part in the run, dial {dial}"
             );
             holds_no_final(row_in(&mut held.state.faces, 5));
         }
