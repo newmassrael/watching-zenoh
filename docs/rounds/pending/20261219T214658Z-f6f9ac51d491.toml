@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A turn on a DTLS link ends after every reach made on its session.
+'''
+changes = '''
+wz-tls-mbedtls: seven bodies of the datagram module held the session's borrow in their tail expression, which is dropped after the local lock guard, so another thread could enter while the session was still borrowed and the process ended. Each borrow is named and let go of first.
+'''
+verification = '''
+a_turn_goes_after_every_reach_made_on_it lets the second thread in at the moment the first one's lock is released: red before at the first of the seven, green after; the other six were not each shown red. 19 datagram tests and clippy pass. A search of every crate's sources found the shape nowhere else. The fault entered main on 2026-12-16 and is not in release 0.1.0.
+'''
+carry = '''
+Clippy of the form with dtls and without listen is red on main at wz-runtime-coop's wait.rs:580, which this item does not touch.
+'''
