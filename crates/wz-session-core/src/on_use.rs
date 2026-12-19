@@ -550,9 +550,9 @@ fn head_layout(pages: usize, size: usize, align: usize, rows: usize) -> Option<(
 }
 
 /// The rows' column of a slot map of the on-use policy: at most `count` rows, at most `N`, kept
-/// in pages that double from one row to [`page_shift`]'s full page ([`page_of`]), taken from the
+/// in pages that double from one row to `page_shift`'s full page (`page_of`), taken from the
 /// allocator as a row first reaches each, the list of their places taken with the first, in its
-/// block ([`head_layout`]). A page once taken is neither moved nor grown, so a row stays where it
+/// block (`head_layout`). A page once taken is neither moved nor grown, so a row stays where it
 /// was put while it stands, and its place is its page's place and its own in it, one load and the
 /// bits of its index away ([`crate::slot_map::Paged`]). Its count and its zero bytes
 /// are a [`FirstUse`]'s: all zero bytes are an empty column of the build's bound.

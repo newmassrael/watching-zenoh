@@ -11,7 +11,7 @@
 //! every peer already holds: a node names a key of the table by its id with `M=1`, as it names a
 //! key it declared, and declares nothing for it; a receiver that holds no declaration of the id in
 //! the space the `M` bit names reads it in the table. It is the dictionary of
-//! [`crate::shared_key_ids`] fixed when the image is built, so a peer built without the same table
+//! `crate::shared_key_ids` fixed when the image is built, so a peer built without the same table
 //! cannot read it, which is why the build carries it only when a deployment asks for it
 //! (`static-key-ids`, off by default).
 //!
@@ -28,7 +28,7 @@
 //!
 //! The generator is `scripts/lib/wz_config.py` (`--static-key-ids LIST`), which reads a list in
 //! the shape of a configuration document's `zext/key-ids` member, refuses what the dictionary's
-//! rules refuse, and writes the table; [`hash`] here and `static_key_hash` there are one
+//! rules refuse, and writes the table; `hash` here and `static_key_hash` there are one
 //! function, which a test of each holds to the same values. The build reads the table the
 //! environment's `WZ_STATIC_KEY_IDS` names, a relative path read from this crate's directory,
 //! and the empty table
