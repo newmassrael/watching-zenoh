@@ -12755,6 +12755,23 @@
       "carry_forward_bullets": [
         "ONE-scout: the two pico forms stay while the ABI's loan rule and zp_hello_locators hold them."
       ]
+    },
+    "Round 6507": {
+      "decision_summary": "A coop test of which builds hand runs of pushes still stated the rule from before runs were kept only where the core's walk hands records as bytes; with transport stats on, the walk hands none and no run is kept, as intended, so the test failed in that form. The core's walk statement now names its cfg in the dependency statement table, as the table's other rows do, and the test asserts the rule as built.",
+      "changes_bullets": [
+        "wz-capi-coop dep_statements.rs: the walk-repeats row names its cfg",
+        "wz-capi-coop tests.rs: the runs-handed test asserts the rule as built"
+      ],
+      "verification_bullets": [
+        "the failing test in the advanced form: red before, passing after; also passing in the in-place, default and push-runs forms",
+        "clippy -D warnings in the advanced form; nondefault legs check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "three older failures of the advanced form (a quiet udp read, a node that comes back, three peers dialing) follow one at a time"
+      ]
     }
   },
   "inventory_entries": {
