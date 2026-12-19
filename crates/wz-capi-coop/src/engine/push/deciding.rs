@@ -96,8 +96,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
-    // carry it whole; elsewhere the leg that sends a put and the take of its own
-    // (`Self::decide_alone`) would carry it twice.
+    // carry it whole. Where every face shares the send lock one leg alone calls it
+    // (`Self::put_on_faces`), whose body written with it came out larger than the two apart.
     #[inline(never)]
     pub(in crate::engine) fn decide_put<'p>(
         fresh: FreshState<'_, L, C, Abi>,

@@ -1324,6 +1324,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
+        // Whether the put is dropped where it would wait: judged once, by how its caller says it
+        // rides, for the kept put and for the take alike, before anything either would wait for is
+        // taken. A session that drops nothing for room sends it as one that may not be dropped
+        // (`Self::drops_for_room`).
         let droppable = self.drops_put(&put.by);
         // A bare put a take of its filter's kept is sent as that take sent it, under each
         // face's own place alone or under the send lock every face shares (`Self::put_prepared`),
@@ -1336,10 +1340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
-        // a holder of the session. A plain put is judged by how its caller says it rides, so a
-        // bare put that may be dropped is dropped as one by options is, before anything it would
-        // wait for is taken. A session that drops nothing for room sends it as one that may not be
-        // dropped (`Self::drops_for_room`).
+        // a holder of the session.
         // The put's way, read once in its filter's word with nothing taken: a put its filter holds
         // back, or a plain put not plain on this session, is answered here, and no take asks
         // again. A row the word names no more is left to the take, which finds it gone.
@@ -1358,10 +1359,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Where each face's leg is sent apart, or every face shares the session's send lock, the
         // one take that decides the put answers it and reads the faces and groups it goes to
-        // (`Self::put_on_faces`); a put that take did not decide (no face or group it may reach, or
-        // dropped before it) is answered by a take of its own. A put let through is answered with
-        // the key that take named it on, which the session's own subscribers are handed it on after
-        // the legs, so one put reads its filter's row once.
+        // (`Self::put_on_faces`). Under the send lock that take decides every put of an open
+        // session, one that goes to no peer too; where the legs are sent apart, a put it did not
+        // decide (no face or group it may reach, or dropped before it) is answered by a take of its
+        // own. A put let through is answered with the key its take named it on, which the session's
+        // own subscribers are handed it on after the legs, so one put reads its filter's row once.
         #[cfg(wz_send_lock)]
         let (answer, sent) = {
             let (decided, sent) = self.put_on_faces(put, droppable, remote);
@@ -2283,12 +2285,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `put`'s legs sent as its plan prepared them (`HeldPuts::read`) where every face shares
-    /// the session's send lock: that lock taken as a take's put takes it (`Self::send_to_publish`)
+    /// the session's send lock: that lock waited for, or tried once by a put that may be dropped,
     /// and nothing of the session beside it, the faces the take that kept the put reached sent it
     /// under the lock, as zenoh-pico's put takes its transmit lock alone, by the walk a take's put
     /// is sent by (`Self::put_by_passes`). A put of a row no plan stands for takes no lock here
-    /// (`HeldPuts::marked`). `None` where none stands, on a closed
-    /// session and for a session that joins a group; a take sends it (`Self::put_on_faces`).
+    /// (`HeldPuts::marked`). `None` where none stands, where that try finds the lock held, on a
+    /// closed session and for a session that joins a group; a take sends it, or drops it where the
+    /// faces have no room (`Self::put_on_faces`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
     pub(in crate::engine) fn put_prepared(
