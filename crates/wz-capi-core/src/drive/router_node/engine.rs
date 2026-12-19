@@ -167,7 +167,7 @@ pub(super) struct EngineState {
 /// publisher or querier is lent (a buffer of its own, so it stays where it is when the map moves
 /// the record), what it counts, and the matching listeners declared on it, which go with it.
 struct FilterRecord {
-    key: Box<str>,
+    key: LentText,
     /// The declaration a write of the filter's entity names the whole key by, `0` for the
     /// literal, as the declaring ABI made it.
     mapping_id: wz_session_core::wire_id::ExprId,
@@ -181,6 +181,34 @@ struct FilterRecord {
     /// The schema the filter's entity was declared with, as given.
     schema: Option<Box<[u8]>>,
 }
+
+/// A key's text, owned in a buffer of its own that a loan of it reads by address. A `Box` moved
+/// with its record would claim its bytes as its alone again and leave the loan's pointer behind;
+/// the buffer is held by a pointer, which a move copies and claims nothing by.
+struct LentText(core::ptr::NonNull<str>);
+
+impl LentText {
+    fn new(text: &str) -> Self {
+        Self(core::ptr::NonNull::from(Box::leak(Box::<str>::from(text))))
+    }
+
+    fn text(&self) -> &str {
+        // SAFETY: the buffer is this value's own until it drops, and nothing writes it.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for LentText {
+    fn drop(&mut self) {
+        // SAFETY: the buffer was leaked from a `Box` by `new`, and is let go of once, here.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+// SAFETY: the value owns its buffer as a `Box<str>` would, and lends it only to be read.
+unsafe impl Send for LentText {}
+// SAFETY: as above: a shared value reads its buffer and nothing else.
+unsafe impl Sync for LentText {}
 
 impl EngineState {
     pub(super) fn new() -> Self {
@@ -232,11 +260,11 @@ impl EngineState {
     ) -> wz_capi_port::Declared<FilterId> {
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
-        let key: Box<str> = keyexpr.into();
+        let key = LentText::new(keyexpr);
         let words = Box::new(wz_capi_port::FilterWords::new());
         // SAFETY: the words are new, lent to no one; the text is the record's own buffer, which
         // stays where it is when the map moves the record and goes with it.
-        unsafe { words.key_loan().lend(&key, None) };
+        unsafe { words.key_loan().lend(key.text(), None) };
         let mut filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
         // The next id no record holds, `0` passed over: the 32 bits come round only after as many
         // filters, and the records held are fewer than the ids.
@@ -271,14 +299,14 @@ impl EngineState {
         } else {
             WireKey::aliased_tail(record.mapping_id, 0)
         };
-        Some((record.key.to_string(), wire))
+        Some((record.key.text().to_string(), wire))
     }
 
     /// What filter `id` counts, on which key and of whom; `None` when no filter is `id`.
     fn filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, Locality)> {
         let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
         let record = filters.get(&id)?;
-        Some((record.plane, record.key.to_string(), record.counted))
+        Some((record.plane, record.key.text().to_string(), record.counted))
     }
 
     /// Put the matching listener `listener` on filter `id`'s record, which retires it with the
@@ -1491,7 +1519,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&id)
-                .map(|kept| (kept.key.as_ptr(), kept.key.len()))
+                .map(|kept| (kept.key.text().as_ptr(), kept.key.text().len()))
         };
         assert_eq!(
             record(filter),
