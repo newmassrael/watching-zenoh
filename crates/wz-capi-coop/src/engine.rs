@@ -6718,7 +6718,7 @@ fn unnamed(why: Unnamed) -> Declined {
         Unnamed::Table(why) => Declined::from(why),
         Unnamed::Gate(why) => Declined::from(why),
         Unnamed::SetNotHonoured => Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links),
-        Unnamed::Outbound | Unnamed::Untold => Declined::ExceedsCapacity,
+        Unnamed::Untold => Declined::ExceedsCapacity,
         Unnamed::NotBuilt => Declined::NotBuilt,
         Unnamed::Closed => Declined::Closed,
     }
@@ -14527,13 +14527,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The gate the session holds a key it declares to, as its `outbound-key-canon` policy states
-    /// it: each link's session is opened under it, and a declaration is judged by it before any
-    /// link is told.
-    fn outbound_gate(&self) -> OutboundKeyGate {
-        OutboundKeyGate::of_policy(&self.policy)
-    }
-
     /// The parameters a link's session is opened with, with a cookie key of its own.
     /// [`TransportRefusal::EntropyUnavailable`] when the platform gives no cookie key for the
     /// attempt: a refusal of the link's making, as the transport's are.
@@ -14587,7 +14580,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             region: self.config.region.clone(),
             #[cfg(not(feature = "region-name"))]
             region: None,
-            key_gate: self.outbound_gate(),
+            // A key is judged where it is made, so a link's session sends it as it is held.
+            key_gate: OutboundKeyGate::AsHeld,
         };
         Ok(params)
     }

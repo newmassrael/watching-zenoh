@@ -50,12 +50,10 @@
 //! reaches it, by upgrading the weak session the query holds, once per reply
 //! (`vendor/zenoh-pico/src/api/api.c` @ `_z_session_weak_upgrade_if_open`).
 
-use core::cell::Cell;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_port::{QueryRow, Refusal};
-use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{
     AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyFrom, ReplyMeta,
 };
@@ -326,17 +324,6 @@ impl Drop for Deferred {
     }
 }
 
-/// What the canon check found of a query's own key ([`QueryMarshal::own_key`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyVerdict {
-    /// Not judged yet.
-    Unread,
-    /// In canon form.
-    Canon,
-    /// Refused, with the code the check answered.
-    Refused(ZResult),
-}
-
 /// The owned marshal behind a borrowed `z_loaned_query_t` during one callback.
 ///
 /// Reads the query's keyexpr, parameters and value where the wz [`QueryRef`] holds them for the
@@ -411,12 +398,6 @@ pub(crate) struct QueryMarshal {
     /// marshal is one count more of it ([`Deferred::hold_once_more`]), and the hold is released
     /// with the last of them.
     deferred: Option<Deferred>,
-    /// What the canon check found of the query's own key, from the first reply that names it with
-    /// the loan [`z_query_keyexpr`] hands out ([`Self::own_key`]): a query is answered with its own
-    /// key more often than with any other, and the key does not change while the marshal holds it,
-    /// so it is judged once however many replies name it. A `Cell` because the accessors receive
-    /// `*const z_loaned_query_t`.
-    own_verdict: Cell<KeyVerdict>,
     /// Held for its drop alone: the one block a query kept past its callback copied the bytes
     /// it reads into ([`EscapedParts`]), which its key, parameters, payload, attachment and
     /// schema read; none for a callback's own query, whose bytes are its view's.
@@ -425,7 +406,7 @@ pub(crate) struct QueryMarshal {
 
 impl QueryMarshal {
     /// The marshal showing `shown`, answered by `call` while a callback runs or by `deferred`
-    /// once kept, its own key judged `own_verdict`, holding `block` where a kept copy's bytes lie.
+    /// once kept, holding `block` where a kept copy's bytes lie.
     /// Its cached views are UNBOUND: [`Self::bind`] runs once the value lies at its final address,
     /// which [`Self::write_at`] is.
     ///
@@ -436,7 +417,6 @@ impl QueryMarshal {
         shown: &QueryShown<'_>,
         call: Option<Route>,
         deferred: Option<Deferred>,
-        own_verdict: KeyVerdict,
         block: Option<crate::bytes::Block>,
     ) -> Self {
         Self {
@@ -468,7 +448,6 @@ impl QueryMarshal {
             #[cfg(feature = "link-peer")]
             link_peer: shown.link_peer,
             deferred,
-            own_verdict: Cell::new(own_verdict),
             _block: block,
         }
     }
@@ -486,12 +465,11 @@ impl QueryMarshal {
         shown: &QueryShown<'_>,
         call: Option<Route>,
         deferred: Option<Deferred>,
-        own_verdict: KeyVerdict,
         block: Option<crate::bytes::Block>,
     ) {
         // SAFETY: the caller's.
         unsafe {
-            at.write(Self::showing(shown, call, deferred, own_verdict, block));
+            at.write(Self::showing(shown, call, deferred, block));
             (*at).bind();
         }
     }
@@ -504,7 +482,7 @@ impl QueryMarshal {
     #[cfg(test)]
     unsafe fn new(view: &QueryRef<'_>) -> Self {
         // SAFETY: the caller's.
-        unsafe { Self::showing(&QueryShown::of(view), None, None, KeyVerdict::Unread, None) }
+        unsafe { Self::showing(&QueryShown::of(view), None, None, None) }
     }
 
     /// The query's key.
@@ -602,9 +580,6 @@ impl QueryMarshal {
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for one and holds none.
     unsafe fn write_kept(&self, at: *mut Self, held: Deferred, parts: EscapedParts) {
-        // The copy is one object every clone of it reads, from any thread: its key is judged
-        // here, once, so no reply on it writes the verdict it keeps.
-        let _ = self.own_key();
         let EscapedParts { block, starts } = parts;
         let [key_at, parameters_at, payload_at, attachment_at, schema_at] = starts;
         // SAFETY: `laid` wrote each part's bytes at its start of `block`, the key's valid UTF-8
@@ -637,14 +612,7 @@ impl QueryMarshal {
         // SAFETY: the caller's; the bytes `shown` reads lie in the block the copy holds. The call
         // was lent for the callback alone; the copy answers by the keep it carries.
         unsafe {
-            Self::write_at(
-                at,
-                &shown,
-                None,
-                Some(held),
-                self.own_verdict.get(),
-                Some(block),
-            );
+            Self::write_at(at, &shown, None, Some(held), Some(block));
         }
     }
 
@@ -680,49 +648,6 @@ impl QueryMarshal {
             self.loaned_encoding.handle =
                 encoding as *const crate::encoding::EncodingState as *mut c_void;
         }
-    }
-
-    /// The query's own key as a reply names it with the loan [`z_query_keyexpr`] hands out: judged
-    /// as [`crate::keyexpr::canon_key`] judges the key of every reply, the first time, and read
-    /// from the verdict kept after.
-    fn own_key(&self) -> Result<CanonKey<'_>, ZResult> {
-        let text = self.key_text();
-        match self.own_verdict.get() {
-            // SAFETY: the verdict is the canon check's of this text, which the marshal keeps
-            // unchanged, or of the bytes a copy's text holds the same of.
-            KeyVerdict::Canon => Ok(unsafe { CanonKey::judged_before(text) }),
-            KeyVerdict::Refused(code) => Err(code),
-            KeyVerdict::Unread => {
-                let judged = crate::keyexpr::canon_key(text);
-                self.own_verdict.set(match judged {
-                    Ok(_) => KeyVerdict::Canon,
-                    Err(code) => KeyVerdict::Refused(code),
-                });
-                judged
-            }
-        }
-    }
-
-    /// The key a reply names, judged: the query's own loan from the verdict [`Self::own_key`]
-    /// keeps, any other read where the caller holds it and judged as every door judges a key.
-    ///
-    /// pico dereferences the key unconditionally (`_z_send_reply` passes it straight into
-    /// `_z_declared_keyexpr_intersects`), so a null there is a caller bug that crashes pico; it is
-    /// answered `Z_ERR_NULL`, as a key that is not UTF-8 is, rather than replaced by the query's
-    /// own key, which would hide the bug.
-    ///
-    /// # Safety
-    /// `keyexpr` is null or a live loaned keyexpr.
-    unsafe fn reply_key(
-        &self,
-        keyexpr: *const z_loaned_keyexpr_t,
-    ) -> Result<CanonKey<'_>, ZResult> {
-        if core::ptr::eq(keyexpr, &self.loaned_keyexpr) {
-            return self.own_key();
-        }
-        // SAFETY: the caller's.
-        let text = unsafe { keyexpr_str(keyexpr) }.ok_or(Z_ERR_NULL)?;
-        crate::keyexpr::canon_key(text)
     }
 
     /// Hand a reply the C callback asked for to the query's engine, by the query's row
@@ -841,7 +766,6 @@ pub(crate) unsafe fn marshal_query(
             &QueryShown::of(view),
             Some(route),
             None,
-            KeyVerdict::Unread,
             None,
         );
     }
@@ -1750,7 +1674,7 @@ pub unsafe extern "C" fn z_query_reply_err(
 /// [`SendFacts`] ([`SendParts::of`]), so every refusal after has spent them (pico's "z_move
 /// consumes on all paths"); a Put or an Err with no payload, and one of more than one piece with
 /// no room for its join, are refused. Then the query the reply answers, refused on a
-/// closed session, the key a sample names judged in canon form and against the query's, and the
+/// closed session, the key a sample names judged against the query's, and the
 /// reply written once as the answer the engine reads ([`door_answer`]) and handed to the
 /// query's responder. An Err names no key (`keyexpr` is not read) and goes out under the
 /// query's own. A Del carries no attachment, as a Del body encodes none
@@ -1799,21 +1723,22 @@ unsafe fn send_reply(
         if marshal.session_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
-        // A reply's key not in canon form is refused as every door refuses one, before it is
-        // judged against the query; whether the key is one the query accepts is the session's
-        // responder's to say, in the dialect the pico ABI opens its sessions in ([`reply_code`]).
+        // Whether the key is one the query accepts is the session's responder's to say, in the
+        // dialect the pico ABI opens its sessions in ([`reply_code`]). pico dereferences the key
+        // unconditionally, so a null one is a caller bug that crashes pico; it is refused here
+        // rather than replaced by the query's own key, which would hide the bug.
         let key = if kind == ReplyKind::Err {
             None
         } else {
-            match marshal.reply_key(keyexpr) {
-                Ok(key) => Some(key),
-                Err(code) => return code,
+            match keyexpr_str(keyexpr) {
+                Some(key) => Some(key),
+                None => return Z_ERR_NULL,
             }
         };
         let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
         marshal.reply(&door_answer(
             kind,
-            key.map_or("", CanonKey::as_str),
+            key.unwrap_or(""),
             payload,
             attachment,
             &parts,
@@ -2126,63 +2051,6 @@ mod tests {
             ],
             "the express bit is the options', over the query's priority and congestion control"
         );
-    }
-
-    /// A Put reply of one byte to `query` under `key`, with no options.
-    ///
-    /// # Safety
-    /// `query` is a bound marshal inside its callback, `key` null or a live loaned keyexpr.
-    unsafe fn put_reply(query: *const z_loaned_query_t, key: *const z_loaned_keyexpr_t) -> ZResult {
-        let mut payload = core::mem::zeroed();
-        assert_eq!(
-            crate::bytes::z_bytes_copy_from_str(&mut payload, c"p".as_ptr()),
-            Z_OK
-        );
-        z_query_reply(
-            query,
-            key,
-            crate::bytes::z_bytes_move(&mut payload),
-            core::ptr::null(),
-        )
-    }
-
-    /// The query's own key not in canon form, named with the loan `z_query_keyexpr` hands out, is
-    /// refused with the code the check gives any key, judged once from the first reply and read
-    /// from the verdict kept after; a refused key needs no route, so a marshal built outside a
-    /// dispatch answers it. The canon half, answered by a session, is the world's
-    /// (`door_tests::a_reply_with_the_querys_own_key_is_judged_once`). Turned red by a verdict
-    /// that is not kept, or one that takes a refused key as canon.
-    #[test]
-    fn a_reply_with_a_querys_own_key_out_of_canon_is_refused_once() {
-        let view = FakeQuery {
-            keyexpr: "demo//q".to_owned(),
-            payload: Vec::new(),
-            attachment: Vec::new(),
-        };
-        // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
-        marshal.bind();
-        assert_eq!(marshal.own_verdict.get(), KeyVerdict::Unread);
-        let query_cell = crate::abi::Cell::lending(&marshal);
-        let query = query_cell.as_loaned::<z_loaned_query_t>();
-        // SAFETY: a query this crate marshalled and bound, and its own key's loan.
-        unsafe {
-            let own = z_query_keyexpr(query);
-            assert_eq!(put_reply(query, own), crate::result::Z_EINVAL);
-            assert_eq!(
-                marshal.own_verdict.get(),
-                KeyVerdict::Refused(crate::result::Z_EINVAL)
-            );
-            assert_eq!(
-                z_query_reply_del(query, own, core::ptr::null()),
-                crate::result::Z_EINVAL
-            );
-            // What the next reply reads is the verdict kept, not the text judged again.
-            marshal
-                .own_verdict
-                .set(KeyVerdict::Refused(crate::result::Z_ERR_GENERIC));
-            assert_eq!(put_reply(query, own), crate::result::Z_ERR_GENERIC);
-        }
     }
 
     /// A Put reply moved a payload and an attachment of more than one piece is answered with each

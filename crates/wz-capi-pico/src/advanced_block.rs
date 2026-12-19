@@ -37,7 +37,6 @@ use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::SampleKind;
-use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
 #[cfg(feature = "advanced-lent-storage")]
@@ -157,9 +156,6 @@ pub(crate) struct BlockOptions<'a> {
     /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
     /// zenoh-pico's cache reads it.
     pub(crate) time_grammar: bool,
-    /// The gate the session holds the keys a door declares by ([`crate::keyexpr::pico_safe_key`]):
-    /// the publisher's `@adv` key is judged by it as the publisher's own key is.
-    pub(crate) key_gate: OutboundKeyGate,
     /// The wait of each link's gate on the cache's queryable (`link-history-gate`): a link that
     /// comes up after the declaration carries none of the publisher's puts until that queryable
     /// answered a query of it or this many milliseconds passed. `None`: no link is gated.
@@ -725,13 +721,12 @@ impl Block {
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, u32::MAX);
         // A key longer than a session stores is one no session would declare: refused as its
         // declaration would be.
-        let widest = adv_keyexpr.finish().map_err(|_| {
+        adv_keyexpr.finish().map_err(|_| {
             crate::refusal::refusal_code(
                 wz_capi_port::Refusal::KeyTooLong,
                 crate::refusal::Door::Keyexpr,
             )
         })?;
-        crate::keyexpr::pico_safe_key(widest, options.key_gate)?;
         // A gate names the cache's queryable, which a publisher with no cache has none of: refused
         // before the lent bytes are taken, as their own refusal is.
         #[cfg(feature = "link-history-gate")]
@@ -1397,7 +1392,6 @@ mod tests {
                 metadata: None,
                 links: EntityLinks::ANY,
                 time_grammar: false,
-                key_gate: OutboundKeyGate::Canon,
                 #[cfg(feature = "link-history-gate")]
                 link_history: None,
             };

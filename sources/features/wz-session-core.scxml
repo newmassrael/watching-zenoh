@@ -52,7 +52,6 @@
   <sce:feature name="carries-multicast-declarations"/>
   <sce:feature name="carries-multicast-loopback"/>
   <sce:feature name="carries-multicast-send-hold"/>
-  <sce:feature name="carries-outbound-key-canon"/>
   <sce:feature name="carries-peer-close-final"/>
   <sce:feature name="carries-query-replies-with-final"/>
   <sce:feature name="carries-reassembly-router"/>

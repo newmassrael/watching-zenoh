@@ -50,9 +50,9 @@ use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
 use wz_capi_pico::{
-    z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t,
-    z_owned_session_t, z_publisher_loan, z_publisher_move, z_session_loan, z_undeclare_publisher,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t, z_publisher_loan,
+    z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
 use wz_session_core::policy::SessionPolicy;
 
@@ -148,19 +148,6 @@ unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
         world.faces_up(&session) > 0
     });
     session
-}
-
-/// Whether `session` holds the keys a door names to the outbound key gate, as its facts say.
-#[cfg(feature = "config-policy")]
-unsafe fn key_gate_of(session: &z_owned_session_t) -> bool {
-    use wz_capi_pico::ext_interface::{zext_interface_session_facts, zext_session_facts_t};
-    let mut facts: zext_session_facts_t = std::mem::zeroed();
-    facts.struct_size = std::mem::size_of::<zext_session_facts_t>();
-    assert_eq!(
-        zext_interface_session_facts(z_session_loan(session), &mut facts),
-        Z_OK
-    );
-    facts.outbound_key_canon
 }
 
 unsafe fn view(text: &CStr) -> z_view_keyexpr_t {
@@ -692,10 +679,7 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
             facts.replay_depth_max,
             wz_session_core::caps::REPLAY_DEPTH_MAX
         );
-        assert_eq!(
-            facts.outbound_key_canon,
-            cfg!(feature = "outbound-key-canon") && policy.outbound_key_canon()
-        );
+        assert!(!facts.outbound_key_canon, "reserved: no session says it");
 
         // A caller compiled with the struct of minor version 5, which ends at `replay_depth_max`:
         // answered up to there, and the bytes past it, its own, are left as they were.
@@ -732,72 +716,20 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
     }
 }
 
-/// A session of `world` that listens on the streams under `outbound-key-canon = value`; `None`
-/// when the build's domain of the policy does not hold the value.
-#[cfg(feature = "config-policy")]
-unsafe fn open_under_key_policy(
-    world: &World,
-    streams: &Arc<Streams>,
-    value: &CStr,
-) -> Option<Node> {
-    let mut cfg = config();
-    // A build that does not carry the gate has no such policy to state, and `off` alone.
-    let refused = if cfg!(feature = "outbound-key-canon") {
-        wz_capi_pico::config_policy::zext_config_set_policy(
-            wz_capi_pico::z_config_loan_mut(&mut cfg),
-            c"outbound-key-canon".as_ptr(),
-            value.as_ptr(),
-        ) != Z_OK
-    } else {
-        value != c"off"
-    };
-    if refused {
-        wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
-        return None;
-    }
-    Some(streams.open_listening(world, &mut cfg))
-}
-
-/// The publisher's door judges the key it serves on by its session's outbound key gate, which the
-/// session's facts state: under `outbound-key-canon = on` a key a zenoh-pico peer's canonizer
-/// aborts on is refused with `Z_EINVAL` before anything is declared, and under `off`, as
-/// zenoh-pico, it is served, the session sending the key as it is held. The CONTROL is the key's
-/// own judgement, which refuses it. Turned red by a door, or a session, that judges the key by the
-/// build and not by the session's policy.
-#[cfg(feature = "config-policy")]
+/// The publisher's door makes the key it serves on of the caller's key and suffix, and judges it
+/// there: one a zenoh-pico peer's canonizer stops on is in canon form and is served, as zenoh-pico
+/// declares it, and one not in canon form is refused with `Z_EINVAL`. Turned red by a door, or a
+/// session, that judges a key for a zenoh-pico peer's sake.
 #[test]
-fn the_publisher_door_judges_its_key_by_its_sessions_gate() {
+fn the_publisher_door_serves_on_any_key_in_canon_form() {
     let _program = crate::programs::admit();
-    let aborting = c"/**/a/*";
-    let whole = format!("{}{}", KEY.to_str().unwrap(), aborting.to_str().unwrap());
-    assert!(
-        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&whole).is_err(),
-        "CONTROL: a zenoh-pico peer's canonizer aborts on {whole}"
-    );
-    let mut opened = 0;
-    for (value, on) in [(c"off", false), (c"on", true)] {
-        let world = World::new();
-        let streams = Streams::new();
-        // SAFETY: one session of this library, finished before the next is opened.
-        unsafe {
-            let Some(session) = open_under_key_policy(&world, &streams, value) else {
-                assert!(on, "off is in the domain of every build");
-                continue;
-            };
-            opened += 1;
-            let peer = Peer::on(session);
-            let gated = on && cfg!(feature = "outbound-key-canon");
-            assert_eq!(key_gate_of(&peer.session), gated, "{value:?}: the facts");
-            assert_eq!(
-                peer.serve_on(aborting),
-                if gated { Z_EINVAL } else { Z_OK },
-                "{value:?}"
-            );
-            peer.finish(&world);
-        }
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: one session of this library, finished before the world ends.
+    unsafe {
+        let peer = Peer::on(streams.open_listening(&world, &mut config()));
+        assert_eq!(peer.serve_on(c"//a"), Z_EINVAL);
+        assert_eq!(peer.serve_on(c"/**/a/*"), Z_OK);
+        peer.finish(&world);
     }
-    assert_eq!(
-        opened,
-        1 + usize::from(cfg!(feature = "outbound-key-canon"))
-    );
 }

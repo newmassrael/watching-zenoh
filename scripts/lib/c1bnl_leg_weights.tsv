@@ -172,7 +172,6 @@ wz-capi-coop:tests::entity_change:::637b7127 0  # wz-capi-coop --features <2> te
 wz-capi-coop:tests::entity_tables:::7ccedec6 0  # wz-capi-coop --features <5> tests::entity_tables::
 wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 0  # wz-capi-coop --features <3> tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built
 wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 0  # wz-capi-coop --features <2> tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words
-wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 0  # wz-capi-coop --features <3> tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared
 wz-capi-coop:tests::face_order:::6788cc2e 0  # wz-capi-coop --features <1> tests::face_order::
 wz-capi-coop:tests::face_routers:::083bb48b 0  # wz-capi-coop --features <3> tests::face_routers::
 wz-capi-coop:tests::face_routers:::233058fa 0  # wz-capi-coop --features <16> tests::face_routers::
@@ -445,7 +444,6 @@ wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe
 wz-capi-pico:files::matching_listener_refused:::6775da02 0  # wz-capi-pico --features <2> files::matching_listener_refused::
 wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 0  # wz-capi-pico --features <6> files::noncanon_keys_refused::
 wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b 1  # wz-capi-pico --features <2> files::open_scouts_for_a_locator::
-wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 0  # wz-capi-pico --features <17> files::outbound_key_policy_faces::
 wz-capi-pico:files::placed_channel_doors:::97b9ce0d 0  # wz-capi-pico --features <2> files::placed_channel_doors::
 wz-capi-pico:files::replay_cache_doors:::875ca7de 1  # wz-capi-pico --features <18> files::replay_cache_doors::
 wz-capi-pico:files::serial_link_roundtrip:::44b748a3 0  # wz-capi-pico --features <2> files::serial_link_roundtrip::

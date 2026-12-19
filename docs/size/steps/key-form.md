@@ -1,6 +1,6 @@
 # A key's form is judged once, where the key is made
 
-Status: structural replacement KF, three steps (register rows KF-1 to KF-3). Owner rulings of
+Status: structural replacement KF, four steps (register rows KF-1 to KF-4). Owner rulings of
 2026-12-19 and 2026-12-20.
 
 ## 1. The cell
@@ -14,15 +14,21 @@ holds, so the pico body of everything section 3 deletes is 0 bytes.
 
 ## 2. What stays
 
-`judge_canon` in `crates/wz-capi-pico/src/keyexpr.rs` for a view, and the canonizer's walk under
+`is_canon`, called by `key_from` (`crates/wz-capi-pico/src/keyexpr.rs`) for a view, and the canonizer's walk under
 `PartsForm::AsGiven` for an owned key, which answers the same question while it writes the key.
 Every door that makes a key refuses a text not in canon form with `Z_EINVAL`. The check is the
 form alone: a key in canon form that zenoh-pico's canonizer aborts on (`**/c/*`) is a valid key of
 zenoh and is made and sent.
 
-An unchecked view is sent as it is given. Its bytes are checked to be UTF-8 at each door that reads
-them (`keyexpr_str`), so a text not in canon form breaks no memory safety: the matchers walk any
-text, and the tables keep it as they keep any other.
+An unchecked view is sent as it is given. Every constructor, an unchecked one too, reads the bytes
+as UTF-8 where it makes the view and makes an empty one of bytes that are not, so a door reads the
+text as it lies (`keyexpr_str`) and a text not in canon form breaks no memory safety: the matchers
+walk any text, and the tables keep it as they keep any other. The program keeps the bytes of a view
+unchanged while the view stands, which is zenoh-pico's contract of one.
+
+A reply names its key as it is held too: whether the query covers it is judged
+(`ReplyError::KeyExprNotMatch`), its form is not, as zenoh-pico's reply judges the intersection
+alone.
 
 ## 3. The steps and what each deletes
 
@@ -30,7 +36,8 @@ text, and the tables keep it as they keep any other.
 |---|---|
 | KF-1 | the doors' rewriting: `declared_form`, `form_within_bound`, `with_sent_key`, `canonized_then`, `SENDS_CANON_FORM`; the kept text of `keyexpr-canonical-only` off: `PartsForm::Verbatim`, `verbatim_parts` |
 | KF-2 | what carried the form to the engine: `carried_form`, `in_canon_form`, the order's and the request's `canon`, `publish_in_form`, `KeySpace::canon_key`, `BudgetKeys::canon_key`, `canon_len`, `is_form_of`, `CanonUnkept`, `DeclareOrder::keyed` |
-| KF-3 | the outbound key gate: the capability and the session policy `outbound-key-canon`, `OutboundKeyGate`, `outbound_key`, `written_key`, `pico_safe_key`, the marks of slot 2, the pico-abort filter |
+| KF-3 | the doors' gate: the capability and the session policy `outbound-key-canon`, `outbound_keyexpr`, `outbound_key`, `written_key`, `pico_safe_key`, `canon_key`, `judge_canon`, the marks of slot 2 (`proof_of_canon`, `proof_of`), the reply's `KeyVerdict`, `own_key` and `reply_key`, `CanonKey`, `canon_reply_intersects`, the tables' judgement (`DeclareRules::outbound`, `Unnamed::Outbound`) |
+| KF-4 | what judged a key for the other engines: `OutboundKeyGate` and the session's `key_gate`, `NamedKey::check_outbound`, the row's `proven`, the pico-abort filter |
 
 The policy `keyexpr-canonical-only` keeps its row, since the preset configurations and the built
 library state it, at `on`. A build that states it `off` is refused when it is compiled, by name:

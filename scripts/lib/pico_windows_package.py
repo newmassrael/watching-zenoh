@@ -780,7 +780,7 @@ RELEASE_BEHAVIOURS = (
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
-    "listen-in-background", "multicast-loopback", "multicast-send-hold", "outbound-key-canon",
+    "listen-in-background", "multicast-loopback", "multicast-send-hold",
     "prepared-group-puts",
     "push-runs", "query-replies-with-final",
     "reader-never-waits", "reassembly-router", "rx-key-plans",

@@ -31,10 +31,8 @@ use super::{
     RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
-use crate::outbound_key_gate::OutboundKeyGate;
 use crate::policy::{
-    EntityLinkRestriction, LocalQueryable, LocalSubscriber, OutboundKeyCanon, SessionPolicy,
-    WriteFilterScope,
+    EntityLinkRestriction, LocalQueryable, LocalSubscriber, SessionPolicy, WriteFilterScope,
 };
 use crate::policy_binding::{in_build, Bound, PolicyValue};
 
@@ -65,9 +63,6 @@ pub struct DeclareRules {
     own_queryables: Bound<LocalQueryable, { LocalQueryable::HELD }>,
     /// `entity-link-restriction`: whether a set of links an entity is limited to is honoured.
     honours: Bound<EntityLinkRestriction, { EntityLinkRestriction::HELD }>,
-    /// `outbound-key-canon`: the gate each new key of the session's own is judged by before any
-    /// link is told it.
-    outbound: Bound<OutboundKeyCanon, { OutboundKeyCanon::HELD }>,
 }
 
 impl Default for DeclareRules {
@@ -93,7 +88,6 @@ impl DeclareRules {
             EntityLinkRestriction::Off,
             EntityLinkRestriction::Off as usize,
         ),
-        outbound: Bound::or_build_default(OutboundKeyCanon::Off, OutboundKeyCanon::Off as usize),
     };
 
     /// The rules `policy` states. Each value is one the policy holds, so inside the build's
@@ -106,7 +100,6 @@ impl DeclareRules {
             honours: Bound::inside(EntityLinkRestriction::from(
                 policy.entity_link_restriction(),
             )),
-            outbound: Bound::inside(OutboundKeyCanon::from(policy.outbound_key_canon())),
         }
     }
 
@@ -126,15 +119,6 @@ impl DeclareRules {
     /// Whether a set of links an entity is limited to is honoured.
     fn honours(self) -> bool {
         self.honours.get() == EntityLinkRestriction::On
-    }
-
-    /// The gate each new key of the session's own is judged by.
-    fn outbound(self) -> OutboundKeyGate {
-        if self.outbound.get() == OutboundKeyCanon::On {
-            OutboundKeyGate::Canon
-        } else {
-            OutboundKeyGate::AsHeld
-        }
     }
 }
 
@@ -480,8 +464,6 @@ pub enum Unnamed {
     Gate(crate::key_gate::Refusal),
     /// A set of links the session honours none of.
     SetNotHonoured,
-    /// The outbound key gate, which no link would carry the key past.
-    Outbound,
     /// The telling: a client's one link refused a row of it.
     Untold,
     /// The entity's kind: one this build keeps no row of, which another crate of the build
@@ -628,9 +610,7 @@ pub struct Made {
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Declare `prefix` as the session's own on `links`, or hold the declaration of it the session
     /// made already once more, under an id `usable` admits: a full table makes room of a
-    /// declaration the session keeps for the peers until its close, and a new key the session's
-    /// outbound gate refuses (`outbound-key-canon`, [`DeclareRules`]) is not declared, as no link would
-    /// carry it. What the peers are told of it is written to `told`, which the caller hands as
+    /// declaration the session keeps for the peers until its close. What the peers are told of it is written to `told`, which the caller hands as
     /// nothing told: the row told now, a new one the session tells as it is made, the row told
     /// again, and the declaration evicted for room, whose retraction goes first; that one is
     /// written there when the key is refused too.
@@ -656,14 +636,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let declared = made.map_err(Unnamed::Table)?;
         let on_wire = self.keyexpr(declared.handle).is_some_and(|row| row.told());
-        if declared.new
-            && self
-                .keyexpr(declared.handle)
-                .is_some_and(|row| self.declare_rules.outbound().refuses(row.key()))
-        {
-            self.let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
-            return Err(Unnamed::Outbound);
-        }
         told.rows[0] = (declared.new && on_wire).then_some(declared.handle);
         told.again =
             (!declared.new && on_wire && self.keyexpr_rules.again()).then_some(declared.handle);

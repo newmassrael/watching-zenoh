@@ -2028,14 +2028,6 @@
 "wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 filter-listeners" = ""
 "wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 filter-room" = ""
 
-# The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
-# crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
-# (`a_key_expression_no_link_could_carry_is_not_declared` reads the switch). NOT YET MEASURED.
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67" = "wz-capi-coop|hook|tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared|"
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 -default" = ""
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 std" = ""
-"wz-capi-coop:tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared:34595c67 threads" = ""
-
 # The crate over the host's own calls (`host-sys`: the port's `os-sys`, and the runtime's
 # critical sections taking no lock, `single-context`), the form the pico ABI's `os-host`
 # library runs in without `std`. Each value's lock is the host's one word (`wz-host-sync`) in
@@ -2685,7 +2677,6 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 listen" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 multicast-locator-keys" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 multicast-send-hold" = ""
-"wz-capi-coop:tests::listen_host:::c7670c96 outbound-key-canon" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 push" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 query" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 query-replies-with-final" = ""
@@ -3864,7 +3855,6 @@
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-loopback" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
-"wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
 "wz-capi-pico:*:24b1f6a5 peer-close-final" = ""
 "wz-capi-pico:*:24b1f6a5 prepared-group-puts" = ""
 "wz-capi-pico:*:24b1f6a5 push-runs" = ""
@@ -3972,12 +3962,7 @@
 # of the cooperative engine answers (`session::coop_open_refusal_tests::`, behind the engine the
 # default build does not name), an arena the memory cannot give pico's out of memory and a
 # session limit over the build's value an invalid value; the limits key recorded unread
-# (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
-# outbound key gate (`outbound-key-canon`), whose sessions hold no key to it whatever their
-# policy states, so a key not in canon form or one a zenoh-pico peer's canonizer aborts on is
-# declared, asked and sent as it is held
-# (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
-# a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
+# (`config::tests::`, gated `not(feature = "config-limits")`). The pools' door is left out,
 # as the whole-crate legs leave it, so the library is tested in the form that ships.
 # NOT YET MEASURED.
 "wz-capi-pico:*:c4075172" = "wz-capi-pico|hook||"
@@ -4063,7 +4048,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 multicast-locator-keys" = ""
 "wz-capi-pico:--test-target=it:80ccec16 multicast-send-hold" = ""
 "wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
-"wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
 "wz-capi-pico:--test-target=it:80ccec16 peer-close-final" = ""
 "wz-capi-pico:--test-target=it:80ccec16 prepared-group-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 push-runs" = ""
@@ -5130,8 +5114,8 @@
 "wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e object-pool" = ""
 "wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e time-base" = ""
 
-# The files of `it` that drive the doors in the same build without the outbound key gate, with
-# the pools' door the target requires: each reads the switch and holds the form the build has.
+# The files of `it` that drive the doors in the same build, with the pools' door the target
+# requires.
 # NOT YET MEASURED.
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7" = "wz-capi-pico|hook|files::noncanon_keys_refused::|"
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 -default" = ""
@@ -5185,33 +5169,6 @@
 "wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b object-pool" = ""
 "wz-capi-pico:files::open_scouts_for_a_locator:::219bed2b time-base" = ""
 
-# A session's outbound key policy at its door and at its faces
-# (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
-# beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73" = "wz-capi-pico|lane|files::outbound_key_policy_faces::|"
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 -default" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 advanced" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 app-transport" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 config-drive" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 config-policy" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 connectivity" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 link-tcp" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 link-udp" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 liveliness" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 liveliness-get" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 multi-thread" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 multicast-transport" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 object-pool" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 os-host" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 outbound-key-canon" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 peer" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 query" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 queryable" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 scout" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 session-step" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 time-base" = ""
-"wz-capi-pico:files::outbound_key_policy_faces:::f9bc9a73 unstable-api" = ""
-
 # What a peer sees of the library's defaults, over the program's transport on the program's time:
 # no default leg builds the four doors its world steps by.
 "wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
@@ -5252,7 +5209,6 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de multicast-transport" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de object-pool" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de os-host" = ""
-"wz-capi-pico:files::replay_cache_doors:::875ca7de outbound-key-canon" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de peer" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de query" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de queryable" = ""
@@ -8545,7 +8501,6 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-declarations" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-loopback" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-send-hold" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-outbound-key-canon" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-query-replies-with-final" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-reassembly-router" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-group-socket" = ""

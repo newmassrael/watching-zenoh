@@ -4767,8 +4767,8 @@ pub struct OpenStance {
     /// What every session of the node holds a key it declares to before a face is told it, its
     /// local plane's and each face's alike: the calling ABI states it. zenoh-c's ABI and the Rust
     /// API state [`OutboundKeyGate::Canon`], as zenoh refuses a key not in canon form where it is
-    /// made; zenoh-pico's ABI states its session's `outbound-key-canon` policy
-    /// ([`OutboundKeyGate::of_policy`]), off as zenoh-pico sends the text its key holds.
+    /// made; zenoh-pico's states [`OutboundKeyGate::AsHeld`], as zenoh-pico sends the text its key
+    /// holds.
     pub key_gate: OutboundKeyGate,
     /// The most gets of each kind the session holds pending at once, which the calling ABI states:
     /// zenoh-pico's ABI the session's limits within the build's values, as the cooperative engine
@@ -7021,9 +7021,7 @@ mod tests {
             ),
             session_limits: wz_session_core::limits::SessionLimits::defaults(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
-            key_gate: OutboundKeyGate::of_policy(&SessionPolicy::of_original(
-                wz_session_core::policy::Original::ZenohPico,
-            )),
+            key_gate: OutboundKeyGate::AsHeld,
             pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
             #[cfg(feature = "app-transport")]
             app_transport: None,

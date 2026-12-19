@@ -15114,38 +15114,17 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     );
 }
 
-/// A new key the session's outbound gate refuses is not declared, nothing left of it; a key held
-/// once more is told once, and a declaration's id skips each one the shared ids hold. Under
-/// `redeclared-key-announce` `again` a told key held once more is answered to be told again.
-/// Turned red by a refused key left in the table, a gate read off anything but the rules the
-/// session stated, or an id the usable ids refuse (`SessionTables::declare_own`).
+/// A key held once more is told once, and a declaration's id skips each one the shared ids hold.
+/// Under `redeclared-key-announce` `again` a told key held once more is answered to be told again.
+/// Turned red by an id the usable ids refuse, or a held key told as a new one
+/// (`SessionTables::declare_own`).
 #[test]
-fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
+fn a_key_step_skips_the_shared_ids_and_tells_a_held_key_once() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     let mut tables = of_build::<Calls>();
-    #[cfg(all(
-        feature = "outbound-key-canon",
-        feature = "storage-profile",
-        feature = "carries-outbound-key-canon"
-    ))]
-    {
-        use crate::session_tables::own_key::Unnamed;
-        let mut policy = upstream_policy();
-        policy
-            .select_outbound_key_canon(crate::policy::OutboundKeyCanon::On)
-            .expect("the build carries the outbound key gate");
-        tables.rule(&policy);
-        let (refused, told) = own_declared(&mut tables, "**/c/*", |_| true);
-        assert_eq!(
-            (refused.map(|_| ()), told.evicted),
-            (Err(Unnamed::Outbound), None)
-        );
-        assert!(tables.keyexprs().is_empty(), "nothing declared");
-    }
-
     let made = own_declared(&mut tables, "demo/ok", |id| id != 1)
         .0
-        .expect("CONTROL: a key the gate admits");
+        .expect("a key with room");
     assert_eq!(made.id, 2, "the shared id 1 is not taken");
     let (again, told) = own_declared(&mut tables, "demo/ok", |_| true);
     assert!(!again.expect("a held key once more").new);

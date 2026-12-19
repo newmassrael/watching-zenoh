@@ -1028,8 +1028,8 @@ impl Told {
 
 /// The session and the key a door that declares an entity reads before it takes the entity's
 /// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
-/// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
-/// judges it, then a declaration the session cannot tell its links
+/// closed one refused as `on_closed` says, then the key as it is held
+/// ([`crate::keyexpr::keyexpr_str`], `Z_EINVAL` for none), then a declaration the session cannot tell its links
 /// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
@@ -1039,7 +1039,7 @@ impl Told {
 /// set is read by this one way whatever door declares it.
 ///
 /// # Safety
-/// As [`session_handle`] and [`crate::keyexpr::outbound_keyexpr`].
+/// As [`session_handle`] and [`crate::keyexpr::keyexpr_str`].
 #[inline(never)]
 pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
@@ -1055,7 +1055,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
+    let key = crate::keyexpr::keyexpr_str(keyexpr).ok_or(Z_EINVAL)?;
     let engine: &Engine = engine_held(handle);
     if engine.declaration_unlinked() {
         let whole = crate::keyexpr::declared_of(keyexpr)
