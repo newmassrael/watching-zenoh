@@ -139,11 +139,12 @@ impl<Router: RxReassembly> UnicastTransport<Router> {
         unit: &[u8],
         engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         now_ms: u64,
         on_event: &mut F,
     ) -> DatagramPath {
         let mut turn = self.begin_input(actions, now_ms, &mut *on_event);
-        let path = turn.datagram(unit, engine, actions, &mut *on_event);
+        let path = turn.datagram(unit, engine, actions, peer, &mut *on_event);
         turn.end(engine, actions, on_event);
         path
     }
@@ -201,12 +202,14 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         unit: &[u8],
         engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         on_event: &mut F,
     ) -> DatagramPath {
         self.datagram_in(
             crate::drive::LentDatagram::bytes(unit),
             engine,
             actions,
+            peer,
             on_event,
         )
     }
@@ -220,11 +223,12 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         datagram: crate::drive::LentDatagram<'_>,
         engine: &mut SessionEngine<R, T>,
         actions: &SessionLinkActions<R, T>,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
         on_event: &mut F,
     ) -> DatagramPath {
         self.transport
             .rx
-            .dispatch_datagram(datagram, actions, engine, self.now_ms, on_event)
+            .dispatch_datagram(datagram, actions, peer, engine, self.now_ms, on_event)
     }
 
     /// Whether the dispatch of the datagram this turn was lent stopped before its end

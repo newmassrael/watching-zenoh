@@ -157,7 +157,7 @@
       {"job": "system", "owner": "^wz_runtime_coop::sync(::|$)"},
       {"job": "unicast", "owner": "^wz_runtime_coop::(once_rows|pump_rows|transport)(::|$)"},
       {"job": "links", "owner": "wz_runtime_coop|wz_runtime_posix"},
-      {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission|^wz_link_cause(::|$)"},
+      {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_row|unicast_rx|link_admission|admission|^wz_link_cause(::|$)"},
       {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|^sce_portable_bytes"},
       {"job": "session", "owner": "^wz_capi_pico::write_filter(::|$)", "name": "(^|::)write_filter::declare_filtered$", "places_in": ["pico-api-coop-nostd"]},
       {"job": "doors", "family": "admin", "owner": "^wz_capi_pico", "name": "admin_space", "places_in": ["pico-api-coop-nostd"]},

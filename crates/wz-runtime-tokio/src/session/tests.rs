@@ -3157,7 +3157,9 @@ fn a_put_and_a_get_go_whole_on_a_link_not_told_their_declaration() {
         }
     };
     names(false, "on the link told the declaration");
-    session.actions().reset_for_reopen();
+    session
+        .actions()
+        .reset_for_reopen(session.actions().kernel_peer());
     mark_session_established(&session);
     names(true, "before the replay");
     assert_eq!(session.actions().replay_declarations().expect("replay"), 1);
@@ -14544,7 +14546,9 @@ fn declare_liveliness_subscriber_aliased_pre_established_returns_err_without_wir
         .expect("hardcoded canonical literal keyexpr");
     // The condition under test: a session mid-handshake, the re-handshake of a reopen, which
     // keeps the declared keyexpr and is no longer established.
-    session.actions().reset_for_reopen();
+    session
+        .actions()
+        .reset_for_reopen(session.actions().kernel_peer());
     let baseline_frames = driver.frame_count();
     let err = session.declare_liveliness_subscriber_aliased(
         7,

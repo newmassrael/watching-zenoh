@@ -395,7 +395,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
         let (path, in_place_cost) = allocations_during(|| {
             dispatch_datagram(
                 unit,
-                &actions,
+                wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
                 &mut engine,
                 &mut reader,
                 0,
@@ -434,7 +434,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
         let mut got: Vec<Vec<u8>> = Vec::new();
         dispatch_datagram(
             unit,
-            &actions,
+            wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
             &mut engine,
             &mut reader,
             0,
@@ -454,7 +454,7 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads
     let keep_alive = [wire_const::T_MID_KEEP_ALIVE];
     let path = dispatch_datagram(
         &keep_alive,
-        &actions,
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
         &mut engine,
         &mut reader,
         0,

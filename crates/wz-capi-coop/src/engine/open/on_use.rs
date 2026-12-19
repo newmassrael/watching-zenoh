@@ -202,8 +202,8 @@ pub(in crate::engine) fn lend_session<
         )
     }?;
     // What makes each face's row: the table of faces is written where the session keeps it below,
-    // each of its places an allocation of its own made at its first face, the groups' members'
-    // rows taken at the first member.
+    // each of its places the locked part of its face's row, made at its place's first face, the
+    // groups' members' rows taken at the first member.
     let sets = registry::Sets::counted(keys, plan.peers(), resolve_limits(config));
     #[cfg(feature = "memory-rows")]
     let held = crate::held_memory::HeldMemory::of::<Abi>(
@@ -211,7 +211,7 @@ pub(in crate::engine) fn lend_session<
         plan,
         registry::App::<Abi>::decl_watcher_rows(resolve_limits(config))
             .map_err(ArenaRefused::Lend)?,
-        core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>(),
+        core::mem::size_of::<direct::DirectFace<L, C, Abi>>(),
     );
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
@@ -262,11 +262,13 @@ pub(in crate::engine) fn lend_session<
             |table| table.write(handed),
         );
         addr_of_mut!((*core).keys).write(keys);
-        // The table is written where the session keeps it, never in this frame.
-        sets.write_face_table(
-            NonNull::new_unchecked(addr_of_mut!((*core).faces)),
-            plan.face_sets(),
-        );
+        // The table is written where the session keeps it, never in this frame, over its faces'
+        // rows: the engine's one row, or the rows counted below (`OpenHold::lay_places_over`).
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let rows = direct::inline_face_places(engine_at);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let rows = registry::OnUsePlaces::none();
+        sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)), rows);
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);
@@ -317,13 +319,14 @@ pub(in crate::engine) fn lend_session<
     {
         held.beside.gossip = gossip.map(gossip::held::GossipRows::filled).transpose()?;
     }
-    let dial_place = held.dial_place()?;
     #[cfg(any(feature = "listen", feature = "group"))]
     let faces = held.face_slots(
         plan.face_sets(),
         #[cfg(feature = "reassembly-router")]
         policy,
     )?;
+    #[cfg(any(feature = "listen", feature = "group"))]
+    held.lay_places_over(&faces);
     #[cfg(feature = "group")]
     let group_table = held.group_table(groups.0, groups.1)?;
     // SAFETY: the hold holds the state the lend wrote whole, its places' field among it, reached
@@ -348,7 +351,6 @@ pub(in crate::engine) fn lend_session<
         faces,
         #[cfg(feature = "group")]
         groups: group_table,
-        dial_place,
         #[cfg(wz_leaders)]
         claim_room,
         room,
@@ -366,9 +368,8 @@ type HeldParts<L, C, Abi> = (
 );
 
 /// The lend's hold, where the tables take their memory on use, of the parts [`lend_session`]
-/// wrote where the engine is kept and of what it made beside them: the table of faces must be
-/// written before the dial role's place is made in it ([`Self::dial_place`]), and the parts made
-/// over the written ones may each be refused by the allocator. A refusal lets go of each part the
+/// wrote where the engine is kept and of what it made beside them: the parts made over the written
+/// ones may each be refused by the allocator. A refusal lets go of each part the
 /// lend wrote, where it lies, and gives the engine's place back unwritten (`Drop`); once nothing
 /// refuses, the hold is given up ([`Self::let_go`]).
 struct OpenHold<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
@@ -413,18 +414,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { &mut (*self.state_at()).engine.transport.endpoints }
     }
 
-    /// The dial role's place of the session's face table, made now: the table makes each place at
-    /// its first face, and the open writes the dial role's there once nothing after it may refuse
-    /// (`Session::assemble`). Refused when the allocator has no room for it; what it made is the
-    /// table's, given back with it.
-    fn dial_place(&mut self) -> Result<DialPlace<C, L, Abi>, ArenaRefused> {
-        // SAFETY: as `Self::endpoints`.
-        let faces = unsafe { &mut (*self.state_at()).faces };
-        faces.make_place(0).ok_or_else(|| {
-            heap_refused(core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>())
-        })
-    }
-
     /// A row for each of the `rows` faces, the plan's sets, and the dial role's alone made, with a
     /// Router of its own under `policy` where faces hold one: each other face is made at its
     /// place's first face or its group's join, its Router over the same chain buffers
@@ -444,6 +433,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// Lay the session's table of faces over the rows `rows` counted: each place the locked part of
+    /// its row, there once the row is made, the dial role's made with them.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn lay_places_over(&mut self, rows: &direct::FaceSlots<L, C, Abi>) {
+        // SAFETY: as `Self::endpoints`.
+        let faces = unsafe { &mut (*self.state_at()).faces };
+        // SAFETY: the rows lie in a column the table took whole, which stays where it is as the
+        // table moves into the engine (`direct::init_face_rows`) and for the session's life; only
+        // the table of faces reaches a row's locked part.
+        let laid = faces.replace_store(unsafe { registry::OnUsePlaces::over(rows) });
+        debug_assert!(laid.is_ok(), "no place is held at the open");
+    }
+
     /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies and
     /// kept there for the session's life, their member tables hashing under `member_keys`.
     #[cfg(feature = "group")]
@@ -451,12 +453,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         rows: usize,
         member_keys: group::MemberKeys,
-    ) -> Result<group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
-        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(
-            rows,
-            self.chains(),
-            member_keys,
-        )
+    ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
+        group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(rows, self.chains(), member_keys)
     }
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, what was

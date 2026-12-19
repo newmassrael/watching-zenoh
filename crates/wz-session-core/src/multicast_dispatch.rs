@@ -695,13 +695,13 @@ struct PeerSlot<W: MemberRow> {
     /// `_z_find_peer_entry(addr)`, peer keyed by `_remote_addr`).
     src: Option<SocketAddr>,
     /// The member's receive row, the one a link keeps for its one peer
-    /// (`crate::peer_rx::PeerRx`): its zid and role from its JOIN, its inbound gates on the ring
+    /// (`crate::peer_row::PeerCommon`): its zid and role from its JOIN, its inbound gates on the ring
     /// its JOIN states (zenoh-pico `entry->_sn_res = _z_sn_max(msg->_seq_num_res)`), seeded one
     /// before the JOIN-advertised `next_sn` (§3.2 `init_rx_seq`) and moved by each admitted
     /// frame, the patch level its chains are read under, and when it was last heard against the
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`.
-    rx: crate::peer_rx::PeerRx<W::Word>,
+    rx: crate::peer_row::PeerCommon<W::Word>,
     /// What the group's read keeps of the member's messages between two datagrams, where the
     /// row's type says it keeps them here ([`MemberRow::Chains`]). Empty while no member holds
     /// the row.
@@ -816,7 +816,7 @@ impl<W: MemberRow> PeerSlot<W> {
                 ),
             );
             addr_of_mut!((*at).src).write(None);
-            addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
+            addr_of_mut!((*at).rx).write(crate::peer_row::PeerCommon::new(0));
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
             #[cfg(feature = "transport-qos")]
@@ -2640,7 +2640,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Judge the head of a `Frame` or a `Fragment` from the member at source address `src`, at
-    /// `now_ms`, by the gate a link's head passes ([`crate::peer_rx::PeerRx::admit_head`]), on
+    /// `now_ms`, by the gate a link's head passes ([`crate::peer_row::PeerCommon::admit_head`]), on
     /// the member's conduit and channel (§3.1 `Frame -> per-peer RxDispatch`, the §2.3 half-window
     /// rule). A frame and a fragment ride one ring of numbers, and an admitted head moves its
     /// channel's baseline to its number. The member is heard before it is judged, as pico marks
@@ -2649,7 +2649,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn admit_member_head(
         &self,
         src: SocketAddr,
-        head: crate::peer_rx::RxHead,
+        head: crate::peer_row::RxHead,
         now_ms: u64,
     ) -> HeadIngest {
         self.admit_head_of(self.find_by_src(src), head, now_ms)
@@ -2660,7 +2660,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub(crate) fn admit_head_of(
         &self,
         row: Option<usize>,
-        head: crate::peer_rx::RxHead,
+        head: crate::peer_row::RxHead,
         now_ms: u64,
     ) -> HeadIngest {
         if !self.running {
@@ -2873,7 +2873,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// ([`Self::first_lapse_ms`]) reads no member. One made at it keeps the first lapse of the
     /// members it passes that stand and holds it as the next once it has read every row: a member's
     /// lease is a peer's, judged at the instant it was last heard plus the lease it is held to
-    /// (`PeerRx::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
+    /// (`PeerCommon::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
     /// departure while the table is not held lets each go apart.
     ///
     /// Each member is judged at its own lapse whatever the session's `lease-expiry`: a group holds
@@ -3140,7 +3140,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         markers,
         payload,
     } = fragment;
-    let head = crate::peer_rx::RxHead {
+    let head = crate::peer_row::RxHead {
         priority,
         reliable,
         sn,
@@ -3683,8 +3683,8 @@ mod tests {
     use crate::sn::RxAdmit;
 
     /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
-    fn frame_head(reliable: bool, sn: u64) -> crate::peer_rx::RxHead {
-        crate::peer_rx::RxHead {
+    fn frame_head(reliable: bool, sn: u64) -> crate::peer_row::RxHead {
+        crate::peer_row::RxHead {
             priority: crate::qos::Priority::DEFAULT,
             reliable,
             sn,
@@ -5696,7 +5696,7 @@ mod tests {
     /// at those rows afresh: a new member at a former member's address is held under its own zid,
     /// its gates seeded from its own JOIN and no patch level carried over. Turned red by a release
     /// that leaves a row's machine where it was (`PeerSlot::leave`'s events), its columns
-    /// (`PeerRx::clear`), or a standing row unfreed (`session_duties`).
+    /// (`PeerCommon::clear`), or a standing row unfreed (`session_duties`).
     #[test]
     fn a_released_link_frees_each_row_for_the_next_sessions_members() {
         let mut d = running_dispatcher::<2>(5_000);

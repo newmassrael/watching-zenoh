@@ -129,7 +129,7 @@ fn hand_in_place<R: RxReassembly, F: EventSink + ?Sized>(
 ) {
     // The records carry the frame, so a value or an attachment is handed on as a range of it.
     let datagram = wz_session_core::drive::LentDatagram::frame(&frame.bytes);
-    let _ = turn.datagram_in(datagram, engine, actions, on_event);
+    let _ = turn.datagram_in(datagram, engine, actions, actions.kernel_peer(), on_event);
     if turn.resumes_datagram() {
         *resumed = Some(frame);
     }

@@ -4,19 +4,6 @@
 use super::FaceRow;
 use crate::bounded::Region;
 use crate::limits::SessionLimits;
-use crate::link_life::{LinkPhase, LinkRole, LinkTimes};
-
-/// The times a test's row counts its life in: none of them is reached, as nothing steps the life.
-const TIMES: LinkTimes = LinkTimes {
-    open_timeout_ms: 1_000,
-    redial_ms: None,
-    dial_look_ms: 10,
-    accept_timeout_ms: 1_000,
-    open_retry: crate::link_life::OpenRetry::Once,
-    pace: crate::link_life::PaceRule::PICO,
-    reconnect: crate::link_life::Reconnect::AT_ONCE,
-    holds_retried_endpoint: false,
-};
 
 /// A block of all zero bytes for one row of `T`, given back when dropped; the row it holds, if
 /// made whole, is dropped by the test that made it.
@@ -42,30 +29,23 @@ impl<T> Drop for Zeroed<T> {
     }
 }
 
-/// A row whose set columns are written over zero bytes and whose face is written after is whole:
-/// its number, an `Idle` life of the role it was made for, empty peer's tables and nothing to
-/// retract; given back, it has nothing to retract again. Turned red by a `write_face` that leaves
-/// the number or the life unwritten, by set columns written with a retraction owed, or by a
-/// give-back that keeps one.
+/// A row whose set columns are written over zero bytes is whole: empty peer's tables and nothing
+/// to retract; given back, it has nothing to retract again. Turned red by set columns written
+/// with a retraction owed, or by a give-back that keeps one.
 #[test]
-fn a_row_is_whole_once_its_set_and_its_face_are_written() {
+fn a_row_is_whole_once_its_set_is_written() {
     let block = Zeroed::<FaceRow<Region>>::new();
     // SAFETY: the block holds all zero bytes, aligned for a row, and is reached by this test
-    // alone; the set columns are written before the face, and the row is referenced only after.
+    // alone; the row is referenced only once its set columns are written.
     let row = unsafe {
         FaceRow::write_set_over_zero(block.at, &SessionLimits::BUILD);
-        FaceRow::<Region>::write_face(block.at, 7, TIMES, LinkRole::Taken, 0);
         &mut *block.at
     };
-    assert_eq!(row.id, 7);
-    assert_eq!(row.life.phase(), LinkPhase::Idle);
-    assert_eq!(row.life.role(), LinkRole::Taken);
     assert!(!row.retracting, "a new row owes no retraction");
     assert_eq!(row.peer.subscribers.alias_count(&row.peer.keys), 0);
     row.retracting = true;
     row.give_back();
     assert!(!row.retracting, "a row given back owes no retraction");
-    assert_eq!(row.id, 7, "CONTROL: the give-back leaves the face's number");
     // SAFETY: the row was made whole above and is dropped once, in place.
     unsafe { core::ptr::drop_in_place(block.at) };
 }
@@ -94,11 +74,8 @@ fn a_rows_peer_is_held_to_the_limits_before_its_face_is_written() {
             .get()
     };
     assert_eq!(quota, Quota::at_most(2));
-    // SAFETY: as above.
-    unsafe {
-        FaceRow::<Region>::write_face(block.at, 1, TIMES, LinkRole::Dial, 1);
-        core::ptr::drop_in_place(block.at);
-    }
+    // SAFETY: as above; the row is whole with its set columns written.
+    unsafe { core::ptr::drop_in_place(block.at) };
 }
 
 /// A row counted on use is counted the rows it is handed: a Final for each it may owe, none where
@@ -112,11 +89,10 @@ fn a_row_counted_on_use_holds_the_rows_it_is_counted() {
     for finals in [0, 1] {
         let block = Zeroed::<FaceRow<OnUse>>::new();
         let rows = PeerRows { finals };
-        // SAFETY: the block is aligned for a row and reached by this test alone; the set columns
-        // are written before the face, and the row is referenced only after.
+        // SAFETY: the block is aligned for a row and reached by this test alone; the row is
+        // referenced only once its set columns are written.
         let row = unsafe {
             FaceRow::count_set_at(block.at, BudgetKeys::default(), rows, &SessionLimits::BUILD);
-            FaceRow::<OnUse>::write_face(block.at, 3, TIMES, LinkRole::Taken, 0);
             &*block.at
         };
         assert_eq!(row.peer.finals.has_room(), finals > 0, "{finals} Finals");

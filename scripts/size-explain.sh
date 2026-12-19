@@ -6,6 +6,7 @@
 # pattern (`size_ledger_gate.py --explain --lines`), run through bx on a machine that can hold it.
 #
 # Usage: bash scripts/size-explain.sh <lines-regex> <case>...
+#        bash scripts/size-explain.sh --tier
 #
 # The printed report comes back as target/sz/explain-lines.txt, and each case's whole report as
 # target/size-ledger/explain-<case>.json.
@@ -25,6 +26,12 @@
 # one caller states the range (docs/rfc/0021 of bx, 4.1). The floor is above every peak recorded
 # for this run, 1.39 to 1.82 GB over eight runs on four machines, with room for a heavier case; the
 # run is not moldable, so any grant from the floor up holds it.
+#
+# --tier is the reading scripts/lib/measure_tier.py keeps for a commit, run as the declared command
+# measure-explain of bx.toml: the cases zenoh-pico is compared in, every body listed (the pattern `.`,
+# which entity_image_gate.py reads), the printed report written to its file alone, since a listing
+# of every body is too long for a log. It takes no words: a declared command takes none, so its memory
+# is stated there.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -33,7 +40,16 @@ BX="$(command -v bx || printf '%s' "$HOME/.local/bin/bx")"
 EXPLAIN_FLOOR_MB=2560
 EXPLAIN_WANT_MB=4096
 
+TIER_CASES=(pico-api-coop-nostd pico-client-coop-nostd pico-peer-coop)
+
 die() { echo "size-explain: $*" >&2; exit 2; }
+
+listed_only=0
+if [ "${1:-}" = "--tier" ]; then
+    [ $# -eq 1 ] || die "--tier takes no words: its cases are TIER_CASES"
+    set -- --here . "${TIER_CASES[@]}"
+    listed_only=1
+fi
 
 if [ "${1:-}" = "--here" ]; then
     shift
@@ -51,8 +67,14 @@ if [ "${1:-}" = "--here" ]; then
     source "$ROOT/scripts/lib/artifact-root.sh"
     wz_artifact_root_init "$ROOT" || exit 2
     mkdir -p "$WZ_ARTIFACTS/target/sz"
-    python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" \
-        | tee "$WZ_ARTIFACTS/target/sz/explain-lines.txt"
+    if [ "$listed_only" -eq 1 ]; then
+        python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" \
+            >"$WZ_ARTIFACTS/target/sz/explain-lines.txt"
+        echo "size-explain: every body of $* listed in target/sz/explain-lines.txt"
+    else
+        python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" \
+            | tee "$WZ_ARTIFACTS/target/sz/explain-lines.txt"
+    fi
     exit 0
 fi
 

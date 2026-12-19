@@ -476,15 +476,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "gates one variant each of the public `Scheme`, `LinkKind` and `InterceptorLink`, "
             "their elements and their match arms, which the census re-derives every run"
         ),
-        # `group-role` gates the variant `link_life::LinkRole::Group` of an enum every build has,
-        # its match arms, the private `UnicastLink::dropped` and the statements and parameter of
-        # `lost` that reach it (`link_life.rs`), and the `link.dropped` transition of the
-        # generated link machine (`sources/session/unicast_link.scxml`), an arm with no path.
-        "group-role": (
-            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
-            "gates one variant of the public `LinkRole`, its match arms, a private function and "
-            "a transition of the generated link machine, which the census re-derives every run"
-        ),
         # Which link a Close this session writes names. Its one site is a `cfg!` in the private
         # `close_scope_is_session` (`session_actions.rs`).
         "close-scope-link": (
