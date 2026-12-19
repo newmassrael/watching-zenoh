@@ -36,14 +36,7 @@ impl<'h> PlaceKey<'h> {
     }
 
     /// A form whose places are taken with the session's lock held or not.
-    #[cfg(all(
-        not(wz_one_lock),
-        any(
-            feature = "group",
-            all(test, feature = "std"),
-            all(feature = "quic", feature = "threads", feature = "listen")
-        )
-    ))]
+    #[cfg(all(not(wz_one_lock), any(feature = "group", all(test, feature = "std"))))]
     #[inline(always)]
     pub(in crate::engine) fn unlocked() -> Self {
         Self(PhantomData)
@@ -114,11 +107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::try_lend`].
-    #[cfg(any(
-        feature = "group",
-        all(test, feature = "std"),
-        all(feature = "quic", feature = "threads", feature = "listen")
-    ))]
+    #[cfg(any(feature = "group", all(test, feature = "std")))]
     #[inline(always)]
     pub(super) fn try_lend_under<U>(
         &self,
