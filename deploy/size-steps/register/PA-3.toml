@@ -10,7 +10,8 @@ owner = "capi-pico-arena-design-1218"
 # Replacement PA, step 3 of 5: the writer's cut unclamped and refused when no free block holds
 # it (no fallback), the table doubled with no bound; PAYLOAD_CHAIN_PIECES and LARGEST_ROOM retired.
 # A receive buffer's room written as whole heads, so Block::room reads one mask (note 5.2's
-# last branch). Not measured yet.
+# last branch). Measured at eeefb13e18 (base ec69ab87aa), RAM 0 in all four (note 5.3).
 estimate = [700, 1200]
+measured = ["nostd=-1152", "pdef=-1088", "api=-1088", "ship=-1124"]
 deletes = ["ChainWriter::make_room", "ChainWriter::gather", "ByteBuf::advance"]
 after = ["PA-2"]

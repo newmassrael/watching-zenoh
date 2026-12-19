@@ -566,6 +566,12 @@ appends are forty shared pieces in at most seven tables, a write after them open
 copies none, and an append whose table no block holds is refused as it was; forty appends keep
 every piece in order; a claim of a 33-byte receive buffer writes a room of 48.
 
+Measured at `eeefb13e18` (base `ec69ab87aa`): nostd -1,152, pdef -1,088, api -1,088, ship -1,124,
+RAM 0 in all four, against -810 to -1,325 estimated (-700 to -1,200 and the receive branch of
+`room`, -110 to -125): `gather` -646, `write_all` -360 to -368, `own_table` -71 to -116. PA-1 to
+PA-3 now stand at about +896 in nostd; with PA-4 (+300 to +700) and PA-5 (-100 to +150) the finish
+is about +1,100 to +1,750, within the target (-300 to +1,450) only if PA-4 holds to its lower half.
+
 ### 5.4 PA-4: the reservations
 
 The inventory: every block the session's own thread takes (every caller of `Block::with_room` and
