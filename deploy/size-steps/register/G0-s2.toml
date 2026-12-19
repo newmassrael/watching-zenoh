@@ -1,7 +1,8 @@
 title = "a group's row turned by the row's one turn, step then look"
 design = "docs/size/steps/group-one-face.md"
 section = "2.8"
-status = "not-started"
+status = "folded"
+into = ["one-drive"]
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 # A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its

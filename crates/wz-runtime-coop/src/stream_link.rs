@@ -523,7 +523,7 @@ pub trait StreamSocket: Sized {
     /// How long, in milliseconds and rounded up, until the stream is to be read whatever comes in:
     /// a stream over a protocol with timers of its own (a QUIC connection's acknowledgement, loss
     /// and idle timers) runs them in its calls, so an owner that waits on its input
-    /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
+    /// (`Self::input_wait`) ends its wait by then. `None`, the provided form, for a stream that
     /// has no timer, which input alone wakes.
     #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
@@ -2173,7 +2173,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// platform, with its receive buffer and its outbound frames in regions of flags `C`: regions of
 /// the heap on the heap profile, of the image's byte tables on the fixed one. A session reads it
 /// as the flow of its link ([`LinkBody::Flow`](crate::link_body::LinkBody::Flow)), whether its
-/// socket is a stream's or a datagram socket's ([`FlowKind`]).
+/// socket is a stream's or a datagram socket's (`FlowKind`).
 ///
 /// The peer is the other end of the connection, so the link has no binding to make: what arrives
 /// is the peer's. The receive buffer bounds the batch the link takes, and so the batch the session
@@ -2185,7 +2185,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 ///
 /// The socket is held in the place `P` its composer states ([`crate::erased_socket`]): every
 /// stream of the links that compose it, so one body of the link serves them all. The place also
-/// says which flows it carries, and the link lays out the state of those alone ([`FlowKind`]).
+/// says which flows it carries, and the link lays out the state of those alone (`FlowKind`).
 pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`) and the ring (`tx`): a read the stream posted into
     /// the buffer ([`StreamSocket::read_posted`]), and a write it left standing on a record of the
@@ -3831,7 +3831,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// for it. Out of line: every step of the link writes through it, one body for all of them.
     #[inline(never)]
     fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
-        // Every write of what is owed writes what was left for later too.
+        // Every write of what is owed writes what was parked too.
         tx.region().unpark();
         let mut took = false;
         loop {
@@ -4284,7 +4284,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(lent) = tx.region().lend_for(want, headroom, lane) {
             return Some(lent);
         }
-        // A ring full of what was left for later is written now, to lend its bytes again.
+        // A ring full of what was parked is written now, to lend its bytes again.
         if !self.owes_held(tx) && !tx.region().parked() {
             return None;
         }
@@ -4497,7 +4497,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let Some(through) = through else {
             if spoken {
-                // What was left for later speaks the line in its place, so it may not wait longer.
+                // What was parked speaks the line in its place, so it may not wait longer.
                 if ring.parked() {
                     self.write_owed(&tx);
                 }
@@ -9521,7 +9521,7 @@ mod tests {
         assert!(ring_is_free(&link));
     }
 
-    /// A KeepAlive behind batches left for later is let go and they are written in its place: a
+    /// A KeepAlive behind parked batches is let go and they are written in its place: a
     /// stream that sent nothing for a lease's quarter speaks the line with them. Turned red by a
     /// KeepAlive let go with the batches still waiting.
     #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]

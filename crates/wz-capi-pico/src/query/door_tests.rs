@@ -1141,13 +1141,12 @@ mod canon_get {
         }
     }
 
-    /// `z_get` of a key not in canon form asks it under its canon form, and one with no canon form
-    /// is `Z_EINVAL`, its closure dropped with nothing asked. The CONTROL is a key in canon form,
-    /// asked as it is given. Turned red by `order_get` handing its engine no form for a key not in
-    /// canon form (`declared_form` not read), or by `Session::issue_get` asking such a key as
-    /// given.
+    /// `z_get` of a key not in canon form asks it as the key holds it, as zenoh-pico asks the text
+    /// a key holds: a build without the gate sends no canon form. The CONTROL is a key in canon
+    /// form, asked as it is given. Turned red by `order_get` handing its engine a form for a key
+    /// not in canon form (`declared_form` naming one in this build), which asks it rewritten.
     #[test]
-    fn a_get_is_asked_under_its_keys_canon_form() {
+    fn a_get_is_asked_under_its_key_as_the_key_holds_it() {
         let answering = Answering::open(c"demo/q/**");
         let asked = RefCell::new(Vec::<String>::new());
         let door: &mut dyn FnMut(*const z_loaned_query_t) = &mut |query| {
@@ -1155,11 +1154,7 @@ mod canon_get {
             let key = unsafe { keyexpr_str(z_query_keyexpr(query)) }.unwrap_or_default();
             asked.borrow_mut().push(key.to_owned());
         };
-        for (text, code) in [
-            ("demo/q/a", Z_OK),
-            ("demo/q//a", Z_EINVAL),
-            ("demo/q/**/*", Z_OK),
-        ] {
+        for (text, code) in [("demo/q/a", Z_OK), ("demo/q/**/*", Z_OK)] {
             // SAFETY: taken back below, before `door`'s borrow ends.
             answering.state.door.set(Some(unsafe { lend(&mut *door) }));
             assert_eq!(answering.get_key(text), code, "{text}");
@@ -1170,8 +1165,8 @@ mod canon_get {
         }
         assert_eq!(
             *asked.borrow(),
-            ["demo/q/a", "demo/q/*/**"],
-            "the CONTROL as given, the other under its canon form, nothing of the refused one"
+            ["demo/q/a", "demo/q/**/*"],
+            "the CONTROL as given, the other as given too"
         );
         answering.end();
     }

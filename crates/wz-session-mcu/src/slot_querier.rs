@@ -194,8 +194,12 @@ impl ReplyLatest {
 
 impl ReplySink for ReplyLatest {
     fn on_reply(&mut self, reply: &ReplyRef<'_>) {
-        self.target
-            .reply(self.query, reply.keyexpr, reply.payload, reply.kind);
+        self.target.reply(
+            self.query,
+            reply.keyexpr,
+            reply.payload.as_put(),
+            reply.kind,
+        );
     }
 
     fn on_final(&mut self, _rid: wz_session_core::wire_id::RequestId) {

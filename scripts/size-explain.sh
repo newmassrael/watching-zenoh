@@ -70,7 +70,7 @@ if [ "${1:-}" = "--here" ]; then
     if [ "$listed_only" -eq 1 ]; then
         python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" \
             >"$WZ_ARTIFACTS/target/sz/explain-lines.txt"
-        echo "size-explain: every body of $* listed in target/sz/explain-lines.txt"
+        echo "size-explain: every body of $* listed in $WZ_ARTIFACTS/target/sz/explain-lines.txt"
     else
         python3 scripts/lib/size_ledger_gate.py --explain --lines "$pattern" "$@" \
             | tee "$WZ_ARTIFACTS/target/sz/explain-lines.txt"

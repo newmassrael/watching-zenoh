@@ -735,18 +735,21 @@
 "wz-capi-coop:*:329fc648 auth-usrpwd" = ""
 "wz-capi-coop:*:329fc648 close-scope-link" = ""
 "wz-capi-coop:*:329fc648 connectivity" = ""
+"wz-capi-coop:*:329fc648 declaration-sync-lose-link" = ""
 "wz-capi-coop:*:329fc648 dial-in-flight" = ""
 "wz-capi-coop:*:329fc648 group-shared-port" = ""
 "wz-capi-coop:*:329fc648 grow-with-peers" = ""
 "wz-capi-coop:*:329fc648 handshake-offer" = ""
 "wz-capi-coop:*:329fc648 handshake-sieve" = ""
 "wz-capi-coop:*:329fc648 host-pages" = ""
+"wz-capi-coop:*:329fc648 keep-alive-after-send" = ""
 "wz-capi-coop:*:329fc648 key-matching-listener" = ""
 "wz-capi-coop:*:329fc648 link-sets" = ""
 "wz-capi-coop:*:329fc648 link-settings" = ""
 "wz-capi-coop:*:329fc648 link-times" = ""
 "wz-capi-coop:*:329fc648 listen" = ""
 "wz-capi-coop:*:329fc648 local-subscriber" = ""
+"wz-capi-coop:*:329fc648 multicast-loopback" = ""
 "wz-capi-coop:*:329fc648 multicast-send-hold" = ""
 "wz-capi-coop:*:329fc648 negotiated-axes" = ""
 "wz-capi-coop:*:329fc648 open-plan" = ""
@@ -786,6 +789,9 @@
 # to 110 s beside other runs on a 32-core host (2026-12-14).
 "wz-capi-coop:*:749d0e91" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:749d0e91 -default" = ""
+"wz-capi-coop:*:749d0e91 declaration-sync-lose-link" = ""
+"wz-capi-coop:*:749d0e91 fragment-pacing" = ""
+"wz-capi-coop:*:749d0e91 keep-alive-after-send" = ""
 "wz-capi-coop:*:749d0e91 key-matching-listener" = ""
 "wz-capi-coop:*:749d0e91 link-pipeline" = ""
 "wz-capi-coop:*:749d0e91 listen" = ""
@@ -830,6 +836,7 @@
 "wz-capi-coop:*:7ceb4a1c" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:7ceb4a1c advanced" = ""
 "wz-capi-coop:*:7ceb4a1c connectivity" = ""
+"wz-capi-coop:*:7ceb4a1c fragment-pacing" = ""
 "wz-capi-coop:*:7ceb4a1c interest-answer" = ""
 "wz-capi-coop:*:7ceb4a1c link-admission" = ""
 "wz-capi-coop:*:7ceb4a1c link-takeover" = ""
@@ -995,8 +1002,10 @@
 "wz-capi-coop:*:ee1e8921 face-send-places" = ""
 "wz-capi-coop:*:ee1e8921 group" = ""
 "wz-capi-coop:*:ee1e8921 key-matching-listener" = ""
+"wz-capi-coop:*:ee1e8921 link-dtls" = ""
 "wz-capi-coop:*:ee1e8921 link-report" = ""
 "wz-capi-coop:*:ee1e8921 link-sets" = ""
+"wz-capi-coop:*:ee1e8921 link-tls-psk" = ""
 "wz-capi-coop:*:ee1e8921 listen" = ""
 "wz-capi-coop:*:ee1e8921 push" = ""
 "wz-capi-coop:*:ee1e8921 query" = ""
@@ -2319,7 +2328,7 @@
 "wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 app-transport" = ""
 "wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 connectivity" = ""
 "wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 group" = ""
-"wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5" = "wz-capi-coop|hook|tests::group::watched::every_reader_reads_the_members_in_the_order_they_came|"
+"wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5" = "wz-capi-coop|hook|tests::group::watched::every_reader_reads_the_members_in_the_order_of_their_rows|"
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 app-transport" = ""
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 connectivity" = ""
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 group" = ""
@@ -3607,7 +3616,7 @@
 
 # The host's `dtls/` sessions (`link-dtls`): a dial and a port of one key meet and carry
 # datagrams, another key is refused, and a key is found for its own endpoint alone.
-"wz-capi-coop:tls::dtls:::0cdc68d1" = "wz-capi-coop|hook|tls::dtls::|"
+"wz-capi-coop:tls::dtls:::0cdc68d1" = "wz-capi-coop|hook|tests::dtls_keys::|"
 "wz-capi-coop:tls::dtls:::0cdc68d1 link-dtls" = ""
 
 # The bounds of a pre-shared key the material holds are the channel's (`link-tls-psk`).
@@ -6287,6 +6296,18 @@
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29" = "wz-link-lwip|hook|--test=link_storage_allocations|"
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29 static-link-storage" = ""
 "wz-link-lwip:--test=link_storage_allocations:b85b4a29 test-support" = ""
+
+# The engine's TCP stream over lwIP (`coop` in its heap form `alloc`, with `tcp`): a dial, a
+# refused dial, a peer that closes, and the stream link framing a batch over a dialled and an
+# accepted end (those hold a heap transmit buffer and are compiled on the default profile only).
+# Once on each profile; the slot profile's are wz-session-lwip's `stream::` legs.
+"wz-link-lwip:stream:::42a50629" = "wz-link-lwip|hook|stream::|"
+"wz-link-lwip:stream:::42a50629 alloc" = ""
+"wz-link-lwip:stream:::42a50629 static-link-storage" = ""
+"wz-link-lwip:stream:::42a50629 tcp" = ""
+"wz-link-lwip:stream:::44a009a4" = "wz-link-lwip|hook|stream::|"
+"wz-link-lwip:stream:::44a009a4 alloc" = ""
+"wz-link-lwip:stream:::44a009a4 tcp" = ""
 "wz-link-lwip:tcp:::0d3a9126" = "wz-link-lwip|hook|tcp::|"
 "wz-link-lwip:tcp:::0d3a9126 static-link-storage" = ""
 "wz-link-lwip:tcp:::0d3a9126 tcp" = ""
@@ -8074,7 +8095,7 @@
 "wz-session-core:ext_admit:::08f80a50 transport-fragmentation" = ""
 "wz-session-core:ext_admit:::08f80a50 transport-keepalive" = ""
 "wz-session-core:ext_admit:::08f80a50 tx-lend-only" = ""
-"wz-session-core:ext_admit::tests::the_chain_hook:93a632b5" = "wz-session-core|hook|ext_admit::tests::the_chain_hook|"
+"wz-session-core:ext_admit::tests::the_chain_hook:93a632b5" = "wz-session-core|hook|ext_admit::chain::tests::|"
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 codec-declare" = ""
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 codec-frame" = ""
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 rx-control" = ""
@@ -8253,7 +8274,7 @@
 
 # The declarations a node relays, written by the one writer, in a build of `declare-relay` and no
 # declaration plane.
-"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes|"
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_a_peers_record|"
 "wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
 "wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
 
@@ -9884,12 +9905,8 @@
 "wz-session-lwip:session_drive:::21b090c5 transport-keepalive" = ""
 "wz-session-lwip:session_drive:::21b090c5 transport-multicast" = ""
 
-# The stream link a node opens over that socket (`wz-session-lwip`'s `tcp`): a dial, a
-# refused dial, a peer that closes, and on the default profile the stream link framing a
-# batch over a dialled and an accepted end (those two hold a heap transmit buffer and are
-# compiled on that profile only). Once on each profile, as the link's rows above.
-"wz-session-lwip:stream:::7c44ebf4" = "wz-session-lwip|hook|stream::|"
-"wz-session-lwip:stream:::7c44ebf4 tcp" = ""
+# The stream link a node opens over that socket on the slot profile (`wz-session-lwip`'s `tcp`
+# with `session-slot`); the default profile's are wz-link-lwip's `stream::` legs.
 "wz-session-lwip:stream:::cd52ad7d" = "wz-session-lwip|hook|stream::|"
 "wz-session-lwip:stream:::cd52ad7d adminspace-core" = ""
 "wz-session-lwip:stream:::cd52ad7d adminspace-write" = ""
@@ -9917,9 +9934,6 @@
 "wz-session-lwip:stream:::cd6066b6 session-unicast-open" = ""
 "wz-session-lwip:stream:::cd6066b6 tcp" = ""
 "wz-session-lwip:stream:::cd6066b6 transport-keepalive" = ""
-"wz-session-lwip:stream:::e8fcf5ca" = "wz-session-lwip|hook|stream::|"
-"wz-session-lwip:stream:::e8fcf5ca static-link-storage" = ""
-"wz-session-lwip:stream:::e8fcf5ca tcp" = ""
 
 # The client node on the slot profile written once for every platform
 # (`slot_node`): its round watch, its identity and handshake, and the

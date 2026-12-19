@@ -319,7 +319,7 @@ fn put_char_debug(out: &mut dyn PieceOut, c: char) {
     out.put("'");
 }
 
-/// One piece of a sentence ([`sentence!`], [`put_pieces!`]), as data: a text, a number, or a
+/// One piece of a sentence (`sentence!`, `put_pieces!`), as data: a text, a number, or a
 /// value that puts its own pieces. A sentence is a list of these, so a number or a text it states
 /// is held as it is and put by one body ([`Piece::put`]), and only a value with pieces of its own
 /// is reached through its table ([`Pieces`]), which a shared library's loader relocates.
@@ -374,7 +374,7 @@ impl Piece<'_> {
 }
 
 /// A value a sentence can state: the [`Piece`] it is. A text and a number are the piece of their
-/// kind; a value with pieces of its own is a [`Piece::Nested`], which [`nested_pieces!`] says
+/// kind; a value with pieces of its own is a [`Piece::Nested`], which `nested_pieces!` says
 /// for a type.
 pub trait AsPiece {
     /// This value as a piece of a sentence.

@@ -43,9 +43,11 @@
 # (plus vendor/sce and vendor/lwip), which stamps the files now: `-a` would carry the sender's times,
 # and a build judges freshness by them.
 #
-# WHAT THE HOST OWNS, not the repository: the lab file (default ~/.config/wz-kit-lab.env, `KIT_LAB_ENV`
-# names another) says where the debugger's tools, the router and the cable's interface are, which
-# differ from host to host and are not for a committed file:
+# WHAT THE HOST OWNS, not the repository: the lab file says where the debugger's tools, the router and
+# the cable's interface are, which differ from host to host and are not for a committed file. It is
+# `KIT_LAB_ENV` when that is set, else the host's /etc/wz-kit/lab.env when this account can read it,
+# else ~/.config/wz-kit-lab.env: a host that sets the kit up for every account it lets run the lane
+# wins over a file one account kept. Its keys:
 #   KIT_PROGTOOLS   directory holding openocd/bin/openocd and openocd/scripts (ModusToolbox programming tools)
 #   KIT_ZENOHD      the zenohd the lane runs as the router: it needs the REST plugin beside it (answering
 #                   images are measured through it), and its version is written to the run's record. Which
@@ -56,10 +58,19 @@
 #   KIT_CONSOLE     the kit's serial console (default /dev/ttyACM0)
 #   KIT_CM0P_SHA256 sha256 of the CM0+ region as the lab left it (the launcher): `preflight --deep` reads the
 #                   region back and compares; without it the deep check says it has nothing to compare
-# `KIT_LANE_HOME` (default ~/wz-kit-lane) is where builds and outputs live. `KIT_LANE_LOCK` (default
-# ~/.local/state/wz/kit.lock) is the kit's lock. It sits outside every lane home because the kit is one
-# board, and sessions run the lane from homes of their own: a lock per home let two of them touch the
-# kit at once (2026-10-27).
+#   KIT_ADDRESS_HELD 1 when the host itself holds KIT_HOST_IP/24 on KIT_IFACE: the lane then checks that the
+#                   address is there and never adds or removes it. Without it the lane adds the address
+#                   for a run and removes it after, through `sudo -n ip`
+#   KIT_TCPDUMP     a tcpdump this account may capture with on its own (a copy the host gave the capture
+#                   capability): the lane's captures run it as this user. Without it they run the system
+#                   tcpdump through `sudo -n`
+#   KIT_LOCK        the kit's lock when the host keeps one for every account (see KIT_LANE_LOCK below)
+# Preflight asks `sudo -n` for nothing only when the lab holds the address and names KIT_TCPDUMP.
+# `KIT_LANE_HOME` (default ~/wz-kit-lane) is where builds and outputs live. The kit's lock is
+# `KIT_LANE_LOCK` when that is set, else the lab's KIT_LOCK, else ~/.local/state/wz/kit.lock. It sits
+# outside every lane home because the kit is one board, and sessions run the lane from homes of their
+# own: a lock per home let two of them touch the kit at once (2026-10-27). Accounts that share the kit
+# share one lock only when the lab names it, which is why the lab's lock wins over the account's default.
 #
 # WHAT IT WILL NOT DO: flash a file that is not the padded region it just built, flash while a debugger,
 # a capture or a ping runs or the console is held, or run while another lane run holds the lock. The kit
@@ -74,9 +85,16 @@ source "$ROOT/scripts/lib/artifact-root.sh"
 # shellcheck source=scripts/lib/guarded-test.sh
 source "$ROOT/scripts/lib/guarded-test.sh" || exit 2
 wz_artifact_root_init "$ROOT" || exit 2
-LAB_ENV="${KIT_LAB_ENV:-$HOME/.config/wz-kit-lab.env}"
+HOST_LAB_ENV=/etc/wz-kit/lab.env
+if [[ -n "${KIT_LAB_ENV:-}" ]]; then
+    LAB_ENV="$KIT_LAB_ENV"
+elif [[ -r "$HOST_LAB_ENV" ]]; then
+    LAB_ENV="$HOST_LAB_ENV"
+else
+    LAB_ENV="$HOME/.config/wz-kit-lab.env"
+fi
 LANE_HOME="${KIT_LANE_HOME:-$HOME/wz-kit-lane}"
-KIT_LOCK="${KIT_LANE_LOCK:-$HOME/.local/state/wz/kit.lock}"
+# KIT_LOCK is decided by load_lab, after the lab is read: the lab may name the lock every account shares.
 ZEPHYR_HOME="${ZEPHYR_HOME:-$HOME/zephyrproject}"
 # The physical path, never one through a link: Zephyr writes linker snippets as paths relative to
 # `${ZEPHYR_BASE}/include`, and a ZEPHYR_BASE through bx's tool-store link resolves them wrong
@@ -259,12 +277,15 @@ ENDPOINT_PORT=7450
 
 load_lab() {
     if [[ ! -r "$LAB_ENV" ]]; then
-        bad lab "no lab file $LAB_ENV: it says where the debugger's tools, the zenohd and the cable's interface are (see this script's header for the keys)"
+        bad lab "no lab file $LAB_ENV (KIT_LAB_ENV, else $HOST_LAB_ENV, else ~/.config/wz-kit-lab.env): it says where the debugger's tools, the zenohd and the cable's interface are (see this script's header for the keys)"
         return 1
     fi
+    # A KIT_LOCK this process inherited is no lab's: the caller names a lock with KIT_LANE_LOCK.
+    unset KIT_LOCK
     # shellcheck source=/dev/null  # the host's own file
     . "$LAB_ENV"
     KIT_CONSOLE="${KIT_CONSOLE:-/dev/ttyACM0}"
+    KIT_LOCK="${KIT_LANE_LOCK:-${KIT_LOCK:-$HOME/.local/state/wz/kit.lock}}"
     local missing=0 name
     for name in KIT_PROGTOOLS KIT_ZENOHD KIT_IFACE KIT_HOST_IP; do
         if [[ -z "${!name:-}" ]]; then
@@ -276,6 +297,31 @@ load_lab() {
 }
 
 openocd() { "$KIT_PROGTOOLS/openocd/bin/openocd" -s "$KIT_PROGTOOLS/openocd/scripts" "$@"; }
+
+address_held_by_host() { [[ "${KIT_ADDRESS_HELD:-}" == 1 ]]; }
+# KIT_IFACE holds KIT_HOST_IP/24, the address and prefix the lane would add.
+address_on_iface() {
+    ip -4 -o addr show dev "$KIT_IFACE" 2>/dev/null |
+        awk -v want="$KIT_HOST_IP/24" '$3 == "inet" && $4 == want { found = 1 } END { exit !found }'
+}
+
+# The cable's address for a run, $1 naming the step. A host that keeps it (KIT_ADDRESS_HELD=1) is only
+# checked, and ADDR_ADDED stays empty so that stop_all never takes away an address the lane did not add.
+take_address() {
+    local key="$1"
+    if address_held_by_host; then
+        if ! address_on_iface; then
+            bad "$key" "the lab says the host keeps $KIT_HOST_IP/24 on $KIT_IFACE (KIT_ADDRESS_HELD=1) and $KIT_IFACE does not hold it"
+            return 1
+        fi
+        return 0
+    fi
+    if ! sudo -n ip addr add "$KIT_HOST_IP/24" dev "$KIT_IFACE" 2>"$OUT/ip.log"; then
+        bad "$key" "the interface $KIT_IFACE did not take $KIT_HOST_IP ($OUT/ip.log)"
+        return 1
+    fi
+    ADDR_ADDED=1
+}
 
 # The router's identity in $1: a P-256 key, a certificate self-signed over it, and the zid it names
 # (decision D1: the first 16 bytes of SHA-256 over the key's DER SubjectPublicKeyInfo, which zenoh's
@@ -388,10 +434,36 @@ preflight() {
     else
         bad preflight "no interface $KIT_IFACE"
     fi
-    if sudo -n true 2>/dev/null; then
-        ok preflight "sudo needs no password (the lane gives the interface its address)"
+    # What the lane does through sudo is what the lab does not give this account: the cable's address and the
+    # capture. Each one the lab gives is checked as given, and sudo is asked of only when one is left to it.
+    local needs_sudo=()
+    if address_held_by_host; then
+        if address_on_iface; then
+            ok preflight "$KIT_IFACE holds $KIT_HOST_IP/24, as the lab says the host keeps it (KIT_ADDRESS_HELD=1)"
+        else
+            bad preflight "the lab says the host keeps $KIT_HOST_IP/24 on $KIT_IFACE (KIT_ADDRESS_HELD=1) and $KIT_IFACE does not hold it"
+        fi
     else
-        bad preflight "sudo asks for a password: the lane cannot give $KIT_IFACE its address"
+        needs_sudo+=("give $KIT_IFACE its address")
+    fi
+    if [[ -n "${KIT_TCPDUMP:-}" ]]; then
+        if [[ -x "$KIT_TCPDUMP" ]]; then
+            ok preflight "the lab's capture $KIT_TCPDUMP is executable by $(id -un) (KIT_TCPDUMP)"
+        else
+            bad preflight "the lab's capture $KIT_TCPDUMP (KIT_TCPDUMP) is not executable by $(id -un)"
+        fi
+    else
+        needs_sudo+=("capture at the wire")
+    fi
+    if [[ "${#needs_sudo[@]}" -gt 0 ]]; then
+        local uses
+        uses="$(printf '%s and ' "${needs_sudo[@]}")"
+        uses="${uses% and }"
+        if sudo -n true 2>/dev/null; then
+            ok preflight "sudo needs no password (the lane uses it to $uses)"
+        else
+            bad preflight "sudo asks for a password: the lane cannot $uses (KIT_ADDRESS_HELD and KIT_TCPDUMP in the lab let it do without)"
+        fi
     fi
     if pgrep -x '(openocd|tcpdump|ping)' >/dev/null; then
         bad preflight "a debugger, a capture or a ping is running (openocd, tcpdump or ping): the lane flashes when nothing else touches the kit"
@@ -640,8 +712,8 @@ flash_region() {
 
 stop_all() {
     local pid
-    # A capture runs as root, so the kill below cannot end it; stop_capture can. It is ended here so that
-    # every way out of a run ends it, because one left running refuses the next flash.
+    # A capture is not in PIDS and may run as root; stop_capture ends it either way. It is ended here so
+    # that every way out of a run ends it, because one left running refuses the next flash.
     stop_capture
     for pid in "${PIDS[@]:-}"; do
         [[ -n "$pid" ]] && kill "$pid" 2>/dev/null
@@ -760,11 +832,7 @@ run() {
 # at a fixed configuration; then the image's READY line.
 start_and_reset() {
     local key="$1"
-    if ! sudo -n ip addr add "$KIT_HOST_IP/24" dev "$KIT_IFACE" 2>"$OUT/ip.log"; then
-        bad "$key" "the interface $KIT_IFACE did not take $KIT_HOST_IP ($OUT/ip.log)"
-        return 1
-    fi
-    ADDR_ADDED=1
+    take_address "$key" || return 1
     sleep 2
     stty -F "$KIT_CONSOLE" 115200 raw -echo -hupcl
     setsid timeout 600 cat "$KIT_CONSOLE" >"$OUT/console.raw" 2>"$OUT/console.err" </dev/null &
@@ -946,11 +1014,7 @@ run_measure() {
 # those bytes read little-endian). The verdict is the image's own line once its session is up.
 run_verify() {
     local key="$1"
-    if ! sudo -n ip addr add "$KIT_HOST_IP/24" dev "$KIT_IFACE" 2>"$OUT/ip.log"; then
-        bad "$key" "the interface $KIT_IFACE did not take $KIT_HOST_IP ($OUT/ip.log)"
-        return 1
-    fi
-    ADDR_ADDED=1
+    take_address "$key" || return 1
     stty -F "$KIT_CONSOLE" 115200 raw -echo -hupcl
     setsid timeout 600 cat "$KIT_CONSOLE" >"$OUT/console.raw" 2>"$OUT/console.err" </dev/null &
     PIDS+=("$!")
@@ -1031,11 +1095,7 @@ run_admin() {
     fi
     local router_id
     router_id="$(cat "$OUT/router.zid")"
-    if ! sudo -n ip addr add "$KIT_HOST_IP/24" dev "$KIT_IFACE" 2>"$OUT/ip.log"; then
-        bad "$key" "the interface $KIT_IFACE did not take $KIT_HOST_IP ($OUT/ip.log)"
-        return 1
-    fi
-    ADDR_ADDED=1
+    take_address "$key" || return 1
     stty -F "$KIT_CONSOLE" 115200 raw -echo -hupcl
     setsid timeout 900 cat "$KIT_CONSOLE" >"$OUT/console.raw" 2>"$OUT/console.err" </dev/null &
     PIDS+=("$!")
@@ -1320,11 +1380,7 @@ passive() {
 
 run_passive() {
     local key="$1"
-    if ! sudo -n ip addr add "$KIT_HOST_IP/24" dev "$KIT_IFACE" 2>"$OUT/ip.log"; then
-        bad "$key" "the interface $KIT_IFACE did not take $KIT_HOST_IP ($OUT/ip.log)"
-        return 1
-    fi
-    ADDR_ADDED=1
+    take_address "$key" || return 1
     stty -F "$KIT_CONSOLE" 115200 raw -echo -hupcl
     setsid timeout 1800 cat "$KIT_CONSOLE" >"$OUT/console.raw" 2>"$OUT/console.err" </dev/null &
     PIDS+=("$!")
@@ -1397,19 +1453,22 @@ boot_start_after() {
 
 # The capture of a node's frames for the pool steps: a pcap of the Ethernet frames to and from the node's
 # address (the file the program reads for the transmit pool's HW.30), made at this host's wire from before
-# the reset. It runs as root and is written as this user; stop_all ends it on every way out of a run.
+# the reset. Its file is written as this user (start_capture); stop_all ends it on every way out of a run.
 start_node_capture() {
     local key="$1" address waited=0
     address="${NODE_LOCATOR#*/}"
     address="${address%%:*}"
-    if ! command -v tcpdump >/dev/null 2>&1; then
+    if [[ -n "${KIT_TCPDUMP:-}" ]]; then
+        if [[ ! -x "$KIT_TCPDUMP" ]]; then
+            bad "$key" "the lab's capture $KIT_TCPDUMP (KIT_TCPDUMP) is not executable by $(id -un): the pool steps read a capture of the node's frames"
+            return 1
+        fi
+    elif ! command -v tcpdump >/dev/null 2>&1; then
         bad "$key" "tcpdump is not installed: the pool steps read a capture of the node's frames"
         return 1
     fi
-    # shellcheck disable=SC2024  # the capture's own output is written as this user, into the run's directory
-    sudo -n tcpdump -i "$KIT_IFACE" -n -U -Z "$(id -un)" -w "$OUT/node.pcap" "host $address" \
-        >"$OUT/cap.out" 2>"$OUT/cap.err" </dev/null &
-    CAPTURE_PID=$!
+    start_capture --file-as-me -n -U -w "$OUT/node.pcap" "host $address" \
+        >"$OUT/cap.out" 2>"$OUT/cap.err" </dev/null
     while [[ "$waited" -lt 10 ]] && ! grep -aq 'listening on' "$OUT/cap.err" 2>/dev/null; do
         sleep 1
         waited=$((waited + 1))
@@ -1458,11 +1517,7 @@ judge_pools() {
 # the program judges it over is the scheme of that locator.
 run_node() {
     local key="$1"
-    if ! sudo -n ip addr add "$KIT_HOST_IP/24" dev "$KIT_IFACE" 2>"$OUT/ip.log"; then
-        bad "$key" "the interface $KIT_IFACE did not take $KIT_HOST_IP ($OUT/ip.log)"
-        return 1
-    fi
-    ADDR_ADDED=1
+    take_address "$key" || return 1
     stty -F "$KIT_CONSOLE" 115200 raw -echo -hupcl
     setsid timeout 900 cat "$KIT_CONSOLE" >"$OUT/console.raw" 2>"$OUT/console.err" </dev/null &
     PIDS+=("$!")
@@ -1620,8 +1675,29 @@ compare() {
     fi
 }
 
-# The capture runs as root, so this user's `kill` in stop_all cannot end it; sudo hands the signal it is
-# sent to tcpdump, which then writes out what it holds. A capture left running would refuse the next
+# A capture at the kit's interface, tcpdump's arguments after the interface in "$@", left running in the
+# background as CAPTURE_PID, its output where the call redirects it. The lab's KIT_TCPDUMP captures as this
+# user; without it tcpdump runs as root through sudo. --file-as-me first asks for a file this user owns,
+# which tcpdump run as root gives with -Z and the lab's copy gives as it is (it cannot take -Z, which only
+# root may).
+start_capture() {
+    local as_me=()
+    if [[ "${1:-}" == --file-as-me ]]; then
+        shift
+        [[ -z "${KIT_TCPDUMP:-}" ]] && as_me=(-Z "$(id -un)")
+    fi
+    if [[ -n "${KIT_TCPDUMP:-}" ]]; then
+        "$KIT_TCPDUMP" -i "$KIT_IFACE" "$@" &
+    else
+        sudo -n tcpdump -i "$KIT_IFACE" "${as_me[@]}" "$@" &
+    fi
+    CAPTURE_PID=$!
+}
+
+# A capture through sudo runs as root, so this user's `kill` in stop_all cannot end it; sudo hands the
+# signal it is sent to tcpdump, which then writes out what it holds. The lab's KIT_TCPDUMP runs as this
+# user and takes the same signal from this user's `kill` (tcpdump puts its handler over the SIGINT a
+# background job of a script starts with ignored). A capture left running would refuse the next
 # flash (flash_region), so every way out of a boot ends it.
 CAPTURE_PID=""
 # The signal is sent until the capture has gone, because sudo hands a signal to its command only once the
@@ -1629,7 +1705,8 @@ CAPTURE_PID=""
 # capture that never got it does not end. The bound is a limit for a capture that cannot be ended, which is
 # said and not waited for.
 stop_capture() {
-    local tries=0
+    local tries=0 signal=(sudo -n kill)
+    [[ -n "${KIT_TCPDUMP:-}" ]] && signal=(kill)
     if [[ -n "$CAPTURE_PID" ]]; then
         while kill -0 "$CAPTURE_PID" 2>/dev/null; do
             if [[ "$tries" -ge 75 ]]; then
@@ -1637,7 +1714,7 @@ stop_capture() {
                 CAPTURE_PID=""
                 return 1
             fi
-            sudo -n kill -INT "$CAPTURE_PID" 2>/dev/null
+            "${signal[@]}" -INT "$CAPTURE_PID" 2>/dev/null
             sleep 0.2
             tries=$((tries + 1))
         done
@@ -1661,9 +1738,7 @@ compare_boot() {
     start_and_reset "$key" || { end_boot; return 1; }
     local node_id
     node_id="$(ready_node_id)"
-    # shellcheck disable=SC2024  # the capture is written as this user, into the boot's own directory
-    sudo -n tcpdump -i "$KIT_IFACE" -n -tt -l -q "udp port 7447" >"$OUT/cap.txt" 2>"$OUT/cap.err" </dev/null &
-    CAPTURE_PID=$!
+    start_capture -n -tt -l -q "udp port 7447" >"$OUT/cap.txt" 2>"$OUT/cap.err" </dev/null
     sleep 1
     if python3 -I "$ROOT/scripts/lib/kit_rest_probe.py" "$REST_PORT" "$node_id" "$OUT/rest.json" 2000 >"$OUT/probe.log" 2>&1; then
         ok "$tag" "the host asked the two documents 2,000 times each"

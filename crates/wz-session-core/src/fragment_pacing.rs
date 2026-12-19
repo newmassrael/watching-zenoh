@@ -306,23 +306,32 @@ mod tests {
     }
 
     /// The limits of the build's defaults with `DATAGRAM_FRAGMENT_BURST` at `burst` and
-    /// `DATAGRAM_FRAGMENT_GAP_US` at `gap_us`, or `None` in a build whose domains keep the
-    /// build's values alone.
-    fn limits_stating(burst: usize, gap_us: usize) -> Option<crate::limits::SessionLimits> {
+    /// `DATAGRAM_FRAGMENT_GAP_US` at `gap_us`. Built only where a stage after the build states a
+    /// limit (`limit_binding::limits_unselected`); a build that still keeps a limit to its own value
+    /// (`WZ_LIMIT_DOMAINS=defaults`) fails the test by the limit's name rather than passing it unrun.
+    #[cfg(any(feature = "limit-selection", not(feature = "limits-lent-at-open")))]
+    fn limits_stating(burst: usize, gap_us: usize) -> crate::limits::SessionLimits {
         let mut limits = crate::limits::SessionLimits::defaults();
-        limits.select_datagram_fragment_burst(burst).ok()?;
-        limits.select_datagram_fragment_gap_us(gap_us).ok()?;
-        Some(limits)
+        if let Err(refused) = limits.select_datagram_fragment_burst(burst) {
+            panic!("this build refuses the burst the test states: {refused}");
+        }
+        if let Err(refused) = limits.select_datagram_fragment_gap_us(gap_us) {
+            panic!("this build refuses the gap the test states: {refused}");
+        }
+        limits
     }
 
-    /// The policies of the build's defaults with `datagram-fragment-pacing` at `pacing`, or
-    /// `None` in a build whose domain leaves that value out.
-    fn policy_under(
-        pacing: crate::policy::DatagramFragmentPacing,
-    ) -> Option<crate::policy::SessionPolicy> {
+    /// The policies of the build's defaults with `datagram-fragment-pacing` at `pacing`. Built
+    /// only where a stage after the build selects a policy (`policy-selection`); a build that
+    /// still keeps the policy to its default (`WZ_POLICY_DOMAINS=defaults`) fails the test by the
+    /// policy's name rather than passing it unrun.
+    #[cfg(feature = "policy-selection")]
+    fn policy_under(pacing: crate::policy::DatagramFragmentPacing) -> crate::policy::SessionPolicy {
         let mut policy = crate::policy::SessionPolicy::defaults();
-        policy.select_datagram_fragment_pacing(pacing).ok()?;
-        Some(policy)
+        if let Err(refused) = policy.select_datagram_fragment_pacing(pacing) {
+            panic!("this build refuses the pacing the test selects: {refused}");
+        }
+        policy
     }
 
     /// wz holds no burst and no gap of its own: a build that states neither holds both at 0,
@@ -341,23 +350,21 @@ mod tests {
     /// An open whose policy is on is admitted when its limits state both numbers, and refused by
     /// the name of the first it left at 0 otherwise. Turned red by an admission that lets a
     /// session pace on a number nobody stated (`admit`'s two checks), or names the other limit.
+    #[cfg(feature = "policy-selection")]
+    #[cfg(any(feature = "limit-selection", not(feature = "limits-lent-at-open")))]
     #[test]
     fn an_open_under_the_policy_is_refused_by_the_name_of_a_number_it_left_unstated() {
         use crate::policy::DatagramFragmentPacing;
-        let Some(on) = policy_under(DatagramFragmentPacing::On) else {
-            return;
-        };
-        let Some(stated) = limits_stating(3, 700) else {
-            return;
-        };
+        let on = policy_under(DatagramFragmentPacing::On);
+        let stated = limits_stating(3, 700);
         assert_eq!(admit(&on, &stated), Ok(()), "CONTROL: both stated");
-        let no_burst = limits_stating(0, 700).expect("the domain that held 3 holds 0");
+        let no_burst = limits_stating(0, 700);
         assert_eq!(admit(&on, &no_burst), Err(PacingUnstated::Burst));
         assert_eq!(PacingUnstated::Burst.limit(), "DATAGRAM_FRAGMENT_BURST");
-        let no_gap = limits_stating(3, 0).expect("the domain that held 700 holds 0");
+        let no_gap = limits_stating(3, 0);
         assert_eq!(admit(&on, &no_gap), Err(PacingUnstated::Gap));
         assert_eq!(PacingUnstated::Gap.limit(), "DATAGRAM_FRAGMENT_GAP_US");
-        let neither = limits_stating(0, 0).expect("both domains hold 0");
+        let neither = limits_stating(0, 0);
         assert_eq!(admit(&on, &neither), Err(PacingUnstated::Burst));
         let said = std::format!("{}", PacingUnstated::Gap);
         assert!(said.contains("DATAGRAM_FRAGMENT_GAP_US"), "{said}");
@@ -365,23 +372,24 @@ mod tests {
 
     /// With the policy off, upstream's behaviour, an open reads neither number: one that states
     /// none is admitted. Turned red by an admission that asks for the numbers whatever the policy.
+    #[cfg(feature = "policy-selection")]
     #[test]
     fn an_open_with_the_policy_off_reads_neither_number() {
         use crate::policy::DatagramFragmentPacing;
-        let Some(off) = policy_under(DatagramFragmentPacing::Off) else {
-            return;
-        };
-        let neither = limits_stating(0, 0).unwrap_or_else(crate::limits::SessionLimits::defaults);
-        assert_eq!(admit(&off, &neither), Ok(()));
+        let off = policy_under(DatagramFragmentPacing::Off);
+        // The build's defaults state neither number (`the_build_states_no_burst_or_gap_of_its_own`).
+        assert_eq!(
+            admit(&off, &crate::limits::SessionLimits::defaults()),
+            Ok(())
+        );
     }
 
     /// The pacer of a session's limits paces by the two numbers they state: the first fragment
     /// past the burst waits the gap.
+    #[cfg(any(feature = "limit-selection", not(feature = "limits-lent-at-open")))]
     #[test]
     fn the_pacer_of_a_sessions_limits_holds_the_two_numbers_they_state() {
-        let Some(limits) = limits_stating(2, 300) else {
-            return;
-        };
+        let limits = limits_stating(2, 300);
         let mut pacer = FragmentPacer::of_limits(&limits);
         assert_eq!(pacer, FragmentPacer::new(2, 300));
         let run = [&FRAGMENT[..]; 3];

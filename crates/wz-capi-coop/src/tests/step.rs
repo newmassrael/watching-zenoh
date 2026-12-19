@@ -276,8 +276,8 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
 /// `return _z_fut_fn_result_wake_up_after(100);`): a read that made no wait would be made again
 /// at once by the read task, for as long as the session lives. The CONTROL is the same read while
 /// the link is up, and the session going on past the loss. Turned red by a read whose links give
-/// nothing to wait for that makes no wait with time left in its bound (`finish_wait`
-/// answering `IdleWait::None`).
+/// nothing to wait for that makes no wait with time left in its bound (`wait_bound`
+/// answering `None`).
 // The wait a read makes is recorded where the session's wake stands beside its links, as in a
 // build with a read task beside the program's calls.
 #[cfg(feature = "threads")]

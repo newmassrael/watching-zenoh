@@ -395,7 +395,7 @@ pub enum TcpLinkMtu {
     Widest,
 }
 
-/// What a TCP connection's MSS read gave, for [`TcpLinkMtu::mtu`].
+/// What a TCP connection's MSS read gave, for `TcpLinkMtu::mtu`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TcpMss {
     /// The read gave this many bytes.
@@ -409,7 +409,7 @@ pub enum TcpMss {
 }
 
 /// The TCP connection a link runs over, as the link read it when it was made:
-/// what [`TcpLinkMtu::mtu`] sizes the link's batch by.
+/// what `TcpLinkMtu::mtu` sizes the link's batch by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TcpConnection {
     /// Whether the connection's local address is IPv6.

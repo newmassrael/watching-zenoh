@@ -1613,21 +1613,25 @@ mod tests {
     }
 
     /// `LIMITS` stating a burst of `burst` and a gap of `gap_us`, the two numbers a session under
-    /// the policy states, or `None` in a build whose domains keep the build's values alone.
-    fn stating(burst: usize, gap_us: usize) -> Option<wz_session_core::limits::SessionLimits> {
+    /// the policy states. Every build these tests run in lets a test state them; one that keeps a
+    /// limit to its own value (`WZ_LIMIT_DOMAINS=defaults`) fails the test by the limit's name
+    /// rather than passing it unrun.
+    fn stating(burst: usize, gap_us: usize) -> wz_session_core::limits::SessionLimits {
         let mut limits = LIMITS;
-        limits.select_datagram_fragment_burst(burst).ok()?;
-        limits.select_datagram_fragment_gap_us(gap_us).ok()?;
-        Some(limits)
+        if let Err(refused) = limits.select_datagram_fragment_burst(burst) {
+            panic!("this build refuses the burst the test states: {refused}");
+        }
+        if let Err(refused) = limits.select_datagram_fragment_gap_us(gap_us) {
+            panic!("this build refuses the gap the test states: {refused}");
+        }
+        limits
     }
 
     /// `DATAGRAM_FRAGMENT_BURST` stated as two: a unicast writer of that session holds the third
     /// fragment the gap.
     #[tokio::test(start_paused = true)]
     async fn datagram_fragment_burst_stated_is_the_burst_a_unicast_writer_uses() {
-        let Some(limits) = stating(2, 1_000) else {
-            return;
-        };
+        let limits = stating(2, 1_000);
         assert_eq!(
             unicast_waits(&limits, 2),
             crate::datagram_pacing::burst_then_gap(2, 1_000)
@@ -1638,9 +1642,7 @@ mod tests {
     /// of that session waits 500 microseconds.
     #[tokio::test(start_paused = true)]
     async fn datagram_fragment_gap_us_stated_is_the_gap_a_unicast_writer_uses() {
-        let Some(limits) = stating(3, 500) else {
-            return;
-        };
+        let limits = stating(3, 500);
         assert_eq!(
             unicast_waits(&limits, 3),
             crate::datagram_pacing::burst_then_gap(3, 500)

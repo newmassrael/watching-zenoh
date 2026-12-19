@@ -1235,7 +1235,10 @@ impl<T: ?Sized> InRow<T> {
     ///
     /// The value lies whole at `at` and does not move for as long as the handle, a copy of it or
     /// a handle of a part of it ([`Self::part`]) is used; every other reference to it is a shared
-    /// one, as the value is written through shared references alone.
+    /// one, as the value is written through shared references alone. A value its holder renews in
+    /// place through the cell that holds it (`GroupRow::place`) is handed by that cell's own
+    /// place, never by a shared reference to the value: such a reference freezes the value's bytes
+    /// outside its cells, and the renewal ends every pointer made of it.
     unsafe fn at(at: core::ptr::NonNull<T>) -> Self {
         Self(at)
     }
@@ -7522,8 +7525,11 @@ mod place_tests {
                 alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
             // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` zero bytes, and
             // is leaked, so nothing else uses it and it outlives every table lent from it.
-            let mut arena =
+            let arena =
                 unsafe { Arena::over_zeroed(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+            // Lent from only where the chain table is the arena's.
+            #[cfg(not(feature = "grow-with-peers"))]
+            let mut arena = arena;
             #[cfg(not(feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
@@ -7641,9 +7647,9 @@ mod place_tests {
     /// A handle on the cells `row` holds, which the test reads across the row's placements as a
     /// join's handles do.
     fn cells_of<K: ?Sized + DynSink, C: ClockSource, G>(row: &GroupRow<K, C, G>) -> JoinShared {
-        // SAFETY: the row lies on the test's frame past the handle, and its cells are reached
-        // through shared references alone.
-        unsafe { InRow::at(core::ptr::NonNull::from(row.cells())) }
+        // SAFETY: the row lies on the test's frame past the handle, and the handle is the cells'
+        // own place, the one a placing renews them through (`InRow::at`).
+        unsafe { InRow::at(core::ptr::NonNull::new_unchecked(row.cells.get())) }
     }
 
     /// A group's row keeps a join in place until another replaces it: a join whose transmit state

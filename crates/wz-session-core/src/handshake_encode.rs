@@ -169,7 +169,7 @@ impl InitCaps {
 /// `encode_init` passes) or the slot a link lent, so the frame is written once
 /// where it will be sent and nothing is allocated to build it.
 ///
-/// The whole message is written from its fields ([`InitMessage`]): the parameters' own zid
+/// The whole message is written from its fields (`InitMessage`): the parameters' own zid
 /// and cookie are read where they are, not copied, the extension chain is read where it is
 /// held, and the header's A, S and Z flags are derived from what is written. A
 /// buffer that cannot hold the frame refuses with `BufferOverflow` and keeps the
@@ -462,7 +462,7 @@ pub(crate) fn encode_open_chain(
 /// parameter bundle to say so would copy the zid, the cookie and the signing key
 /// for one number. Taking it as an argument leaves the bundle where it is. See
 /// [`encode_init_into`] for the buffer contract; the whole message is written from its
-/// fields ([`OpenMessage`]).
+/// fields (`OpenMessage`).
 #[cfg(feature = "codec-open-body")]
 pub fn encode_open_into(
     buf: &mut crate::tx_buf::EncodeBuf<'_>,
@@ -702,7 +702,7 @@ fn open_message<'p>(
 /// per-link teardown announcing S=1 made a peer drop links wz was still using.
 ///
 /// The heap form, for a caller that keeps the bytes; a session hands its Close over from the
-/// stack ([`write_close`]).
+/// stack (`write_close`).
 #[cfg(all(feature = "alloc", feature = "codec-close"))]
 pub fn encode_close(reason: u8, session: bool) -> Vec<u8> {
     close_bytes(reason, session).to_vec()

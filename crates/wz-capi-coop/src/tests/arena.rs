@@ -3249,6 +3249,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the runtime's span out");
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    plan.lay_claims(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -4934,51 +4936,6 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
-}
-
-/// The reader's seat holds the session's own entries of a read's wait
-/// (`crate::engine::seat_wait_room`): its wake, each port it listens on, and, where the stack's
-/// dials name their answers, the dial of each face it may hold; none for a session that joins a
-/// group, whose wait is gathered under its lock. Turned red by a room that leaves the wake out,
-/// counts no port, names a dial where the stack names none, or keeps a seat beside a group.
-#[cfg(all(feature = "threads", feature = "listen"))]
-#[test]
-fn the_seat_holds_the_sessions_own_entries_and_none_beside_a_group() {
-    use crate::engine::seat_wait_room;
-    assert_eq!(seat_wait_room(&client_config(), false), 1, "the wake alone");
-    let listener = || {
-        client_config()
-            .with(|config| CoopConfig {
-                max_faces: 4,
-                ..config
-            })
-            .listen(vec![
-                "tcp/127.0.0.1:0".to_owned(),
-                "tcp/127.0.0.1:0".to_owned(),
-            ])
-    };
-    assert_eq!(
-        seat_wait_room(&listener(), false),
-        3,
-        "the wake and each port"
-    );
-    assert_eq!(
-        seat_wait_room(&listener(), true),
-        3 + crate::arena::faces_beside(4, 0) + 1,
-        "and the dial of each face the session may hold"
-    );
-    #[cfg(feature = "group")]
-    assert_eq!(
-        seat_wait_room(
-            &listener().with(|config| CoopConfig {
-                groups: vec![group_join(1_024)],
-                ..config
-            }),
-            true
-        ),
-        0,
-        "no seat beside a group"
-    );
 }
 
 /// The plan of an open of a config reads the counts the open reserves by and the config's shape

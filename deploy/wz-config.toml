@@ -12528,8 +12528,8 @@ scope = "runtime"
 binding = "build"
 mutability = "fixed"
 # `wire` is none: the policy decides which texts a door makes a key of. What a key made of a text
-# not in canon form sends is the outbound key's own (`outbound-key-canon`), and a put or a get of
-# one is sent in its canon form under either value.
+# not in canon form sends is the outbound key's own (`outbound-key-canon`): a put or a get of
+# one is sent in its canon form under either value where the build carries it.
 wire = "none"
 since = 2
 help = '''
@@ -12539,8 +12539,9 @@ canon form. On, such a text is refused with Z_EINVAL where the key is made, as
 zenoh and zenoh-c refuse it. Off, as zenoh-pico, the key is made of the text as
 given: a declaration of it sends that text, and a put or a get of it is sent in
 its canon form, or refused with Z_EINVAL where the text has none, which no
-router delivers. The library is built with one value, which no session or
-document chooses.
+router delivers, where the library carries the outbound key gate, and as given
+where it does not, as zenoh-pico sends it. The library is built with one value,
+which no session or document chooses.
 '''
 
 [policy.original_default]

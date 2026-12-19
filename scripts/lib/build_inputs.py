@@ -575,7 +575,14 @@ def dep_info_reads(run: CargoRun, windows: bool = os.name == "nt") -> Reads:
                 info = infos.info(path)
                 if info is None:
                     continue
-                reads.files.update(_absolute(read, run.workspace_root, windows) for read in info.files)
+                for read in info.files:
+                    # cargo's own dep-info of a unit it copies up names its build scripts'
+                    # declarations too, a directory among them, which cargo reads whole.
+                    where = _absolute(read, run.workspace_root, windows)
+                    if os.path.isdir(where):
+                        reads.trees[where] = reads.trees.get(where, False)
+                    else:
+                        reads.files.add(where)
                 reads.env.update(info.env)
         elif message.get("reason") == "build-script-executed":
             output = script_output(message)
@@ -972,6 +979,7 @@ def selftest() -> int:
                 "crates/a/Cargo.toml": "[package]\nname = \"a\"\n", "crates/a/src/lib.rs": "mod b;\n",
                 "crates/a/src/b.rs": "// b\n", "crates/a/build.rs": "// reads vendor\n",
                 "crates/a/src/dll.rs": "// the dynamic library\n", "crates/a/src/bin/tool.rs": "// the program\n",
+                "crates/a/csrc/glue.c": "// compiled by the build script\n",
                 "crates/a/README.md": "a\n", "vendor/v/x.h": "#define X 1\n", "vendor/v/sub/y.h": "#define Y 1\n",
                 "out/a/gen.rs": "// generated in the tree\n",
                 "crates/s/Cargo.toml": "[package]\nname = \"s\"\n", "crates/s/src/lib.rs": "// s\n",
@@ -1031,7 +1039,7 @@ def selftest() -> int:
             a_script = unit(host / "build" / "a" / "2222222222222222" / "out", "build_script_build",
                             ["build_script_build"], ["crates/a/build.rs"])
             dll = unit(profile / "build" / "a" / "4444444444444444" / "out", "a_dll", ["a_dll.dll"],
-                       ["crates/a/src/dll.rs"], ("WZ_DLL_NAME=a",))[0]
+                       ["crates/a/src/dll.rs", "crates/a/csrc"], ("WZ_DLL_NAME=a",))[0]
             os.link(dll, profile / "a_dll.dll")
             # An earlier build's library of the same bytes, which a match by bytes alone would take.
             earlier = profile / "build" / "a" / "0000000000000000" / "out"
@@ -1095,7 +1103,7 @@ def selftest() -> int:
                     "checkout/crates/s/src/lib.rs", "checkout/Cargo.lock", "checkout/.cargo/config.toml",
                     "checkout/rust-toolchain.toml", "cargo-home/config.toml", "checkout/crates/h/src/lib.rs",
                     "checkout/crates/h/flags.txt", "checkout/crates/h/build.rs"} <= set(first["files"])
-               and set(first["trees"]) == {"checkout/vendor/v", "checkout/crates/s"}
+               and set(first["trees"]) == {"checkout/vendor/v", "checkout/crates/s", "checkout/crates/a/csrc"}
                and not any(name.startswith(HOST + "/") or "made.rs" in name or "bindings.rs" in name
                            for name in first["files"]))
         expect("the cargo home's configuration counts where it is not, a directory of the build's",
@@ -1183,6 +1191,9 @@ def selftest() -> int:
                and infos.of(str(profile / "a_dll.pdb")) is None and infos.of(str(profile / "absent")) is None)
         expect("a C compiler's dependency file in an OUT_DIR is passed over, not refused",
                infos.info(str(host / "build" / "a" / "3333333333333333" / "out" / "x.d")) is None)
+        # Red when a directory a dep-info names is opened as a file, which no system reads as one.
+        expect("a directory a dep-info names, as cargo's names a build script's declaration, is read whole",
+               f"{w}/crates/a/csrc" in measured.trees and f"{w}/crates/a/csrc" not in measured.files)
         expect("what a copied-up library and program read is the build's, a variable among it",
                {f"{w}/crates/a/src/dll.rs", f"{w}/crates/a/src/bin/tool.rs"} <= measured.files
                and measured.env.get("WZ_DLL_NAME") == "a")

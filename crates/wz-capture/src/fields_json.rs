@@ -11254,8 +11254,12 @@ pub(crate) mod tests {
     }
 
     /// AND THE BIT-SET ARM: the whole batch is lz4, and a build
-    /// with `compression` reads the records inside it, while a build without
-    /// says `undecompressible` and invents nothing.
+    /// whose decoder opens lz4 reads the records inside it, while a build that
+    /// cannot says `undecompressible` and invents nothing.
+    ///
+    /// The arm is the decoder's (`OPENS_LZ4_BATCHES`), not this crate's
+    /// `compression`: a test build of several crates can turn the decoder's on
+    /// through another crate's graph while this crate's stays off.
     ///
     /// The body is a literal-only lz4 block built from the format, see
     /// [`lz4_literal_block`].
@@ -11275,7 +11279,7 @@ pub(crate) mod tests {
             .iter()
             .filter(|e| e[..] == ["Push", "zip/ped"])
             .count();
-        if cfg!(feature = "compression") {
+        if wz_session_core::passive::OPENS_LZ4_BATCHES {
             assert_eq!(
                 pushes, 1,
                 "lz4 is in this build, so the Push is read: {doc}"
