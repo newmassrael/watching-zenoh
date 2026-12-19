@@ -1573,11 +1573,9 @@ impl Flat {
     /// and `buf` let go of. Refused for want of room for the join, `buf` let go of all the same.
     #[inline(never)]
     pub(crate) fn of(buf: ByteBuf) -> Result<Self, NoRoom> {
-        // A table starts at no bytes, so one of a single piece is joined as any chain is.
-        if buf.extent & CHAIN == 0 {
-            Ok(Self(buf))
-        } else {
-            Self::copy_of(&buf)
+        match buf.flat() {
+            Some(_) => Ok(Self(buf)),
+            None => Self::copy_of(&buf),
         }
     }
 
@@ -1586,12 +1584,9 @@ impl Flat {
         buf.copied().map(Self)
     }
 
-    /// `buf` read as one piece where it is one: none for a chain, a table of a single piece among
-    /// them ([`Self::of`]).
+    /// `buf` read as one piece where it is one: none for a chain.
     pub(crate) fn of_ref(buf: &ByteBuf) -> Option<&Self> {
-        if buf.extent & CHAIN != 0 {
-            return None;
-        }
+        buf.flat()?;
         // SAFETY: `Self` is a `ByteBuf` alone (`repr(transparent)`), and `buf` is one piece.
         Some(unsafe { &*core::ptr::from_ref(buf).cast::<Self>() })
     }
@@ -1612,8 +1607,9 @@ impl Flat {
 
 impl core::ops::Deref for Flat {
     type Target = [u8];
+    /// Its piece's bytes, which a table of one piece holds in that piece and not at its own start.
     fn deref(&self) -> &[u8] {
-        self.0.one()
+        self.0.flat().unwrap_or_default()
     }
 }
 
@@ -4244,8 +4240,12 @@ pub(crate) mod block_tests {
             assert!(table.table().is_some(), "CONTROL: a table");
             assert_eq!(table.piece_bufs().len(), 1, "CONTROL: of one piece");
             assert_eq!(walk(table), [b"piece".to_vec()]);
-            assert!(Flat::of_ref(&made()).is_none(), "joined, not lent");
-            assert_eq!(&*Flat::of(made()).expect("room"), b"piece");
+            let table = made();
+            let at = table.piece(0).expect("one piece").as_ptr();
+            let lent = Flat::of_ref(&table).expect("one piece");
+            assert_eq!((&**lent, lent.as_ptr()), (&b"piece"[..], at), "not copied");
+            let sent = Flat::of(table).expect("nothing to join");
+            assert_eq!((&*sent, sent.as_ptr()), (&b"piece"[..], at), "not copied");
             // SAFETY: values this test owns, each dropped once, and views read while they live.
             unsafe {
                 let mut owned = z_owned_bytes_t::null_value();
