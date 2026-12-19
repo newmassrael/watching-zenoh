@@ -1,0 +1,13 @@
+title = "a taken get's timeout reply is read off its fate, not built and moved beside it"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-shipped-1219"
+change = "I45e6ea3f38b06146331058cc3ff524062df88e5e"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# Measured with ONE-query-own-1 at 7e14a71d2d against 0d886102a7: nostd 0, pdef -416, api -256,
+# ship -356, RAM 0 in all four.
+estimate = [100, 400]
+deletes = ["GetRow::timeout_reply", "SessionTables::timeout_reply_of"]
