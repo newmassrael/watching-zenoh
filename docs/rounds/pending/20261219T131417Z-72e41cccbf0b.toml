@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send-lock put reads its row once (S3-6-1b step 1 of 2): the second PutBy match, the second row_of and the send-lock prepared_of path are deleted.
+'''
+changes = '''
+wz-capi-coop: in the send-lock form put_prepared resolves the row once and reads HeldPuts::read directly; Session::prepared_of stays for the face-places form only. Register rows S3-6-1b and S3-6-2 name their owner; S3-6-1d records its measurement.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3: nostd +0, pdef -1280, api -1280, ship +0, RAM +0 in all four (this step alone api -48, pdef -48). Named tests: prepared 12/12. clippy -D warnings rc 0 in the send-lock and op forms; static gates rc 0.
+'''
+carry = '''
+Step 2 is the face-places form. S3-6-2 waits for the link lane's faces.rs tip. lodge::Kept and the DeclarationForms keep API go with the tokio exit.
+'''
