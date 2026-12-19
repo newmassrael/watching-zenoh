@@ -116,6 +116,10 @@ impl wz_session_core::entropy::EntropySource for FreertosEntropy {
     }
 }
 
+/// The board's hook promises nothing about being called from two threads at once, so a session's
+/// handles that draw beside each other hold it under a lock of its own.
+impl wz_session_core::entropy::EntropyHolding for FreertosEntropy {}
+
 extern "C" {
     /// R2914 — the board's wall clock: fill `*secs` / `*nanos` with the time
     /// since the Unix epoch (UTC, `nanos` below 1e9) and return `pdTRUE`, or

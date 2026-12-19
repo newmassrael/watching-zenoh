@@ -844,7 +844,7 @@ pub(crate) type HostLinks = PipeLinks;
 pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<
     wz_capi_coop::LinkCount,
     BuildPlace,
-    crate::coop_host::Entropy,
+    crate::coop_host::SessionSource,
 >;
 
 #[cfg(feature = "app-transport")]

@@ -34,7 +34,7 @@ mod os_host {
         wz_capi_coop::ip_links::NoDial,
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
-    > as wz_capi_coop::ComposedLinks>::Drawing<Entropy>;
+    > as wz_capi_coop::ComposedLinks>::Drawing<super::SessionSource>;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
     type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
@@ -239,7 +239,7 @@ mod zephyr_host {
         wz_capi_coop::ip_links::NoDial,
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
-    > as wz_capi_coop::ComposedLinks>::Drawing<Entropy>;
+    > as wz_capi_coop::ComposedLinks>::Drawing<super::SessionSource>;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
     type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
@@ -329,13 +329,13 @@ mod lwip_host {
     /// lwIP's sockets as the session's links: its datagram socket where the build has pico's
     /// unicast UDP link (`link-udp`) and its stream's dial where it has pico's TCP link
     /// (`link-tcp`), each refused as unsupported where it has not.
-    pub(crate) type Links = wz_capi_coop::ip_links::IpLinks<
+    pub(crate) type Links = <wz_capi_coop::ip_links::IpLinks<
         Datagrams,
         TcpDial,
         wz_capi_coop::ip_links::NoDial,
         wz_capi_coop::ip_links::NoGroups,
         wz_capi_coop::LinkCount,
-    >;
+    > as wz_capi_coop::ComposedLinks>::Drawing<super::SessionSource>;
     /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
     /// the parts of a link (`wz_capi_coop::LinkCount`).
     type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
@@ -372,6 +372,7 @@ mod lwip_host {
         made(tcp_dial(policy))
             .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>()
+            .drawing()
     }
 
     /// The links over `dial`, whose datagram sockets are bound in lwIP's one stack.
@@ -424,6 +425,14 @@ pub(crate) use lwip_host::*;
 pub(crate) use os_host::*;
 #[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 pub(crate) use zephyr_host::*;
+
+/// What a session of this build draws its random bytes from, which its links state as their
+/// source's type: the source a config names or else the host's, where a program may supply one
+/// (`entropy-source`), and the host's alone elsewhere.
+#[cfg(feature = "entropy-source")]
+pub(crate) type SessionSource = crate::entropy::SessionEntropy;
+#[cfg(not(feature = "entropy-source"))]
+pub(crate) type SessionSource = Entropy;
 
 /// Scouting over one datagram socket of the host (`scout-mcu`), as zenoh-pico scouts where its
 /// platform has no interface iterator: the window is `wz-capi-coop`'s `scout_datagram`, asked over
