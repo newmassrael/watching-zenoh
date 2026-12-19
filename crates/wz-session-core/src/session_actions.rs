@@ -5832,6 +5832,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-init-body",
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
+    // Out of line: the InitSyn and the InitAck sends each inlined the sizes and the lend whole.
+    #[inline(never)]
     fn send_init_lent(
         &self,
         is_ack: bool,
@@ -5862,6 +5864,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-open-body",
         any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
+    // Out of line: the OpenSyn and the OpenAck sends each inlined the ring origin and the lend
+    // whole.
+    #[inline(never)]
     fn send_open_lent(
         &self,
         is_ack: bool,
@@ -5943,6 +5948,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// already handed to the writer, as the link's last write
     /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(feature = "codec-close")]
+    // Out of line: a lost lease, the session machine's close and a link told its end each
+    // inlined the drain and the hand-over whole.
+    #[inline(never)]
     fn write_close_on_this_link(&self, reason: u8) {
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
@@ -11772,6 +11780,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Whether the link failed a frame so drained, which loses what it held.
     #[cfg(feature = "transport-batching")]
+    // Out of line: the writer's batch, a link told its end and a KeepAlive each inlined the
+    // route and the drain whole.
+    #[inline(never)]
     fn flush_open_batch(&self) -> bool {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
