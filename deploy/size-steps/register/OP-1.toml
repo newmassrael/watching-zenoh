@@ -9,5 +9,6 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "open-place-1219"
 # Replacement OP, step 1: LinkBook over the sequence it is handed, the cooperative
 # engine's a lent one over its row of the plan. Heap at open: s1 -352 B, s2 -32 B, one block each.
+# Size verdict of 821c09e133 against 13619cd1a8: nostd +0, pdef +0, api +0, ship -576; RAM +0.
 estimate = [-100, 50]
 deletes = ["admission_rows (heap take)", "LinkBook::try_with_order (heap reservation)"]

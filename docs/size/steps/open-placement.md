@@ -171,20 +171,38 @@ small frames.
 
 ### 2.2 The objects the program makes
 
-Rows 4, 6, 10, 12, 14, 16 and 18 are no block of the open: `zext_transport_new`,
-`zext_time_base_new` and `zext_entropy_new` make them when the program asks, before any open,
-each behind a handle in an owned type of four or eight bytes the ABI fixes. Their place is the
-question of where the ABI keeps the objects a program makes, the object pools' (`process_pool`,
-`object_slot`), and not the open's: this replacement leaves them as they are and names them as
-the boundary of its cell (section 3). The main session is asked whether they are this lane's
-(**Q1**).
+Rows 4, 6, 10, 12, 14, 16 and 18 (session 1: 496 B in 8 blocks; session 2: 208 B in 3) are the
+objects the program makes for the open before it opens: `zext_transport_new`,
+`zext_time_base_new` and `zext_entropy_new`, each held through an owned handle of one word. They
+are this replacement's (the main session, 2026-12-19): the cell is heap 0 at the open, and the
+reference keeps such state in storage the program gives it.
 
+The library already has the one structure for an object a program holds through the ABI and no
+session holds for it: a slot of the process pool of the object's kind (`object_slot::Kind`,
+`crate::process_pool`), reserved with the pools by the first object, from the build's counts or
+the program's (`zext_object_pool_reserve`), or placed over memory the program hands over
+(`zext_object_pool_place`, `object-pool-region`), with no fall back to the heap: a pool with no
+room refuses the object. A transport, a time base and an entropy source are such objects. Each
+becomes one kind, its whole object one value in its slot, made in place:
+
+| object | today (blocks) | in its slot | deletes |
+|---|---|---|---|
+| a transport | `Arc<AppTransport>` 56, `Box<PortLock>` 104, `Box<ProgramCalls>` 48 | the transport, its table's lock and the program's calls inline, counted by the slot's holds | the `Arc`, both `Box`es, `transport_over`'s boxing |
+| a time base | `Pool::take`'s leaked `TimeBase` 200 (once per process), `Box<dyn ProgramTime>` 24, `Box<TimeBaseHold>` 16 | the time base and the program's calls inline | `Pool` and its `Box::leak`, `over_calls`' box, the hold's box |
+| an entropy source | two blocks, 48 | the source inline | both blocks |
+
+A slot is the object's for as long as a hold of it stands: the program's handle and each session
+that was handed it hold it, as the `Arc`s do today, and the last to let go gives the slot back.
+The pools' counts gain one count for each kind, at the end of the counts the program states
+(`struct_size` reads a count past a shorter struct as none, the build's then), which changes the
+C ABI's `zext_object_pool_counts_t`: the step records it under `docs/abi/pending`.
 ## 3. Boundaries
 
 - The payload arena (replacement PA, `payload-arena.md`, lane `capi-pico-arena-pa4e-1219`) is not
   touched: no row of it moves, and no step here takes a block of it.
 - OI-7 is folded into OP-1, OP-2 and OP-3; OI-7a (the read's wait room) landed before this note.
-- The program's objects (2.2) stay where they are unless the main session gives them to this lane.
+- The process pools' file is shared with the payload arena's lane: the kinds 2.2 adds are rows of
+  the pools' plan beside its blocks, and no line of the arena's code moves.
 - The rest of the open's cell (OI-1a to OI-10e) is `open-close-one-image.md`'s; a step here that
   touches `assemble` or the lend changes only what its row names.
 
@@ -192,8 +210,8 @@ the boundary of its cell (section 3). The main session is asked whether they are
 
 | case | now | after OP-1 to OP-3 | after OP-4 to OP-7 | after the stack steps |
 |---|---:|---:|---:|---:|
-| heap at open, session 1 | 1,656 / 19 | 992 / 16 | 496 / 8 (the program's objects) | - |
-| heap at open, session 2 | 680 / 13 | 576 / 10 | 208 / 3 (the program's objects) | - |
+| heap at open, session 1 | 1,656 / 19 | 992 / 16 | 496 / 8 (the program's objects) | 0 / 0 after OP-8 to OP-10 |
+| heap at open, session 2 | 680 / 13 | 576 / 10 | 208 / 3 (the program's objects) | 0 / 0 after OP-8 to OP-10 |
 | stack peak, both sessions | 26,024 | as before | as before | at most 2,872 / 5,192 |
 
 The heap figures are the rows of 1.2 taken out **R**; the session's image grows by the same bytes
@@ -219,6 +237,10 @@ Each step lands as soon as its tests are green, its measured deltas written in i
   table and its growth go.
 - **OP-6** the session's last timestamp in the ABI's session place.
 - **OP-7** the node clock's epoch source inline.
+- **OP-8** a transport the program makes, one value in a slot of its kind's pool (2.2).
+- **OP-9** a time base the program makes, one value in a slot of its kind's pool: the process's
+  pool of time bases (`Pool`) goes.
+- **OP-10** an entropy source the program makes, one value in a slot of its kind's pool.
 - **OP-S1** the session's links made once, in their place in the engine (the supervisor's field),
   by the door's maker writing there: no value of them in the door's frame, the open's, or a
   `Result` (section 1.3: -5.5 K of the door's frame, -2.8 K of the open's, read from the IR).
@@ -228,8 +250,8 @@ Each step lands as soon as its tests are green, its measured deltas written in i
 
 ## 6. Completion
 
-- the comparison run reads heap 0 at the open in both sessions but the program's objects (or 0
-  where Q1 gives them to this lane), and a stack peak at or under 2,872 / 5,192;
+- the comparison run reads heap 0 at the open in both sessions, the program's objects included,
+  and a stack peak at or under 2,872 / 5,192;
 - no block of the heap is taken by an open: the deleted bodies of 2.1 are gone, and the
   cooperative engine links no heap path of them;
 - RAM of the four images and of each session does not grow;
@@ -237,4 +259,4 @@ Each step lands as soon as its tests are green, its measured deltas written in i
 
 ## 7. Questions
 
-- **Q1** (main session): are the program's objects (2.2, 496 / 208 B) this lane's?
+- **Q1** (main session, answered 2026-12-19): the program's objects are this lane's (2.2).
