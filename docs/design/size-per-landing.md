@@ -8,7 +8,7 @@ main give its first readings and its time.
 
 Whether a landing is a structural win is read from the four images a landing is judged by: `nostd`
 (`pico-client-coop-nostd`), `pdef` (`pico-default`), `api` (`pico-api-coop-nostd`) and `ship`
-(the release DLL, `host-peer-ext-admin` for x64 Windows), each by its flash and its static RAM
+(the DLL of the pico C ABI, `host-peer-admin` for x64 Windows), each by its flash and its static RAM
 (`scripts/lib/size_verdict.py`, "What is judged"). Today that reading of a landed change is made by
 hand: the coordinator picks a base and a head and runs `scripts/size-verdict.sh --base B --head H`
 as a job of its own. Three things go wrong with it:

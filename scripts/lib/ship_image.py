@@ -6,7 +6,7 @@ a receipt of `scripts/size-verdict.sh` (its `ship` image).
 
 ## Why the DLL itself
 
-The release ships `wz_capi_pico`'s x64 DLL of the profile `host-peer-ext-admin`. Its size was read on
+The DLL of the pico C ABI is `wz_capi_pico`'s x64 DLL of the profile `host-peer-admin`. Its size was read on
 a Windows host alone, days apart, so a landing that grew it was seen by none. The DLL is linked by the
 toolchain's own linker with no library of Visual Studio (crates/.cargo/capi-nostd.toml), and
 `pico_windows_package.py --dll-check-release` (Layer C1pd) already links it on a Linux host. So this

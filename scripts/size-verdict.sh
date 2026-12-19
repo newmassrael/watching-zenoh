@@ -13,7 +13,7 @@
 # scripts/lib/landing_size.py, docs/design/size-per-landing.md), and not here.
 #
 # A landing is judged by four images: pico-client-coop-nostd (nostd), pico-default (pdef),
-# pico-api-coop-nostd (api) and the release's own DLL (ship), host-peer-ext-admin for x64 Windows,
+# pico-api-coop-nostd (api) and the DLL of the pico C ABI (ship), host-peer-admin for x64 Windows,
 # linked on the build machine as Layer C1pd links it (scripts/lib/ship_image.py). A change lands when
 # none of them grows against its merge base: neither its flash (text, rodata, data.rel.ro and data)
 # nor its static RAM (data and bss), each the sum of the library's sections of that part
