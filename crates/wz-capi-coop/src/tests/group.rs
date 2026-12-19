@@ -1113,7 +1113,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// the session again. CONTROL: a put that brings its own facts takes the session at each put and
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
-/// (`PreparedPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
+/// (`HeldPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
 /// after its filter's word is read where each face's place is apart (`Session::put_prepared`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]

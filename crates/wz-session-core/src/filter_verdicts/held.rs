@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The put each write filter's plan prepared where one lock of the session's is held by every
-//! send ([`HeldPuts`]): kept and read under that lock as plain values, beside a mark of the
-//! places that keep one, which a hold of the session's lock alone clears.
-//! [`PreparedPuts`](super::PreparedPuts) keeps the same puts for a session whose sends share no
-//! lock, word by word, each read checked against the writes beside it.
+//! The put each write filter's plan prepared ([`HeldPuts`]): kept and read as plain values under
+//! one lock, the session's send lock where every send holds it and a lock of the puts' own where
+//! each face's send is apart, beside a mark of the places that keep one, which a hold of the
+//! session's lock alone clears.
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -35,8 +34,8 @@ struct Kept<const WORDS: usize> {
     goes: Goes<WORDS>,
 }
 
-/// The put each write filter's plan prepared, a slot a row, every one kept and read under the one
-/// lock the session's sends share, `WORDS` the words of a set of the session's faces. A hold of
+/// The put each write filter's plan prepared, a slot a row, every one kept and read under one lock
+/// of the session's (the puts' lock), `WORDS` the words of a set of the session's faces. A hold of
 /// the session's lock that moves what a plan stands on forgets every one without that lock
 /// ([`Self::forget_all`]): a read sees the mark, which is cleared, and a read that saw it before
 /// is of a put sent as one taken before the hold was.
@@ -99,8 +98,8 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// the plan standing reached the faces `reached`, which it goes to.
     ///
     /// # Safety
-    /// The caller holds the lock the session's sends share, which every other keep and read of
-    /// these puts is made under, and the session's lock, which [`Self::forget_all`] is.
+    /// The caller holds the puts' lock, which every other keep and read of these puts is made
+    /// under, and the session's lock, which [`Self::forget_all`] is.
     pub unsafe fn keep(
         &self,
         filter: WriteFilterHandle,
@@ -146,7 +145,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     }
 
     /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict moved.
-    /// Under the session's lock, before it is let go of, and not under the sends' lock.
+    /// Under the session's lock, before it is let go of, and not under the puts' lock.
     pub fn forget_all(&self) {
         self.kept.clear();
     }
@@ -163,7 +162,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// The put kept for the row `filter` names, as it lies.
     ///
     /// # Safety
-    /// The caller holds the lock the session's sends share.
+    /// The caller holds the puts' lock.
     #[inline(always)]
     unsafe fn kept(&self, filter: WriteFilterHandle) -> Option<&Kept<WORDS>> {
         let at = filter.place();
@@ -179,7 +178,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
     /// forgotten since.
     ///
     /// # Safety
-    /// The caller holds the lock the session's sends share, and the row `filter` names stands for
+    /// The caller holds the puts' lock, and the row `filter` names stands for
     /// `'k`: the text its put was kept on lies in the session's key arena, unmoved while the row
     /// stands. A put of the row's own entity holds this, as the entity's owner, the one that lets
     /// the row go, cannot while its put runs.

@@ -918,7 +918,7 @@ where
 /// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
 /// that brings its own facts takes the session at each put and is never sent as prepared. Turned
 /// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
-/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
+/// moved its way (`HeldPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
 /// `Session::put_leg`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -1103,7 +1103,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 /// sent as prepared nor from the plan. A put decided under the same hold after the write does not
 /// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
 /// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
-/// `forget`) or the prepared put (`PreparedPuts::forget_all`).
+/// `forget`) or the prepared put (`HeldPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
