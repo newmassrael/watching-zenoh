@@ -459,6 +459,11 @@ def read_perf_run(platform: str, last: str) -> Reader:
 
 #: Where a run of a pair leaves its matrix (pico-compare.sh perf-pair, `bench_keep_last`), which its unit brings back.
 PERF_PAIR_LAST = "target/pico-compare/last/perf-pair"
+#: The run of the router's engine pair (PAIR_UNITS router-engines) and the cells of the AP matrix it reads: the
+#: cells the router's swap in deploy/engine_swap_perf.json is read on (ap_matrix.py ENGINE_SWAP_CELLS).
+ROUTER_ENGINES_RUN = "target/ap-matrix/router-engines/run"
+ROUTER_ENGINES_CELLS = ("router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,"
+                        "router/scaling/r1/*,router/heap/r1/1024")
 
 
 def read_perf_pair(platform: str) -> PairReader:
@@ -680,16 +685,25 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
            "scripts/lib/upstream_feature_census.py"), sampled=True, artifacts=(FANIN_LAST,)),
 )}
 
-#: The units of each paired board's check set, by the set, which prints them as its plan (`--pair-units SET`, one
-#: line each) since the floor's reader of bx.toml (scripts/lib/wz_config.py) reads no array of unit tables. A unit
-#: reads the products of the set's two actions, runs on a measurement machine alone as a measured lane (its host read
-#: quiet first, each cell to where its sequential test stops it: perf_matrix.py run --sequential), and brings back
-#: its run.
+#: The units of each paired check set, by the set, which prints them as its plan (`--pair-units SET`, one line each)
+#: since the floor's reader of bx.toml (scripts/lib/wz_config.py) reads no array of unit tables. A unit reads the
+#: products of the set's two actions, runs on a measurement machine alone as a measured lane, and brings back its
+#: run. perf-pair is a board's (its host read quiet first, each cell to where its sequential test stops it:
+#: perf_matrix.py run --sequential). router-engines is no board's and runs only when a call asks for it: the cells of
+#: the router's engine swap (deploy/engine_swap_perf.json), the tokio arm built from the last tree that has that
+#: engine and the cooperative arm from the commit judged (deploy/router-engines.json), read in one run by the
+#: engine form of the AP matrix, whose engine_swap.json engine_swap_perf_gate.py --fill puts in the table.
 PAIR_UNITS: dict[str, tuple[dict, ...]] = {
     "perf-pair": ({"name": "pico-linux",
                    "argv": ["bash", "scripts/pico-compare.sh", "perf-pair", "products/perf-base", "products/perf-head",
                             "sequential", "8,64,1024"],
                    "only_on": ["measure"], "cache": False, "artifacts": [PERF_PAIR_LAST]},),
+    "router-engines": ({"name": "router-engines",
+                        "argv": ["python3", "-I", "scripts/host-bench/ap_matrix.py", "run", "--router-engines",
+                                 "--engine-arms", "U=products/router-tokio,W=products/router-coop",
+                                 "--cells", ROUTER_ENGINES_CELLS, "--run", ROUTER_ENGINES_RUN],
+                        "only_on": ["measure"], "capabilities": ["quiet-measurement"], "cache": False,
+                        "artifacts": [ROUTER_ENGINES_RUN]},),
 }
 
 
@@ -2429,6 +2443,24 @@ def selftest() -> int:
                    for name, path, side, source in (("perf-base-arms", "products/perf-base", "base-", "base"),
                                                     ("perf-head-arms", "products/perf-head", "", "head")))
            and (ROOT / "deploy/perf-pair.commit").is_file(), pair_set)
+    engine_units = PAIR_UNITS["router-engines"]
+    engine_set = table("checks.router-engines")
+    expect("the router's engine pair is one unit on a quiet measurement machine over the arms of two commits, "
+           "and no board reads it, so it runs only when a call asks for it",
+           len(engine_units) == 1 and engine_units[0]["only_on"] == ["measure"]
+           and engine_units[0]["capabilities"] == ["quiet-measurement"] and engine_units[0]["cache"] is False
+           and engine_units[0]["artifacts"] == [ROUTER_ENGINES_RUN]
+           and engine_units[0]["argv"][2:7] == ["scripts/host-bench/ap_matrix.py", "run", "--router-engines",
+                                                "--engine-arms", "U=products/router-tokio,W=products/router-coop"]
+           and '"--pair-units", "router-engines"' in engine_set
+           and 'uses = ["router-arm-tokio", "router-arm-coop"]' in engine_set
+           and all('git = "self"' in table(f"actions.router-arm-{arm}")
+                   and f'commit_field = "{arm}"' in table(f"actions.router-arm-{arm}")
+                   and f'products = ["products/router-{arm}"]' in table(f"actions.router-arm-{arm}")
+                   and f"engine-arm products/{arm}-src products/router-{arm}" in table(f"actions.router-arm-{arm}")
+                   for arm in ("tokio", "coop"))
+           and all(board.command != "router-engines" for board in BOARDS.values())
+           and (ROOT / "deploy/router-engines.json").is_file(), engine_set)
     sheriff_files = ROOT / "deploy/perf-sheriff"
     run_sh = (sheriff_files / "run.sh").read_text(encoding="utf-8")
     service = (sheriff_files / "wz-perf-sheriff.service").read_text(encoding="utf-8")
