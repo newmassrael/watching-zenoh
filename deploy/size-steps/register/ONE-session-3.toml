@@ -1,0 +1,16 @@
+title = "a zid kept as its sixteen bytes, its length read off them by one rule"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "one-session-zid-1220"
+change = "I82c19e7817587239e5f065626de9749c4d822f19"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner-1218"
+# Step 3 of ONE-session. A zid was kept as its bytes, as its bytes and a length, and as the wire
+# form of both, and two of them were compared by length: an id a peer spells with a zero byte at
+# its end was another id. It is one value of sixteen bytes, trimmed where the wire states a length.
+# Measured at a8e95535a2 against 0d886102a7, less the move of steps 1 and 2; the tip differs from
+# it by comments.
+deletes = ["WireZid", "WireZid::trimmed", "SessionZid::as_field", "ConfiguredZid::wire_zid"]
+measured = ["nostd=-480", "pdef=-640", "api=-528", "ship=-740"]
