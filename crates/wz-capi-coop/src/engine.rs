@@ -2745,9 +2745,9 @@ impl From<ArenaRefused> for OpenError {
 }
 
 /// The refusal of an open that had no room left for `asked` bytes it would hold for the session
-/// (the faces' claims, and the waits a read gathers where the tables take their memory on use),
+/// (the faces' claims and the waits a read gathers, where the tables take their memory on use),
 /// as the arena refuses a lend past what it has.
-#[cfg(any(wz_leaders, wz_on_use, all(test, feature = "std")))]
+#[cfg(any(wz_on_use, all(test, feature = "std")))]
 #[inline(always)]
 pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
     ArenaRefused::Lend(wz_session_core::bounded::LendRefused::Exhausted {
@@ -10877,6 +10877,11 @@ pub(crate) struct OpenHolds {
     /// allocation of its own.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) admission: usize,
+    /// The bytes of the place of one face's claim, where reads lead passes and the arena holds the
+    /// places: a session whose tables take their memory on use holds them in an allocation of
+    /// their own.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    pub(crate) claim: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups where the
     /// arena holds it: a session whose tables take their memory on use takes the table of the
     /// allocator at its open.
@@ -10995,6 +11000,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // its own and takes no place of the arena.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(holds.admission);
+    // The claims of a session whose tables take their memory on use lie in an allocation of their
+    // own.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    plan.lay_claims(holds.claim);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -14818,6 +14827,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
             admission: core::mem::size_of::<Admission<C>>(),
+            #[cfg(all(wz_leaders, not(wz_on_use)))]
+            claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "listen", not(wz_on_use)))]

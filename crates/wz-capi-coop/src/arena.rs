@@ -456,6 +456,9 @@ pub enum ArenaPart {
     /// The rows of the link admission, one for each link the session may hold at once
     /// ([`ArenaPlan::lay_admission`]).
     LinkAdmissionRows,
+    /// The place of the claim of each face a read that leads a pass claims
+    /// ([`ArenaPlan::lay_claims`]).
+    FaceClaims,
     /// The queues of the links over a program's transport ([`ArenaPlan::lay_program_queues`]).
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     ProgramLinkQueues,
@@ -542,6 +545,7 @@ impl ArenaPart {
             Self::RuntimeState => (c"runtime state", c"MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => (c"link admission", c""),
             Self::LinkAdmissionRows => (c"link admission rows", LINK_BASIS),
+            Self::FaceClaims => (c"face claims", c"MAX_FACES + 1"),
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             Self::ProgramLinkQueues => (
                 c"program link rows",
@@ -678,6 +682,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GOSSIP_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS
+    + CLAIM_ROWS
     + PROGRAM_QUEUE_ROWS;
 
 /// The places of each row of the ABI's places ([`ArenaPlan::holding_places`]), as
@@ -707,6 +712,10 @@ const RUNTIME_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// session whose tables take their memory on use, whose admission lies in an allocation of its own
 /// and its rows in one of the heap.
 const ADMISSION_ROWS: usize = 2 * cfg!(all(feature = "link-admission", not(wz_on_use))) as usize;
+/// The places of the faces' claims, where reads lead passes (`ArenaPlan::lay_claims`,
+/// `wz_leaders`): none where no read leads one, nor where the tables take their memory on use,
+/// whose claims lie in an allocation of their own.
+const CLAIM_ROWS: usize = cfg!(all(wz_leaders, not(wz_on_use))) as usize;
 /// The queues of the links over a program's transport (`ArenaPlan::lay_program_queues`): a build
 /// without one lays none out, nor does a session whose tables take their memory on use, whose
 /// links take their queues of the heap as they open.
@@ -2428,6 +2437,9 @@ pub struct PlaceRows {
     /// Where it laid the link admission's rows out, one for each link of the plan.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     admission_rows_at: At,
+    /// Where it laid the places of the faces' claims out, [`claim_rows`] of them.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    claims_at: At,
 }
 
 impl PlaceRows {
@@ -2450,6 +2462,8 @@ impl PlaceRows {
         admission_at: At::START,
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
         admission_rows_at: At::START,
+        #[cfg(all(wz_leaders, not(wz_on_use)))]
+        claims_at: At::START,
     };
 
     /// Where the plan laid the ABI's places out.
@@ -2503,6 +2517,12 @@ impl PlaceRows {
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn admission_rows_at(&self) -> At {
         self.admission_rows_at
+    }
+
+    /// Where the plan laid the places of the faces' claims out, [`claim_rows`] of the plan's sets.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    pub(crate) const fn claims_at(&self) -> At {
+        self.claims_at
     }
 
     /// The table each look takes its place from, made in `laid` where the plan laid it out: a
@@ -3628,6 +3648,19 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         );
     }
 
+    /// Lay out a place of `bytes`, a face's claim, for each of the plan's sets of face tables
+    /// ([`claim_rows`]), where a read that leads a pass holds what it claims: the claims take
+    /// nothing of the heap. Laid out once, at the open, the plan not settled: a refusal is kept for
+    /// `Self::settled`.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    pub(crate) const fn lay_claims(&mut self, bytes: usize) {
+        self.places.claims_at = self.put(
+            ArenaPart::FaceClaims,
+            claim_rows(self.session.face_sets),
+            bytes,
+        );
+    }
+
     /// The bytes of each cell the lend gives the looks: the table of one the plan laid out for
     /// them, or else, where the links' buffers lie in the arena, a transmit slot of the links'
     /// (`PlaceRows::lookup_from`, the lend's `transport.links.tables.tx()`); `0` where neither.
@@ -4354,6 +4387,18 @@ pub(crate) const fn dials_of(endpoints: usize, listens: usize, groups: usize) ->
 /// keeps one word a set whatever its `MAX_FACES`.
 pub(crate) const MAX_FACE_SETS: usize =
     1 + if TAKES_FACES { caps::MAX_FACES } else { 0 } + GROUP_FACES;
+
+/// The places of the faces' claims for a plan of `face_sets` sets: one at least, for a session
+/// that dials nothing, and at most the build's [`MAX_FACE_SETS`].
+#[cfg(wz_leaders)]
+pub(crate) const fn claim_rows(face_sets: usize) -> usize {
+    let rows = if face_sets == 0 { 1 } else { face_sets };
+    if rows > MAX_FACE_SETS {
+        MAX_FACE_SETS
+    } else {
+        rows
+    }
+}
 
 /// The words of a set of the places of a session's rooms, a bit for each face a session holds at
 /// most ([`MAX_FACE_SETS`]).
@@ -6561,6 +6606,49 @@ mod tests {
         assert_eq!(
             offset_of(&plan, ArenaPart::LinkAdmissionState),
             Some(plan.places().admission_at())
+        );
+    }
+
+    /// The places of the faces' claims are a row of the plan, one for each set of face tables and
+    /// one at least, at most the build's sets, of a claim's bytes each: the claims take nothing of
+    /// the heap. Turned red by places of another count or size, a plan of no sets that lays none,
+    /// or places the plan does not say where it laid.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    #[test]
+    fn a_plans_face_claims_are_a_place_for_each_of_its_sets() {
+        assert_eq!(
+            claim_rows(0),
+            1,
+            "a session that dials nothing has one place"
+        );
+        assert_eq!(
+            claim_rows(MAX_FACE_SETS + 3),
+            MAX_FACE_SETS,
+            "at most the build's sets"
+        );
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let mut plan = ArenaPlan::planned(
+            PlanShape::dial_only(1, 2048, &policy),
+            &SessionLimits::defaults(),
+        )
+        .expect("the build's limits");
+        plan.lay_claims(48);
+        assert_eq!(plan.settled(), Ok(()));
+        let rows = plan
+            .rows()
+            .filter(|row| row.name == ArenaPart::FaceClaims)
+            .collect::<alloc::vec::Vec<_>>();
+        assert_eq!(
+            rows,
+            [ArenaRow {
+                name: ArenaPart::FaceClaims,
+                count: claim_rows(plan.face_sets()),
+                entry_bytes: 48,
+            }]
+        );
+        assert_eq!(
+            offset_of(&plan, ArenaPart::FaceClaims),
+            Some(plan.places().claims_at())
         );
     }
 

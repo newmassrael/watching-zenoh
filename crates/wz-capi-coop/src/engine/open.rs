@@ -164,15 +164,14 @@ fn admission_rows(links: usize) -> Result<LinkBookRows<AdmissionPolicy>, ArenaRe
     )
 }
 
-/// The place of each face's claim for `rows` faces, the plan's sets, of the heap before the
-/// image is taken, as the link admission's rows are.
-#[cfg(wz_leaders)]
+/// The place of each face's claim for `face_sets` sets, the plan's, of the heap before the image
+/// is taken, where the tables take their memory on use.
+#[cfg(all(wz_leaders, wz_on_use))]
 fn claim_room<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    rows: usize,
+    face_sets: usize,
 ) -> Result<direct::ClaimRoom<L, C, Abi>, ArenaRefused> {
-    let rows = rows.max(1);
-    direct::ClaimRoom::<L, C, Abi>::reserved(rows)
-        .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(rows)))
+    direct::ClaimRoom::<L, C, Abi>::reserved(face_sets)
+        .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(face_sets)))
 }
 
 /// How much of the session's state is written at the engine's place: the parts the open's lend

@@ -140,10 +140,6 @@ pub(in crate::engine) fn lend_session<
     let face_place = Session::<L, C, Abi>::FACE_ROW_BYTES;
     #[cfg(wz_face_spans)]
     admit_face_rows(plan, face_place)?;
-    // What the open takes of the heap by the plan's counts alone, before its image: they read
-    // nothing of it.
-    #[cfg(wz_leaders)]
-    let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
     // The rows of each of the application's tables the open commits, and whether that leaves any of
     // them to commit later: a guarantee of every row is a block taken whole, as without it.
     #[cfg(wz_rows_late)]
@@ -259,6 +255,13 @@ pub(in crate::engine) fn lend_session<
     // The room of the read's waits, the rows the plan laid out for them: the open takes nothing
     // of the heap for it, and it gives nothing back.
     let room = plan.places().wait_room_from(&laid);
+    // The places of the faces' claims, which the plan laid out for its sets (`lay_claims`).
+    // SAFETY: the plan laid the places out at that offset for the plan's sets, for the room alone,
+    // in the arena the session's image holds past its engine.
+    #[cfg(wz_leaders)]
+    let claim_room = unsafe {
+        direct::ClaimRoom::<L, C, Abi>::laid(&laid, plan.places().claims_at(), plan.face_sets())
+    };
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
