@@ -2159,7 +2159,7 @@ mod tests {
         #[test]
         fn a_reply_with_no_room_for_its_copy_is_counted() {
             let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
-            let large = vec![0x5A; crate::process_pool::LARGEST_BLOCK];
+            let large = vec![0x5A; crate::process_pool::payload_room() + 1];
             channel.put(&large);
             let counts = channel.counts();
             assert_eq!((counts.not_kept, counts.taken, counts.held), (1, 0, 0));

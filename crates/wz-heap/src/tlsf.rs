@@ -23,10 +23,13 @@
 //! # Blocks
 //!
 //! Every block is a whole number of granules, at least [`LEAST_BLOCK`], and starts with a head
-//! of one granule. The head's second word ([`SIZE_WORD_AT`]) is the block's size in bytes, its
-//! low bits the allocator's two flags (the block is free; the block before it is free) and its
-//! top [`HOLDER_BITS`] bits its holder's, which the allocator never reads and clears when the
-//! block comes back. The head's first word and everything after the head are the holder's. A free
+//! of one granule. The head's second word ([`SIZE_WORD_AT`]) is the block's size less its head,
+//! in bytes: the room a holder has after the head, so a holder that keeps its room in that word
+//! reads it there. Its low bits are the allocator's two flags (the block is free; the block
+//! before it is free) and its top [`HOLDER_BITS`] bits its holder's, which the allocator never
+//! reads and clears when the block comes back. The word is read and written as an atomic one: the
+//! allocator marks a held block's word when the block before it is given back, while the block's
+//! holder may be setting its own bits in it. The head's first word and everything after the head are the holder's. A free
 //! block holds the two links of its list after its head and its size again in its last word, the
 //! tag the block after it reads to join it, so a held block carries nothing past its head and no
 //! two free blocks ever touch.
@@ -39,6 +42,7 @@
 
 use core::mem::size_of;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The unit every block is cut in and aligned to.
 pub const GRANULE: usize = 16;
@@ -206,28 +210,38 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             unsafe { self.set_prev_free(block + had, false) };
             had
         };
-        let bytes = held as usize * GRANULE;
-        // SAFETY: the block's head; the block before a free block is held.
-        unsafe { self.size_word(block).write(bytes) };
-        Some((self.place(block), bytes))
+        // SAFETY: the block's head; the block before a free block is held, and no holder has the
+        // block yet.
+        unsafe {
+            self.size_word(block)
+                .store(room_of(held), Ordering::Relaxed)
+        };
+        Some((self.place(block), held as usize * GRANULE))
     }
 
-    /// Give back a block [`Self::take`] handed out, joined with the free blocks beside it;
-    /// `false`, and nothing changed, for a place that is no block's start or a block free already.
+    /// Whether `place` lies in the blocks' area.
+    pub fn holds(&self, place: NonNull<u8>) -> bool {
+        (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize) < self.area_bytes()
+    }
+
+    /// Give back a block [`Self::take`] handed out, joined with the free blocks beside it, and the
+    /// bytes it had; `None`, and nothing changed, for a place that is no granule of the area or a
+    /// block free already.
     ///
     /// # Safety
-    /// A place that is a block's start is one `take` handed out, read by nothing after.
-    pub unsafe fn give(&mut self, place: NonNull<u8>) -> bool {
+    /// A granule of the area that `place` names is the start of a block `take` handed out, read by
+    /// nothing after, or of one given back already.
+    pub unsafe fn give(&mut self, place: NonNull<u8>) -> Option<usize> {
         let offset = (place.as_ptr() as usize).wrapping_sub(self.area.as_ptr() as usize);
         if !offset.is_multiple_of(GRANULE) || offset / GRANULE >= self.granules as usize {
-            return false;
+            return None;
         }
         let block = (offset / GRANULE) as u32;
         // SAFETY: inside the area, at a granule: a head's word.
-        let word = unsafe { self.size_word(block).read() };
-        let granules = ((word & SIZE_MASK) / GRANULE) as u32;
+        let word = unsafe { self.size_word(block).load(Ordering::Relaxed) };
+        let granules = granules_in(word);
         if word & FREE != 0 || granules < LEAST || granules > self.granules - block {
-            return false;
+            return None;
         }
         let (mut start, mut total) = (block, granules);
         let next = block + granules;
@@ -249,7 +263,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             self.write_free(start, total);
             self.insert(start, total);
         }
-        true
+        Some(granules as usize * GRANULE)
     }
 
     /// The bytes of the largest free block.
@@ -360,10 +374,11 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     }
 
     /// # Safety
-    /// `block` is a block's start.
-    unsafe fn size_word(&self, block: u32) -> *mut usize {
-        // SAFETY: the caller's; a head's second word, aligned.
-        unsafe { self.area_at(block).add(SIZE_WORD_AT).cast::<usize>() }
+    /// `block` is a block's start, its head inside the area.
+    unsafe fn size_word(&self, block: u32) -> &AtomicUsize {
+        // SAFETY: the caller's; a head's second word, aligned to a word, which every access of
+        // the allocator's and of a holder's that keeps its bits there makes as an atomic one.
+        unsafe { AtomicUsize::from_ptr(self.area_at(block).add(SIZE_WORD_AT).cast::<usize>()) }
     }
 
     /// # Safety
@@ -377,14 +392,14 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     /// `block` is a block's start.
     unsafe fn granules_of(&self, block: u32) -> u32 {
         // SAFETY: the caller's.
-        ((unsafe { self.size_word(block).read() } & SIZE_MASK) / GRANULE) as u32
+        granules_in(unsafe { self.size_word(block).load(Ordering::Relaxed) })
     }
 
     /// # Safety
     /// `block` is a block's start.
     unsafe fn is_free(&self, block: u32) -> bool {
         // SAFETY: the caller's.
-        let word = unsafe { self.size_word(block).read() };
+        let word = unsafe { self.size_word(block).load(Ordering::Relaxed) };
         word & FREE != 0
     }
 
@@ -396,14 +411,12 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         }
         // SAFETY: the caller's.
         let word = unsafe { self.size_word(block) };
-        // SAFETY: as above.
-        unsafe {
-            word.write(if free {
-                word.read() | PREV_FREE
-            } else {
-                word.read() & !PREV_FREE
-            })
-        };
+        // The block may be held: only the allocator's bit is changed, its holder's left as they are.
+        if free {
+            word.fetch_or(PREV_FREE, Ordering::Relaxed);
+        } else {
+            word.fetch_and(!PREV_FREE, Ordering::Relaxed);
+        }
     }
 
     /// Write a free block's head and tag, and tell the block after it; the block before it is held.
@@ -414,7 +427,8 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         let bytes = granules as usize * GRANULE;
         // SAFETY: the caller's: the head and the last word of the block.
         unsafe {
-            self.size_word(block).write(bytes | FREE);
+            self.size_word(block)
+                .store(room_of(granules) | FREE, Ordering::Relaxed);
             self.area_at(block + granules)
                 .sub(WORD)
                 .cast::<usize>()
@@ -513,6 +527,16 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     pub(crate) fn area_start(&self) -> usize {
         self.area.as_ptr() as usize
     }
+}
+
+/// The size word of a block of `granules` granules: its bytes less the head.
+fn room_of(granules: u32) -> usize {
+    (granules as usize - 1) * GRANULE
+}
+
+/// The granules of the block whose size word is `word`.
+fn granules_in(word: usize) -> u32 {
+    ((word & SIZE_MASK) / GRANULE) as u32 + 1
 }
 
 #[cfg(test)]

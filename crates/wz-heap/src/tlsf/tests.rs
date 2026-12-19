@@ -35,7 +35,7 @@ fn a_take_and_its_give_leave_one_free_block() {
     assert_eq!(bytes, 112);
     assert_eq!(tlsf.free_bytes(), area - 112);
     // SAFETY: a block this allocator handed out.
-    assert!(unsafe { tlsf.give(place) });
+    assert_eq!(unsafe { tlsf.give(place) }, Some(112), "the bytes it had");
     assert_eq!(tlsf.free_bytes(), area);
     assert_eq!(free_blocks(&tlsf), [(0, area)]);
 }
@@ -50,15 +50,15 @@ fn a_give_joins_the_free_block_after_before_and_both() {
     let [a, b, c] = [64, 64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
     // SAFETY: blocks this allocator handed out, each given once.
     unsafe {
-        assert!(tlsf.give(b));
+        assert!(tlsf.give(b).is_some());
         assert_eq!(free_blocks(&tlsf), [(64, 64), (192, area - 192)]);
-        assert!(tlsf.give(a));
+        assert!(tlsf.give(a).is_some());
         assert_eq!(
             free_blocks(&tlsf),
             [(0, 128), (192, area - 192)],
             "joined with the one after"
         );
-        assert!(tlsf.give(c));
+        assert!(tlsf.give(c).is_some());
     }
     assert_eq!(
         free_blocks(&tlsf),
@@ -93,7 +93,7 @@ fn a_request_the_search_skips_is_taken_from_its_own_list() {
     let rest = tlsf.free_bytes();
     let (_rest, _) = tlsf.take(rest).expect("the rest, whole");
     // SAFETY: a block this allocator handed out.
-    assert!(unsafe { tlsf.give(lone) });
+    assert!(unsafe { tlsf.give(lone) }.is_some());
     assert_eq!(free_blocks(&tlsf), [(offset(&tlsf, lone), 17 * GRANULE)]);
     assert_eq!(
         tlsf.take(18 * GRANULE),
@@ -117,15 +117,16 @@ fn a_give_of_no_block_or_of_a_free_one_changes_nothing() {
     // SAFETY: places of the area, refused before they are read as blocks they are not.
     unsafe {
         let inside = NonNull::new_unchecked(place.as_ptr().add(8));
-        assert!(!tlsf.give(inside), "no granule's start");
-        assert!(tlsf.give(place));
-        assert!(!tlsf.give(place), "a block free already");
+        assert_eq!(tlsf.give(inside), None, "no granule's start");
+        assert!(tlsf.give(place).is_some());
+        assert_eq!(tlsf.give(place), None, "a block free already");
     }
     assert_eq!(tlsf.free_bytes(), free + 64);
 }
 
-/// The holder's bits of the size word are not read as size and are cleared on the way back.
-/// Turned red by a size mask that keeps the holder's bits.
+/// The size word is the block's room, its bytes less the head; the holder's bits of it are not
+/// read as size and are cleared on the way back. Turned red by a size word of the whole block, or a
+/// size mask that keeps the holder's bits.
 #[test]
 fn the_holders_bits_are_not_the_size() {
     let (_memory, at) = span(2048);
@@ -137,9 +138,35 @@ fn the_holders_bits_are_not_the_size() {
     // SAFETY: the size word of a block this test holds.
     unsafe {
         let word = place.as_ptr().add(SIZE_WORD_AT).cast::<usize>();
-        assert_eq!(word.read(), bytes);
+        assert_eq!(word.read(), bytes - GRANULE, "the room after the head");
         word.write(word.read() | holder);
-        assert!(tlsf.give(place));
+        assert!(tlsf.give(place).is_some());
+    }
+    assert_eq!(free_blocks(&tlsf), [(0, area)]);
+}
+
+/// A held block's size word is marked when the block before it is given back, its holder's bits
+/// and its room left as they are, and the mark joins the two when it comes back too. Turned red by
+/// a mark that writes the whole word, or a give that does not read the mark.
+#[test]
+fn a_held_blocks_word_keeps_its_holders_bits_when_its_neighbour_frees() {
+    let (_memory, at) = span(2048);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { Tlsf::<2, 1>::new(at, 2048) }.expect("an allocator");
+    let area = tlsf.area_bytes();
+    let [a, b] = [64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
+    let holder = 0b0110usize << (usize::BITS - HOLDER_BITS);
+    // SAFETY: the size word of a block this test holds, and blocks it gives back once.
+    unsafe {
+        let word = b.as_ptr().add(SIZE_WORD_AT).cast::<usize>();
+        word.write(word.read() | holder);
+        assert!(tlsf.give(a).is_some());
+        assert_eq!(
+            word.read(),
+            holder | 48 | PREV_FREE,
+            "marked, the rest kept"
+        );
+        assert!(tlsf.give(b).is_some());
     }
     assert_eq!(free_blocks(&tlsf), [(0, area)]);
 }
@@ -207,7 +234,7 @@ fn model_check<const SLI: u32, const SHIFT: u32>(seed: u64) {
         } else {
             let (_, _, place) = held.swap_remove(draw.below(held.len() as u64) as usize);
             // SAFETY: a block this allocator handed out, given once.
-            assert!(unsafe { tlsf.give(place) });
+            assert!(unsafe { tlsf.give(place) }.is_some());
         }
         let free = free_blocks(&tlsf);
         let held_bytes: usize = held.iter().map(|&(_, bytes, _)| bytes).sum();

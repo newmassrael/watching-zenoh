@@ -221,7 +221,7 @@ impl<const SLI: u32, const SHIFT: u32> Arena for TlsfArena<SLI, SHIFT> {
     fn give(&mut self, at: usize) {
         let place = NonNull::new((self.tlsf.area_start() + at) as *mut u8).expect("a place");
         // SAFETY: a block this arena handed out, given once.
-        assert!(unsafe { self.tlsf.give(place) });
+        assert!(unsafe { self.tlsf.give(place) }.is_some());
     }
 
     fn free_bytes(&self) -> usize {
