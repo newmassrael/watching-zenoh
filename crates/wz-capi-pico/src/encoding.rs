@@ -42,7 +42,7 @@ use core::ffi::{c_char, c_void};
 use wz_session_core::sample::{BoundedEncoding, EncodingRef};
 
 use crate::abi::{handle_ref, impl_owned_family, z_owned_string_t};
-use crate::bytes::{ByteBuf, NoRoom};
+use crate::bytes::{ByteBuf, Joined, NoRoom};
 use crate::ffi::guarded;
 use crate::object_slot::{Kind, Placed, Slot};
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -536,7 +536,7 @@ pub(crate) unsafe fn encoding_state<'a>(
 /// schema lent in pieces was joined into, which the view reads and which goes with the read.
 pub(crate) struct EncodingRead<'a> {
     view: EncodingRef<'a>,
-    _joined: Option<ByteBuf>,
+    _joined: Option<Joined<'a>>,
 }
 
 impl EncodingRead<'_> {
@@ -562,11 +562,11 @@ pub(crate) unsafe fn read_encoding<'a>(
     };
     let (schema, joined) = match state.schema() {
         Some(schema) if state.schema_in_pieces() => {
-            let joined = schema.copied()?;
-            let bytes = joined.flat().unwrap_or_default();
-            // SAFETY: the copy's bytes lie in its block, which stays where it is as the payload
-            // moves into the read, and lives as long as the read, whose view alone reads them.
-            let bytes = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
+            let joined = schema.joined(0, schema.len())?;
+            // SAFETY: the joined bytes lie where the schema lends them or in the copy's block,
+            // which stays where it is as the copy moves into the read and lives as long as the
+            // read, whose view alone reads them.
+            let bytes = unsafe { core::slice::from_raw_parts(joined.as_ptr(), joined.len()) };
             (Some(bytes), Some(joined))
         }
         _ => (state.view().schema, None),

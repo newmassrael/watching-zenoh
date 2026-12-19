@@ -868,6 +868,9 @@ impl ByteBuf {
     /// `run` stays at its address, valid and unchanged with the bytes it lends, until this payload
     /// is dropped.
     #[cfg(any(test, feature = "query", feature = "advanced"))]
+    // Out of line where a held sample's parts are lent too: each lend of a reply's and a held
+    // sample's three parts goes through this one body.
+    #[cfg_attr(feature = "advanced", inline(never))]
     pub(crate) unsafe fn lent_run<const R: usize>(
         run: &wz_session_core::byte_run::Run<'_, R>,
     ) -> Self {
