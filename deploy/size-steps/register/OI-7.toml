@@ -1,12 +1,13 @@
 title = "the open's cells of the heap made in its image, at their offsets by their shape"
 design = "docs/size/steps/open-close-one-image.md"
 section = "10.7"
-status = "not-started"
+status = "folded"
+into = ["OP-1", "OP-2", "OP-3"]
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-# A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
-owner = "one-owner-1218"
+# A step of ONE-session (docs/size/steps/one-owner.md 6.1). Its lane made no step after
+# 2026-12-18; the main session gave it to replacement OP on 2026-12-19 (open-placement.md).
+owner = "open-place-1219"
 # The api case's estimate; the client's and the peer's are section 10.6's. Its completion proof
 # (section 10.6) is read before it starts, RAM with it.
 estimate = [100, 300]
