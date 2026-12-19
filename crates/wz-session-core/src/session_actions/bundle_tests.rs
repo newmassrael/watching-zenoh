@@ -3989,11 +3989,13 @@ mod handshake_records {
         );
         actions.admit_init(&frame.control_facts());
         let routed = actions.fact_remote_peer_zid(|slot| *slot);
-        let bound = actions.fact_inbound_peer_zid(|slot| *slot);
         let caps = actions.fact_inbound_peer_init_caps(|slot| slot.is_some());
         let expected = ACCEPTS.then_some(&ZID[..]);
-        assert_eq!(routed.as_deref(), expected, "the zid the routing reads");
-        assert_eq!(bound.as_deref(), expected, "the zid the cookie binds");
+        assert_eq!(
+            routed.as_deref(),
+            expected,
+            "the zid the routing reads and the cookie binds"
+        );
         assert_eq!(
             actions.peer_whatami_wire(),
             ACCEPTS.then_some(1),
@@ -7384,11 +7386,11 @@ mod facts_lock {
     #[test]
     fn a_reopen_empties_the_handshake_row_and_keeps_the_cookie_nonce() {
         let (actions, _link) = bundle();
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         actions.fact_cookie_nonce(|slot| *slot = Some(7));
         actions.reset_for_reopen(actions.kernel_peer());
         let (zid, nonce) =
-            actions.with_facts(|facts| (facts.handshake.inbound_peer_zid, facts.cookie_nonce));
+            actions.with_facts(|facts| (facts.handshake.remote_peer_zid, facts.cookie_nonce));
         assert_eq!(zid, None, "a handshake fact is the transport's, and goes");
         assert_eq!(
             nonce,

@@ -5513,7 +5513,7 @@ mod rx_sn_gate_tests {
             }
             read += 1;
             let (actions, _driver) = crate::test_fixtures::recording_actions_with_params(params);
-            actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+            actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
             let mut engine = super::new_session_engine(&actions);
             engine.initialize().unwrap_or_else(|never| match never {});
             wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5569,7 +5569,7 @@ mod rx_sn_gate_tests {
 
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5622,7 +5622,7 @@ mod rx_sn_gate_tests {
 
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5726,7 +5726,7 @@ mod rx_sn_gate_tests {
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
         let zid = [0x0A; 4];
-        actions.fact_inbound_peer_zid(|slot| *slot = Some(zid.into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some(zid.into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -5821,7 +5821,7 @@ mod rx_sn_gate_tests {
 
         let (actions, _driver) =
             crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
         let mut engine = super::new_session_engine(&actions);
         engine.initialize().unwrap_or_else(|never| match never {});
         wz_runtime_tokio_test_support::drive_to_established(&mut engine);
@@ -9188,7 +9188,7 @@ mod reconnect_tx_tests {
         actions.enter_established();
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
+        actions.fact_remote_peer_zid(|slot| *slot = Some([9; 4].into()));
         #[cfg(feature = "transport-keepalive")]
         actions.link.set_keepalive_armed(true);
         actions
@@ -9222,7 +9222,7 @@ mod reconnect_tx_tests {
         );
         assert!(actions.link.fact_last_inbound_at(|slot| slot.is_none()));
         assert!(actions.fact_inbound_cookie(|slot| slot.is_none()));
-        assert!(actions.fact_inbound_peer_zid(|slot| slot.is_none()));
+        assert!(actions.fact_remote_peer_zid(|slot| slot.is_none()));
         // Session-scoped survivors.
         assert_eq!(
             actions.resolve_outbound_mapping(7).as_deref(),

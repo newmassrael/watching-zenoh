@@ -12,7 +12,7 @@
 //! pool where its datagram lies and walks a completed chain where it is staged;
 //! generic over the pool dims + runtime so the AP (32/65536) and MCU (4/4096)
 //! profiles share one ingest path. The peer ZID (the §2.3 chain key) is copied
-//! out of the session's facts (`inbound_peer_zid`) before the pool is driven,
+//! out of the session's facts (`remote_peer_zid`) before the pool is driven,
 //! so the pool's machine never runs under the facts' lock.
 
 use wz_runtime_core::TimeSource;
@@ -2002,7 +2002,7 @@ where
 {
     let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
     let peer_len = if P::LINK_KEYED {
-        actions.fact_inbound_peer_zid(|zid| {
+        actions.fact_remote_peer_zid(|zid| {
             let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
             for (to, from) in peer.iter_mut().zip(zid) {
                 *to = *from;
@@ -3820,7 +3820,7 @@ pub(crate) fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize,
     // The zid is copied out: the abort drives the slot's machine, which does not run under the
     // facts' lock. A Router that keys a link's chains by no peer takes no hold of the facts for it.
     let peer = if P::LINK_KEYED {
-        actions.fact_inbound_peer_zid(|zid_slot| *zid_slot)
+        actions.fact_remote_peer_zid(|zid_slot| *zid_slot)
     } else {
         None
     };

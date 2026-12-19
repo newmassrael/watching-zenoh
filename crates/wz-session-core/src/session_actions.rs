@@ -1162,29 +1162,15 @@ pub struct HandshakeFacts {
     /// `params.cookie` on the OpenSyn outbound, implementing the
     /// RFC §5.M echo contract on the Initiator side.
     pub inbound_cookie: Option<SessionBytes<COOKIE_MAX>>,
-    /// R86 — `zid` field captured from the most recent inbound
-    /// `InitSyn` frame (`InboundFrame::Init { is_ack: false, .. }`).
-    /// The Accepting side reads this slot inside
-    /// `send_init_ack_with_cookie` to bind the outbound cookie's
-    /// HMAC input to the peer's claimed identity per RFC §5.M
-    /// anti-amplification: `cookie = HMAC-SHA256(cookie_signing_key,
-    /// peer_zid)[..16]`. An absent slot means no InitSyn has
-    /// arrived yet (handshake hasn't started) and the action falls
-    /// back to `params.cookie` verbatim — callers that need strict
-    /// HMAC-only behavior must validate the slot before signalling
-    /// `inbound.start`. A zid by type: the parser refused an INIT whose zid
-    /// is zero ([`crate::parse_error::InboundParseError::InvalidZid`]).
-    pub inbound_peer_zid: Option<SessionZid>,
-    /// R311qh — the remote peer's zid learned at handshake, captured for the
-    /// ROUTING layer from BOTH the inbound InitSyn (Accepting side) and the
-    /// inbound InitAck (Initiating side) — the remote peer's stable network
-    /// identity, the key a peer-mesh routing graph keys faces on. Distinct from
-    /// [`inbound_peer_zid`](Self::inbound_peer_zid) by design: that slot is the
-    /// R86 Accepting-side cookie-HMAC capture (InitSyn only —
-    /// `r86_handle_inbound_init_ack_does_not_overwrite_peer_zid` forbids InitAck
-    /// touching it, to avoid cross-role confusion), whereas this slot is the
-    /// role-agnostic remote identity a face exposes once Established. Reset on
-    /// re-handshake alongside the other captured slots.
+    /// The peer's zid, off the Init of either side: the InitSyn an acceptor admits, the InitAck an
+    /// initiator does. The stable network identity a routing graph keys faces on, the key of the
+    /// chains a Router several links share rejoins, and on the accepting side the zid the next
+    /// InitAck's cookie is HMAC-bound to (RFC §5.M anti-amplification). A link admits the Init of
+    /// its own role alone (`crate::link_step`), so one slot serves both. With none, no InitSyn has
+    /// arrived, and `send_init_ack_with_cookie` answers with `params.cookie` verbatim. A zid by
+    /// type: the parser refused an INIT whose zid is zero
+    /// ([`crate::parse_error::InboundParseError::InvalidZid`]). Reset on re-handshake alongside
+    /// the other captured slots.
     pub remote_peer_zid: Option<SessionZid>,
     /// The zid of the node this session's dial was made for, or `None` for a
     /// dial made to a locator alone (decision D4 of
@@ -1246,7 +1232,7 @@ pub struct HandshakeFacts {
     /// `OpenSyn` frame (`InboundFrame::Open { is_ack: false, .. }`).
     /// Set by `handle_inbound` for the Accepting side; consumed by
     /// the `cookie_valid()` guard which re-computes the expected
-    /// HMAC-SHA256(cookie_signing_key, inbound_peer_zid)[..16] and
+    /// HMAC-SHA256(cookie_signing_key, remote_peer_zid)[..16] and
     /// compares it against this slot. RFC §5.M anti-amplification
     /// closes the loop opened by R86: R86 mints the cookie on the
     /// outbound InitAck; R89 verifies the same cookie on the
@@ -1375,7 +1361,7 @@ impl HandshakeFacts {
     ))]
     pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
         let node = self
-            .inbound_peer_zid
+            .remote_peer_zid
             .as_deref()
             .and_then(|zid| self.node_answers.of(zid));
         self.answered_node = node;
@@ -1641,7 +1627,6 @@ fact_doors! {
     #[cfg(feature = "action-trace")]
     fact_trace => trace: ActionTrace,
     fact_inbound_cookie => handshake.inbound_cookie: Option<SessionBytes<COOKIE_MAX>>,
-    fact_inbound_peer_zid => handshake.inbound_peer_zid: Option<SessionZid>,
     fact_remote_peer_zid => handshake.remote_peer_zid: Option<SessionZid>,
     fact_peer_whatami => handshake.peer_whatami: Option<u8>,
     #[cfg(feature = "session-unicast-accept")]
@@ -4321,7 +4306,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         remote_peer_zid: None::<SessionZid>,
                         peer_whatami: None::<u8>,
                         inbound_cookie: None::<SessionBytes<COOKIE_MAX>>,
-                        inbound_peer_zid: None::<SessionZid>,
                         #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
@@ -7474,10 +7458,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `io/zenoh-transport/src/unicast/establishment/cookie.rs` @ `pub(crate) zid: ZenohIdProto,`
     /// — and its acceptor holds none of them between InitAck and OpenSyn: the
     /// state `send_init_ack` consumed is gone, and `recv_open_syn` rebuilds
-    /// from the cookie. wz keeps those four facts in four slots, one of them
-    /// twice: the peer's zid is both the accept-side `inbound_peer_zid` and
-    /// the role-agnostic routing `remote_peer_zid`, and both are the same
-    /// value off the same InitSyn, so both go and both come back.
+    /// from the cookie. wz keeps those four facts in three slots, the last two
+    /// as the peer's caps, and all of them go and come back.
     ///
     /// The caps come back through the same decoder the InitSyn went through:
     /// the cookie holds the peer's advertisement as the byte it sent
@@ -7495,7 +7477,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let whatami = head.map(|h| h.peer_whatami);
         let caps = head.map(|h| PeerInitCaps::from_init_body(Some(h.sn_res), Some(h.batch_size)));
         self.with_facts(|f| {
-            f.handshake.inbound_peer_zid = zid;
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
             #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
@@ -10101,17 +10082,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return;
         }
         // The zid the read made (`InitFacts::zid`): both reads refuse an INIT whose zid is no
-        // zid, and a frame built by hand that names none records none. R311qh — it is the
-        // role-agnostic routing identity on either side, so a held face exposes its remote
-        // peer's zid whichever side opened it; R86 — on the accepting side it is also the zid the
-        // next InitAck's cookie is HMAC-bound to (RFC §5.M), a slot an InitAck never touches
-        // (`r86_handle_inbound_init_ack_does_not_overwrite_peer_zid`: cross-role confusion).
-        let zid = init.zid;
-        #[cfg(feature = "session-unicast-accept")]
-        if !init.is_ack {
-            f.handshake.inbound_peer_zid = zid;
-        }
-        f.handshake.remote_peer_zid = zid;
+        // zid, and a frame built by hand that names none records none.
+        f.handshake.remote_peer_zid = init.zid;
         // R311td — the peer's WhatAmI role (raw 2-bit wire form) alongside its zid, off either
         // Init (a face may be opened from either side); the routing boundary maps wire -> the
         // graph's API-form role. The gossip-policy prerequisite ("F1").
@@ -18705,7 +18677,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `inbound_opensyn_cookie`, `last_inbound_at`,
     /// `established_at` and the [`EstablishPhase`] (so [`Self::is_established`] reads `false` until
     /// the re-handshake completes), the armed keepalive worker and lease
-    /// monitor, the staged close reason, `inbound_peer_zid`,
+    /// monitor, the staged close reason, `remote_peer_zid`,
     /// `inbound_peer_init_caps`, the RX SN gate (`rx_sn`, re-seeded by
     /// the reopen handshake's OpenSyn/OpenAck), the open batching window
     /// (`transport-batching`), and the frame numbers of `tx` (re-seeded to
@@ -18777,7 +18749,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 {
                     f.handshake.inbound_opensyn_cookie = None;
                 }
-                f.handshake.inbound_peer_zid = None;
                 f.handshake.remote_peer_zid = None;
                 f.handshake.peer_whatami = None;
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
@@ -19984,7 +19955,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             a.stage_negotiated_patch(ExtChainRole::InitAck);
             // R86 — Accepting-side cookie binding per RFC §5.M
             // anti-amplification. If the inbound InitSyn already arrived
-            // (`inbound_peer_zid` slot populated by `handle_inbound`),
+            // (`remote_peer_zid` slot populated by `handle_inbound`),
             // mint a fresh cookie via HMAC-SHA256(cookie_signing_key,
             // nonce || peer_zid)[..16] and pass it as the encode override; the
             // cookie is now bound to the specific peer's claimed
@@ -19992,7 +19963,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // `params.cookie` verbatim if no peer_zid has been observed.
             // Cookie minted out of the slot first — `encode_init_with_role`
             // re-acquires `inbound_peer_init_caps` + the ext-chain mutex, so
-            // the `inbound_peer_zid` guard must drop before the encode call
+            // the `remote_peer_zid` guard must drop before the encode call
             // (non-reentrant per-profile mutex; 2b-① reentrancy discipline).
             //
             // R311y813 — the nonce is the second REQUIRED input, read from its
@@ -20048,7 +20019,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             };
             #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]
             let cookie_carried = {
-                let peer_zid: Option<SessionZid> = a.fact_inbound_peer_zid(|slot| *slot);
+                let peer_zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
                 let cookie_bytes: Option<Vec<u8>> = match (peer_zid, nonce) {
                     (Some(zid), Some(n)) => encode_accept_cookie(
                         a.params.cookie_signing_key.signing_key(),
@@ -20089,7 +20060,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // does, and the state below is then not released.
             #[cfg(all(feature = "accept-cookie", feature = "tx-lend-only"))]
             let cookie_carried = {
-                let zid: Option<SessionZid> = a.fact_inbound_peer_zid(|slot| *slot);
+                let zid: Option<SessionZid> = a.fact_remote_peer_zid(|slot| *slot);
                 let peer_zid: Option<&[u8]> = zid.as_deref();
                 let mut cookie_buf = [0u8; crate::accept_cookie::LENT_MINT_COOKIE_BYTES];
                 let cookie: Option<&[u8]> = match (peer_zid, nonce) {
