@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A prepared put is kept in one store in every form, read and written under one short lock, and the word-slot store is deleted.
+'''
+changes = '''
+wz-session-core and wz-capi-coop: the word-slot store of prepared puts and its seqlock read are gone; the face-places form keeps the slot store the send-lock form had. A slot's face set lies in its own place beside its way and its count of words is 32 bits, so a slot is 64 bytes as before.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3, with items 3080 and 3083 in it: nostd 0, pdef -1344, api -1392, ship -1232, static RAM +0 in all four; past item 3083 alone: pdef -64, api -112, ship -1232. A session's store is 8472 bytes for 8488, and its lock 8. Instructions of an uncontended put of the host-peer-all library, read at the step's earlier head e1f2012bfa: 3663.8 before, 3629.9 after; get and the declarations did not rise. Named tests: prepared 12/12 and 6/6 in the two lock forms, group 39/39, held 5/5, handed 15/15, searches 2/2; the two-thread search is red with the read's lock left out and red with the write's. clippy rc 0 in three forms; static gates rc 0. Main 0d886102a7 is merged after these readings (one conflict, in the head comment of filter_verdicts.rs); on the merge prepared 12/12 and 6/6, searches 2/2 and clippy wz-session-core rc 0.
+'''
+carry = '''
+The two locks of a group put have no test that is red without them. Contended puts were not timed, and the pico C ABI's tests were not run for this step.
+'''
