@@ -61,14 +61,15 @@ use wz_ext_pubsub::advanced_subscriber::{
 use wz_session_core::bounded::left_empty;
 #[cfg(feature = "advanced-lent-storage")]
 use wz_session_core::bounded::ZeroOption;
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "entity-link-table")]
 use wz_session_core::link_restriction::LinkRestriction;
-use wz_session_core::policy::HeldPayloadPieces;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
+use crate::bytes::ByteBuf;
 use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
@@ -1396,27 +1397,40 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
         crate::pubsub::hand_sample(&kept.sample.closure, view);
         return;
     }
-    // A held or recovered sample is read where its parts lie, each lent in one slice where it lies
-    // in one, a payload across several of the subscriber's chunks lent as the chain of its pieces
-    // or laid whole as `held-payload-pieces` says, every other such part laid whole, as a C sample's
-    // key, attachment and schema are each read in one slice. Not handed when the payload pools
-    // have no room for what is laid.
+    // A held or recovered sample is lent where its parts lie along the subscriber's chunks: its
+    // payload, attachment and schema each as the chain of the pieces it lies in, which a reader
+    // walks and one that needs them in one slice joins in its own call, and its key in one slice,
+    // as a C sample's key is read.
     let [keyexpr, payload, attachment, schema] = walked.parts();
-    let whole = crate::session::opening_policy().held_payload_pieces() == HeldPayloadPieces::Whole;
-    let _ = crate::bytes::lend_runs(
-        &payload,
-        [&keyexpr, &attachment, &schema],
-        whole,
-        &mut |payload, [keyexpr, attachment, schema]| {
-            let view = walked.view_over(
-                keyexpr,
-                payload.flat().unwrap_or_default(),
-                attachment,
-                schema,
-            );
-            crate::pubsub::hand_sample_over(&kept.sample.closure, &view, payload);
-        },
+    let mut room = [0u8; wz_session_core::caps::MAX_KEYEXPR_BYTES];
+    let Some(keyexpr) = key_in(&keyexpr, &mut room) else {
+        return;
+    };
+    // SAFETY: each run is this frame's, over the walked sample's chunks, which outlive the
+    // payloads lent over them, let go as this returns.
+    let lent = [&payload, &attachment, &schema].map(|run| unsafe { ByteBuf::lent_run(run) });
+    let [payload, attachment, schema] = &lent;
+    let view = walked.view_over(
+        keyexpr,
+        payload.flat().unwrap_or_default(),
+        attachment.flat().unwrap_or_default(),
+        schema.flat().unwrap_or_default(),
     );
+    crate::pubsub::hand_sample_over(&kept.sample.closure, &view, [payload, attachment, schema]);
+}
+
+/// The key `run` lends, in one slice: where it lies, or copied out of the pieces it lies in into
+/// `room`, which holds the longest key a session stores and so every key the hold-back keeps
+/// (`wz_ext_pubsub`'s `Held::place`). `None` for a key longer than `room`, which it never
+/// keeps. Out of line: the one copy of a held sample's key.
+#[inline(never)]
+fn key_in<'a>(run: &'a RunRef<'_>, room: &'a mut [u8]) -> Option<&'a [u8]> {
+    if let Some(key) = run.flat() {
+        return Some(key);
+    }
+    let into = room.get_mut(..run.len())?;
+    run.copy_into(into);
+    Some(into)
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the

@@ -651,6 +651,32 @@ and `evict_oldest` over the old `handle_drop` and `callback_dropped`), the slot'
 claim (+130, the `z_*_clone` and `take_from_loaned` doors and the copies above), and 24 of unwind
 tables.
 
+#### PA-4e: a session's own pieces lent unflattened (owner, 2026-12-19)
+
+Replaces the PA-4c design (a region of scratch blocks per entity, rejected on its flash). A sample
+the session holds in pieces of its own store, an advanced subscriber's held or recovered sample and
+a reply its own cache answers out of its chunks, is lent to the callback as those pieces: its
+payload, attachment and schema each a payload of the chain of pieces it lies in
+(`ByteBuf::lent_run`), nothing laid whole for the call. The marshal binds the attachment's and
+the encoding's views over them before the call (`SampleMarshal::bind_lent`); the encoding's state
+keeps its schema as a lent payload's words (`EncodingState::schema`). A contiguous copy is made
+only in the program's own call, and its failure is that call's return: `z_bytes_to_slice`, a
+clone or keep (`SampleParts::write_kept` lays each part whole), `z_encoding_to_string`,
+`z_encoding_clone` and `zext_publisher_set_metadata` (the schema joined, -78 without room);
+`z_encoding_equals` compares the pieces where they lie; `z_bytes_get_contiguous_view` and
+`zext_encoding_get_parts` refuse a part in pieces with `Z_EINVAL`, as they name one place. The
+key, which `z_loaned_keyexpr_t` reads in one slice, is copied out of its pieces into a frame
+buffer of `MAX_KEYEXPR_BYTES` where it lies across chunks (`advanced::key_in`, the only copy, out
+of line); the hold-back keeps no key past that limit (`Held::place`), as it keeps no sample past
+its chunks. zenoh-pico holds none of these in pieces, so its readers have no body for them.
+
+Deleted: `bytes::lend_runs` and `read_part` (the one flattening body, a block of the arena taken
+on the session's thread for every held sample and cached reply), `get::lend_parts` and
+`hand_whole`, the advanced subscriber's closure over `lend_runs`; and, in its own last commit, the
+policy `held-payload-pieces`, which has no meaning left. Tests: a reply lent walked lends each part
+in its pieces, joined, compared, cloned, rendered and kept whole (`get`); a held sample handed
+over chains the same (`pubsub`); a key past the session's limit is not held (`held`).
+
 ### 5.5 PA-5: one limit
 
 `HELD_PAYLOAD_BYTES` (default 137,024) replaces the five limits of section 4 in Kconfig,
