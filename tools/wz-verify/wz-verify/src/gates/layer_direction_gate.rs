@@ -81,8 +81,9 @@ const ABOVE_CORE: [(&str, &str); 5] = [
 /// The crates below the core (rule 9) and the workspace members each may depend on.
 const BELOW_CORE: [(&str, &[&str]); 2] = [
     ("wz-platform", &["wz-host-sync"]),
-    // The one body of every global heap block: built on the allocator trait alone.
-    ("wz-heap", &["wz-runtime-core"]),
+    // The one body of every global heap block: built on the allocator trait alone, and on the
+    // model checker's atomics where its tests search a shared free list's orders (`model`).
+    ("wz-heap", &["wz-host-sync", "wz-runtime-core"]),
 ];
 
 /// The members a crate below the core may use in its tests alone: the host's test fixtures, which
