@@ -61,16 +61,6 @@
           "why": "the slot map's core: a slot found by its place and generation, one body for every table"
         },
         {
-          "helper": "<wz_session_core::slot_map::Core>::take_free",
-          "count": 1,
-          "why": "the slot map's core: a free slot taken, one body for every table"
-        },
-        {
-          "helper": "<wz_session_core::slot_map::Core>::retire",
-          "count": 1,
-          "why": "the slot map's core: a row removed or retired, one body for every table"
-        },
-        {
           "helper": "<wz_session_core::slot_map::RawSlots>::take",
           "count": 1,
           "why": "a slot taken apart from its rows' type, one body for every row type"
@@ -81,19 +71,14 @@
           "why": "a slot let go of apart from its rows' type, one body for every row type"
         },
         {
-          "helper": "wz_session_core::slot_map::grow_lent_slot",
+          "helper": "<wz_session_core::slot_map::ChainSlots>::take",
           "count": 1,
-          "why": "a lent table grown by a free slot by its rows' stride, one body for every row type (002c82aa54)"
+          "why": "a chain's slot taken, one added first where none is free, one body for every row type"
         },
         {
-          "helper": "wz_session_core::slot_map::grow_region_slot",
+          "helper": "wz_session_core::slot_map::take_span_slot",
           "count": 1,
-          "why": "a region's table grown by a free slot by its rows' stride, one body for every row type (002c82aa54)"
-        },
-        {
-          "helper": "wz_session_core::slot_map::add_free_span_slot",
-          "count": 1,
-          "why": "a table over span columns grown by a free slot, one body for every row type (002c82aa54)"
+          "why": "a slot of a table over span columns taken, one added first where none is free, one body for every row type"
         },
         {
           "helper": "wz_session_core::bounded::take_row_erased",
@@ -380,16 +365,6 @@
           "why": "the slot map's core: a slot found by its place and generation, one body for every table"
         },
         {
-          "helper": "<wz_session_core::slot_map::Core>::take_free",
-          "count": 1,
-          "why": "the slot map's core: a free slot taken, one body for every table"
-        },
-        {
-          "helper": "<wz_session_core::slot_map::Core>::retire",
-          "count": 1,
-          "why": "the slot map's core: a row removed or retired, one body for every table"
-        },
-        {
           "helper": "<wz_session_core::slot_map::RawSlots>::take",
           "count": 1,
           "why": "a slot taken apart from its rows' type, one body for every row type"
@@ -400,14 +375,9 @@
           "why": "a slot let go of apart from its rows' type, one body for every row type"
         },
         {
-          "helper": "wz_session_core::slot_map::grow_region_slot",
+          "helper": "wz_session_core::slot_map::take_span_slot",
           "count": 1,
-          "why": "a region's table grown by a free slot by its rows' stride, one body for every row type (002c82aa54)"
-        },
-        {
-          "helper": "wz_session_core::slot_map::add_free_span_slot",
-          "count": 1,
-          "why": "a table over span columns grown by a free slot, one body for every row type (002c82aa54)"
+          "why": "a slot of a table over span columns taken, one added first where none is free, one body for every row type"
         },
         {
           "helper": "wz_session_core::bounded::take_row_erased",

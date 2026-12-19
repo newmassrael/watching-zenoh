@@ -1755,6 +1755,8 @@ impl UnicastLink {
     /// wait of the open's retry while it lasts; then a wait counted from `now_us` when the
     /// session dials again, and its end otherwise, or the life's rest where the session goes on
     /// without it. A taken face walks nowhere: it goes; an added one goes once its retry is over.
+    // Out of line: `Self::walk_on` and a dial refused for its task each inlined the walk whole.
+    #[inline(never)]
     fn walk(&mut self, row: usize, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         let role = self.data.role;
         if role == LinkRole::Taken {
@@ -1841,8 +1843,8 @@ impl UnicastLink {
     }
 
     /// The event that takes the walk on past the endpoint dialled now ([`Self::walk`]). Out of
-    /// line: six arms of [`Self::input`] walk on, and each would otherwise carry its own copy
-    /// of the walk, which only a dial, a handshake or a stand-by that ended runs.
+    /// line: six arms of [`Self::input`] walk on, and each would otherwise read the row and
+    /// count it on itself.
     #[inline(never)]
     fn walk_on(&mut self, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         // Only a row below `endpoints`, itself a `usize`, is dialled, so the next one never
