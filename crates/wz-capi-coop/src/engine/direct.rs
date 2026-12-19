@@ -2535,14 +2535,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.read_owed(now_us)
     }
 
-    // A step made under the lock keeps its hold past the take.
-    #[cfg(feature = "threads")]
+    // A step made under the lock keeps its hold past the take. Without threads no other thread
+    // reaches the session, so the step takes no lock (`Self::held` is not there) and a take of units
+    // has no hold to keep between its records or to let go of at its end.
     fn takes_units(&mut self, begun: bool) {
-        self.in_take = begun;
-        #[cfg(not(wz_one_lock))]
-        if !begun {
-            self.let_go();
+        #[cfg(feature = "threads")]
+        {
+            self.in_take = begun;
+            #[cfg(not(wz_one_lock))]
+            if !begun {
+                self.let_go();
+            }
         }
+        #[cfg(not(feature = "threads"))]
+        let _ = begun;
     }
 }
 
