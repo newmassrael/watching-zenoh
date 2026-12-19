@@ -9,7 +9,9 @@
 //! the ones of its host, in one place. On a host (`os-host`) they are `wz-runtime-posix`'s, the process's sockets and clocks (on Windows its
 //! `windows` module's, Winsock and the system's counter, generator and time); in a Zephyr image
 //! (`os-zephyr`) they are `wz-runtime-zephyr`'s, the kernel's own sockets, its
-//! tick, and the board's random source and wall clock. A build that names both keeps the host's, as the platform exports' host layer does
+//! tick, and the board's random source and wall clock; in a FreeRTOS image over lwIP (`os-lwip`)
+//! they are lwIP's sockets (`wz-link-lwip`) and `wz-runtime-freertos`'s tick, random source and
+//! wall clock. A build that names both keeps the host's, as the platform exports' host layer does
 //! (`os`). Both stacks dial `udp/` and `tcp/` and bind on every interface of the node, so a config
 //! reads the same on either; a `tls/` dial is the host's (`tls-mbedtls`), which an image refuses as
 //! a stack without a secure channel does.
@@ -301,6 +303,121 @@ mod zephyr_host {
     pub(crate) type Datagram = wz_runtime_zephyr::net::ZephyrUdpSocket;
 }
 
+// lwIP's raw API in one context (`NO_SYS=1`, `wz-link-lwip`) on FreeRTOS: the arm of one thread,
+// with no read task, as lwIP under `NO_SYS` is called from one context only. An RTOS arm, whose
+// calls into lwIP would take lwIP's core lock, needs an lwIP built with its own thread, which no
+// port of `lwip-sys` is.
+#[cfg(all(
+    feature = "os-lwip",
+    not(any(feature = "os-host", feature = "os-zephyr"))
+))]
+mod lwip_host {
+    use wz_link_lwip::LwipLink;
+
+    /// The kernel's tick rate, `configTICK_RATE_HZ` of the FreeRTOS images this tree builds
+    /// (`deploy/mcu-freertos-demo/FreeRTOSConfig.h`, `crates/freertos-sys/port/cross-test`).
+    const TICK_HZ: u32 = 1000;
+
+    /// The receive buffer of a `tcp/` connection, which `LwipTcpSocket::connect` refuses below the
+    /// receive window lwIP advertises: above the window of every port of `lwip-sys` (two segments
+    /// of 1460 in `port/cross-test-tcp/lwipopts.h`).
+    #[cfg(feature = "link-tcp")]
+    const TCP_RX: usize = 4096;
+
+    /// lwIP's sockets as the session's links: its datagram socket where the build has pico's
+    /// unicast UDP link (`link-udp`) and its stream's dial where it has pico's TCP link
+    /// (`link-tcp`), each refused as unsupported where it has not.
+    pub(crate) type Links = wz_capi_coop::ip_links::IpLinks<
+        Datagrams,
+        TcpDial,
+        wz_capi_coop::ip_links::NoDial,
+        wz_capi_coop::ip_links::NoGroups,
+        wz_capi_coop::LinkCount,
+    >;
+    /// [`Links`] as the host makes them, before they are counted as the engine's sessions count
+    /// the parts of a link (`wz_capi_coop::LinkCount`).
+    type Made = wz_capi_coop::ip_links::IpLinks<Datagrams, TcpDial>;
+    /// The socket of the session's `udp/` links: none in a build without `link-udp`.
+    #[cfg(feature = "link-udp")]
+    type Datagrams = wz_link_lwip::datagram::LwipDatagram<&'static LwipLink>;
+    #[cfg(not(feature = "link-udp"))]
+    type Datagrams = wz_capi_coop::ip_links::NoDatagramOf<
+        wz_link_lwip::datagram::LwipDatagram<&'static LwipLink>,
+    >;
+    /// lwIP's TCP connect as the session's `tcp/` dial: no stream dial without `link-tcp`.
+    #[cfg(feature = "link-tcp")]
+    type TcpDial = wz_link_lwip::stream::LwipTcpDial<&'static LwipLink, TCP_RX>;
+    #[cfg(not(feature = "link-tcp"))]
+    type TcpDial = wz_capi_coop::ip_links::NoDial;
+    /// The kernel's tick count.
+    pub(crate) type Clock = wz_runtime_freertos::FreertosClock<TICK_HZ>;
+    /// The board's random source (`xApplicationGetRandomNumber`), which zenoh-pico's FreeRTOS
+    /// backend reads.
+    pub(crate) type Entropy = wz_runtime_freertos::FreertosEntropy;
+    /// The board's wall clock (`wzApplicationGetTimeSinceEpoch`).
+    pub(crate) type Epoch = wz_runtime_freertos::FreertosEpoch;
+
+    /// The one lwIP stack of the image: brought up by the first call, the image's or this one's,
+    /// and the same handle at every later call (`LwipLink::init_static`).
+    fn stack() -> &'static LwipLink {
+        LwipLink::init_static()
+    }
+
+    /// Links bound on every interface of the node, each socket's end named by the address lwIP
+    /// routes its peer from, whose `tcp/` dial is lwIP's stream, its connections kept alive as
+    /// the session's `policy` states `tcp-keepalive`.
+    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        made(tcp_dial(policy))
+            .binding_interfaces(policy.udp_interface_bind())
+            .counted_by::<wz_capi_coop::LinkCount>()
+    }
+
+    /// The links over `dial`, whose datagram sockets are bound in lwIP's one stack.
+    #[cfg(feature = "link-udp")]
+    fn made(dial: TcpDial) -> Made {
+        Made::in_net(
+            wz_link_lwip::links::LwipLinks::new(stack()),
+            core::net::Ipv4Addr::UNSPECIFIED,
+            dial,
+        )
+    }
+
+    /// The links over `dial`, with no datagram socket to bind.
+    #[cfg(not(feature = "link-udp"))]
+    fn made(dial: TcpDial) -> Made {
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
+    }
+
+    /// lwIP's `tcp/` dial, its connections kept alive as the session's `tcp-keepalive` states.
+    #[cfg(feature = "link-tcp")]
+    fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        wz_link_lwip::stream::LwipTcpDial::new(stack()).keeping_alive(policy.tcp_keepalive())
+    }
+
+    /// No stream dial in a build without `link-tcp`, and so nothing to keep alive.
+    #[cfg(not(feature = "link-tcp"))]
+    fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        wz_capi_coop::ip_links::NoDial
+    }
+
+    pub(crate) fn clock() -> Clock {
+        wz_runtime_freertos::FreertosClock::<TICK_HZ>
+    }
+
+    pub(crate) fn entropy() -> Entropy {
+        wz_runtime_freertos::FreertosEntropy
+    }
+
+    pub(crate) fn epoch() -> Epoch {
+        wz_runtime_freertos::FreertosEpoch
+    }
+}
+
+#[cfg(all(
+    feature = "os-lwip",
+    not(any(feature = "os-host", feature = "os-zephyr"))
+))]
+pub(crate) use lwip_host::*;
 #[cfg(feature = "os-host")]
 pub(crate) use os_host::*;
 #[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]

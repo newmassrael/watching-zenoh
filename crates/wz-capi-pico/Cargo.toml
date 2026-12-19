@@ -49,13 +49,16 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # up the image and `multi-thread`, and every other set gives it up. A library has one `tls/` link
 # (`src/lib.rs`): the host's set takes rustls (`transport-link-tls`), the host's own channel, and the
 # arm of one thread takes Mbed TLS (`tls-mbedtls`), so each channel is built by one set. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
+# `os-lwip` is in no set either: its build has no host layer under the platform exports yet
+# (`src/os/mod.rs`), so every set gives it up.
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk", "link-tls-psk-legacy-suite", "link-dtls"] },
-    { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
+    { name = "host", except = ["os-zephyr", "os-lwip", "single-thread", "tls-mbedtls", "link-tls-psk", "link-tls-psk-legacy-suite", "link-dtls"] },
+    { name = "host-single-thread", except = ["os-zephyr", "os-lwip", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
+        "os-lwip",
         "single-thread",
         "scout",
         "peer",
@@ -153,6 +156,26 @@ default = [
 os-zephyr = [
     "dep:wz-capi-coop",
     "dep:wz-runtime-zephyr",
+    # zenoh-pico's put, delete and publisher write the Push.
+    "wz-capi-coop/push",
+    # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
+    "wz-capi-coop/request-put-del",
+    "wz-capi-coop/c-library-form",
+    "wz-session-core/no_std",
+]
+# `os-lwip`: the library in a FreeRTOS image over lwIP's raw API in one context (`NO_SYS=1`): the
+# cooperative engine over lwIP's sockets (`wz-link-lwip`'s port, in the engine's heap form) and
+# FreeRTOS's tick, the board's random source and wall clock (`wz-runtime-freertos`,
+# `src/coop_host.rs`). lwIP under `NO_SYS` is called from one context, so the library is the arm
+# of one thread (`single-thread`), refused beside `multi-thread` (`src/lib.rs`). Its host layer
+# under the platform exports (`src/os/mod.rs`) is not written yet, so a build of it is refused there
+# by name.
+os-lwip = [
+    "dep:wz-capi-coop",
+    "dep:wz-link-lwip",
+    "dep:wz-runtime-freertos",
+    "wz-link-lwip/coop",
+    "wz-link-lwip/alloc",
     # zenoh-pico's put, delete and publisher write the Push.
     "wz-capi-coop/push",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
@@ -315,7 +338,7 @@ link-udp = []
 # engine's links name no stream dial, and a build whose links open no stream at all holds each
 # link's transmit slots within UDP's link MTU (`wz-capi-coop`'s `PlanShape::over`). A `tls/`
 # link runs over the same connections, so the `tls/` link turns it on.
-link-tcp = []
+link-tcp = ["wz-link-lwip?/tcp"]
 # `scout` (`Z_FEATURE_SCOUTING`): `z_scout`, the one-shot survey of the group, and the readers
 # of a hello's fields (every build has the hello's own doors, `src/hello.rs`), and the lookup
 # `z_open` runs when its config names no locator, which the engine's dial walk runs (`wz-capi-coop`'s `lookup-walk`), on the window's
@@ -1956,6 +1979,7 @@ pinning-lock = [
     "link-history-gate",
     "os-zephyr",
     "os-host",
+    "os-lwip",
     "peer",
     "peer-slots",
     "query-request-id",
@@ -2397,6 +2421,10 @@ wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-features = false, features = [
     "alloc",
 ] }
+# The cooperative engine's host in a FreeRTOS image over lwIP (`os-lwip`): lwIP's sockets as the
+# session's links, and the kernel's tick, the board's random source and wall clock.
+wz-link-lwip = { path = "../wz-link-lwip", optional = true }
+wz-runtime-freertos = { path = "../wz-runtime-freertos", optional = true }
 # The session core's own types (key expression canon and matching, QoS, locality, samples, the
 # sinks), named where they live and not through an engine's re-exports of them: the ABI layer
 # knows no engine, and the engine this crate drives is a selection

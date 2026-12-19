@@ -153,6 +153,16 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("deploy/zephyr-capi-pico/rust/Cargo.toml", '"os-zephyr"'),
         ),
     ),
+    ("wz-capi-pico", "os-lwip"): Exemption(
+        "gap",
+        "the library of a FreeRTOS image over lwIP, which a host cannot link and whose host layer "
+        "under the platform exports is not written: src/os/mod.rs refuses every build of it by "
+        "name, so no leg can turn it on until that layer is",
+        (
+            ("crates/wz-capi-pico/Cargo.toml", "os-lwip = ["),
+            ("crates/wz-capi-pico/src/os/mod.rs", "any other system needs src/os/<host>.rs"),
+        ),
+    ),
     ("wz-capi-pico", "transport-qos"): Exemption(
         "forward",
         "the engine's QoS transport, the cooperative engine's feature of the same name, which only a "
