@@ -1,0 +1,14 @@
+title = "one read, step 2f: the session's entries of a read's wait kept in its rows"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-6"
+change = "I4e9157e8821b97c82084400fb1a12cd6bc1d0c56"
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+# Measured over step 2e (nostd, pdef, api, ship): flash -16, -512, -1528, -1096; RAM +0; the session
+# block 14,912 to 14,880 bytes, its size before step 2e. The bound a probe measured for the whole of
+# the wait, no group, port, dial or lock left in it: -3,256 in the api.
+deletes = ["Session::own_wait", "Timing::dues", "Dues", "DueInputs::ports"]
+after = ["one-drive-2e"]

@@ -943,14 +943,19 @@ new one, no RAM grown.
    (`face_entries`). Deletes `pass_wait_due` and the wait's second walk. 2e: a session whose
    config names no port and no scouting socket gives a wait no entry of its own but a dial's
    answer, which that walk reads off the rows, so a quiet read waits with no take of the
-   session's lock, its bound and its wake fixed at the open (`Session::own_wait`). Both waits end in the one
-   tail of `seat_wait`. A listening
-   session's wait keeps its one take, for its ports' entries.
+   session's lock. 2f: every session's entries (its ports', its scouting socket's and its wake's)
+   stay in the rows from one wait to the next (`ReaderOwn::kept_ms`), so a listening session's
+   quiet wait takes no lock either. They are put anew after each turn of the session, which every
+   move of the links owes, and after a pass that lent a row, whose reader settles the session off
+   the seat; a session that joins groups, or whose dial or port is asked at each step, keeps none.
+   The wait's due is the word the last hold left. Deletes `Session::own_wait`, which 2e added,
+   `Timing::dues` with `Dues`, and the due's reading of the ports. The whole wait with no group,
+   port, dial or lock in it measured -3,256 B in the api: the most any step of this body gives.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
    step that moved, the life's time, the open owed, a placing left, a dial owed), at the site
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed
    process; the life's next due is written into the row's due word in the same step and read by
-   the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test, `Timing::dues`.
+   the one wait. Deletes `Session::look`, `look_input`, `row_turn`'s look test.
    This takes the two steps `docs/size/steps/look-by-events.md` (RD-1-P2)
    left after its first.
 4. **The group as a row.** A group's row is stepped by `walk` and told by the carry, as a
