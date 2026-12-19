@@ -12631,6 +12631,22 @@
       "carry_forward_bullets": [
         "in the same leg: two sessions that fill each other's stream (every form), and a final held in its row (every form), are separate clusters taken next"
       ]
+    },
+    "Round 6499": {
+      "decision_summary": "Non-default forms of wz-session-core stopped compiling where changes reached tests or helpers only those forms build: a push part's value became a run, a QoS type moved module, a peer-close answer and a backoff constant kept a cfg narrower than their callers, the session core's peer moved behind a kernel accessor, and a moved limit left a selection line in a bundle test. Each now names what the change left; the bundle tests' helper steps the machine to established and seeds its gate, as a frame needs since the unit is read as the machine's stage.",
+      "changes_bullets": [
+        "wz-session-core tests and cfgs: bundle_tests, session_tables tests, session_actions, link_life"
+      ],
+      "verification_bullets": [
+        "cargo check --all-targets in the five failing forms: red on main, clean on the fix; clippy -D warnings in each and the default; the named tests of the touched modules pass",
+        "nondefault legs, prose feature and facade forward gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "the rx-in-place variant of one form runs tests no leg names"
+      ]
     }
   },
   "inventory_entries": {
