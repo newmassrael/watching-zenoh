@@ -45,12 +45,14 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | small fn-pointer structs, slice tables | 400 | ~30 | read with the step that owns each | 0 | RL-2, RL-5 |
 | panic `Location`s | 72 | 3 | kept: the compiler's | 72 | - |
 
-Writable statics:
+Writable statics: out of RL's scope. They hold no relocation, and the static RAM of the library
+is a cell it wins against the reference already; moving either to the heap would trade that for
+heap at open, which the owner's ruling sets at zero.
 
 | item | RAM B | replaced by | after | step |
 |---|---:|---|---:|---|
-| `wz_capi_coop::engine::owners::PROCESS` (`OwnerPool`) | 1,552 | the pool made at the first open and reached through one word (3.8) | 8 | RL-6 |
-| `wz_node_time::instruments::PROCESS` | 200 | read in 3.8: kept only where the C ABI's contract names a process-wide instrument | 8 or 200 | RL-6 |
+| `wz_capi_coop::engine::owners::PROCESS` (`OwnerPool`) | 1,552 | kept: out of RL's scope, static RAM is a winning cell | 1,552 | - |
+| `wz_node_time::instruments::PROCESS` | 200 | kept: out of RL's scope; its contract is the one owner every ABI of the process opens | 200 | - |
 
 ## 3. The structures
 
@@ -88,7 +90,7 @@ RL-2a moves the engine's closures that the library's symbols show behind a vtabl
 other lane's files hold: the face table's walks (`FaceSets::each`, `each_retracting`,
 `OtherSets::any`), a group's answer sink (`GroupPush::answer`) and a put's leg
 (`Session::walk_lent_legs`). Left for the steps that own their seams: the datagram socket's
-`lend_recv` (RL-3, with the socket tables), the owners' pool's `reach` and `made` (RL-6), the
+`lend_recv` (RL-3, with the socket tables), the owners' pool's `reach` and `made` (with the pool's own calls), the
 codec runtime's `RunWalk::each` (RL-7, asked of the code generator), the criterion of a
 declaration's own half (`&dyn Fn(&Criterion)`, one table across many signatures), and a thread's
 body, which `std::thread` boxes itself.
@@ -147,15 +149,11 @@ generator writes it. The ask to the generator's owner: lay both inline in the ad
 identities are at most a few, the rules one per chain), so the generated static holds no address.
 No wz body changes for it here.
 
-### 3.8 Process-wide state (RL-6)
+### 3.8 Process-wide state (RL-6, withdrawn)
 
-Owner ruling 2026-12-19: one engine, allocation only at open; process-wide state belongs in the
-open-time context unless the C ABI's contract requires a process static. The owner pool is shared
-by every session of the process by design (one receive pool, as upstream's receive runtime); it is
-made at the first open and reached through one word, its width the program named kept as a word
-beside it, so a library no program opens holds 16 B. The instruments are opened by a door of
-their own, before any session; whether that door's contract names a process-wide instrument is
-read in the step, and cited there, before it is moved.
+Out of RL's scope: `.bss` holds no relocation, the library's static RAM wins against the
+reference, and a pool made at a first reach would be heap the owner's ruling (allocation only at
+open, heap at open zero) does not take. The owner pool and the instruments stay process statics.
 
 ## 4. What does not change
 
@@ -168,7 +166,7 @@ removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`,
 
 Steps land as they are ready, each with its tests green, its measured deltas in its register row,
 and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-3, RL-4, RL-5,
-RL-6, RL-8; RL-7 when the generator moves. The coordinator measures the shared library's sections
+RL-8; RL-7 when the generator moves. The coordinator measures the shared library's sections
 at each tip. The replacement is judged when finished: `.data.rel.ro` and `.rela.dyn` of wz's own
 share at zenoh-pico's level, static RAM not grown at any step, no table form kept beside its
 replacement.

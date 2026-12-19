@@ -12,3 +12,7 @@ after = ["RL-1"]
 # it holds the key's byte, the names are one text, and the four readers are calls in a match.
 estimate = [300, 1200]
 deletes = ["KeyRow", "LinkKey::reader"]
+measured = ["nostd=+16", "pdef=+16", "api=-28", "ship=-304"]
+# Measured at 8d69484e32 against RL-1's 50e6512ab1 (size-verdict against 13619cd1a8, less RL-1's):
+# RAM +0 on each image; api data.rel.ro -96, rodata +20, text +48; ship rodata -544, text +240;
+# nostd and pdef text +16 (the reader of a name).
