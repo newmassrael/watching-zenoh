@@ -1537,7 +1537,6 @@
         "wz-capi-pico::bytes::Block",
         "wz-capi-pico::bytes::ByteBuf",
         "wz-capi-pico::bytes::Flat",
-        "wz-capi-pico::encoding::ConstantState",
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
         "wz-capi-pico::get::ReplyParts",
