@@ -13,7 +13,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
 use super::sim::{each_seed, Sim, STAND_IN_AT};
-use super::{config, open_with, open_with_result, CatchAll, Router, Stages, LOOPBACK};
+use super::{config, open_with, open_with_result, CatchAll, Command, Router, Stages, LOOPBACK};
 use crate::{
     CoopConfig, DialSet, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry,
     Refusal,
@@ -202,6 +202,61 @@ fn an_endpoint_refused_at_once_leaves_its_place_to_the_next() {
             "CONTROL: seed {seed:#x}: the second endpoint was dialled"
         );
         assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
+/// An endpoint given its place once is not given one again: with no retry, the endpoint that
+/// refused its dial and the one whose node closed its link are dialled no more while the session
+/// steps on with a place free, so the places endpoints take of those a link taken off a port may
+/// have are no more than the endpoints. CONTROL: both were dialled. Turned red by a walk that
+/// begins again once it gave each endpoint a place (`Besides::seated`).
+#[test]
+fn an_endpoint_given_its_place_once_is_not_dialled_again_when_a_place_comes_free() {
+    /// Where nothing listens, whose dial the network refuses as it begins.
+    const NOBODY_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 7447);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let third = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                dial_set: DialSet::Every,
+                whatami: WhatAmI::Peer,
+                max_faces: 1,
+                ..config
+            })
+            .dial(vec![
+                format!("udp/{STAND_IN_AT}"),
+                format!("tcp/{NOBODY_AT}"),
+                format!("udp/{SECOND_AT}"),
+            ]);
+        let engine = sim.open_ip(config);
+        assert_eq!(
+            engine.faces_up(),
+            2,
+            "CONTROL: seed {seed:#x}: the place went on to the third endpoint"
+        );
+        third.send(Command::Close);
+        sim.steps_until(&engine, 0, "the third endpoint's face to go", || {
+            engine.faces_up() == 1
+        });
+        let dialled = [NOBODY_AT, SECOND_AT].map(|at| sim.addressed_to(at));
+        assert!(
+            dialled.iter().all(|sent| *sent > 0),
+            "CONTROL: seed {seed:#x}: both were dialled"
+        );
+        let mut steps = 0;
+        sim.steps_with_time(&engine, 10, "the session to step on", || {
+            steps += 1;
+            steps > 50
+        });
+        assert_eq!(
+            [NOBODY_AT, SECOND_AT].map(|at| sim.addressed_to(at)),
+            dialled,
+            "seed {seed:#x}: an endpoint was dialled again"
+        );
+        assert_eq!(engine.faces_up(), 1, "seed {seed:#x}");
     });
 }
 
