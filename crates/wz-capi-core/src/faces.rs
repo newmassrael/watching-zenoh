@@ -529,7 +529,7 @@ struct FilterEntry {
     held: Option<KeyexprHandle>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the entries move.
-    words: Box<wz_capi_port::FilterWords>,
+    words: Box<wz_session_core::session_tables::FilterWords>,
     /// The schema the filter's entity was declared with, as given
     /// ([`SharedSession::keep_write_filter_schema`]).
     schema: Option<Box<[u8]>>,
@@ -8182,7 +8182,7 @@ impl SharedSession {
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let keyexpr: Arc<str> = Arc::from(keyexpr);
-        let words = Box::new(wz_capi_port::FilterWords::new());
+        let words = Box::new(wz_session_core::session_tables::FilterWords::new());
         // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer.
         unsafe { lend_entry_key(&guard.tables, words.key_loan(), &keyexpr, [held, None]) };
         guard.filters.push(FilterEntry {
@@ -8225,39 +8225,16 @@ impl SharedSession {
         }
     }
 
-    /// The words the ABI keeps beside the entity holding write filter `id`
-    /// ([`wz_capi_port::FilterWords`]), read where the entry's box keeps them: the loan of the
-    /// entity's key, then its facts. `None` when no filter is `id`.
-    fn filter_words<T>(
-        &self,
-        id: FilterId,
-        read: impl FnOnce(&wz_capi_port::FilterWords) -> T,
-    ) -> Option<T> {
-        let guard = self.lock();
-        guard
-            .filters
-            .iter()
-            .find(|e| e.id == id)
-            .map(|entry| read(&entry.words))
-    }
-
     /// The words of the loan of the key of the entity holding write filter `id`, where the
-    /// entry's box keeps them; `None` when no filter is `id`.
+    /// entry's box keeps them, the facts the ABI keeps of the entity beside them
+    /// ([`wz_session_core::session_tables::FilterWords`]); `None` when no filter is `id`.
     pub(crate) fn filter_key_loan(
         &self,
         id: FilterId,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        self.filter_words(id, wz_capi_port::FilterWords::loan)
-    }
-
-    /// The words of the facts the ABI keeps of the entity holding write filter `id`, where the
-    /// entry's box keeps them; `None` when no filter is `id`.
-    pub(crate) fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.filter_words(id, wz_capi_port::FilterWords::facts)
+        let guard = self.lock();
+        let entry = guard.filters.iter().find(|e| e.id == id)?;
+        Some(entry.words.loan())
     }
 
     /// The schema the entity holding write filter `id` was declared with, where the entry's box
@@ -9660,8 +9637,6 @@ mod matching_aggregate_tests {
     /// (`lent`) or shared between filters (`loan`), or words answered past the filter (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
-        use wz_session_core::session_tables::FILTER_FACTS_WORDS;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             test_zid(),
@@ -9694,8 +9669,6 @@ mod matching_aggregate_tests {
         );
         let loan =
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter).expect("the filter's words");
-        let facts =
-            wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
             assert_eq!(
@@ -9705,8 +9678,8 @@ mod matching_aggregate_tests {
             );
             assert_eq!((*loan.as_ptr())[3], 0, "the owner's word left to the ABI");
             assert_eq!(
-                *facts.as_ptr(),
-                [0; FILTER_FACTS_WORDS],
+                wz_session_core::session_tables::FilterFacts::beside_loan(loan).entity(),
+                0,
                 "zero when declared"
             );
         }
@@ -9718,11 +9691,6 @@ mod matching_aggregate_tests {
         wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
-            None,
-            "gone"
-        );
-        assert_eq!(
-            wz_capi_port::SessionApi::filter_facts(&shared, filter),
             None,
             "gone"
         );

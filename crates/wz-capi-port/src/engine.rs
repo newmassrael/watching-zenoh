@@ -465,21 +465,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// filter's record: the engine lends the key in them as it makes the record, the ABI writes its
-    /// own word, and they lie at one address while the filter stands.
+    /// own word, and they lie at one address while the filter stands, the entity's facts beside
+    /// them ([`FilterFacts::beside_loan`](wz_session_core::session_tables::FilterFacts::beside_loan)).
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
         id: FilterId,
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
-
-    /// The words the ABI keeps of the entity holding write filter `id`
-    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. `None` as [`Self::filter_key_loan`] answers none.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
 
     /// The schema the entity holding write filter `id` was declared with
     /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
@@ -1298,7 +1290,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// overrides it, as it does [`Self::declare_entity`].
     ///
     /// Before it answers, the filter's record keeps the entity's id in its facts
-    /// ([`SessionApi::filter_facts`]) and its plain way where the request states one and a
+    /// ([`wz_session_core::session_tables::FilterFacts`]) and its plain way where the request states one and a
     /// declaration names the key ([`SessionApi::keep_write_filter_plain`]); the answer names the
     /// words the door writes the loan of the key in ([`SessionApi::filter_key_loan`]). A filter
     /// whose record lends no key or no words refuses the entity as a closed session's
@@ -1429,53 +1421,6 @@ impl TokenState {
             Some(slot) => self.told |= 1u64 << slot.get(),
             None => self.told_unnamed = true,
         }
-    }
-}
-
-/// The words an engine that keeps its write filters' records apart from a table of rows keeps for
-/// one filter's entity, in a place of their own that does not move while the record stands: the
-/// loan of the entity's key ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), then the
-/// facts its ABI keeps of the entity
-/// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
-#[repr(C)]
-pub struct FilterWords {
-    loan: wz_session_core::session_tables::KeyLoan,
-    facts: wz_session_core::session_tables::FilterFacts,
-}
-
-impl FilterWords {
-    /// The zero words of a write filter, which its ABI writes once the filter is declared.
-    pub const fn new() -> Self {
-        Self {
-            loan: wz_session_core::session_tables::KeyLoan::zero(),
-            facts: wz_session_core::session_tables::FilterFacts::zero(),
-        }
-    }
-
-    /// The loan, which the engine lends the filter's key in as it makes the record
-    /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)).
-    pub fn key_loan(&self) -> &wz_session_core::session_tables::KeyLoan {
-        &self.loan
-    }
-
-    /// The words of the loan, where they lie: at this value's own address.
-    pub fn loan(
-        &self,
-    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
-        self.loan.words()
-    }
-
-    /// The words of the facts, where they lie.
-    pub fn facts(
-        &self,
-    ) -> core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
-        self.facts.words()
-    }
-}
-
-impl Default for FilterWords {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1635,26 +1580,6 @@ mod get_order_tests {
             None
         );
         assert!(!called, "nothing handed on past the bound");
-    }
-}
-
-#[cfg(test)]
-mod filter_words_tests {
-    use super::FilterWords;
-
-    /// A filter's words keep its loan first, at the address of the place that keeps them, and its
-    /// facts apart from the loan's words. Turned red by a loan laid after the facts (`first`), or
-    /// facts that overlap the loan (`apart`).
-    #[test]
-    fn a_filters_loan_lies_first_and_its_facts_apart() {
-        let words = alloc::boxed::Box::new(FilterWords::new());
-        assert_eq!(
-            words.loan().as_ptr().cast::<u8>().cast_const(),
-            core::ptr::from_ref(&*words).cast::<u8>(),
-            "first"
-        );
-        let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
-        assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
     }
 }
 

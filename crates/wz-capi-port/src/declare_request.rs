@@ -24,7 +24,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::row_callback::{EntityCallback, ListenerKind};
 
 use wz_session_core::publish_options::QosLevels;
-use wz_session_core::session_tables::{KeyexprRef, ListenerAsk, KEY_LOAN_WORDS};
+use wz_session_core::session_tables::{FilterFacts, KeyexprRef, ListenerAsk, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
@@ -428,7 +428,7 @@ pub struct DeclaredFiltered {
     pub own: KeyexprRef,
     /// The words the engine lent the entity's key in and the door writes its own word of, where the filter's record keeps
     /// them ([`crate::SessionApi::filter_key_loan`]); the entity's id is written in its facts
-    /// ([`crate::SessionApi::filter_facts`]) and its plain way kept before the answer.
+    /// ([`FilterFacts::beside_loan`]) and its plain way kept before the answer.
     pub loan: NonNull<[usize; KEY_LOAN_WORDS]>,
 }
 
@@ -766,11 +766,8 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
         engine.undeclare_write_filter(filter);
         return Err(DeclareRefusal::Entity(Refusal::Closed));
     };
-    if let Some(words) = engine.filter_facts(filter) {
-        // SAFETY: the words lie in the filter's row, which stands, and no one reads them before
-        // the entity's handle is handed out.
-        unsafe { words.as_ptr().write([entity]) };
-    }
+    // SAFETY: the engine answered the loan of the filter's record, which stands.
+    unsafe { FilterFacts::beside_loan(loan) }.keep_entity(entity);
     // The plain way names the key by a declaration, which a key the entity declared none of has
     // not: such an entity writes the general way, which a fresh row keeps already.
     if let Some(params) = plain.filter(|_| own.id != 0) {

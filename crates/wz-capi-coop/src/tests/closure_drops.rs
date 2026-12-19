@@ -164,10 +164,13 @@ fn an_entitys_undeclaration_lets_a_write_filters_row_be() {
             engine.undeclare_entity(word),
             wz_capi_port::Retraction::Unknown
         );
-        assert!(engine.filter_facts(filter).is_some(), "the filter stands");
+        assert!(
+            engine.filter_key_loan(filter).is_some(),
+            "the filter stands"
+        );
         engine.undeclare_write_filter(filter);
         assert!(
-            engine.filter_facts(filter).is_none(),
+            engine.filter_key_loan(filter).is_none(),
             "CONTROL: its own undeclaration takes it"
         );
     });
@@ -1022,7 +1025,7 @@ mod searches {
                 );
             });
             assert!(
-                engine.filter_facts(filter).is_none(),
+                engine.filter_key_loan(filter).is_none(),
                 "the filter itself went"
             );
         });

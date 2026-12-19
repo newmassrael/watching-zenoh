@@ -22924,21 +22924,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         None
     }
 
-    /// The session's [`SessionApi::filter_facts`].
-    // As `filter_key_loan`. Out of line: a publisher's declaration and its id doors read the facts
-    // by this one body.
-    #[inline(never)]
-    pub fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.app)
-            .write_filter(handle)
-            .map(|row| row.facts())
-    }
-
     /// The session's [`SessionApi::filter_schema`].
     // The schema lies where the session keeps its keys, held by the row until it is undeclared.
     // Out of line: every send of a publisher whose encoding has a schema reads it by this body.
@@ -25673,14 +25658,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id: FilterId,
     ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
         Session::filter_key_loan(self, id)
-    }
-
-    #[inline(always)]
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
-        Session::filter_facts(self, id)
     }
 
     #[inline(always)]

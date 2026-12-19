@@ -1852,12 +1852,8 @@ pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
     | (cfg!(feature = "link-sets") as u16) << 8
     | (cfg!(feature = "storage-profile") as u16) << 9;
 
-/// How many words a write filter's row keeps of its entity's facts for the ABI that declared it
-/// ([`FilterFacts`]).
-pub const FILTER_FACTS_WORDS: usize = 1;
-
-/// The facts of a write filter's entity its declaring ABI keeps in the filter's row, as plain
-/// words, read where they lie while the row stands, so the ABI keeps no record of the entity of
+/// The facts of a write filter's entity its declaring ABI keeps in the filter's row, read where
+/// they lie while the row stands, so the ABI keeps no record of the entity of
 /// its own: the entity's id, written as the row is put by the entity's one declaration
 /// ([`SessionTables::declare`]), zero for a filter declared apart from an entity; and beside them
 /// the one word of what every write of the entity is sent with ([`Self::word`]). They hold nothing
@@ -1868,12 +1864,10 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// encoding ([`Self::HAS_ENCODING`]) and that encoding's packed id. The bits from
 /// [`Self::KIND_AT`] up are of its entity's kind: a querier's are the core's, the shape every get
 /// of it asks (`FilterFacts::query_word`), and a publisher's are its declaring ABI's.
-// `C`, the words first: the address of the words is the address of the facts.
-#[repr(C)]
 pub struct FilterFacts {
-    /// Atomic so the facts are shared between the threads that write through the entity with no
-    /// promise of their own; each is laid out as the `u32` the ABI reads it as.
-    words: [AtomicU32; FILTER_FACTS_WORDS],
+    /// The entity's id. Atomic so the facts are shared between the threads that write through the
+    /// entity with no promise of their own.
+    entity: AtomicU32,
     /// Stored whole and read with no lock of the session: a write reads it before it takes any,
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
@@ -1882,13 +1876,6 @@ pub struct FilterFacts {
     #[cfg(feature = "storage-profile")]
     timeout_ms: AtomicU32,
 }
-
-// The ABI reads the words through `FilterFacts::words` as plain words.
-const _: () = assert!(
-    core::mem::size_of::<[AtomicU32; FILTER_FACTS_WORDS]>()
-        == core::mem::size_of::<[u32; FILTER_FACTS_WORDS]>()
-        && core::mem::align_of::<AtomicU32>() == core::mem::align_of::<u32>()
-);
 
 impl FilterFacts {
     /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
@@ -1925,7 +1912,7 @@ impl FilterFacts {
     /// The facts of the entity numbered `entity`, its word `word`.
     const fn of(entity: EntityId, word: u32) -> Self {
         Self {
-            words: [AtomicU32::new(entity)],
+            entity: AtomicU32::new(entity),
             word: AtomicU32::new(word),
             #[cfg(feature = "storage-profile")]
             timeout_ms: AtomicU32::new(0),
@@ -2124,12 +2111,6 @@ impl FilterFacts {
         );
     }
 
-    /// The words, where they lie.
-    pub fn words(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
-        // Each atomic word is laid out as a `u32` and mutable through a shared borrow.
-        core::ptr::NonNull::from(&self.words).cast()
-    }
-
     /// The ABI's word of what every write of the entity is sent with, zero until the ABI stores
     /// it.
     pub fn word(&self) -> &AtomicU32 {
@@ -2139,7 +2120,14 @@ impl FilterFacts {
     /// The id of the entity the facts are of, written as the entity is declared and never after;
     /// zero for a filter declared apart from an entity.
     pub fn entity(&self) -> EntityId {
-        self.words[0].load(core::sync::atomic::Ordering::Relaxed)
+        self.entity.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Keep `entity` as the id of the entity the facts are of, for a filter declared apart from
+    /// one, before the entity's handle is handed out.
+    pub fn keep_entity(&self, entity: EntityId) {
+        self.entity
+            .store(entity, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
@@ -2147,11 +2135,11 @@ impl FilterFacts {
     /// querier's key reads the entity's facts by, with no lookup of the row.
     ///
     /// # Safety
-    /// `loan` is the address [`WriteFilterRow::key_loan`] answered of a row that stands for
-    /// `'a`.
+    /// `loan` is the address [`WriteFilterRow::key_loan`] or [`FilterWords::loan`] answered, of
+    /// words that stand for `'a`.
     pub unsafe fn beside_loan<'a>(loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>) -> &'a Self {
-        // SAFETY: the caller's: the loan is the first field of a standing row's `FilterWords`,
-        // laid out as `C`.
+        // SAFETY: the caller's: the loan is the first field of a standing `FilterWords`, laid out
+        // as `C`.
         unsafe { &(*loan.cast::<FilterWords>().as_ptr()).facts }
     }
 }
@@ -2159,12 +2147,40 @@ impl FilterFacts {
 /// The words a write filter's row keeps for the ABI that declared its entity, the loan of the
 /// entity's key first and its facts beside it: the address the ABI keeps of the loan reaches the
 /// facts ([`FilterFacts::beside_loan`]), so the ABI keeps one address of the row and no copy of
-/// what the row holds.
+/// what the row holds. An engine that keeps its write filters' records apart from these tables
+/// keeps them in a place of their own that does not move while the record stands.
 #[repr(C)]
 #[derive(Debug)]
-struct FilterWords {
+pub struct FilterWords {
     loan: KeyLoan,
     facts: FilterFacts,
+}
+
+impl FilterWords {
+    /// The zero words of a write filter, which its ABI writes once the filter is declared.
+    pub const fn new() -> Self {
+        Self {
+            loan: KeyLoan::zero(),
+            facts: FilterFacts::zero(),
+        }
+    }
+
+    /// The loan, which the engine lends the filter's key in as it makes the record
+    /// ([`KeyLoan::lend`]).
+    pub fn key_loan(&self) -> &KeyLoan {
+        &self.loan
+    }
+
+    /// The words of the loan, where they lie: at this value's own address.
+    pub fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan.words()
+    }
+}
+
+impl Default for FilterWords {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl core::fmt::Debug for FilterFacts {
@@ -2790,11 +2806,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// they lie: zero until that ABI writes them, and at this address while the row stands.
     pub fn key_loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
         self.words.loan.words()
-    }
-
-    /// The words its entity's ABI keeps the entity's facts in ([`FilterFacts`]), where they lie.
-    pub fn facts(&self) -> core::ptr::NonNull<[u32; FILTER_FACTS_WORDS]> {
-        self.words.facts.words()
     }
 
     /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).

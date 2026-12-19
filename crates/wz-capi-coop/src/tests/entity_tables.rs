@@ -2044,7 +2044,6 @@ fn a_count_of_the_engine_from_its_address_is_refused_once_its_session_closes() {
 /// answered past the filter (`gone`).
 #[test]
 fn a_filters_row_keeps_its_entitys_schema_and_words() {
-    use wz_session_core::session_tables::FILTER_FACTS_WORDS;
     let schema = [0xff_u8, 0x00, 0xc3, 0x28];
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2072,7 +2071,6 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
         assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
         assert!(engine.filter_schema(plain).is_none(), "CONTROL");
         let loan = engine.filter_key_loan(filter).expect("the filter's words");
-        let facts = engine.filter_facts(filter).expect("the filter's facts");
         // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
         unsafe {
             let words = *loan.as_ptr();
@@ -2083,8 +2081,8 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             );
             assert_eq!(words[3], 0, "no owner yet");
             assert_eq!(
-                *facts.as_ptr(),
-                [0; FILTER_FACTS_WORDS],
+                wz_session_core::session_tables::FilterFacts::beside_loan(loan).entity(),
+                0,
                 "zero when declared"
             );
         }
@@ -2123,7 +2121,6 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             assert_eq!(engine.reserved_matching_listeners(filter), 0, "gone");
         }
         assert_eq!(engine.filter_key_loan(filter), None, "gone");
-        assert_eq!(engine.filter_facts(filter), None, "gone");
         assert!(engine.filter_schema(filter).is_none(), "gone");
     });
 }

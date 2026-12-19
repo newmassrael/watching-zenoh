@@ -1719,12 +1719,10 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             .declare_filtered(publisher_request("demo/plain/general", None))
             .expect("a filter with room");
         assert_eq!(engine.filter_key_loan(stated.filter), Some(stated.loan));
-        let facts = engine
-            .filter_facts(stated.filter)
-            .expect("the filter's facts");
-        // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
-        let written = unsafe { *facts.as_ptr() };
-        assert_eq!(written, [stated.entity], "the entity's id");
+        // SAFETY: the loan is the filter's row's, which stands.
+        let facts =
+            unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(stated.loan) };
+        assert_eq!(facts.entity(), stated.entity, "the entity's id");
         let kept = |filter: wz_capi_port::FilterId| {
             engine.read_tables(|tables| {
                 core::num::NonZeroU32::new(filter)

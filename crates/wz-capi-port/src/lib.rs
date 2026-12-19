@@ -131,8 +131,8 @@ pub use drive::{
     SessionDrive, StepRefused, TransmitHoldRefused,
 };
 pub use engine::{
-    in_canon_form, EngineHolder, FilterLinks, FilterWords, GetOf, GetOrder, RedeclareRefusal,
-    Retraction, SessionApi, Tickers, TokenState,
+    in_canon_form, EngineHolder, FilterLinks, GetOf, GetOrder, RedeclareRefusal, Retraction,
+    SessionApi, Tickers, TokenState,
 };
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};

@@ -12308,9 +12308,7 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     assert_eq!(with_row.schema(), Some(&schema[..]), "schema");
     assert_eq!(rows.get(empty).unwrap().schema(), Some(&[][..]));
     assert_eq!(rows.get(none).unwrap().schema(), None);
-    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
-    let facts = unsafe { with_row.facts().as_ptr().read() };
-    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "facts");
+    assert_eq!(with_row.filter_facts().entity(), 0, "facts");
     assert_eq!(
         tables.filter_of_key_loan(with_row.key_loan()),
         Some(with),
@@ -12320,7 +12318,7 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
         tables.filter_of_key_loan(rows.get(none).unwrap().key_loan()),
         Some(none)
     );
-    let facts_at = with_row.facts().cast::<[usize; KEY_LOAN_WORDS]>();
+    let facts_at = core::ptr::NonNull::from(with_row.filter_facts()).cast();
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
 }
 
@@ -12361,11 +12359,8 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
             FilterFacts::beside_loan(two.key_loan()),
         )
     };
-    assert_eq!(
-        (at_one.words(), at_two.words()),
-        (one.facts(), two.facts()),
-        "beside"
-    );
+    assert!(core::ptr::eq(at_one, one.filter_facts()), "beside");
+    assert!(core::ptr::eq(at_two, two.filter_facts()), "beside");
     assert_eq!((at_one.entity(), at_two.entity()), (0, 0), "entity");
     assert_eq!(at_one.word().load(Ordering::Relaxed), 0, "zero");
     assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "zero");
@@ -16010,9 +16005,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     assert_ne!(made.id, 0, "a filter's entity is numbered");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
-    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
-    let facts = unsafe { row.facts().as_ptr().read() };
-    assert_eq!(facts, [made.id], "facts");
+    assert_eq!(row.filter_facts().entity(), made.id, "facts");
     assert_eq!(
         row.filter_facts().levels(),
         crate::publish_options::QosLevels::of_plain(&params),
@@ -16058,9 +16051,7 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(row.plain().is_none(), "a key the caller named keeps no way");
-    // SAFETY: as above.
-    let facts = unsafe { row.facts().as_ptr().read() };
-    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "no entity numbered");
+    assert_eq!(row.filter_facts().entity(), 0, "no entity numbered");
     assert_eq!(made.entity.loan, row.key_loan(), "its loan");
 
     let made = declare_in(
