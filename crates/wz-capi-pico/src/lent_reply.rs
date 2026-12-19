@@ -75,7 +75,7 @@ unsafe fn copy_reply_err(
 unsafe fn keep_reply_err(
     dst: *mut u8,
     src: *const c_void,
-    into: Option<&mut crate::bytes::Claim>,
+    into: crate::bytes::LayIn<'_>,
 ) -> ZResult {
     match crate::abi::handle_ref::<c_void, crate::get::ReplyMarshal>(src) {
         Some(marshal) => crate::get::keep_reply_into(dst, marshal, into),

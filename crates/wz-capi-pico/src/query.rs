@@ -558,7 +558,7 @@ impl QueryMarshal {
     /// the slot `into` claimed where there is a claim (`crate::bytes::Block::laid`).
     fn escaped_parts(
         &self,
-        into: Option<&mut crate::bytes::Claim>,
+        into: crate::bytes::LayIn<'_>,
     ) -> Result<EscapedParts, crate::bytes::NoRoom> {
         let schema = self
             .encoding
@@ -909,11 +909,7 @@ unsafe fn free_query_marshal(handle: *mut c_void) {
 /// # Safety
 /// `dst` is a nulled owned query; `src` a query's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
-unsafe fn keep_query(
-    dst: *mut u8,
-    src: *const c_void,
-    into: Option<&mut crate::bytes::Claim>,
-) -> ZResult {
+unsafe fn keep_query(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
     match clone_query_marshal(&*src.cast::<*const QueryMarshal>().read(), into) {
         Ok(kept) => {
             dst.cast::<*mut c_void>().write(kept);
@@ -939,7 +935,7 @@ unsafe fn query_holding(cell: *const c_void) -> crate::abi::Holding {
 /// and of a callback's query an escaped copy in a place of its own.
 fn clone_query_marshal(
     marshal: &QueryMarshal,
-    into: Option<&mut crate::bytes::Claim>,
+    into: crate::bytes::LayIn<'_>,
 ) -> Result<*mut c_void, ZResult> {
     // A query kept already is the one object every clone of it holds: one count more of it.
     if let Some(deferred) = marshal.deferred.as_ref() {
@@ -2564,7 +2560,9 @@ mod tests {
         // SAFETY: the marshal is dropped before `linked` and `view`.
         let marshal = unsafe { QueryMarshal::new(&linked) };
         assert_eq!(read(&marshal), named);
-        let parts = marshal.escaped_parts(None).expect("room for the copy");
+        let parts = marshal
+            .escaped_parts(crate::bytes::LayIn::ARENA)
+            .expect("room for the copy");
         let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
         drop(marshal);
         assert_eq!(read(&kept), named, "the kept copy keeps it");
@@ -2588,7 +2586,9 @@ mod tests {
         assert!(marshal.deferred.is_none() && marshal._block.is_none());
         assert_eq!(marshal.payload.as_ptr(), view.payload.as_ptr());
         assert_eq!(marshal.attachment.as_ptr(), view.attachment.as_ptr());
-        let parts = marshal.escaped_parts(None).expect("room for the copy");
+        let parts = marshal
+            .escaped_parts(crate::bytes::LayIn::ARENA)
+            .expect("room for the copy");
         let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
         drop(marshal);
         assert_ne!(kept.payload.as_ptr(), view.payload.as_ptr());
@@ -2632,7 +2632,9 @@ mod tests {
         // A copy kept past the callback.
         {
             let held = held_by_no_session();
-            let parts = marshal.escaped_parts(None).expect("room for the copy");
+            let parts = marshal
+                .escaped_parts(crate::bytes::LayIn::ARENA)
+                .expect("room for the copy");
             let mut kept = marshal.deep_copy_deferred(held, parts);
             drop(marshal);
             kept.bind();
@@ -3291,7 +3293,7 @@ mod pooled_text_tests {
         // SAFETY: the marshal is dropped before `short`.
         let marshal = unsafe { QueryMarshal::new(&short.record()) };
         let EscapedParts { block, starts } = marshal
-            .escaped_parts(None)
+            .escaped_parts(crate::bytes::LayIn::ARENA)
             .expect("CONTROL: room for a short query");
         let [key_at, parameters_at, payload_at, ..] = starts;
         assert_ne!(key_at, short.key.as_ptr(), "a copy of its own");
@@ -3320,7 +3322,7 @@ mod pooled_text_tests {
         // SAFETY: the marshal is dropped before `long`.
         let marshal = unsafe { QueryMarshal::new(&long.record()) };
         assert!(
-            marshal.escaped_parts(None).is_err(),
+            marshal.escaped_parts(crate::bytes::LayIn::ARENA).is_err(),
             "a query past the payload arena is refused"
         );
     }

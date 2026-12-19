@@ -41,14 +41,40 @@ mod reservation;
 #[cfg(feature = "placed-channels")]
 pub(crate) use reservation::{Claim, Reservation};
 
-/// A claim on a slot of a reservation, which a build with no entity that reserves never makes.
-#[cfg(not(feature = "placed-channels"))]
-pub(crate) enum Claim {}
+/// Where a kept copy lays its bytes: in the slot a claim on a reservation names, or in the arena.
+/// Of no size in a build with no entity that reserves, so that its copies pass nothing for it and
+/// carry no branch for a slot.
+pub(crate) struct LayIn<'a> {
+    #[cfg(feature = "placed-channels")]
+    slot: Option<&'a mut Claim>,
+    #[cfg(not(feature = "placed-channels"))]
+    arena: core::marker::PhantomData<&'a mut ()>,
+}
 
-#[cfg(not(feature = "placed-channels"))]
-impl Claim {
-    fn fill(&mut self, _room: usize) -> Option<Block> {
-        match *self {}
+impl<'a> LayIn<'a> {
+    /// In a block of the arena.
+    pub(crate) const ARENA: Self = Self {
+        #[cfg(feature = "placed-channels")]
+        slot: None,
+        #[cfg(not(feature = "placed-channels"))]
+        arena: core::marker::PhantomData,
+    };
+
+    /// In the slot `claim` names.
+    #[cfg(feature = "placed-channels")]
+    pub(crate) fn slot(claim: &'a mut Claim) -> Self {
+        Self { slot: Some(claim) }
+    }
+
+    /// The block of `room` bytes the copy lays its bytes in: `None` when the arena has none free,
+    /// or the slot is too short, which its claim records and keeps; never a block of the arena in
+    /// a slot's place.
+    fn block(self, room: usize) -> Option<Block> {
+        #[cfg(feature = "placed-channels")]
+        if let Some(claim) = self.slot {
+            return claim.fill(room);
+        }
+        Block::with_room(room, 0)
     }
 }
 
@@ -304,7 +330,7 @@ pub(crate) fn lend_runs<const R: usize>(
     let laid = parts.map(|(run, lays)| if lays { run } else { &unlaid });
     let mut starts = [core::ptr::null::<u8>(); 4];
     let block = if parts.iter().any(|&(_, lays)| lays) {
-        let Some(block) = Block::laid(&laid, &mut starts, None) else {
+        let Some(block) = Block::laid(&laid, &mut starts, LayIn::ARENA) else {
             return false;
         };
         Some(block)
@@ -396,15 +422,12 @@ impl Block {
     pub(crate) fn laid(
         parts: &[&ByteBuf],
         starts: &mut [*const u8],
-        into: Option<&mut Claim>,
+        into: LayIn<'_>,
     ) -> Option<Self> {
         let room = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
-        let block = match into {
-            Some(claim) => claim.fill(room)?,
-            None => Self::with_room(room, 0)?,
-        };
+        let block = into.block(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
             let place = block.contents().wrapping_add(at);
@@ -3281,7 +3304,7 @@ pub(crate) mod block_tests {
         );
         let parts = [&ab, &cd];
         let mut starts = [core::ptr::null::<u8>(); 2];
-        let block = Block::laid(&parts, &mut starts, None).expect("room");
+        let block = Block::laid(&parts, &mut starts, LayIn::ARENA).expect("room");
         // SAFETY: `laid` wrote "cd" at `starts[1]` of `block`.
         let part = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         assert_eq!(part.holders(), 2);
@@ -3291,7 +3314,7 @@ pub(crate) mod block_tests {
         writer.write_all(b"ef").expect("room");
         assert_eq!(walk(writer.finish()), [b"cd".to_vec(), b"ef".to_vec()]);
 
-        let block = Block::laid(&parts, &mut starts, None).expect("room");
+        let block = Block::laid(&parts, &mut starts, LayIn::ARENA).expect("room");
         // SAFETY: as above.
         let kept = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
         drop(block);

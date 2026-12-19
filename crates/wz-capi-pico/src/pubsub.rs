@@ -738,7 +738,12 @@ impl SampleParts {
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
         // `Ok` and leaves holding nothing when it does not.
         unsafe {
-            Self::write_kept(parts.as_mut_ptr(), marshal, cell_payload(&cell), None)?;
+            Self::write_kept(
+                parts.as_mut_ptr(),
+                marshal,
+                cell_payload(&cell),
+                crate::bytes::LayIn::ARENA,
+            )?;
             Ok(parts.assume_init())
         }
     }
@@ -764,7 +769,7 @@ impl SampleParts {
         parts_at: *mut Self,
         marshal: &SampleMarshal,
         payload: &ByteBuf,
-        into: Option<&mut crate::bytes::Claim>,
+        into: crate::bytes::LayIn<'_>,
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
@@ -859,7 +864,7 @@ impl KeptSample {
         at: *mut Self,
         src: &SampleMarshal,
         payload: &ByteBuf,
-        into: Option<&mut crate::bytes::Claim>,
+        into: crate::bytes::LayIn<'_>,
     ) -> Result<(), NoRoom> {
         let parts = core::ptr::addr_of_mut!((*at).parts);
         // SAFETY: the caller's: the parts' place in a kept sample's, holding nothing.
@@ -898,11 +903,7 @@ pub(crate) unsafe fn cell_payload<'a>(cell: *const SampleCell) -> &'a ByteBuf {
 /// # Safety
 /// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
-unsafe fn keep_sample(
-    dst: *mut u8,
-    src: *const c_void,
-    into: Option<&mut crate::bytes::Claim>,
-) -> ZResult {
+unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
     let cell = src.cast::<SampleCell>();
     let marshal = &*(*cell).handle.cast::<SampleMarshal>();
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
@@ -6498,7 +6499,11 @@ mod tests {
     /// `src` is a sample's cell whose handle is not null.
     unsafe fn kept_copy_of(src: *const z_loaned_sample_t) -> Result<*mut c_void, ZResult> {
         let mut owned = MaybeUninit::<z_owned_sample_t>::zeroed();
-        let code = keep_sample(owned.as_mut_ptr().cast(), src.cast(), None);
+        let code = keep_sample(
+            owned.as_mut_ptr().cast(),
+            src.cast(),
+            crate::bytes::LayIn::ARENA,
+        );
         if code == crate::result::Z_OK {
             Ok((*owned.as_ptr()).handle)
         } else {

@@ -531,7 +531,7 @@ pub(crate) unsafe fn empty_cell(cell: *const c_void) -> bool {
 /// handed one (`crate::bytes::Block::laid`), and in the arena where it is not. A refusal leaves
 /// `dst` null and answers its code.
 pub(crate) type KeepCopy =
-    unsafe fn(*mut u8, *const c_void, Option<&mut crate::bytes::Claim>) -> crate::result::ZResult;
+    unsafe fn(*mut u8, *const c_void, crate::bytes::LayIn<'_>) -> crate::result::ZResult;
 
 /// How a loaned cell holds what its handle names, which decides what a take of it does: zenoh-pico
 /// moves the element out of the loan and leaves the loan empty
@@ -572,7 +572,13 @@ pub(crate) unsafe fn element_copy_into(
     facts: TypeFacts,
     keep: KeepCopy,
 ) -> crate::result::ZResult {
-    copy_into_block(dst, src, usize::from(facts.size), keep, None)
+    copy_into_block(
+        dst,
+        src,
+        usize::from(facts.size),
+        keep,
+        crate::bytes::LayIn::ARENA,
+    )
 }
 
 /// [`element_copy_into`] for an entity that keeps what it copies in a slot of its reservation: the
@@ -590,7 +596,13 @@ pub(crate) unsafe fn element_copy_in(
     keep: KeepCopy,
     into: &mut crate::bytes::Claim,
 ) -> crate::result::ZResult {
-    copy_into_block(dst, src, usize::from(facts.size), keep, Some(into))
+    copy_into_block(
+        dst,
+        src,
+        usize::from(facts.size),
+        keep,
+        crate::bytes::LayIn::slot(into),
+    )
 }
 
 /// [`element_copy_into`]'s body.
@@ -603,7 +615,7 @@ unsafe fn copy_into_block(
     src: *const c_void,
     size: usize,
     keep: KeepCopy,
-    into: Option<&mut crate::bytes::Claim>,
+    into: crate::bytes::LayIn<'_>,
 ) -> crate::result::ZResult {
     if dst.is_null() {
         return crate::result::Z_ERR_NULL;
@@ -672,7 +684,7 @@ unsafe fn take_into_block(
         take_block(dst, src, cell);
         return crate::result::Z_OK;
     }
-    let code = keep(dst, src.cast_const().cast(), None);
+    let code = keep(dst, src.cast_const().cast(), crate::bytes::LayIn::ARENA);
     if code == crate::result::Z_OK && how == Holding::Lends {
         null_block(src, cell);
     }
@@ -1636,7 +1648,7 @@ mod tests {
     unsafe fn keep_plus_one(
         dst: *mut u8,
         src: *const c_void,
-        _into: Option<&mut crate::bytes::Claim>,
+        _into: crate::bytes::LayIn<'_>,
     ) -> crate::result::ZResult {
         let handle = src.cast::<usize>().read();
         if handle == 1 {

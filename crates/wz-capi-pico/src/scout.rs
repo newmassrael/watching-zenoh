@@ -504,7 +504,7 @@ pub unsafe extern "C" fn z_hello_locators(
 pub(crate) unsafe fn keep_hello(
     dst: *mut u8,
     src: *const c_void,
-    _into: Option<&mut crate::bytes::Claim>,
+    _into: crate::bytes::LayIn<'_>,
 ) -> ZResult {
     let Some(state) = hello_state(src.cast()) else {
         return crate::result::Z_OK;
