@@ -100,7 +100,8 @@ pub fn wall_now() -> WallTime {
     match wz_runtime_freertos::FreertosEpoch.try_since_epoch() {
         Ok(since) => WallTime {
             tv_sec: i64::try_from(since.secs).unwrap_or(i64::MAX),
-            tv_usec: c_long::try_from(since.nanos / 1_000).unwrap_or(0),
+            // Below a million, so a `long` of any width holds it.
+            tv_usec: (since.nanos / 1_000) as c_long,
         },
         Err(_) => WallTime {
             tv_sec: 0,

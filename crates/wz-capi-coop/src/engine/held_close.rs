@@ -193,11 +193,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the caller's thread is in a call of the session's own: a callback, a turn of its
     /// read task, or an owner's turn of one of its faces.
     fn calls_here(&self) -> bool {
-        if self.deliveries.delivers_here() {
-            return true;
-        }
         #[cfg(feature = "threads")]
         {
+            if self.deliveries.delivers_here() {
+                return true;
+            }
             if lock(&self.reader).as_ref().is_some_and(ReadTask::runs_here) {
                 return true;
             }
@@ -205,8 +205,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.owner_turns_here() {
                 return true;
             }
+            false
         }
-        false
+        // A session of one thread has no read task and no owner's turn: only its callbacks.
+        #[cfg(not(feature = "threads"))]
+        {
+            self.deliveries.delivers_here()
+        }
     }
 
     /// Whether nothing reads the session any more, its runs of read tasks being over, no call of it

@@ -102,7 +102,8 @@ pub(crate) fn ticks_elapsed(instant: u32, epoch: u32, hz: u32, unit: Unit) -> u6
         return 0;
     }
     // A tick count times the units of a second fits 64 bits (2^32 by 10^6).
-    (u64::from(ticks) * units_per_second(unit).unsigned_abs())
+    u64::from(ticks)
+        .saturating_mul(units_per_second(unit).unsigned_abs())
         .checked_div(u64::from(hz))
         .unwrap_or(0)
 }
@@ -118,7 +119,7 @@ pub(crate) fn ticks_elapsed(instant: u32, epoch: u32, hz: u32, unit: Unit) -> u6
     test
 ))]
 pub(crate) fn ticks_of(duration: u64, unit: Unit, hz: u32, at_least: bool) -> u32 {
-    let scaled = u128::from(duration) * u128::from(hz);
+    let scaled = u128::from(duration).saturating_mul(u128::from(hz));
     let per_second = u128::from(units_per_second(unit).unsigned_abs());
     let ticks = if at_least {
         scaled.div_ceil(per_second)
