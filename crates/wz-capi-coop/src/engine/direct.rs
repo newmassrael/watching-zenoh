@@ -3396,15 +3396,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         unsafe { &(*self.held.as_ptr()).link }
     }
 
-    /// [`Self::link`], to step.
+    /// [`Self::link`], to step: the pump in `held`, the row's column, so a step can hold it
+    /// beside the receive's other fields.
     ///
     /// # Safety
     ///
     /// As [`Self::link`]'s.
     #[inline(always)]
-    unsafe fn link_mut(&mut self) -> &mut DirectRecord<L, C, Abi> {
+    unsafe fn link_mut(held: &mut MaybeUninit<Column<L, C, Abi>>) -> &mut DirectRecord<L, C, Abi> {
         // SAFETY: by the caller, the `link` field is the one written.
-        unsafe { &mut (*self.held.as_mut_ptr()).link }
+        unsafe { &mut (*held.as_mut_ptr()).link }
     }
 
     /// Drop the link's pump, leaving the column empty.
@@ -3425,14 +3426,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
             .then(|| unsafe { &*(*self.held.as_ptr()).group })
     }
 
-    /// [`Self::group`], to step or change.
+    /// [`Self::group`], to step or change: the handles in `held`, the row's column, where
+    /// `grouped` says they are written, so a step can hold them beside the receive's other
+    /// fields.
     #[cfg(feature = "group")]
-    fn group_mut(&mut self) -> Option<&mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>> {
-        if !self.grouped {
+    fn group_mut(
+        held: &mut MaybeUninit<Column<L, C, Abi>>,
+        grouped: bool,
+    ) -> Option<&mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>> {
+        if !grouped {
             return None;
         }
         // SAFETY: as `Self::group`'s.
-        Some(unsafe { &mut *(*self.held.as_mut_ptr()).group })
+        Some(unsafe { &mut *(*held.as_mut_ptr()).group })
     }
 
     /// Take the group's handles out of the column, leaving it empty.
@@ -3548,14 +3554,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
             match router {
                 Some(router) => Self::lent(held, router, *place, step),
                 // SAFETY: as below; the link's own buffers are its pump's, nothing lent.
-                None => step(unsafe { &mut *(*held.as_mut_ptr()).link }),
+                None => step(unsafe { Self::link_mut(held) }),
             }
         }
         #[cfg(not(feature = "reassembly-router"))]
         {
             // SAFETY: the receive is walked only while the records beside it are held, exactly
             // while the pump is written in its place (`pump_of`).
-            step(unsafe { self.link_mut() })
+            step(unsafe { Self::link_mut(&mut self.held) })
         }
     }
 
@@ -3570,7 +3576,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     ) -> T {
         // SAFETY: the receive is walked only while the records beside it are held, exactly while
         // the pump is written in its place (`pump_of`).
-        let pump = unsafe { &mut *(*held.as_mut_ptr()).link };
+        let pump = unsafe { Self::link_mut(held) };
         // SAFETY: a written pump was placed through `Self::placing`, which wrote the place first.
         let place = unsafe { place.unwrap_unchecked() };
         // The row's read lends its own Router to its own pump, one step at a time: nothing else is
@@ -3658,14 +3664,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-        unsafe { self.rx.link_mut() }
+        unsafe { LinkRx::link_mut(&mut self.rx.held) }
             .service_due(now_ms, sink)
             .is_some()
     }
 
     fn time_now(&mut self) -> (u64, bool) {
         // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-        let pump = unsafe { self.rx.link_mut() };
+        let pump = unsafe { LinkRx::link_mut(&mut self.rx.held) };
         let now_ms = pump.now_ms();
         let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
         (now_ms, due)
@@ -6476,7 +6482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // SAFETY: as `pump_of`'s: the records are held exactly while the pump is written in its
         // place, and the slot, held until this call ends, lends it to this read alone.
-        let pump = unsafe { read.rx_mut().link_mut() };
+        let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
         let _ = pump.due_ms(pump.now_ms());
     }
 }
@@ -7510,7 +7516,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`GroupFace::give_up`).
         #[cfg(feature = "group")]
         if self.group() {
-            if let Some(pump) = self.slot.rx_mut().group_mut() {
+            let rx = self.slot.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.give_up();
             }
             if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, at) {
@@ -11385,7 +11392,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     super::group::LendTx::new(&mut |tx| tx.close_link()),
                 );
             }
-            if let Some(pump) = slot.rx_mut().group_mut() {
+            let rx = slot.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.let_go();
             }
         }
@@ -11490,8 +11498,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut joined = None;
         if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, place) {
             let (rx, beside) = slot.parts_mut();
-            if rx
-                .group_mut()
+            if LinkRx::group_mut(&mut rx.held, rx.grouped)
                 .is_some_and(|pump| pump.seat(|records| *beside = RowRecords::Group(records)))
             {
                 group.note_waiting(None);
@@ -11504,7 +11511,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.groups_joined.store(joined, Ordering::Release);
         }
         let group = group_at(&state.faces, &state.engine.groups, place);
-        if let Some(pump) = slot.rx_mut().group_mut() {
+        let rx = slot.rx_mut();
+        if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
             pump.looked();
         }
         // A row whose pump holds a session is armed by the tail of its step's walk
@@ -11818,11 +11826,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = rx;
         #[cfg(not(feature = "reassembly-router"))]
         let LinkRx { held, grouped, .. } = rx;
-        if !*grouped {
+        let Some(pump) = LinkRx::group_mut(held, *grouped) else {
             return Took::of_step(0, || false);
-        }
-        // SAFETY: as `LinkRx::group`'s.
-        let pump = unsafe { &mut *(*held.as_mut_ptr()).group };
+        };
         let RowRecords::Group(records) = beside else {
             return Took::of_step(0, || false);
         };
@@ -11928,7 +11934,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes
                 .group_inputs_rested
                 .fetch_add(1, Ordering::Relaxed);
-            if let Some(pump) = held.0.rx_mut().group_mut() {
+            let rx = held.0.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.rest_input_wait();
             }
         }
@@ -12248,7 +12255,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         if self.groups_rest_owed.load(Ordering::Acquire) {
-            if let Some(pump) = slot.rx_mut().group_mut() {
+            let rx = slot.rx_mut();
+            if let Some(pump) = LinkRx::group_mut(&mut rx.held, rx.grouped) {
                 pump.rest_input_wait();
             }
         }
@@ -13164,7 +13172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed_wait_us = self.owed_wait_us;
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
-        let pump = unsafe { read.rx_mut().link_mut() };
+        let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
         let due_ms = pump
             .due_ms(now_ms)
             .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
@@ -14338,7 +14346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // row and not made again while the row lives.
                 #[cfg(wz_runtime_room_promises)]
                 promises: Some(unsafe {
-                    wz_session_core::promise_word::PromiseLend::new(&face.promises)
+                    wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
                 }),
                 // Every send of the link's session resolves it through the face's gate, which the
                 // drop of the last link retired.
