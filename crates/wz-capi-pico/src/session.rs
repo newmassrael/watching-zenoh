@@ -53,19 +53,17 @@ use crate::config::{
     Z_CONFIG_SESSION_ZID_KEY,
 };
 use crate::config_policy::PolicyStatements;
+use crate::endpoint::Side;
 use crate::ffi::guarded;
+use crate::open_purpose::OpenOf;
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::prelude::*;
-// The read-task doors' refusals, which only the multi-threaded arm has.
-use crate::endpoint::Side;
-use crate::open_purpose::OpenOf;
-#[cfg(feature = "multi-thread")]
-use crate::result::Z_EINVAL;
+// The read-task doors' refusal, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 #[cfg(not(feature = "multi-thread"))]
 use crate::result::{
