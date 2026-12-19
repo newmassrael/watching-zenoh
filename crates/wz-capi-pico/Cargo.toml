@@ -358,6 +358,7 @@ session-groups = [
 multicast-declarations = [
     "multicast-transport",
     "wz-capi-coop?/multicast-declarations",
+    "wz-capi-port/group-dialects",
     "wz-session-core/carries-multicast-declarations",
 ]
 # Open-debt item 911 — pico's `Z_FEATURE_RAWETH_TRANSPORT` (vendor default 0): `z_open` with a

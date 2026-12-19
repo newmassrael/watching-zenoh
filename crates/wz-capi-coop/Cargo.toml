@@ -1239,7 +1239,11 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 # `multicast-declarations` policy is on. Off, which is pico's default build, whose members declare
 # no keyexpr on a group, and on a group of a session that keeps them not, the face holds one peer's
 # aliases.
-multicast-declarations = ["group", "wz-session-core/carries-multicast-declarations"]
+multicast-declarations = [
+    "group",
+    "wz-capi-port/group-dialects",
+    "wz-session-core/carries-multicast-declarations",
+]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned
 # submodules (`vendored`), and every call into it is under one lock (its `host-lock`), because the
@@ -2008,7 +2012,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # built without a kind an order of it, as another crate of a build may, and reads the refusal.
 # And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
 # same network the tokio engine's tests take.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push"] }
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "owned-key-rests", "queryable", "liveliness", "test-groups", "push", "group-dialects"] }
 
 [lints]
 workspace = true

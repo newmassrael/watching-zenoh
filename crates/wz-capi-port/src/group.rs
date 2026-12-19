@@ -75,18 +75,31 @@ pub enum GroupDeclarations {
 }
 
 impl GroupDeclarations {
+    /// `self` as the build can hold it: [`Self::Entities`] without `group-dialects`, whatever a
+    /// holder kept, so each rule below is decided when the build is compiled
+    /// (`wz_session_core::policy_binding::in_build`, of the value an ABI states). An open of such a
+    /// build states no other.
+    const fn in_build(self) -> Self {
+        if cfg!(feature = "group-dialects") {
+            self
+        } else {
+            debug_assert!(matches!(self, Self::Entities));
+            Self::Entities
+        }
+    }
+
     /// Whether a write filter asks the group, and so whether its answer holds a put back there:
     /// only with [`Self::Mapped`]. On any other group zenoh-pico sends whatever the filter says,
     /// and zenoh routes a group's data whatever its members declared.
     pub fn asks_for_filters(self) -> bool {
-        self == Self::Mapped
+        self.in_build() == Self::Mapped
     }
 
     /// Whether the group is told the session's keyexprs, and so names a key by its declaration
     /// there as a unicast face does: only with [`Self::Mapped`]. zenoh-pico declares no keyexpr
     /// on a multicast transport at its default.
     pub fn declares_keyexprs(self) -> bool {
-        self == Self::Mapped
+        self.in_build() == Self::Mapped
     }
 
     /// Whether the members of the group may declare keyexprs of their own for the session to hold,
@@ -95,7 +108,7 @@ impl GroupDeclarations {
     /// whatever it announces itself (`zenoh/src/net/routing/gateway.rs` @
     /// `tables.data.hats[region].mcast_groups.push(face);`), so its two keep them.
     pub const fn keeps_members_keyexprs(self) -> bool {
-        !matches!(self, Self::Entities)
+        !matches!(self.in_build(), Self::Entities)
     }
 
     /// Whether a liveliness subscriber asks the group for its members' tokens: with
@@ -105,7 +118,7 @@ impl GroupDeclarations {
     /// `z_result_t _z_declare_liveliness_subscriber(`, which sends through `_z_send_declare`).
     /// Without it the subscriber still hears every token a member announces.
     pub fn asks_for_liveliness(self) -> bool {
-        matches!(self, Self::Entities | Self::Mapped)
+        matches!(self.in_build(), Self::Entities | Self::Mapped)
     }
 
     /// Whether a get is asked on the group: with [`Self::Entities`] and [`Self::Mapped`], as
@@ -123,7 +136,7 @@ impl GroupDeclarations {
     /// has not heard this session's JOIN yet and drops the query, while a consolidated get holds
     /// every reply it already has until then.
     pub fn asks_queries(self) -> bool {
-        matches!(self, Self::Entities | Self::Mapped)
+        matches!(self.in_build(), Self::Entities | Self::Mapped)
     }
 
     /// Whether a member's Interest in what the session declares now is answered on the group: with
@@ -135,7 +148,7 @@ impl GroupDeclarations {
     /// `Arc::new(DummyPrimitives),`), which drops every declaration handed to it
     /// (`zenoh/src/net/primitives/mod.rs` @ `fn send_declare(&self, _msg: &mut Declare) {}`).
     pub fn answers_interests(self) -> bool {
-        matches!(self, Self::Entities | Self::Mapped)
+        matches!(self.in_build(), Self::Entities | Self::Mapped)
     }
 
     /// The id the group is told an entity of kind `what` and id `id` by, or `None` when it is
@@ -152,7 +165,7 @@ impl GroupDeclarations {
         if allowed_origin == Locality::SessionLocal {
             return None;
         }
-        match (self, what) {
+        match (self.in_build(), what) {
             (Self::Subscribers, GroupDeclaration::Subscriber) => Some(0),
             (Self::Entities | Self::Mapped, _) => Some(u64::from(id)),
             _ => None,
@@ -163,7 +176,7 @@ impl GroupDeclarations {
     /// and [`Self::Mapped`]. zenoh retracts nothing on a group, its announcement being a
     /// subscriber the group keeps.
     pub fn retracts(self) -> bool {
-        matches!(self, Self::Entities | Self::Mapped)
+        matches!(self.in_build(), Self::Entities | Self::Mapped)
     }
 
     /// How the group is told the key `keyexpr` a link is told as `told`, a declaration's id and
@@ -314,6 +327,7 @@ mod tests {
     /// asked for liveliness and answer a member's Interest, only `Mapped` is told keyexprs and asked
     /// by a write filter, and zenoh's two (`Subscribers`, and `None` where it announces nothing)
     /// are asked none of it and answer nothing.
+    #[cfg(feature = "group-dialects")]
     #[test]
     fn each_rule_answers_for_every_way_a_group_is_told() {
         for (told, queries, liveliness, keyexprs, filters, answers) in [
@@ -346,6 +360,7 @@ mod tests {
     /// a subscriber alone, zenoh-pico's entity id for each kind, nothing for a session-local
     /// entity), whether its retraction is told, and the key, a declaration only where the group is
     /// told the session's keyexprs.
+    #[cfg(feature = "group-dialects")]
     #[test]
     fn what_a_group_is_told_of_an_entity_follows_how_it_is_told() {
         let remote = Locality::Any;
@@ -426,6 +441,26 @@ mod tests {
         );
         assert_eq!(
             GroupDeclarations::Entities.names("demo/a", (mapping_id, Some(rest))),
+            GroupKey::literal("demo/a")
+        );
+    }
+
+    /// A build without `group-dialects` tells every group as zenoh-pico's default does: its
+    /// entities by their ids on their literal keys, retracted, asked queries and liveliness, and no
+    /// keyexpr or write filter. Turned red by a constant that is another dialect's.
+    #[cfg(not(feature = "group-dialects"))]
+    #[test]
+    fn a_build_of_one_dialect_tells_a_group_as_zenoh_picos_default_does() {
+        let told = GroupDeclarations::Entities;
+        assert!(told.asks_queries() && told.asks_for_liveliness());
+        assert!(told.answers_interests() && told.retracts());
+        assert!(!told.declares_keyexprs() && !told.asks_for_filters());
+        assert!(!told.keeps_members_keyexprs());
+        let token = GroupDeclaration::Token;
+        assert_eq!(told.announced_id(token, 7, Locality::Any), Some(7));
+        assert_eq!(told.announced_id(token, 7, Locality::SessionLocal), None);
+        assert_eq!(
+            told.names("demo/a", (3, Some("/a"))),
             GroupKey::literal("demo/a")
         );
     }
