@@ -167,7 +167,7 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
 const TOOLKIT_MODULES: [&str; 1] = ["prelude"];
 
 /// The owned-value rule of the pico ABI, named beside the C names of `crate::abi` one item at a
-/// time: the facts of an owned type (`TypeFacts`, which `impl_type_facts` writes), the one body
+/// time (declared there or in a module it re-exports whole, [`reexported_modules`]): the facts of an owned type (`TypeFacts`, which `impl_type_facts` writes), the one body
 /// every owned type's drop runs (`obj_drop`) and a door's row in the test build's registry of
 /// owned types (`owned_row`). A block protocol that holds no state of the core: it reads the block
 /// it is handed and the facts of that block's type, which is the shape of the ABI's owned, moved
@@ -1029,6 +1029,41 @@ fn macro_call<'c>(code: &'c str, pos: usize, item: &str) -> Option<&'c str> {
     Some(&code[open + 1..group_end(code, open) - 1])
 }
 
+/// `crate::abi` and the modules it re-exports whole (`reexported_modules`), by name: the rule's
+/// items are named through the ABI wherever one of them declares them.
+type RuleModules = Vec<(String, RuleModule)>;
+
+/// The modules `text` re-exports whole at its top (`pub(crate) use crate::m::*;`), whose items it
+/// names as its own.
+fn reexported_modules(text: &str) -> Vec<String> {
+    let outer = outer_bytes(text);
+    let words = idents(text);
+    let mut out = Vec::new();
+    for w in words.windows(3) {
+        let ((at, keyword), (root_at, root), (name_at, name)) = (w[0], w[1], w[2]);
+        if keyword != "use" || root != "crate" || !outer[at] {
+            continue;
+        }
+        let public = text[..at].trim_end();
+        let path: String = text[root_at + root.len()..name_at]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let tail: String = text[name_at + name.len()..]
+            .chars()
+            .take_while(|c| *c != ';')
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if (public.ends_with("pub") || public.ends_with("pub(crate)"))
+            && path == "::"
+            && tail == "::*"
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 /// `crate::abi`'s text read for the owned-value rule: each item it declares at its top or in an
 /// `impl` block, by name. A declaration in a macro's body is the macro's template, and one in a
 /// test module the tests'; neither is an item of the rule.
@@ -1226,8 +1261,9 @@ struct Ext<'a> {
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
     findings: Vec<String>,
     graded: usize,
-    /// `crate::abi` read for the owned-value rule, once it is asked for (None inside: no file).
-    rule: RefCell<Option<Option<Rc<RuleModule>>>>,
+    /// `crate::abi` and each module it re-exports whole, by name, read for the owned-value rule
+    /// once it is asked for (None inside: no file).
+    rule: RefCell<Option<Option<Rc<RuleModules>>>>,
 }
 
 /// One door being graded.
@@ -1252,13 +1288,22 @@ impl Ext<'_> {
         Ok(text)
     }
 
-    fn rule_module(&self) -> Result<Option<Rc<RuleModule>>, String> {
+    fn rule_module(&self) -> Result<Option<Rc<RuleModules>>, String> {
         if let Some(rule) = self.rule.borrow().as_ref() {
             return Ok(rule.clone());
         }
-        let rule = self
-            .module_text(OWNED_VALUE_RULE.0)?
-            .map(|text| Rc::new(RuleModule::new(text)));
+        let rule = match self.module_text(OWNED_VALUE_RULE.0)? {
+            None => None,
+            Some(text) => {
+                let mut modules = vec![(OWNED_VALUE_RULE.0.to_string(), RuleModule::new(text))];
+                for name in reexported_modules(&modules[0].1.text) {
+                    if let Some(text) = self.module_text(&name)? {
+                        modules.push((name, RuleModule::new(text)));
+                    }
+                }
+                Some(Rc::new(modules))
+            }
+        };
         *self.rule.borrow_mut() = Some(rule.clone());
         Ok(rule)
     }
@@ -1272,19 +1317,21 @@ impl Ext<'_> {
         pos: usize,
     ) -> Result<Option<String>, String> {
         let module = OWNED_VALUE_RULE.0;
-        let Some(rule) = self.rule_module()? else {
+        let Some(rules) = self.rule_module()? else {
             return Ok(Some(format!(
                 "which the gate cannot hold to the owned-value rule: `crate::{module}` has no file \
                  it can find"
             )));
         };
-        let Some(reached) = rule.reach(item, macro_call(door.code, pos, item)) else {
+        let call = macro_call(door.code, pos, item);
+        let Some(reached) = rules.iter().find_map(|(_, rule)| rule.reach(item, call)) else {
             return Ok(Some(format!(
                 "which `crate::{module}` declares nowhere the gate can read, so the gate cannot \
                  hold it to the owned-value rule"
             )));
         };
-        Ok(reached.into_iter().next().map(|(reached, through)| {
+        let own = |module: &String| rules.iter().any(|(name, _)| name == module);
+        Ok(reached.into_iter().find(|(reached, _)| !own(reached)).map(|(reached, through)| {
             format!(
                 "whose owned-value rule reaches `crate::{reached}` through `{through}`, state of the \
                  core the rule holds none of (it names `crate::{{{}}}` only)",
@@ -2450,6 +2497,26 @@ fn extension_rows() -> Vec<ExtRow> {
     );
     let doors = || EXT_DOORS.to_vec();
     let refused = |name, door, needle| -> ExtRow { (name, door, vec![], doors(), true, needle) };
+    // The rule's items moved to a module the ABI re-exports whole, named through the ABI still.
+    let (abi_names, rule_items) = EXT_CORE[0].1.split_at(
+        EXT_CORE[0]
+            .1
+            .find("pub(crate) struct TypeFacts")
+            .unwrap_or(0),
+    );
+    let rule_moved = || {
+        vec![
+            (
+                "abi.rs",
+                Some(format!("{abi_names}pub(crate) use crate::owned_rule::*;\n")),
+            ),
+            ("owned_rule.rs", Some(rule_items.to_string())),
+            (
+                "lib.rs",
+                Some(format!("{}mod owned_rule;\n", EXT_CORE[7].1)),
+            ),
+        ]
+    };
     vec![
         (
             "a door that keeps to the ABI and the interface",
@@ -2492,6 +2559,22 @@ fn extension_rows() -> Vec<ExtRow> {
         refused(
             "a macro of the owned-value rule named whole, every arm of it read",
             "use crate::abi::impl_type_facts;\n",
+            "reaches `crate::session` through `of_entity`",
+        ),
+        (
+            "an owned-value rule declared in a module the ABI re-exports whole",
+            "",
+            rule_moved(),
+            doors(),
+            false,
+            "",
+        ),
+        (
+            "the arm of a re-exported rule that reaches state of the core",
+            "crate::abi::impl_type_facts!(Other, entity);\n",
+            rule_moved(),
+            doors(),
+            true,
             "reaches `crate::session` through `of_entity`",
         ),
         (
