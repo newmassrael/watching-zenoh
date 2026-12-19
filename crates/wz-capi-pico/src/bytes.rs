@@ -1125,17 +1125,29 @@ impl ByteBuf {
     }
 
     /// The `len` bytes at `at` in a block of their own, as a payload of one piece: as many of them
-    /// as there are. The copy an extraction makes (`z_bytes_to_slice`), a lent payload's clone
-    /// and a join.
+    /// as there are, and a string's NUL after them where `terminated`, which the payload does not
+    /// count. The copy an extraction makes (`z_bytes_to_slice`, `z_bytes_to_string`, each in one
+    /// walk of the pieces as zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
+    /// An empty string starts at a terminator of the library's, as [`Self::text_of`]'s does.
     #[inline(never)]
-    fn copy_range(&self, at: usize, len: usize) -> Result<Self, NoRoom> {
+    fn copy_range(&self, at: usize, len: usize, terminated: bool) -> Result<Self, NoRoom> {
         if len == 0 {
-            return Ok(Self::new());
+            return Ok(if terminated {
+                // SAFETY: a static's bytes stand for as long as any holder reads them.
+                unsafe { Self::lent(&EMPTY_C_STRING[..0]) }
+            } else {
+                Self::new()
+            });
         }
-        let block = Block::with_room(len, 0).ok_or(NoRoom)?;
+        let room = len.checked_add(usize::from(terminated)).ok_or(NoRoom)?;
+        let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, apart from
         // this payload's.
         let copied = unsafe { self.copy_to(at, block.contents(), len) };
+        if terminated {
+            // SAFETY: as above, the room counted the terminator after the bytes copied.
+            unsafe { block.write(copied, &[0]) };
+        }
         Ok(Self::over(block, copied))
     }
 
@@ -1152,7 +1164,7 @@ impl ByteBuf {
             Some((start, len)) => Ok(Joined::Lies(unsafe {
                 core::slice::from_raw_parts(start, len)
             })),
-            None => self.copy_range(at, len).map(Joined::Copied),
+            None => self.copy_range(at, len, false).map(Joined::Copied),
         }
     }
 
@@ -1198,7 +1210,7 @@ impl ByteBuf {
     /// A payload with the same bytes in one piece, in a block of its own: the copy an extraction
     /// (`z_bytes_to_slice`) makes and a clone does not.
     pub(crate) fn copied(&self) -> Result<Self, NoRoom> {
-        self.copy_range(0, self.size())
+        self.copy_range(0, self.size(), false)
     }
 
     /// Make the payload a chain whose table is its own, of this one holder, with room for `want`
@@ -2419,10 +2431,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
             return Z_ERR_NULL;
         }
         match bytes_read(bytes) {
-            Some(buf) => match buf.joined(0, buf.len()) {
-                Ok(bytes) => store_owned_string(dst, &bytes),
-                Err(no_room) => store_string(dst, Err(no_room)),
-            },
+            Some(buf) => store_string(dst, buf.copy_range(0, buf.len(), true)),
             None => refuse_owned(dst.cast()),
         }
     })
@@ -4458,6 +4467,36 @@ pub(crate) mod block_tests {
         assert_eq!(&*joined, b"abcdefgh");
         drop(lent);
         assert_eq!(writer.piece(1), Some(&b"abcdefgh"[..]), "kept copied");
+    }
+
+    /// A string made of a chain holds the chain's bytes in one piece of a block of its own and a
+    /// NUL after them, and an empty payload's string is a C string of no bytes. Turned red by a
+    /// string that keeps the chain's table, or whose room counts no terminator (`copy_range`
+    /// writing none where `terminated`).
+    #[test]
+    fn a_string_of_a_chain_is_its_bytes_and_a_nul() {
+        let mut chain = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
+        chain
+            .append(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        // SAFETY: values this test owns, each dropped once; the string's data is read while it
+        // lives, its length and the terminator after it.
+        unsafe {
+            for (buf, text) in [
+                (chain.finish(), &b"abcd\0"[..]),
+                (ByteBuf::new(), &b"\0"[..]),
+            ] {
+                let mut owned = z_owned_bytes_t::null_value();
+                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+                let mut string = z_owned_string_t::null_value();
+                assert_eq!(z_bytes_to_string(z_bytes_loan(&owned), &mut string), Z_OK);
+                let data = z_string_data(z_string_loan(&string)).cast::<u8>();
+                let len = z_string_len(z_string_loan(&string));
+                assert_eq!(core::slice::from_raw_parts(data, len + 1), text);
+                z_string_drop(z_string_move(&mut string));
+                z_bytes_drop(z_bytes_move(&mut owned));
+            }
+        }
     }
 
     /// A payload in one piece by its type is the payload itself where it is one, its block shared
