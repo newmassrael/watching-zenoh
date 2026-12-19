@@ -934,6 +934,12 @@ new one, no RAM grown.
    cache of the session's due beside the let-go (`due_left`, `LeftDue`, `Timing::left_dues`,
    `quiet_dues`) goes: the let-go's memo alone decides whether the word is written, and a read's
    wait reads the session's timers (`Timing::own_timers_us`) under the hold it makes.
+   2d, one walk: the walk that gathers the rows' entries reads their dues as it passes them
+   (`face_entries`). Deletes `pass_wait_due` and the wait's second walk. 2e: a session whose
+   config names no port and no scouting socket gives a wait no entry of its own but a dial's
+   answer, which that walk reads off the rows, so a quiet read waits with no take of the
+   session's lock, its bound and its wake fixed at the open (`Session::own_wait`). A listening
+   session's wait keeps its one take, for its ports' entries.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
    step that moved, the life's time, the open owed, a placing left, a dial owed), at the site
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed
