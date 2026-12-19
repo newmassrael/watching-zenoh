@@ -931,8 +931,9 @@ new one, no RAM grown.
    its `arm`, `arm_earlier`, `lower`, `walk` and `begin_walk`, `walk_dues`,
    `timers_due_us`, `due_bound`, `settle_timers`, `bound_came`, the multi-row `wait_due`,
    `DueWord::lower_bound` and the bound of `DueLend`, `DueWord::Lent` and `RowWake`. 2b: the
-   cache of the session's due beside the let-go (`due_left`, `LeftDue`, `Timing::left_dues`)
-   goes, the let-go and the dues reading the due as it stands.
+   cache of the session's due beside the let-go (`due_left`, `LeftDue`, `Timing::left_dues`,
+   `quiet_dues`) goes: the let-go's memo alone decides whether the word is written, and a read's
+   wait reads the session's timers (`Timing::own_timers_us`) under the hold it makes.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
    step that moved, the life's time, the open owed, a placing left, a dial owed), at the site
    that read it, as zenoh-pico's read calls `_zp_unicast_failed_result` from its failed
