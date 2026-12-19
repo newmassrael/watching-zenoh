@@ -655,8 +655,8 @@ impl Core {
 struct ChainHead {
     core: Core,
     cols: SpanCols,
-    /// The start of the span both columns lie in.
-    column: SetHandle,
+    /// The start of the span both columns lie in, the metadata first.
+    column: NonNull<u8>,
     peak: u16,
     refused: u16,
 }
@@ -664,13 +664,13 @@ struct ChainHead {
 impl ChainHead {
     /// The core and the metadata of the slots made.
     fn slots(&mut self) -> (&mut Core, &mut [Meta]) {
-        let meta = match self.cols.columns(self.column) {
-            // SAFETY: the metadata of the slots made, reached through the head's mutable borrow
-            // alone ([`ChainSlots`]'s invariant).
-            Some((meta, _)) => unsafe {
-                core::slice::from_raw_parts_mut(meta.as_ptr(), self.cols.slots as usize)
-            },
-            None => &mut [],
+        // SAFETY: the metadata of the slots made, reached through the head's mutable borrow alone
+        // ([`ChainSlots`]'s invariant).
+        let meta = unsafe {
+            core::slice::from_raw_parts_mut(
+                self.column.cast::<Meta>().as_ptr(),
+                self.cols.slots as usize,
+            )
         };
         (&mut self.core, meta)
     }
@@ -792,7 +792,7 @@ impl ChainSlots {
                     rows: Span::new(rows_at, rows as u32).unwrap_or_default(),
                     ..SpanCols::default()
                 },
-                column: SetHandle::over(column),
+                column,
                 peak: 0,
                 refused: 0,
             });
@@ -814,6 +814,7 @@ impl ChainSlots {
     #[inline(never)]
     pub fn take(self, stride: usize) -> Option<u16> {
         self.with(|head| {
+            let column = SetHandle::over(head.column);
             // A chain's row holds nothing until its owner writes its item.
             let row = NoneRow {
                 size: stride,
@@ -823,8 +824,7 @@ impl ChainSlots {
             };
             // SAFETY: the head's columns and where they lie (the invariant), of rows of `stride`
             // bytes, reached by nothing else during the call; a slot added writes nothing there.
-            let taken =
-                unsafe { take_span_slot(&mut head.core, &mut head.cols, head.column, &row) };
+            let taken = unsafe { take_span_slot(&mut head.core, &mut head.cols, column, &row) };
             match taken.map(|slot| slot.handle.place() as u16) {
                 // Below `MAX_CHAIN_SLOTS`, a `u16`.
                 Some(at) => {
@@ -874,11 +874,10 @@ impl ChainSlots {
 
     /// The place of the row at `at`, the rows `stride` bytes each.
     pub fn row(self, at: u16, stride: usize) -> NonNull<u8> {
-        self.with(|head| match head.cols.columns(head.column) {
-            // SAFETY: `rows` is the head's column of rows; `at` is a slot taken, below the slots
-            // made, so the row lies inside it.
-            Some((_, rows)) => unsafe { Flat::at(rows).row(usize::from(at), stride) },
-            None => NonNull::dangling(),
+        // SAFETY: the head's column of rows, from where its columns lie (the invariant); `at` is a
+        // slot taken, below the slots made, so the row lies inside it.
+        self.with(|head| unsafe {
+            Flat::at(head.cols.rows.first(head.column)).row(usize::from(at), stride)
         })
     }
 
