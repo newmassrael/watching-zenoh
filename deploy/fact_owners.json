@@ -1380,9 +1380,10 @@
         "wz-capi-coop::engine::EngineParts",
         "wz-capi-coop::engine::CoopDrive",
         "wz-capi-c::session::coop_engine::SessionHandle",
-        "wz-zenoh::api::session::coop_engine::CoopSession"
+        "wz-zenoh::api::session::coop_engine::CoopSession",
+        "wz-capi-coop::scout::autoconnect::Connecting"
       ],
-      "seeds_from": "the session lane's table, as the coordinator relayed it",
+      "seeds_from": "the session lane's table, as the coordinator relayed it; Connecting, the thread a session autoconnects on for its life, from the scout lane: it is the session's and no hello's, as zenoh-pico's scout is one call no session holds (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_scout(`) and its open scouts once and returns with the first Hello (`vendor/zenoh-pico/src/net/session.c` @ `ret = _z_locators_by_scout(config, zid, &connect_locators);`), keeping no thread; the thread is zenoh's autoconnect, started beside the session's open (`zenoh/src/net/runtime/orchestrator.rs` @ `self.start_scout(listen, autoconnect, addr, ifaces).await?;`)",
       "identity": [],
       "holders": [
         "wz-capi-c::session::coop_engine::SessionHandle",
@@ -1396,6 +1397,7 @@
         "wz-capi-coop::engine::open::on_use::OpenHold",
         "wz-capi-coop::open_plan::PlannedOpen",
         "wz-capi-coop::open_source::OpenInput",
+        "wz-capi-coop::scout::autoconnect::Connecting",
         "wz-capi-pico::advanced::AdvPubState",
         "wz-capi-pico::advanced_block::Block",
         "wz-capi-pico::drive_mode::DriveThread",
@@ -1464,7 +1466,6 @@
       "lane": "ONE-scout",
       "lane_owner": "one-owner-1218",
       "seeds": [
-        "wz-capi-coop::scout::scouted::Scouted",
         "wz-capi-pico::scout::HelloState",
         "wz-capi-pico::scout::KeptHello",
         "wz-capi-c::scout::HelloState"
@@ -1473,12 +1474,8 @@
       "identity": [],
       "holders": [
         "wz-capi-c::scout::HelloState",
-        "wz-capi-c::session::coop_engine::SessionHandle",
-        "wz-capi-coop::scout::scouted::Scouted",
         "wz-capi-pico::scout::HelloState",
-        "wz-capi-pico::scout::KeptHello",
-        "wz-zenoh::api::session::Engine",
-        "wz-zenoh::api::session::coop_engine::CoopSession"
+        "wz-capi-pico::scout::KeptHello"
       ]
     },
     {

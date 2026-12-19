@@ -428,10 +428,10 @@ const READ_WAIT_MS: u32 = 100;
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
-    /// What the session finds for its life (`peer-scouting`): declared before the drive,
-    /// so its threads, which hold the engine, end before the drive lets the session go.
+    /// The thread the session autoconnects on for its life (`peer-scouting`): declared before
+    /// the drive, so the thread, which holds the engine, ends before the drive lets the session go.
     #[cfg(feature = "peer-scouting")]
-    _scouted: Option<scouted::Scouted>,
+    _connecting: Option<scouted::Connecting>,
     /// The session's keep-alives, sent beside its read; stopped before the drive, which is
     /// dropped after it, closes the session. `None` for a session whose read sends them.
     lease: Option<LeaseTask>,
@@ -1069,7 +1069,8 @@ fn open_keeping(
 /// autoconnects, and the start window its open is held for, on this host's sockets and clock.
 #[cfg(feature = "peer-scouting")]
 mod scouted {
-    pub(super) use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
+    pub(super) use wz_capi_coop::scout::autoconnect::Connecting;
+    pub(super) use wz_capi_coop::scout::scouted::ScoutedPlan;
     use wz_session_core::policy::SessionPolicy;
 
     use super::{host, EngineHold, NotOpened};
@@ -1081,7 +1082,7 @@ mod scouted {
         plan: ScoutedPlan,
         policy: &SessionPolicy,
         engine: &EngineHold,
-    ) -> Result<Scouted, NotOpened> {
+    ) -> Result<Option<Connecting>, NotOpened> {
         wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
             host::clock(),
             plan,
@@ -1520,12 +1521,8 @@ fn open_planned(
     // A session the application drives was refused a scout, and holds no start window on the
     // host's clock: what it finds is what its steps bring up.
     #[cfg(feature = "peer-scouting")]
-    let scouted = if reads {
-        Some(scouted::start(
-            scouting,
-            &scouting_policy,
-            drive.engine_hold(),
-        )?)
+    let connecting = if reads {
+        scouted::start(scouting, &scouting_policy, drive.engine_hold())?
     } else {
         None
     };
@@ -1546,7 +1543,7 @@ fn open_planned(
     declare_session_admin(drive.engine_hold(), &drive.zid());
     Ok(SessionHandle {
         #[cfg(feature = "peer-scouting")]
-        _scouted: scouted,
+        _connecting: connecting,
         lease,
         drive,
         #[cfg(feature = "config-drive")]

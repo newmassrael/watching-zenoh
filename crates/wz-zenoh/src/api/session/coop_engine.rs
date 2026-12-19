@@ -30,7 +30,8 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
+use wz_capi_coop::scout::autoconnect::Connecting;
+use wz_capi_coop::scout::scouted::ScoutedPlan;
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
 use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
@@ -340,11 +341,11 @@ pub(super) type Hold = EngineHold<Session<links::Links, SessionClock>>;
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// turns that send its keep-alives beside its read.
 pub(super) struct CoopSession {
-    /// What the session finds over the host's sockets for its life: declared first, so its
-    /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
-    /// session. `None` for a session its driver turns over the program's transport, which finds
-    /// what its turns bring up and holds no window on the host's clock.
-    _scouted: Option<Scouted>,
+    /// The thread the session autoconnects on for its life: declared first, so the thread, which
+    /// holds the engine, ends before the keep-alives stop and the drive closes the session. `None`
+    /// for a session that autoconnects to nobody, and for one its driver turns over the program's
+    /// transport, which finds what its turns bring up and holds no window on the host's clock.
+    _connecting: Option<Connecting>,
     /// Dropped before the drive: the keep-alives stop before the drive closes the session. `None`
     /// for a session opened for a driver of the program's, whose driver makes the keep-alives'
     /// turns.
@@ -583,18 +584,16 @@ impl CoopSession {
         };
         #[cfg(not(feature = "program-driver"))]
         let lease = Some(start_turns(&drive)?);
-        let scouted = if program_turns {
+        let connecting = if program_turns {
             None
         } else {
-            Some(
-                wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
-                    clock,
-                    scouting,
-                    &policy,
-                    drive.engine_hold(),
-                )
-                .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?,
+            wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
+                clock,
+                scouting,
+                &policy,
+                drive.engine_hold(),
             )
+            .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?
         };
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
@@ -610,7 +609,7 @@ impl CoopSession {
         });
         Ok((
             Self {
-                _scouted: scouted,
+                _connecting: connecting,
                 lease,
                 drive,
                 policy,
