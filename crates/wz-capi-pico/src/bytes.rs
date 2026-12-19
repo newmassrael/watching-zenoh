@@ -3305,15 +3305,19 @@ mod block_tests {
             layout,
         }));
         let out = with_blocks(Blocks::Arena, || f(room));
-        let own = ARENA.take().expect("the arena laid above");
+        let OwnArena {
+            arena,
+            span,
+            layout,
+        } = ARENA.take().expect("the arena laid above");
         assert_eq!(
-            own.arena.free_bytes(),
-            own.arena.area_bytes(),
+            arena.free_bytes(),
+            arena.area_bytes(),
             "every block given back"
         );
-        drop(own.arena);
-        // SAFETY: the span allocated above, which nothing reaches once its arena is gone.
-        unsafe { std::alloc::dealloc(own.span.as_ptr(), own.layout) };
+        // SAFETY: the span allocated above, which the arena, read for the last time just now,
+        // was the one to reach.
+        unsafe { std::alloc::dealloc(span.as_ptr(), layout) };
         out
     }
 
@@ -4956,11 +4960,15 @@ mod block_tests {
                     Z_OK
                 );
                 assert_eq!(lent_bytes((*z_slice_loan(&slice))._start, len), &source[..]);
+                // Each copy is let go before the next: the arena holds one of the largest at a
+                // time, not three.
+                z_slice_drop(z_slice_move(&mut slice));
                 let mut bytes = z_owned_bytes_t::null_value();
                 assert_eq!(
                     z_bytes_copy_from_buf(&mut bytes, source.as_ptr(), len),
                     Z_OK
                 );
+                z_bytes_drop(z_bytes_move(&mut bytes));
                 let text: Vec<u8> = source.iter().copied().chain([0]).collect();
                 let mut string = z_owned_string_t::null_value();
                 assert_eq!(
@@ -4968,8 +4976,6 @@ mod block_tests {
                     Z_OK
                 );
                 assert_eq!((*z_string_loan(&string))._len, len);
-                z_slice_drop(z_slice_move(&mut slice));
-                z_bytes_drop(z_bytes_move(&mut bytes));
                 z_string_drop(z_string_move(&mut string));
             }
             let source = vec![b'p'; past];
