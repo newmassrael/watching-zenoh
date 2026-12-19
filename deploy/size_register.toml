@@ -843,3 +843,7 @@ about = "The look told by its events: the read's part P2, one body tells a face'
 [[document]]
 path = "docs/size/steps/let-go-verdicts.md"
 about = "The let-go's verdicts against zenoh-pico's write filter callback: one mark, one walk (replacement LG)"
+
+[[document]]
+path = "docs/size/steps/payload-arena.md"
+about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"

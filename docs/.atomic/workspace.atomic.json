@@ -12332,6 +12332,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6481": {
+      "decision_summary": "The pico C ABI keeps the payloads of its process in one TLSF arena (second-level index 2, linear floor 128 B), chosen by a replay of five allocation patterns against six TLSF shapes and a buddy allocator. A payload takes a block of its own bytes, so the largest block size no longer bounds a value; it is refused only when no free block holds it. This is step 2 of 5 of the payload arena replacement; reservation at declaration comes in step 4, and the replacement is judged when complete.",
+      "changes_bullets": [
+        "crates/wz-heap: a TLSF allocator, its tests and the replay that weighs it against a buddy",
+        "crates/wz-capi-pico: the three payload pools become one arena after the slot table; an open's held payload blocks are laid in it",
+        "docs/size/steps/payload-arena.md and deploy/size-steps register and pending rows PA-1 to PA-5"
+      ],
+      "verification_bullets": [
+        "replay (release): TLSF needs 1.00 to 1.50 of peak live bytes, buddy 1.31 to 2.00; control 240 B at the chosen shape",
+        "size-verdict at b13d328043: nostd +2048, pdef +2048, api +2016 flash, RAM +0; ship not measured (the build machine could not start its unit containers)",
+        "tests: tlsf 11, wz-capi-pico lib 108, object-pool 70, commit-rows 58, object pool doors 1; clippy -D warnings on wz-heap and wz-capi-pico forms"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "steps 3 to 5 of the payload arena; the completed replacement must cut at least about 1,000 B more to reach its target",
+        "the ship image of this step is to be measured once the build machine starts unit containers again"
+      ]
     }
   },
   "inventory_entries": {
