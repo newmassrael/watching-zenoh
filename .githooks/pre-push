@@ -88,6 +88,7 @@ push_shas=()          # every non-delete local sha of a branch, for the per-ref 
 pushes_main=0         # a non-delete ref lands on main: gate 0p's subject
 main_sha=""           # the commit that ref lands: gate 1b's subject
 main_base=""          # main's tip on origin, which that ref moves from: gate 0t's base
+passed_before=1       # every branch line is main's and one this hook passed already
 queue_pushes=()       # "<kind> <remote sha> <local sha>" of each queue ref (push-refs.sh)
 # shellcheck disable=SC1091  # constant path, resolved at run time
 if ! source scripts/lib/push-refs.sh; then
@@ -113,6 +114,10 @@ while read -r _local_ref l_sha remote_ref r_sha; do
             pushes_main=1
             main_sha="$l_sha"
             main_base="$r_sha"
+        fi
+        if [[ "$remote_ref" != "refs/heads/main" ]] \
+            || ! _prepush_passed_before "$l_sha" "$remote_ref" "$r_sha"; then
+            passed_before=0
         fi
     fi
 done
@@ -209,7 +214,7 @@ fi
 # and this gate is the early refusal in front of it. A push to another ref (a
 # branch) does not move main and is not held.
 if [[ $pushes_main -eq 1 ]]; then
-    if [[ "$(git config --type=bool --get wz.land-integrator 2>/dev/null || true)" == "true" ]]; then
+    if _prepush_integrator; then
         echo "pre-push: [gate 0p] this clone is the queue integrator's, main's one writer."
     else
         echo "pre-push: [gate 0p] main is moved only by the landing queue's integrator." >&2
@@ -359,6 +364,17 @@ for sha in "${push_shas[@]}"; do
         _prepush_settle
     fi
 done
+
+# ─── what this hook passed before is not judged again ──────────────
+# The integrator's landing push is made again when the queue's log moves under it, and each try runs
+# this hook: the gates below would judge the same line, from the same commit to the same commit,
+# again, for as long as items keep coming. The queue names the lines its hook passed
+# (`_prepush_passed_before`), and a push whose every branch line is one of them ends here. The
+# public gates above ran whatever it names: what they refuse cannot be taken back.
+if [[ $passed_before -eq 1 ]]; then
+    echo "pre-push: this hook passed main ${main_base:0:12} -> ${main_sha:0:12} before; the public gates ran again."
+    exit 0
+fi
 
 # ─── gate 0m — a merge keeps what each of its parents brought ────────
 # grades: pushed-range
@@ -688,7 +704,7 @@ if [[ $pushes_main -eq 1 ]]; then
         echo "pre-push: [gate 1i] the checkout is not the commit for main ($main_sha), clean;" >&2
         echo "          the scripts ported gates keep were NOT read against their rows." >&2
         _prepush_refuse
-    elif ! bash scripts/wz-verify.sh retired_script_gate --check; then
+    elif ! _prepush_judged bash scripts/wz-verify.sh retired_script_gate --check; then
         echo "pre-push: [gate 1i] a script a ported gate keeps changed without its port (above)." >&2
         _prepush_refuse
     fi
