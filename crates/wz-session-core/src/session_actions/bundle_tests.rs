@@ -5616,11 +5616,15 @@ mod chain_cut_without_a_stop_fragment {
             "the next chain leaves whole"
         );
 
-        // The peer rejoins its fragments in its face's own buffers, its chains read under the
-        // start and drop markers.
+        // The peer rejoins its fragments in its face's own buffers. Its gates are seeded at the
+        // sender's first number and its chains read under the start and drop markers, as the
+        // admitted Open leaves them: a peer admitted by no Open takes no frame.
         let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
-        peer.kernel_peer()
-            .read_chains_at(crate::extpatch::CURRENT_PATCH);
+        let kernel = peer.kernel_peer();
+        kernel
+            .gates()
+            .seed(crate::sn::from_wire(actions.params.initial_sn));
+        kernel.read_chains_at(crate::extpatch::CURRENT_PATCH);
         assert!(
             long < CAP && long <= peer.params.link_rx.max_message_size,
             "CONTROL: a chain fits the peer's buffers and its bound"
@@ -5688,10 +5692,13 @@ mod chain_cut_without_a_stop_fragment {
 
         // Whether the stage was lent as each record was handed, over the units `order` names.
         let read = |order: &[usize], lent: bool| {
+            // Seeded and read as the admitted Open leaves the peer.
             let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
-            peer.core
-                .peer
-                .read_chains_at(crate::extpatch::CURRENT_PATCH);
+            let kernel = peer.kernel_peer();
+            kernel
+                .gates()
+                .seed(crate::sn::from_wire(actions.params.initial_sn));
+            kernel.read_chains_at(crate::extpatch::CURRENT_PATCH);
             let mut engine = crate::drive::new_session_engine::<PlainRuntime, StillClock>(
                 &peer,
                 super::NoEntropy,
