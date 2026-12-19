@@ -470,8 +470,8 @@ pub enum IterationEvent<'a, 'f> {
     /// one event the unicast loops and every application observer already
     /// consume and a field there would change all of them. An observer that does
     /// not care ignores this event, as it ignores the other multicast ones.
-    /// Carries the same ungated [`MulticastPeerId`] the departure does. `Copy`.
-    MulticastSource(MulticastPeerId),
+    /// Carries the same ungated [`crate::session_zid::SessionZid`] the departure does. `Copy`.
+    MulticastSource(crate::session_zid::SessionZid),
     /// The application layer's own deadline has come due: the moment it stated through
     /// `SessionLinkActions::set_app_wake_deadline_ms`
     /// is now or past.
@@ -2987,7 +2987,7 @@ impl<'a> LentWalk<'a> {
 pub(crate) struct ChainFace<'a> {
     /// The rules each record of a rejoined message is judged by: the link's, or the group's.
     rules: crate::ext_admit::ChainRules,
-    source: Option<MulticastPeerId>,
+    source: Option<crate::session_zid::SessionZid>,
     reports_decode_error: bool,
     #[cfg(all(
         feature = "codec-frame",
@@ -3034,7 +3034,7 @@ impl<'a> ChainFace<'a> {
     /// with `count`; handed no member's column and no namespace.
     pub(crate) fn new(
         rules: crate::ext_admit::ChainRules,
-        source: Option<MulticastPeerId>,
+        source: Option<crate::session_zid::SessionZid>,
         reports_decode_error: bool,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &'a mut dyn FnMut(
             &crate::network_message::RecordClass<'_>,
@@ -3470,9 +3470,7 @@ pub enum ReassemblyDropReason {
 /// `crate::driver_loop` was an E0432 on run-ci Layer G.12. The path stays
 /// because [`IterationEvent::MulticastPeerLost`] carries the value and the
 /// alloc-side consumers (wz-runtime-tokio, wz-session-lwip) name it here.
-pub use crate::multicast_peer_lost::{
-    MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason, OBSERVER_ZID_MAX,
-};
+pub use crate::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
 
 /// R2728 — the multicast ARRIVAL observer surface, re-exported from
 /// [`crate::multicast_peer_arrived`] where it is DEFINED, on the same terms and

@@ -2411,7 +2411,7 @@ pub type McastMembersObserver = std::sync::Arc<dyn Fn(&[MulticastMember]) + Send
 /// reads the list without a dependency of its own on the session core.
 pub use wz_session_core::multicast_dispatch::MulticastMember;
 /// The zid a [`MulticastMember`] carries, re-exported for the same reason.
-pub use wz_session_core::multicast_peer_lost::MulticastPeerId;
+pub use wz_session_core::session_zid::SessionZid;
 
 impl std::fmt::Debug for McastGroupMembership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2894,7 +2894,7 @@ pub fn spawn_router_mcast_group(
     let outbound = MulticastTxProducer::new();
     let (ingress_tx, ingress) = tokio::sync::mpsc::unbounded_channel::<McastIngressItem>();
     // Item 751 — see the fold below: the member the next `Poll` is from.
-    let mut source: Option<wz_session_core::driver_loop::MulticastPeerId> = None;
+    let mut source: Option<SessionZid> = None;
     let (members_tx, members) = tokio::sync::mpsc::unbounded_channel::<Vec<Vec<u8>>>();
     let (group_subs_tx, group_subs) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     // The meter of what this group delivers: the face's task feeds it, and the router that holds
@@ -4089,7 +4089,7 @@ mod tests {
 
         // A view with a member in it, then the join ends.
         membership.set_members(&[wz_session_core::multicast_dispatch::MulticastMember {
-            peer: wz_session_core::multicast_peer_lost::MulticastPeerId::from_wire(&peer),
+            peer: SessionZid::new(&peer).expect("a zid"),
             whatami: wz_session_core::WhatAmI::Peer,
             locator: src(2),
         }]);

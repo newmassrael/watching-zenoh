@@ -55,7 +55,6 @@ use crate::multicast_join::join_qos;
 use crate::multicast_join::{join_batch_shared, judge_join, JoinMismatch};
 use crate::multicast_params::{GroupJoinRule, MulticastParams};
 use crate::multicast_peer_arrived::MulticastPeerArrived;
-use crate::multicast_peer_lost::MulticastPeerId;
 #[cfg(feature = "reassembly")]
 use crate::multicast_peer_lost::MulticastPeerLostReason;
 use crate::multicast_stats::MulticastStatsRecorder;
@@ -644,7 +643,7 @@ where
                     if let (JoinOutcome::Admitted, Some(whatami)) = (met.outcome, whatami) {
                         on_event.event(IterationEvent::MulticastPeerArrived(
                             MulticastPeerArrived {
-                                peer: MulticastPeerId::from_wire(join.zid.into_inner().as_slice()),
+                                peer: zid,
                                 whatami,
                                 locator: src,
                             },
@@ -855,7 +854,7 @@ where
     let _ = stats;
     let member = peer_idx
         .and_then(|row| dispatcher.get(on_event.hold()).peer_zid(row))
-        .map(MulticastPeerId::from_wire);
+        .copied();
     // The name is told with the lock held, as no host dispatches it, so the row is the member's
     // still where the walk is made below.
     if let Some(member) = member {

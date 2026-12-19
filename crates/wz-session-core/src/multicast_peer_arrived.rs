@@ -44,7 +44,7 @@
 
 use wz_codecs::whatami::WhatAmI;
 
-use crate::multicast_peer_lost::MulticastPeerId;
+use crate::session_zid::SessionZid;
 
 /// R2728 — one peer's ADMISSION to the multicast group: who joined, and in
 /// which role.
@@ -61,8 +61,8 @@ use crate::multicast_peer_lost::MulticastPeerId;
 /// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MulticastPeerArrived {
-    /// The arriving peer's zid, as its JOIN announced it.
-    pub peer: MulticastPeerId,
+    /// The arriving peer's zid, as its row holds it and its departure names it.
+    pub peer: SessionZid,
     /// The role the JOIN announced: one the protocol defines, as a Join of any other admits no
     /// member (`crate::multicast_join::judge_join`). Carried because it is what upstream's
     /// face-builder classifies the new face by.
@@ -83,7 +83,6 @@ mod tests {
         core::net::Ipv4Addr::new(192, 0, 2, 7),
         7447,
     ));
-    use crate::multicast_peer_lost::OBSERVER_ZID_MAX;
 
     /// The arrival surface is usable with no allocator at all — the value-side
     /// half of the claim whose build-side half is the no-alloc MCU
@@ -93,7 +92,7 @@ mod tests {
     #[test]
     fn arrival_round_trips_without_alloc() {
         let arrived = MulticastPeerArrived {
-            peer: MulticastPeerId::from_wire(&[0xAA, 0xBB, 0xCC]),
+            peer: SessionZid::from_array([0xAA, 0xBB, 0xCC]),
             whatami: WhatAmI::Router,
             locator: SOURCE,
         };
@@ -104,18 +103,5 @@ mod tests {
         // several consumers without reconstructing it.
         let fanned = arrived;
         assert_eq!(fanned, arrived);
-    }
-
-    /// An over-long zid is clamped rather than panicked on, the same contract
-    /// the departure surface holds: the wire is untrusted and a 17-byte ZID is
-    /// already malformed upstream.
-    #[test]
-    fn an_over_long_arriving_zid_clamps_to_the_bound() {
-        let arrived = MulticastPeerArrived {
-            peer: MulticastPeerId::from_wire(&[0x22; OBSERVER_ZID_MAX + 3]),
-            whatami: WhatAmI::Peer,
-            locator: SOURCE,
-        };
-        assert_eq!(arrived.peer.as_slice().len(), OBSERVER_ZID_MAX);
     }
 }

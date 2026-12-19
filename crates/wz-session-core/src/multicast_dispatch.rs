@@ -113,7 +113,7 @@ use crate::multicast_peer::{
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::group_hold::Hold;
 use crate::member_row::{MemberColumn, MemberRow, MemberTold};
-use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason};
+use crate::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
 use crate::multicast_peer_rows::PeerRows;
 #[cfg(all(
     feature = "reassembly",
@@ -472,7 +472,7 @@ pub struct JoinBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MulticastMember {
     /// The zid the member's JOIN announced.
-    pub peer: MulticastPeerId,
+    pub peer: SessionZid,
     /// The role its latest JOIN announced.
     pub whatami: WhatAmI,
     /// The address its datagrams come from, which is how the table keys it.
@@ -895,7 +895,7 @@ impl<W: MemberRow> PeerSlot<W> {
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
-            peer: MulticastPeerId::from_wire(self.member_zid()?),
+            peer: *self.member_zid()?,
             whatami: self.rx.whatami()?,
             locator: self.src?,
         })
@@ -949,39 +949,22 @@ impl<W: MemberRow> PeerSlot<W> {
         self.engine.process_event(MulticastPeerEvent::PeerActivated);
     }
 
-    /// R311y784 — this slot's occupant as a departure record, what
-    /// `emit_peer_lost` hands up.
-    ///
-    /// Read by [`Self::evict`] before it clears `zid`. A free slot (or one
-    /// somehow holding no zid) reports an EMPTY peer id rather than panicking:
-    /// every eviction is reached only through a liveness check, so an empty id
-    /// here would mean the peer table's own `src.is_some() iff zid.is_some()`
-    /// invariant had broken, and a departure event carrying an empty zid is a
-    /// legible symptom where a panic in a sweep is not.
-    /// `sender` is the tag its records reached the observer under.
-    fn departure(&self, reason: MulticastPeerLostReason, sender: u64) -> MulticastPeerLost {
-        let peer = match self.rx.zid() {
-            Some(zid) => MulticastPeerId::from_wire(zid),
-            None => MulticastPeerId::from_wire(&[]),
-        };
-        MulticastPeerLost {
-            peer,
-            reason,
-            sender,
-        }
-    }
-
     /// Free the member's row ([`Self::leave`]) and answer its departure. The caller has already
     /// established the peer should leave, and why (`reason`).
     ///
-    /// The departure is read before anything is cleared, because once the zid is gone there is
-    /// no peer left to name, and answered when `peer.lost` performed `emit_peer_lost`. The
-    /// caller tells it: no observer is compiled into the slot's eviction, so every departure
-    /// shares this one body.
+    /// The zid is read before anything is cleared, because once it is gone there is no peer left
+    /// to name, and the departure answered when `peer.lost` performed `emit_peer_lost`; a row
+    /// that holds no zid has none to answer. The caller tells it: no observer is compiled into
+    /// the slot's eviction, so every departure shares this one body. `sender` is the tag the
+    /// member's records reached the observer under.
     fn evict(&mut self, reason: MulticastPeerLostReason, sender: u64) -> Option<MulticastPeerLost> {
-        let departure = self.departure(reason, sender);
+        let peer = self.rx.zid().copied();
         let owed = self.leave();
-        owed.then_some(departure)
+        peer.filter(|_| owed).map(|peer| MulticastPeerLost {
+            peer,
+            reason,
+            sender,
+        })
     }
 
     /// Free the row its member stands in: its machine through `peer.lost` and `peer.recycle`
@@ -2700,14 +2683,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// the sender only by its address.
     pub fn peer_zid_by_src(&self, src: SocketAddr) -> Option<&[u8]> {
         self.peer_zid(self.find_by_src(src)?)
+            .map(SessionZid::as_slice)
     }
 
     /// The zid the live peer in row `peer_idx` announced ([`Self::peer_zid_by_src`]), for a
     /// walk that found the row already.
     // One body: each place that names a member inlined the read of its row.
     #[inline(never)]
-    pub(crate) fn peer_zid(&self, peer_idx: usize) -> Option<&[u8]> {
-        self.peers.get(peer_idx)?.rx.zid().map(|zid| zid.as_slice())
+    pub(crate) fn peer_zid(&self, peer_idx: usize) -> Option<&SessionZid> {
+        self.peers.get(peer_idx)?.rx.zid()
     }
 
     /// Refresh a live peer's lease on any non-Join inbound message attributed
@@ -3198,10 +3182,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     );
     // The member the chain is from, copied out of the peer table: it is named to the observer
     // ahead of the records, as the owned form names it ahead of its `Poll`.
-    let member = dispatcher
-        .get(on_event.hold())
-        .peer_zid(peer_idx)
-        .map(MulticastPeerId::from_wire);
+    let member = dispatcher.get(on_event.hold()).peer_zid(peer_idx).copied();
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -4034,12 +4015,12 @@ mod tests {
         // and this test runs on the no-alloc build too.
         assert!(d.members().eq([
             MulticastMember {
-                peer: MulticastPeerId::from_wire(&[0xA1]),
+                peer: SessionZid::from_array([0xA1]),
                 whatami: WhatAmI::Client,
                 locator: SRC_A,
             },
             MulticastMember {
-                peer: MulticastPeerId::from_wire(&[0xB2, 0xB3]),
+                peer: SessionZid::from_array([0xB2, 0xB3]),
                 whatami: WhatAmI::Router,
                 locator: SRC_B,
             },
@@ -4055,7 +4036,7 @@ mod tests {
             .members()
             .filter(|m| m.locator == SRC_A)
             .eq([MulticastMember {
-                peer: MulticastPeerId::from_wire(&[0xC4]),
+                peer: SessionZid::from_array([0xC4]),
                 whatami: WhatAmI::Peer,
                 locator: SRC_A,
             }]));
@@ -4065,7 +4046,7 @@ mod tests {
         assert!(d
             .members()
             .map(|m| m.peer)
-            .eq([MulticastPeerId::from_wire(&[0xC4])]));
+            .eq([SessionZid::from_array([0xC4])]));
     }
 
     /// A walk of the rows by index (`member_zid_at`) reads the zids of the members the table lists,
@@ -4089,7 +4070,7 @@ mod tests {
             by_row(d)
                 .0
                 .iter()
-                .map(|zid| MulticastPeerId::from_wire(zid.as_slice()))
+                .copied()
                 .eq(d.members().map(|member| member.peer))
         };
         assert!(by_row(&d).0.is_empty(), "an empty table lists none");

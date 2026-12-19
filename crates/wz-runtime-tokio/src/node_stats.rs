@@ -487,15 +487,14 @@ mod tests {
     fn a_group_face_is_one_transport_whose_peers_come_and_go() {
         use crate::multicast_glue::{MulticastStatsRecorder, MulticastTransportStats};
         use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
-        use wz_session_core::multicast_peer_lost::{
-            MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason,
-        };
+        use wz_session_core::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
+        use wz_session_core::session_zid::SessionZid;
 
         let stats = NodeStats::new("a1b2", WhatAmI::Router, "v1");
         let face = MulticastTransportStats::new("udp/10.0.0.1:7446", "udp/224.0.0.224:7446");
         let key = stats.multicast_opened(&face);
         face.datagram_received(30);
-        let peer = MulticastPeerId::from_wire(&[0xaa]);
+        let peer = SessionZid::from_array([0xaa]);
         face.peer_arrived(&MulticastPeerArrived {
             peer,
             whatami: WhatAmI::Peer,

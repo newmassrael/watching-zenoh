@@ -1489,7 +1489,7 @@ pub mod wire;
 pub mod driver_loop;
 
 // R311y784 / R311y787 — the multicast departure observer surface
-// (`MulticastPeerId` / `MulticastPeerLost` / `MulticastPeerLostReason`).
+// (`MulticastPeerLost` / `MulticastPeerLostReason`).
 // Authored inside [`driver_loop`] and moved out of it: the types are
 // allocation-free, but their PRODUCER is `multicast_dispatch`, which
 // compiles on the no-alloc MCU profile where the alloc-gated `driver_loop`

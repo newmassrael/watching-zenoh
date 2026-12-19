@@ -1642,11 +1642,7 @@ impl FaceSnapshot {
         is_shm: bool,
     ) -> Self {
         let whatami = member.whatami.to_wire();
-        let peer = member.peer.as_slice();
-        let mut zid = [0u8; 16];
-        for (into, byte) in zid.iter_mut().zip(peer) {
-            *into = *byte;
-        }
+        let zid = member.peer.to_padded();
         let GroupMemberLink {
             src,
             dst,
@@ -2309,7 +2305,7 @@ mod tests {
         member: &crate::multicast_dispatch::MulticastMember,
     ) -> crate::face_table::PeerFacts {
         crate::face_table::PeerFacts {
-            zid: crate::session_zid::SessionZid::new(member.peer.as_slice()).expect("a zid"),
+            zid: member.peer,
             addr: member.locator,
             whatami: member.whatami,
         }
@@ -2324,9 +2320,9 @@ mod tests {
     #[test]
     fn a_group_members_row_is_the_row_of_its_snapshot() {
         use crate::multicast_dispatch::MulticastMember;
-        use crate::multicast_peer_lost::MulticastPeerId;
+        use crate::session_zid::SessionZid;
         let member = MulticastMember {
-            peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
+            peer: SessionZid::from_array([0x0a, 0x0b]),
             whatami: crate::WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
@@ -2503,9 +2499,9 @@ mod tests {
     #[test]
     fn a_raweth_group_member_is_its_mac() {
         use crate::multicast_dispatch::MulticastMember;
-        use crate::multicast_peer_lost::MulticastPeerId;
+        use crate::session_zid::SessionZid;
         let member = MulticastMember {
-            peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
+            peer: SessionZid::from_array([0x0a, 0x0b]),
             whatami: crate::WhatAmI::Peer,
             locator: crate::raweth_link::member_address([0x30, 0x03, 0x8c, 0xc8, 0, 0xa1]),
         };
@@ -2667,9 +2663,9 @@ mod tests {
     #[test]
     fn a_group_member_is_a_multicast_transport_with_one_link_over_the_group() {
         use crate::multicast_dispatch::MulticastMember;
-        use crate::multicast_peer_lost::MulticastPeerId;
+        use crate::session_zid::SessionZid;
         let member = MulticastMember {
-            peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
+            peer: SessionZid::from_array([0x0a, 0x0b]),
             whatami: crate::WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
@@ -2707,9 +2703,9 @@ mod tests {
     #[test]
     fn a_group_members_link_is_on_no_nic_as_upstream_reports_one() {
         use crate::multicast_dispatch::MulticastMember;
-        use crate::multicast_peer_lost::MulticastPeerId;
+        use crate::session_zid::SessionZid;
         let member = MulticastMember {
-            peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
+            peer: SessionZid::from_array([0x0a, 0x0b]),
             whatami: crate::WhatAmI::Peer,
             locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };

@@ -95,11 +95,11 @@ use super::GetCall;
 use super::{OwnGetDelivery, SubscriberRow};
 #[cfg(all(test, wz_face_spans))]
 use crate::arena::FacePeers;
-#[cfg(wz_group_senders)]
-use wz_session_core::multicast_peer_lost::MulticastPeerId;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{Answering, PendingGetHandle};
+#[cfg(wz_group_senders)]
+use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
 use wz_session_core::declare::remote::KeyRule;
@@ -586,9 +586,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     /// holds no leg of begins none.
     pub(super) fn admit(
         &mut self,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
         // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
@@ -596,7 +594,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
-        let member = sender.as_ref().map(MulticastPeerId::as_slice);
+        let member = sender.as_ref().map(SessionZid::as_slice);
         #[cfg(not(wz_group_senders))]
         let member = None;
         admit_to(
@@ -1830,9 +1828,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn take_lent_answer(
         &mut self,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         if let Some(response_final) = record.response_final() {
@@ -1854,9 +1850,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn end_get_leg(
         &mut self,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         rid: wz_session_core::wire_id::RequestId,
     ) {
         if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
@@ -1866,7 +1860,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             let _ = self.app.tables.answer_leg_from(
                 get,
                 face.at(),
-                sender.as_ref().map(MulticastPeerId::as_slice),
+                sender.as_ref().map(SessionZid::as_slice),
             );
             #[cfg(not(wz_group_senders))]
             let _ = self.app.tables.answer_leg(get, face.at());
@@ -2800,9 +2794,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     pub(super) fn dispatch_reply(
         &mut self,
         face: HeldFace,
-        #[cfg(wz_group_senders)] sender: Option<
-            wz_session_core::multicast_peer_lost::MulticastPeerId,
-        >,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         self.control().take_lent_answer(
