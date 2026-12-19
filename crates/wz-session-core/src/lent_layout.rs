@@ -154,7 +154,7 @@ impl<'w> Layout<'w> {
     ))]
     pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
         self.vle(len_of(run.len()));
-        run.each(&mut |slice| self.bytes(slice));
+        run.each(|slice| self.bytes(slice));
     }
 
     /// One extension entry ([`Entry::put`]): the one body a handshake's chain is written by.

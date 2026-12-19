@@ -62,6 +62,11 @@ pub struct ChainRun<'t> {
     rest: Rest<'t>,
 }
 
+crate::thin_fn_mut! {
+    /// What the walk of a run's [`Rest`] hands each slice to, in order.
+    struct OnSlice: FnMut(slice: &[u8]);
+}
+
 /// The bytes of a run past its first slice, `len` of them: along a chain of chunks, each chunk's
 /// past its link, or as a walker of them hands them ([`Self::walked`]).
 #[derive(Clone, Copy)]
@@ -97,7 +102,7 @@ impl<'t> Rest<'t> {
     /// that ends first ends the walk), a walker's as it hands them.
     // Out of line: every reader of a run walks its rest through this one body.
     #[inline(never)]
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
+    fn each(&self, mut f: OnSlice<'_>) {
         match self.of {
             #[cfg(feature = "advanced-cache")]
             RestOf::Chain { chunks, next } => {
@@ -109,12 +114,12 @@ impl<'t> Rest<'t> {
                     let bytes = chunks.chained(id);
                     at = chunks.after(id);
                     let now = bytes.get(..left).unwrap_or(bytes);
-                    f(now);
+                    f.call(now);
                     // A slice cut to what is left holds at most that.
                     left = left.wrapping_sub(now.len());
                 }
             }
-            RestOf::Walked(walk) => walk.each(f),
+            RestOf::Walked(walk) => walk.each(&mut |slice| f.call(slice)),
         }
     }
 }
@@ -221,19 +226,13 @@ impl<'a, const R: usize> Run<'a, R> {
         self.len() == 0
     }
 
-    /// Hand each slice of the run to `f`, in order.
-    #[inline]
-    pub fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.slices(f);
-    }
-
     /// Hand each slice of the run to `f`, in order: its first slice by a call of `f` itself,
     /// so a reader of a run in one slice reads it with no call through a callback.
     #[inline]
-    fn slices(&self, mut f: impl FnMut(&[u8])) {
+    pub fn each(&self, mut f: impl FnMut(&[u8])) {
         f(self.first);
         if let Some(rest) = self.rest() {
-            rest.each(&mut f);
+            rest.each(OnSlice::new(&mut f));
         }
     }
 
@@ -256,7 +255,7 @@ impl<'a, const R: usize> Run<'a, R> {
     pub fn copy_into(&self, out: &mut [u8]) -> usize {
         let mut rest = out;
         let mut copied = 0usize;
-        self.slices(|slice| {
+        self.each(|slice| {
             let take = slice.len().min(rest.len());
             let (to, after) = core::mem::take(&mut rest).split_at_mut(take);
             if let Some(from) = slice.get(..take) {
@@ -272,7 +271,7 @@ impl<'a, const R: usize> Run<'a, R> {
     #[cfg(feature = "alloc")]
     pub fn to_vec(&self) -> alloc::vec::Vec<u8> {
         let mut bytes = alloc::vec::Vec::with_capacity(self.len());
-        self.slices(|slice| bytes.extend_from_slice(slice));
+        self.each(|slice| bytes.extend_from_slice(slice));
         bytes
     }
 
@@ -291,7 +290,7 @@ impl<'a, const R: usize> Run<'a, R> {
     fn holds_at(&self, at: usize, bytes: &[u8]) -> bool {
         let mut start = 0usize;
         let mut same = true;
-        self.slices(|slice| {
+        self.each(|slice| {
             let end = start.saturating_add(slice.len());
             let (from, to) = (at.max(start), at.saturating_add(bytes.len()).min(end));
             if from < to {
@@ -323,7 +322,7 @@ impl<const R: usize> sce_forge_runtime::table::RunWalk for Run<'_, R> {
     }
 
     fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.slices(f);
+        Run::each(self, f);
     }
 }
 
@@ -350,7 +349,7 @@ impl<'b, const R: usize> PartialEq<Run<'b, R>> for Run<'_, R> {
         }
         let mut at = 0usize;
         let mut same = true;
-        self.slices(|slice| {
+        self.each(|slice| {
             same = same && other.holds_at(at, slice);
             at = at.saturating_add(slice.len());
         });
@@ -392,7 +391,7 @@ impl<const N: usize, const R: usize> PartialEq<&[u8; N]> for Run<'_, R> {
 impl<const R: usize> core::fmt::Debug for Run<'_, R> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut list = f.debug_list();
-        self.slices(|slice| {
+        self.each(|slice| {
             list.entries(slice);
         });
         list.finish()
@@ -477,7 +476,7 @@ mod tests {
     /// The slices of `run`, in order.
     fn slices_of(run: RunRef<'_>) -> std::vec::Vec<std::vec::Vec<u8>> {
         let mut slices = std::vec::Vec::new();
-        run.each(&mut |slice| slices.push(slice.to_vec()));
+        run.each(|slice| slices.push(slice.to_vec()));
         slices
     }
 

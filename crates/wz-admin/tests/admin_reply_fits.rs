@@ -234,7 +234,7 @@ impl Written {
             "the room made before the GET holds every reply"
         );
         self.replies.push((self.bytes.len(), payload.len(), err));
-        payload.each(&mut |slice| self.bytes.extend_from_slice(slice));
+        payload.each(|slice| self.bytes.extend_from_slice(slice));
     }
 
     fn replies(&self) -> Vec<Reply<'_>> {

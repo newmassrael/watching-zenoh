@@ -2232,7 +2232,7 @@ mod tests {
             ..stamped(Some(42))
         };
         let mut slices = 0usize;
-        payload.run().each(&mut |_| slices = slices.wrapping_add(1));
+        payload.run().each(|_| slices = slices.wrapping_add(1));
         assert!(slices > 1, "CONTROL: the payload lies in several chunks");
         let mut read = None;
         let lent = lend_parts(

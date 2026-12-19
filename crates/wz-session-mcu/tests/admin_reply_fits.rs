@@ -157,7 +157,7 @@ impl Written {
         );
         let start = self.bytes.len();
         self.bytes.extend_from_slice(key);
-        body.each(&mut |slice| self.bytes.extend_from_slice(slice));
+        body.each(|slice| self.bytes.extend_from_slice(slice));
         self.replies.push((start, key.len(), body.len(), err));
     }
 

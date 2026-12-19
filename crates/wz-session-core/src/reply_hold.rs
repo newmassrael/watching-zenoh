@@ -952,9 +952,7 @@ mod tests {
         let mut forwarded = Vec::new();
         let done = consolidate(mode, TIE, &mut hold.of(chain), reply, &mut |reply| {
             let mut bytes = Vec::with_capacity(reply.payload.len());
-            reply
-                .payload
-                .each(&mut |slice| bytes.extend_from_slice(slice));
+            reply.payload.each(|slice| bytes.extend_from_slice(slice));
             forwarded.push(bytes)
         });
         (done, forwarded)
@@ -1256,9 +1254,7 @@ mod tests {
             assert_eq!(reply.rid, 4, "a reply drained under its get's request id");
             if reply.keyexpr == "k/0" {
                 let mut bytes = Vec::new();
-                reply
-                    .payload
-                    .each(&mut |slice| bytes.extend_from_slice(slice));
+                reply.payload.each(|slice| bytes.extend_from_slice(slice));
                 held.push(bytes);
             }
         });
@@ -1544,9 +1540,7 @@ mod tests {
             let mut kept = Vec::new();
             hold.of(&mut get).drain(9, &mut |reply| {
                 let mut bytes = Vec::new();
-                reply
-                    .payload
-                    .each(&mut |slice| bytes.extend_from_slice(slice));
+                reply.payload.each(|slice| bytes.extend_from_slice(slice));
                 kept.push(bytes);
             });
             if first {

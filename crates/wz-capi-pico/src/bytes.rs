@@ -1018,7 +1018,7 @@ impl ByteBuf {
     fn read(&self, reading: &mut Reading) {
         if let Some(run) = self.run() {
             let mut going = true;
-            run.each(&mut |slice| going = going && reading.step(slice));
+            run.each(|slice| going = going && reading.step(slice));
             return;
         }
         for piece in self.piece_bufs() {
@@ -1073,7 +1073,7 @@ impl ByteBuf {
         match self.run() {
             Some(run) => {
                 let mut count = 0usize;
-                run.each(&mut |_| count = count.wrapping_add(1));
+                run.each(|_| count = count.wrapping_add(1));
                 count
             }
             None => self.piece_bufs().len(),
@@ -4409,7 +4409,7 @@ pub(crate) mod block_tests {
             wz_session_core::byte_run::laid_in_chunks(&mut span, 3, b"abcdefgh").expect("a chain");
         let run = chain.run();
         let mut slices: Vec<Vec<u8>> = Vec::new();
-        run.each(&mut |slice| slices.push(slice.to_vec()));
+        run.each(|slice| slices.push(slice.to_vec()));
         assert!(slices.len() > 1, "CONTROL: the run lies in several chunks");
         // SAFETY: `run` and the chunks it reads outlive the payload, dropped first.
         let lent = unsafe { ByteBuf::lent_run(&run) };

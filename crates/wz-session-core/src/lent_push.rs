@@ -801,7 +801,7 @@ impl PutHead {
         sink.write_bytes(out.get(..front).unwrap_or(&out))?;
         // Each piece where it lies, as the codec writes a walked run; the first refusal ends it.
         let mut written = Ok(());
-        value.each(&mut |piece| {
+        value.each(|piece| {
             if written.is_ok() {
                 written = sink.write_bytes(piece);
             }

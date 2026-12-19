@@ -572,7 +572,7 @@ pub(crate) unsafe fn write_record(
     let mut stream = Stream::at(id, stream_at);
     for part in parts {
         // SAFETY: the caller's; the header's slice is not used past here.
-        part.each(&mut |slice| unsafe { stream.put(chunks, slice) });
+        part.each(|slice| unsafe { stream.put(chunks, slice) });
     }
 }
 
