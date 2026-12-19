@@ -20764,10 +20764,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
             }
             #[cfg(feature = "group")]
-            let held = session.live();
+            let Some(mut guard) = session.live() else {
+                return issued_so_far(issued);
+            };
             #[cfg(not(feature = "group"))]
-            let held = self.live();
-            let Some(mut guard) = held else {
+            let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
             };
             let core = &mut guard.0;
@@ -20912,6 +20913,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 refuses(&get_outcome(issued, unsent)),
             );
             drop(guard);
+            // The place and what it was taken after, which is the session's lock in the one-lock
+            // form: what follows the round holds nothing.
+            #[cfg(feature = "group")]
+            {
+                drop(place);
+                drop(turn);
+            }
             #[cfg(test)]
             self.hand_out_mid_issue(ended);
         }
