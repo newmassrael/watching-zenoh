@@ -6518,14 +6518,6 @@
 "wz-router-core:*:e2156b51 gossip" = ""
 "wz-router-core:*:e2156b51 routing-peer" = ""
 "wz-router-core:*:e2156b51 std" = ""
-
-# The router's routing events (`router_forward::routing_spans`, the router core's `router` with
-# `tracing-spans`) and the span a spawned task runs in (`runtime_pool::span_tests`, whose
-# claim is the `tracing-instrument` arm). The wide legs name neither tracing feature, so the
-# census named one test of each unclaimed. Each filter is its module path.
-"wz-router-core:router_forward::routing_spans:::c5eaab5b" = "wz-router-core|hook|router_forward::routing_spans::|"
-"wz-router-core:router_forward::routing_spans:::c5eaab5b router" = ""
-"wz-router-core:router_forward::routing_spans:::c5eaab5b tracing-spans" = ""
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a" = "wz-router-core|hook|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other|"
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a router" = ""
 
@@ -6536,6 +6528,14 @@
 "wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c" = "wz-router-core|hook|router_forward::tests::the_nodes_own_session_|"
 "wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c router" = ""
 "wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c routing-namespace" = ""
+
+# The spans of upstream's routing (`routing_spans`): the router's events, under the router core's
+# `router` with `tracing-spans`, and a session's registration, under `tracing-spans`. The wide legs
+# name no tracing feature, so the census named a test of the module unclaimed. The filter is its
+# module path.
+"wz-router-core:routing_spans:::c5eaab5b" = "wz-router-core|hook|routing_spans::|"
+"wz-router-core:routing_spans:::c5eaab5b router" = ""
+"wz-router-core:routing_spans:::c5eaab5b tracing-spans" = ""
 
 # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
 # its own because the selector swaps the task pool, the join handles, the local

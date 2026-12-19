@@ -448,6 +448,7 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use crate::routing_spans;
 use crate::tick::{RouterClock, Tick};
 #[cfg(test)]
 use test_engine::SessionFaces;
@@ -514,7 +515,6 @@ mod peer_differential_tests;
 mod peer_network_tests;
 #[cfg(test)]
 mod policy_tests;
-mod routing_spans;
 mod shed;
 #[cfg(test)]
 mod shed_tests;
