@@ -342,7 +342,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
 /// does not rest (`Session::turn_rows`), or a wait that leaves a face's link out
-/// (`face_waits`), whose puts would then wait for the deadline.
+/// (`put_face_entries`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;

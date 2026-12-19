@@ -923,8 +923,8 @@ impl AppWaits {
     /// has not: input, room when it asks for it, a link whose handle names none any more, or bytes
     /// the link holds for a program that takes bytes again (it said it is writable, or another
     /// send was out when they were held), which a step offers and no later call of the program's
-    /// announces. A handle of another stack's is never ready here; [`LinkWaits::wait`] bounds the
-    /// wait at a look for it.
+    /// announces, once no other writer is offering them. A handle of another stack's is never
+    /// ready here; [`LinkWaits::wait`] bounds the wait at a look for it.
     fn ready(&self, wait: LinkWait, waker: Option<&core::task::Waker>) -> bool {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
@@ -937,8 +937,9 @@ impl AppWaits {
             input: wait.input,
             room: wait.room,
         };
-        self.transport
-            .with(|table| table.owes_program(handle) || table.wait_link(handle, interest, waker))
+        self.transport.with(|table| {
+            table.owes_program(handle, waker) || table.wait_link(handle, interest, waker)
+        })
     }
 }
 
@@ -4374,6 +4375,43 @@ mod tests {
                 assert_eq!(written, Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
                 assert!(!transport.with(|table| table.holds_remainder(handle)));
+            });
+        }
+
+        /// A wait on a link whose held bytes another writer is offering the program does not answer
+        /// at once: it waits until that offer gives them back. The link's loop (a wait, then a read
+        /// that offers what is held) beside a writer stopped in the middle of its offer then waits
+        /// for the writer, instead of looking again and again while its turn holds the writer that
+        /// would give the bytes back. Turned red by a link that owes the program bytes lent to a
+        /// writer (the run passes the model's bound of points), and by a return of the lent bytes
+        /// that wakes no waiter while they are still owed.
+        #[test]
+        fn a_wait_on_bytes_another_writer_offers_waits_for_the_offer_to_end() {
+            check(|| {
+                let (script, transport) = transport();
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                let waits = AppWaits::new(Arc::clone(&transport));
+                let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                let handle = stream.held.handle;
+                assert_eq!(stream.write(b"held"), Ok(4));
+                assert_eq!(
+                    held(&transport, handle),
+                    b"held",
+                    "CONTROL: held for the program"
+                );
+                transport.event(handle, ProgramEvent::Writable).unwrap();
+                let input = [LinkWait::input(WaitOn::AppLink(handle))];
+                let mut buf = [0u8; 8];
+                let offered = scope(|threads| {
+                    let writer = threads.spawn(|| stream.held.flush());
+                    while transport.with(|table| table.holds_remainder(handle)) {
+                        waits.wait(&input, 100_000);
+                        assert_eq!(stream.try_read(&mut buf), Ok(None));
+                    }
+                    writer.join()
+                });
+                assert_eq!(offered, Ok(()));
+                assert_eq!(script.sent.lock().unwrap().as_slice(), b"held");
             });
         }
 

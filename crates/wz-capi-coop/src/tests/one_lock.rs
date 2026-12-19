@@ -130,13 +130,14 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
     SessionDrive::close(&*engine);
 }
 
-/// The read keeps the Final of a Request it refused in the face's send place and sends what that
-/// place is owed, beside the program's calls, with the session taken before the place: while this
-/// thread holds the session's lock, each comes to wait for it, and a try of the place under the
-/// lock, as every send of an operation makes, finds it free. The CONTROL is the one place found
-/// with a link. Turned red by a read that holds the place as it waits for the session, whose
-/// place an operation's send finds held and passes over, or one that takes the place with the
-/// session never taken.
+/// The read keeps the Final of a Request it refused in its face's mark, with no lock and no wait,
+/// and sends what the face is owed, beside the program's calls, with the session taken before the
+/// face's send place: while this thread holds the session's lock, the keep ends and the send comes
+/// to wait for it, and a try of the place under the lock, as every send of an operation makes,
+/// finds it free. The CONTROL is the one place found with a link. Turned red by a keep that waits
+/// for the session, a send that holds the place as it waits for the session, whose place an
+/// operation's send finds held and passes over, or one that takes the place with the session
+/// never taken.
 #[cfg(feature = "queryable")]
 #[test]
 fn the_read_takes_the_session_before_a_faces_place() {
@@ -148,7 +149,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
         0,
         wz_session_core::sample::QosLevel::DEFAULT,
     );
-    // In the read's order: the Final is kept, then sent as what its place is owed.
+    // In the read's order: the Final is kept, then sent as what its face is owed.
     let steps: [&(dyn Fn() + Sync); 2] = [&|| engine.keeps_refused(refused), &|| {
         engine.sends_owed_at(0)
     }];
@@ -176,7 +177,7 @@ fn the_read_takes_the_session_before_a_faces_place() {
     });
     assert_eq!(
         found,
-        [(Some(true), (0, 1)); 2],
+        [(Some(false), (0, 1)), (Some(true), (0, 1))],
         "whether each waited for the session, and the places found held and free under it"
     );
     router.send(Command::Close);

@@ -69,8 +69,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
   as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
-  feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k)
-  and the SSOT (2)
+  feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
+  the landing's first forms compiled (1l, below) and the SSOT (2)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
@@ -78,6 +78,36 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   **slow checks belong in hosted CI**, even when they only parse source files.
   One push spent over 16 minutes in static checks; the previous full hook took
   about 90 minutes. Historical warm timings are not a current runtime budget.
+
+  **A landing compiles the forms it reaches** (owner, 2026-12-19; gate 1l).
+  `python3 -I scripts/lib/nondefault_legs.py forms --range <merge-base>..<tip>`
+  lists the forms a change reaches: the feature sets of the legs that build
+  each line it changed, as `cargo clippy --all-targets -- -D warnings` of one
+  package each, ranked by how many of the change's conditions each answers
+  (the plain build of each changed package first). The integrator compiles
+  the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
+  units of `[checks.land-forms]`, one package a unit, never two packages with
+  `--all-features` in one command; a red returns the item with the form, its
+  command and the compiler's first error. The forms past 30 compile right
+  after the landing (`red_life.py --forms --land`, run by the red sheriff's
+  timer before each reading); a red there is a row of `deploy/red-lanes.json`
+  (`source: land`) owned by the landing's item, its Change-Id the culprit,
+  and a later compile at main's tip that passes closes it. Changes of
+  2026-12-19 reached 1, 5, 92 and 233 forms, so most items are compiled
+  whole before they land. `--first N` and `--after N` print a part of the
+  ranking; run the first forms yourself before you submit an item that
+  changes a feature-gated path. It is a compile check, not a lane run: no
+  test runs and no lane verdict is read.
+
+  **No verdict is red.** A lane that measures or compares and ends with
+  nothing measured (NOT-MEASURED, an empty table, nothing run) fails: hosted
+  runs arm `WZ_DECLINED_EXPECT`, so run-ci.sh fails a lane that ran nothing,
+  and a measuring leg's NOT-MEASURED ends it in a failure. The red sheriff
+  (`red_life.py`) reads a lane step a run cut while it ran as a fail too, and
+  opens each red's row with the owner the `owners` table of
+  `deploy/red-lanes.json` names for its area (unit, lane, longest
+  `<prefix>*`, then `*`), so each red of a night has a row and an owner the
+  next morning: job, first error, the first commit of the red, owner.
 
   **Land through `bash scripts/land.sh`** (owner, 2026-10-27). Several
   sessions land on `main` from worktrees of several clones, and a push that
