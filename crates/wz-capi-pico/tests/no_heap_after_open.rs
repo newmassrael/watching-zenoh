@@ -451,11 +451,14 @@ enum Round {
     QueryRequestId,
     PeerSlots,
     LinkHistoryGate,
+    LinkAccessors,
+    LocalDelivery,
+    LinkDtls,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 108] = [
+    const ALL: [Round; 111] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -564,6 +567,9 @@ impl Round {
         Round::QueryRequestId,
         Round::PeerSlots,
         Round::LinkHistoryGate,
+        Round::LinkAccessors,
+        Round::LocalDelivery,
+        Round::LinkDtls,
     ];
 
     /// The stage whose pair the round calls through.
@@ -617,7 +623,9 @@ impl Round {
             Round::ObjectPoolRegion => Stage::Region,
             Round::LinkSettings => Stage::LinkSettings,
             Round::TxExpiryRun => Stage::TxExpiry,
-            Round::LinkTls => Stage::Tls,
+            Round::LinkTls | Round::LinkAccessors => Stage::Tls,
+            Round::LinkDtls => Stage::Dtls,
+            Round::LocalDelivery => Stage::LocalDelivery,
             Round::LeaseExpiryClose | Round::LinkRedial => Stage::LeaseExpiry,
             Round::BehavedLinkExpire | Round::BehavedLinkRedial => Stage::BehavedLeaseExpiry,
             Round::Scout | Round::BehavedScout => Stage::Scout,
@@ -770,6 +778,17 @@ impl Round {
             Round::LinkSettings => cfg!(feature = "link-settings"),
             Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
             Round::LinkTls => cfg!(all(feature = "link-tls", feature = "tls-mbedtls")),
+            Round::LinkAccessors => cfg!(all(
+                feature = "link-accessors",
+                feature = "link-tls",
+                feature = "tls-mbedtls"
+            )),
+            Round::LinkDtls => cfg!(feature = "link-dtls"),
+            Round::LocalDelivery => cfg!(all(
+                feature = "config-policy",
+                feature = "locality-options-sub",
+                feature = "locality-options-query"
+            )),
             Round::LeaseExpiryClose | Round::LinkRedial => cfg!(all(
                 feature = "lease-expiry-close",
                 feature = "time-base",
@@ -850,7 +869,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 117] = [
+const FAMILIES: [(&str, Round, Part); 120] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -1000,6 +1019,13 @@ const FAMILIES: [(&str, Round, Part); 117] = [
     ("link-settings", Round::LinkSettings, Part::All),
     ("tx-expiry-run", Round::TxExpiryRun, Part::All),
     ("link-tls", Round::LinkTls, Part::All),
+    // What a link over TLS answers of itself: the names of its NICs and its peer's certificate name
+    // copied out to the program, its priorities and its reliability.
+    ("link-accessors", Round::LinkAccessors, Part::All),
+    // A put over a link of datagrams sealed under a pre-shared key.
+    ("link-dtls", Round::LinkDtls, Part::All),
+    // A put a session's own subscriber hears and a get its own queryable answers, neither sent.
+    ("local-delivery", Round::LocalDelivery, Part::All),
     // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
     ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
     // The link stood up again after it expired: the dialler's dial, the listener's accept, the
@@ -3800,7 +3826,8 @@ impl Doors {
         assert_eq!(zext_session_get_memory_row(session, 0, &mut row), Z_OK);
     }
 
-    /// Read the counts of the dialling session's links.
+    /// Read the counts of the dialling session's links, what it counted since its open and where it
+    /// is in its life.
     #[cfg(feature = "link-facts")]
     unsafe fn link_facts(&self) {
         use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
@@ -3813,6 +3840,30 @@ impl Doors {
             Z_OK
         );
         assert_eq!(links.dialled, 1, "the dialling session holds its one link");
+        #[cfg(feature = "session-counts")]
+        {
+            use wz_capi_pico::session_counts::{zext_session_counts_t, zext_session_get_counts};
+            let mut counts: zext_session_counts_t = std::mem::zeroed();
+            counts.struct_size = std::mem::size_of::<zext_session_counts_t>();
+            assert_eq!(
+                zext_session_get_counts(z_session_loan(self.pair.dialler()), &mut counts),
+                Z_OK
+            );
+            assert!(counts.tx_bytes > 0, "the dialling session sent its open");
+        }
+        #[cfg(feature = "session-state")]
+        {
+            use wz_capi_pico::session_state::{
+                zext_session_get_state, zext_session_state_t, ZEXT_SESSION_OPEN,
+            };
+            let mut state: zext_session_state_t = std::mem::zeroed();
+            state.struct_size = std::mem::size_of::<zext_session_state_t>();
+            assert_eq!(
+                zext_session_get_state(z_session_loan(self.pair.dialler()), &mut state),
+                Z_OK
+            );
+            assert_eq!(state.phase, ZEXT_SESSION_OPEN);
+        }
     }
 
     /// Declare a link events listener that is told each event's cause on the dialling session, and
@@ -5104,6 +5155,11 @@ enum Stage {
     TxExpiry,
     /// Two sessions over TLS on the loopback.
     Tls,
+    /// Two sessions over DTLS on the loopback, under one pre-shared key.
+    Dtls,
+    /// Two sessions over the program's pipe whose policies let each reach its own subscribers and
+    /// queryables.
+    LocalDelivery,
     /// Two sessions over the program's pipe on a time base the program supplies, whose link each
     /// round lets expire and the dialler dials again.
     LeaseExpiry,
@@ -5149,7 +5205,7 @@ enum Stage {
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 31] = [
+    const ALL: [Stage; 33] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -5181,6 +5237,8 @@ impl Stage {
         Stage::ListenBehind,
         Stage::PeerSlots,
         Stage::LinkHistory,
+        Stage::Dtls,
+        Stage::LocalDelivery,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -5351,6 +5409,37 @@ impl Stage {
                     Some(Open::Tls(open_tls()))
                 }
                 #[cfg(not(feature = "tls-mbedtls"))]
+                {
+                    None
+                }
+            }
+            Stage::Dtls => {
+                #[cfg(feature = "link-dtls")]
+                {
+                    Some(Open::Dtls(open_dtls()))
+                }
+                #[cfg(not(feature = "link-dtls"))]
+                {
+                    None
+                }
+            }
+            Stage::LocalDelivery => {
+                #[cfg(all(
+                    feature = "config-policy",
+                    feature = "locality-options-sub",
+                    feature = "locality-options-query"
+                ))]
+                {
+                    Some(Open::LocalDelivery(Pair::open_shaped(
+                        true,
+                        state_local_delivery,
+                    )))
+                }
+                #[cfg(not(all(
+                    feature = "config-policy",
+                    feature = "locality-options-sub",
+                    feature = "locality-options-query"
+                )))]
                 {
                     None
                 }
@@ -5642,6 +5731,14 @@ enum Open {
     TxExpiry(Pair),
     #[cfg(feature = "tls-mbedtls")]
     Tls(SocketPair),
+    #[cfg(feature = "link-dtls")]
+    Dtls(SocketPair),
+    #[cfg(all(
+        feature = "config-policy",
+        feature = "locality-options-sub",
+        feature = "locality-options-query"
+    ))]
+    LocalDelivery(Pair),
     #[cfg(all(
         feature = "lease-expiry-close",
         feature = "time-base",
@@ -5753,8 +5850,22 @@ impl Open {
             Open::LinkSettings(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "tx-expiry-run")]
             Open::TxExpiry(pair) => pair_put_and_hear(pair),
+            #[cfg(all(
+                feature = "link-accessors",
+                feature = "link-tls",
+                feature = "tls-mbedtls"
+            ))]
+            Open::Tls(pair) if round == Round::LinkAccessors => read_link_answers(pair),
             #[cfg(feature = "tls-mbedtls")]
             Open::Tls(pair) => pair.put_and_hear(),
+            #[cfg(feature = "link-dtls")]
+            Open::Dtls(pair) => pair.put_and_hear(),
+            #[cfg(all(
+                feature = "config-policy",
+                feature = "locality-options-sub",
+                feature = "locality-options-query"
+            ))]
+            Open::LocalDelivery(pair) => deliver_to_itself(pair),
             #[cfg(all(
                 feature = "lease-expiry-close",
                 feature = "time-base",
@@ -5876,6 +5987,14 @@ impl Open {
             Open::TxExpiry(pair) => pair.close(),
             #[cfg(feature = "tls-mbedtls")]
             Open::Tls(pair) => pair.close(),
+            #[cfg(feature = "link-dtls")]
+            Open::Dtls(pair) => pair.close(),
+            #[cfg(all(
+                feature = "config-policy",
+                feature = "locality-options-sub",
+                feature = "locality-options-query"
+            ))]
+            Open::LocalDelivery(pair) => pair.close(),
             #[cfg(all(
                 feature = "lease-expiry-close",
                 feature = "time-base",
@@ -6706,6 +6825,173 @@ unsafe fn open_tls_with(given: Given) -> SocketPair {
         given(config);
     };
     SocketPair::open(&loopback("tls"), &listening, &dialling, false)
+}
+
+/// Two sessions over DTLS on the loopback, each end's endpoint stating the same pre-shared key.
+#[cfg(feature = "link-dtls")]
+unsafe fn open_dtls() -> SocketPair {
+    let bare = loopback("dtls");
+    let keyed = std::ffi::CString::new(format!(
+        "{}#psk=000102030405060708090a0b0c0d0e0f;psk_identity=no-heap",
+        bare.to_str().expect("an endpoint of ASCII")
+    ))
+    .expect("no NUL in an endpoint");
+    SocketPair::open(&keyed, &|_| {}, &|_| {}, false)
+}
+
+/// The links read by `read_link_answers` that named a NIC of theirs and their peer's certificate.
+#[cfg(all(
+    feature = "link-accessors",
+    feature = "link-tls",
+    feature = "tls-mbedtls"
+))]
+static LINKS_ANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// Read all a link answers of itself, the copies it makes dropped.
+#[cfg(all(
+    feature = "link-accessors",
+    feature = "link-tls",
+    feature = "tls-mbedtls"
+))]
+unsafe extern "C" fn on_link_answers(
+    link: *mut wz_capi_pico::connectivity::z_loaned_link_t,
+    _context: *mut std::ffi::c_void,
+) {
+    use wz_capi_pico::connectivity::{
+        z_link_auth_identifier, z_link_group, z_link_interfaces, z_link_priorities,
+        z_link_reliability,
+    };
+    use wz_capi_pico::string_array::{
+        z_owned_string_array_t, z_string_array_drop, z_string_array_is_empty, z_string_array_loan,
+        z_string_array_move,
+    };
+    use wz_capi_pico::{z_internal_string_check, z_owned_string_t, z_string_drop, z_string_move};
+    let mut names: z_owned_string_array_t = std::mem::zeroed();
+    z_link_interfaces(link, &mut names);
+    let on_a_nic = !z_string_array_is_empty(z_string_array_loan(&names));
+    z_string_array_drop(z_string_array_move(&mut names));
+    let mut text: z_owned_string_t = std::mem::zeroed();
+    z_link_auth_identifier(link, &mut text);
+    let certified = z_internal_string_check(&text);
+    z_string_drop(z_string_move(&mut text));
+    z_link_group(link, &mut text);
+    z_string_drop(z_string_move(&mut text));
+    let (mut least, mut most) = (0u8, 0u8);
+    z_link_priorities(link, &mut least, &mut most);
+    let mut reliability = 0;
+    let reliable = z_link_reliability(link, &mut reliability);
+    if on_a_nic && certified && reliable {
+        LINKS_ANSWERED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Walk the dialling session's links, each asked all it answers of itself.
+#[cfg(all(
+    feature = "link-accessors",
+    feature = "link-tls",
+    feature = "tls-mbedtls"
+))]
+unsafe fn read_link_answers(pair: &SocketPair) {
+    use wz_capi_pico::connectivity::{
+        z_closure_link, z_closure_link_move, z_info_links, z_owned_closure_link_t,
+    };
+    let answered = LINKS_ANSWERED.load(Ordering::SeqCst);
+    let mut closure: z_owned_closure_link_t = std::mem::zeroed();
+    assert_eq!(
+        z_closure_link(
+            &mut closure,
+            Some(on_link_answers),
+            None,
+            std::ptr::null_mut()
+        ),
+        Z_OK
+    );
+    assert_eq!(
+        z_info_links(
+            z_session_loan(&pair.dialler),
+            z_closure_link_move(&mut closure),
+            std::ptr::null_mut()
+        ),
+        Z_OK,
+        "the dialling session's links are walked"
+    );
+    assert_eq!(
+        LINKS_ANSWERED.load(Ordering::SeqCst),
+        answered + 1,
+        "the one link names its NIC, its peer's certificate and its reliability"
+    );
+}
+
+/// What the sessions of `Stage::LocalDelivery` are opened with: the policies under which a
+/// session's own put and get reach its own subscribers and queryables.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "locality-options-sub",
+    feature = "locality-options-query"
+))]
+unsafe fn state_local_delivery(config: &mut wz_capi_pico::z_owned_config_t) {
+    state_policy(config, c"local-subscriber", c"on");
+    state_policy(config, c"local-queryable", c"on");
+}
+
+/// Put from the listening session to its own subscriber alone, which hears it inside the call, and
+/// ask its own queryable alone, until the get's end.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "locality-options-sub",
+    feature = "locality-options-query"
+))]
+unsafe fn deliver_to_itself(pair: &Pair) {
+    use wz_capi_pico::locality::Z_LOCALITY_SESSION_LOCAL;
+    let counts = &pair.counts;
+    let heard = counts.heard.load(Ordering::SeqCst);
+    let ke = view(DATA_KEY);
+    let mut bytes = payload();
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.allowed_destination = Z_LOCALITY_SESSION_LOCAL;
+    assert_eq!(
+        z_put(
+            z_session_loan(pair.listener()),
+            z_view_keyexpr_loan(&ke),
+            z_bytes_move(&mut bytes),
+            &options,
+        ),
+        Z_OK,
+        "a put to the session's own subscribers is taken"
+    );
+    assert!(
+        counts.heard.load(Ordering::SeqCst) > heard,
+        "the session's own subscriber hears its put inside the call"
+    );
+    let replies = counts.replies.load(Ordering::SeqCst);
+    let over = counts.gets_over.load(Ordering::SeqCst);
+    let ke = view(pipe_pair::ASK_KEY);
+    let mut closure = reply_closure(counts);
+    let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
+    wz_capi_pico::z_get_options_default(&mut options);
+    options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+    options.allowed_destination = Z_LOCALITY_SESSION_LOCAL;
+    assert_eq!(
+        wz_capi_pico::z_get(
+            z_session_loan(pair.listener()),
+            z_view_keyexpr_loan(&ke),
+            std::ptr::null(),
+            wz_capi_pico::z_closure_reply_move(&mut closure),
+            &mut options,
+        ),
+        Z_OK,
+        "a get of the session's own queryables is taken"
+    );
+    assert!(
+        wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+            > over),
+        "a get of the session's own queryable did not end within {WAIT_BOUND:?}"
+    );
+    assert!(
+        counts.replies.load(Ordering::SeqCst) > replies,
+        "the session's own queryable answers"
+    );
 }
 
 /// Two sessions over TLS whose policies turn on every behaviour of wz's own the build carries.
@@ -7731,7 +8017,8 @@ static LINK_SETS: [wz_capi_pico::link_sets::zext_link_set_t; 1] =
         feature = "tx-fragment-credit",
         feature = "tx-held-wait",
         feature = "accept-pending-close",
-        feature = "listen-in-background"
+        feature = "listen-in-background",
+        all(feature = "locality-options-sub", feature = "locality-options-query")
     )
 ))]
 unsafe fn state_policy(config: &mut wz_capi_pico::z_owned_config_t, policy: &CStr, value: &CStr) {

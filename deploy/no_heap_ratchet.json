@@ -1,5 +1,5 @@
 {
-  "about": "The allocations the pico C ABI on the cooperative engine makes after a session opens, one row per operation family (docs/upstream-parity.md D12, owner decision 2026-11-21: every byte a session needs is reserved at open from the configured limits, and none is taken after). Layer C1nh runs crates/wz-capi-pico/tests/no_heap_after_open.rs and `scripts/lib/no_heap_ratchet_gate.py --check` judges its reading against these rows; the `nostd-` families are the library without std, read off crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c in the same lane, `nostd-mt-` in its multi-threaded arm and the others in its single-threaded one; the package test of a Windows package (scripts/lib/pico_windows_package.py --test) reads the same program's families of its library's arm against these rows (`--check --arm`). A family is locked only when its run also kept no block it took outside its counted rounds (`grown`). A row holds the allocations of one round of the family, `allocs_per_round` (the least window's allocations over its rounds (a locked row grades the worst window), rounded up to three places), to that figure times one plus `tolerance`: a reading above it fails, a reading below it passes and prints the tighter row to commit, and a reading of 0 prints the row locked. `locked` is true once a family reads 0, and a locked row fails on any allocation. A null `allocs_per_round` is not measured yet and reads NOT-MEASURED, never a pass; `--fill <reading>` prints the rows a reading writes. A row above 0 names the store inventory entry it is registered under (`debt-<id>`); `debt-TBD` stands only on a row not measured yet. A row is written from the gate's own output for a reading, never by hand. `capabilities` holds each capability the measured profile (configs/profiles/host-peer-ext-admin.conf) turns on: the families that measure it, or the reason it has no path after a session opens, naming the code read; `--check --profile` reads a capability with neither, or whose family was not built, as NOT-MEASURED.",
+  "about": "The allocations the pico C ABI on the cooperative engine makes after a session opens, one row per operation family (docs/upstream-parity.md D12, owner decision 2026-11-21: every byte a session needs is reserved at open from the configured limits, and none is taken after). Layer C1nh runs crates/wz-capi-pico/tests/no_heap_after_open.rs and `scripts/lib/no_heap_ratchet_gate.py --check` judges its reading against these rows; the `nostd-` families are the library without std, read off crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c in the same lane, `nostd-mt-` in its multi-threaded arm and the others in its single-threaded one; the package test of a Windows package (scripts/lib/pico_windows_package.py --test) reads the same program's families of its library's arm against these rows (`--check --arm`). A family is locked only when its run also kept no block it took outside its counted rounds (`grown`). A row holds the allocations of one round of the family, `allocs_per_round` (the least window's allocations over its rounds (a locked row grades the worst window), rounded up to three places), to that figure times one plus `tolerance`: a reading above it fails, a reading below it passes and prints the tighter row to commit, and a reading of 0 prints the row locked. `locked` is true once a family reads 0, and a locked row fails on any allocation. A null `allocs_per_round` is not measured yet and reads NOT-MEASURED, never a pass; `--fill <reading>` prints the rows a reading writes. A row above 0 names the store inventory entry it is registered under (`debt-<id>`); `debt-TBD` stands only on a row not measured yet. A row is written from the gate's own output for a reading, never by hand. The lane's Rust test is built from the profile that turns every extension on (configs/profiles/host-peer-all.conf), and its C program from that profile and the all-doors one, in both threading arms. `capabilities` holds each capability host-peer-all turns on: the families that measure it, or the reason it has no path after a session opens, naming the code read; `--check --profile` reads a capability with neither, or whose family was not built, as NOT-MEASURED.",
   "schema": "wz-no-heap-ratchet/1",
   "tolerance": 0.05,
   "families": {
@@ -243,6 +243,16 @@
       "locked": true,
       "debt": null
     },
+    "link-accessors": {
+      "allocs_per_round": null,
+      "locked": false,
+      "debt": "debt-TBD"
+    },
+    "link-dtls": {
+      "allocs_per_round": null,
+      "locked": false,
+      "debt": "debt-TBD"
+    },
     "link-event-cause": {
       "allocs_per_round": 0,
       "locked": true,
@@ -322,6 +332,11 @@
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
+    },
+    "local-delivery": {
+      "allocs_per_round": null,
+      "locked": false,
+      "debt": "debt-TBD"
     },
     "locality-check": {
       "allocs_per_round": 0,
@@ -641,12 +656,24 @@
         "advanced-subscriber-receive",
         "advanced-subscriber-history"
       ]
-    },    "advanced-node-clock": {
+    },
+    "advanced-lent-storage": {
+      "reason": "the bytes are lent by the declaration's options, read into a span and checked (crates/wz-capi-pico/src/history_storage.rs:246) and held by the publisher's or the subscriber's record, so what they hold is the program's and a put past their room evicts or refuses; the session takes none for them"
+    },
+    "advanced-node-clock": {
       "families": [
         "behaviours-advanced-put",
         "behaviours-advanced-receive",
         "behaviours-advanced-history"
       ]
+    },
+    "advanced-number-after-time": {
+      "families": [
+        "advanced-put"
+      ]
+    },
+    "advanced-periodic-at-declare": {
+      "reason": "the declaration starts one job (crates/wz-ext-pubsub/src/advanced_subscriber/host.rs:1442) in a row of the tickers reserved at the open (crates/wz-capi-coop/src/engine.rs:25571); a period walks the sources in place and asks each get through the one body every get of the subscriber takes, its key written in a fixed buffer (crates/wz-ext-pubsub/src/advanced_subscriber/host.rs:1864), which the advanced-subscriber-history family measures"
     },
     "advanced-source-retention": {
       "families": [
@@ -683,6 +710,18 @@
         "clock-source"
       ]
     },
+    "close-keep-closing": {
+      "reason": "a form of the close: the hold it takes is marks of the session and one deadline (crates/wz-capi-pico/src/open_declared.rs:1003, crates/wz-capi-pico/src/session.rs:7026), kept in the caller's frame until the session is closed or the call answers"
+    },
+    "commit-rows": {
+      "families": [
+        "publisher-declare",
+        "subscriber-declare",
+        "queryable-declare",
+        "querier-declare",
+        "keyexpr-declare"
+      ]
+    },
     "concurrent-reads": {
       "families": [
         "behaviours-receive",
@@ -714,6 +753,9 @@
         "keyexpr-declare"
       ]
     },
+    "config-plan": {
+      "reason": "the door reads a config and opens no session (crates/wz-capi-pico/src/config_plan.rs:225 takes a z_loaned_config_t)"
+    },
     "config-policy": {
       "reason": "a policy and a profile are stated on a config before it opens (crates/wz-capi-pico/src/config_policy.rs:616 and :639 take a z_loaned_config_t); the session reads them in its open and has no door for them after"
     },
@@ -724,6 +766,12 @@
       "families": [
         "transport-events-listener"
       ]
+    },
+    "declaration-refusal-excludes": {
+      "reason": "a destination that refused a change is marked by one flag of its replay (crates/wz-capi-coop/src/engine/replay.rs:347) and one of the get under way (crates/wz-capi-coop/src/engine.rs:10044), and its link is ended as any link is"
+    },
+    "declaration-repeats-once": {
+      "reason": "a repeat is kept as one row of the pool the peers' declarations share, which is lent at the open and refuses a row past it (crates/wz-session-core/src/id_map.rs:1951, read at crates/wz-session-core/src/declare/remote.rs:1625)"
     },
     "declarations-synced-event": {
       "families": [
@@ -737,6 +785,9 @@
       "families": [
         "behaviours-link-redial"
       ]
+    },
+    "e2e-cell-expect": {
+      "reason": "the door reads the caller's struct of expected parts and judges by the one body of the judging doors (crates/wz-capi-pico/src/e2e_receiver.rs:409), which the e2e family measures"
     },
     "e2e-receiver": {
       "families": [
@@ -803,6 +854,27 @@
         "get-to-peer"
       ]
     },
+    "gossip": {
+      "families": [
+        "nostd-subscriber",
+        "nostd-mt-subscriber"
+      ]
+    },
+    "group-answer-resume": {
+      "reason": "the answer kept is one place in the member's row, its key's text in a fixed buffer (crates/wz-capi-coop/src/engine/replay.rs:2280), and a walk of the row goes on from it"
+    },
+    "group-join-retry": {
+      "reason": "the retry is a pace of a few numbers in the group's link life (crates/wz-session-core/src/link_life.rs:571), whose bounds are read from the config (crates/wz-capi-coop/src/engine.rs:8946); each join it asks for is the join every group makes"
+    },
+    "group-own-source-filter": {
+      "reason": "the filter is written into an array on the stack and the kernel copies it in the call (crates/wz-runtime-posix/src/net/multicast.rs:57 and :318), once for each join"
+    },
+    "group-port-kept": {
+      "reason": "the port is one number in the group's row (crates/wz-capi-coop/src/engine/group.rs:247), laid with the row at the open and read by each join after the first"
+    },
+    "group-shared-port": {
+      "reason": "a reader compares the destination the kernel tells with each datagram, read into the frame of the receive (crates/wz-runtime-posix/src/net/multicast.rs:374), with its group; nothing of it is kept"
+    },
     "handshake-regions": {
       "families": [
         "behaviours-link-redial"
@@ -853,9 +925,21 @@
         "lease-expiry-close"
       ]
     },
+    "link-accessors": {
+      "families": [
+        "link-accessors",
+        "nostd-subscriber",
+        "nostd-mt-subscriber"
+      ]
+    },
     "link-admission": {
       "families": [
         "behaviours-link-redial"
+      ]
+    },
+    "link-dtls": {
+      "families": [
+        "link-dtls"
       ]
     },
     "link-event-cause": {
@@ -871,6 +955,11 @@
     "link-history-gate": {
       "families": [
         "link-history-gate"
+      ]
+    },
+    "link-loss-detail": {
+      "families": [
+        "link-facts"
       ]
     },
     "link-peer": {
@@ -903,6 +992,11 @@
         "link-tls"
       ]
     },
+    "link-tls-psk": {
+      "families": [
+        "link-dtls"
+      ]
+    },
     "link-udp": {
       "families": [
         "link-udp"
@@ -924,9 +1018,29 @@
         "liveliness-get"
       ]
     },
+    "local-queryable": {
+      "families": [
+        "local-delivery"
+      ]
+    },
+    "local-subscriber": {
+      "families": [
+        "local-delivery"
+      ]
+    },
     "locality-check": {
       "families": [
         "locality-check"
+      ]
+    },
+    "locality-options-query": {
+      "families": [
+        "local-delivery"
+      ]
+    },
+    "locality-options-sub": {
+      "families": [
+        "local-delivery"
       ]
     },
     "log-sink": {
@@ -963,8 +1077,14 @@
         "session-groups"
       ]
     },
+    "multicast-declarations": {
+      "reason": "each member's keyexprs are rows of the session's alias pool, reserved at the open for every member a group holds, and one past them is refused (crates/wz-capi-coop/src/arena.rs:4291)"
+    },
     "multicast-locator-keys": {
       "reason": "the keys are read off a group locator: by the open of a session that joins the group, and by zext_group_binding_from_locator, which takes the locator text and no session (crates/wz-capi-pico/src/group_binding.rs:181); a joined group after the open is read by the group-receive row"
+    },
+    "multicast-loopback": {
+      "reason": "the policy is one option set on a group's socket as it is joined (crates/wz-runtime-posix/src/multicast.rs:570), with no state kept"
     },
     "multicast-send-hold": {
       "families": [
@@ -988,6 +1108,9 @@
     },
     "open-declared": {
       "reason": "the declarations are made inside zext_open and undeclared inside zext_close (crates/wz-capi-pico/src/open_declared.rs:604 and :727), the open and the close of the session, and no door reads them between the two"
+    },
+    "panic-report-formatted": {
+      "reason": "the report is written into 512 bytes of the panicking thread's stack (crates/wz-cdylib-runtime/src/lib.rs:344), and the process ends"
     },
     "peer": {
       "families": [
@@ -1076,6 +1199,14 @@
         "queryable-reply"
       ]
     },
+    "reader-never-waits": {
+      "families": [
+        "put-small",
+        "put-batch",
+        "get",
+        "queryable-reply"
+      ]
+    },
     "reassembly-router": {
       "families": [
         "behaviours-fragmented-receive"
@@ -1121,6 +1252,9 @@
         "behaviours-scout"
       ]
     },
+    "scout-storage": {
+      "reason": "the window is laid in the bytes the program lends for the call (crates/wz-capi-pico/src/scout.rs:939), where z_scout, which the scout family measures, lays the same one in its own frame; no session is asked"
+    },
     "scouting-ext-read-past": {
       "families": [
         "behaviours-scout"
@@ -1136,6 +1270,11 @@
         "serialize-quota"
       ]
     },
+    "session-counts": {
+      "families": [
+        "link-facts"
+      ]
+    },
     "session-groups": {
       "families": [
         "session-groups"
@@ -1144,6 +1283,11 @@
     "session-memory": {
       "families": [
         "session-memory"
+      ]
+    },
+    "session-state": {
+      "families": [
+        "link-facts"
       ]
     },
     "session-step": {
@@ -1155,6 +1299,9 @@
       "families": [
         "shared-key-ids"
       ]
+    },
+    "sourced-tokens": {
+      "reason": "a token declared by its keyexpr is bound as any token is, in a row of the tables reserved at the open, under an id that is counted and not kept apart (crates/wz-session-core/src/declare/liveliness_subscriber.rs:2007)"
     },
     "supervision": {
       "families": [
@@ -1226,6 +1373,12 @@
       "families": [
         "link-udp"
       ]
+    },
+    "unheld-token-retraction": {
+      "reason": "the key the retraction carries is composed in a fixed buffer of the call (crates/wz-session-core/src/declare/liveliness_subscriber.rs:2303) and handed to the subscribers the session holds; nothing of it is kept"
+    },
+    "unknown-retraction-count": {
+      "reason": "the count is a number in the peer's record for each tabled kind (crates/wz-session-core/src/declare/remote.rs:451)"
     },
     "unstable-api": {
       "families": [
