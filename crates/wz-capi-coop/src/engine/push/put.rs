@@ -1081,8 +1081,9 @@ impl LinkLeg<'_> {
     /// take the plain form (one that rewrites the keys the session originates) is sent the owned
     /// message in its place.
     // Out of line: the session's sends are inlined into this one body, and each caller pays only
-    // the call and the name set around it. One thread's one link has one caller.
-    #[cfg_attr(not(wz_one_link), inline(never))]
+    // the call and the name set around it. One thread's one link has one caller, and so has the
+    // send lock's one walk of a put's faces where every send ends in its call (`write_face`).
+    #[cfg_attr(not(any(wz_one_link, all(wz_send_lock, wz_in_place))), inline(never))]
     pub(in crate::engine) fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,

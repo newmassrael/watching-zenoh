@@ -8,5 +8,5 @@ families = ["publish-tx"]
 cases = ["pico-api-coop-nostd"]
 owner = "fold-codec"
 estimate = [2000, 2400]
-deletes = ["LinkLeg::send_as", "LinkLeg::push_on", "SendParts::fold"]
+deletes = ["LinkLeg::send_as", "SendParts::fold"]
 after = ["S3-6-1c"]

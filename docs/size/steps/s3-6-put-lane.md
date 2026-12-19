@@ -549,7 +549,7 @@ put on.
 | step | what changes | deletes | target |
 |---|---|---|---|
 | D1 | a take's put walked by `write_lane`, as a prepared put is; `send_by_passes` and `legs_after_take` a get's request's alone (section 8) | the copy `send_by_passes::<LinkLeg>` with its `legs_after_take` (the get's copy stays) | api about -800 B; a take's put one call less |
-| D2 | the face's send takes the parts the put made once: `write_face` calls `send_put` | `LinkLeg::send_as`, `send_to` and `push_on` in this form, the `PushParts` made per face | api about -600 B, a put about -40 Ir |
+| D2 | the face's send is its walk's: `LinkLeg::send_as`, whose one caller in this form is `write_face`'s step once D1 lands, is written there, and the Push's parts are read where `send_put` writes them | the out-of-line `LinkLeg::send_as` and its call, the `PushParts` handed between them | api about -150 B, a put about -20 Ir |
 | D3 | a Push the send lock's holder sends asks at one stage (S3-6-2's plan) | `put_by`'s ask match and `asked_pass` loop for a Push sent under the lock | a put about -100 Ir |
 | D4 | the door hands a bare publisher put to the lane (S3-6-1b) | `SendParts::fold`, `SendParts::of` for a bare put | api about -900 B, a put about -80 Ir |
 
