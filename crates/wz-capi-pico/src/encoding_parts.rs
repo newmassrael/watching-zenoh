@@ -149,10 +149,7 @@ pub unsafe extern "C" fn zext_encoding_get_parts(
         let parts = match unsafe { encoding_state(encoding) } {
             // A schema in pieces has no one place to name, as the contiguous view of a payload in
             // pieces is refused.
-            Some(state)
-                if crate::bytes::LENDS_PIECES
-                    && state.schema().is_some_and(|schema| schema.flat().is_none()) =>
-            {
+            Some(state) if state.schema_in_pieces() => {
                 return crate::result::Z_EINVAL;
             }
             Some(state) => {

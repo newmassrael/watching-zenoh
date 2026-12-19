@@ -1412,9 +1412,9 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
     let [payload, attachment, schema] = &lent;
     let view = walked.view_over(
         keyexpr,
-        payload.flat().unwrap_or_default(),
-        attachment.flat().unwrap_or_default(),
-        schema.flat().unwrap_or_default(),
+        payload.lent_flat().unwrap_or_default(),
+        attachment.lent_flat().unwrap_or_default(),
+        schema.lent_flat().unwrap_or_default(),
     );
     crate::pubsub::hand_sample_over(&kept.sample.closure, &view, [payload, attachment, schema]);
 }

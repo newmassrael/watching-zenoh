@@ -323,10 +323,10 @@ impl ReplyMarshal {
         attachment: &'a ByteBuf,
         schema: &'a ByteBuf,
     ) -> SampleRef<'a> {
-        let payload = payload.flat().unwrap_or_default();
+        let payload = payload.lent_flat().unwrap_or_default();
         let (attachment, schema) = (
-            attachment.flat().unwrap_or_default(),
-            schema.flat().unwrap_or_default(),
+            attachment.lent_flat().unwrap_or_default(),
+            schema.lent_flat().unwrap_or_default(),
         );
         let (payload, kind) = match view.kind {
             ReplyKind::Del => (&[][..], wz_session_core::sample::SampleKind::Del),
@@ -389,7 +389,7 @@ impl ReplyMarshal {
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*at).replier).write(replier_of(view.responder));
             core::ptr::addr_of_mut!((*at).holders).write(Holders::of(0));
-            let lends = payload.flat().is_none() && !matches!(view.kind, ReplyKind::Del);
+            let lends = payload.lent_flat().is_none() && !matches!(view.kind, ReplyKind::Del);
             Self::bind_cells(at, lends.then_some(payload));
             // Only a cache of the session lends a reply's attachment or schema in pieces, which
             // the sample views as no byte.

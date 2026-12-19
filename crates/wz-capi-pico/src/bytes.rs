@@ -911,13 +911,26 @@ impl ByteBuf {
         unsafe { &*start.cast::<Self>() }
     }
 
+    /// The bytes of a payload that holds no block ([`Self::lent`], [`Self::lent_run`], or one
+    /// [`Self::at_words`] reads back) where they lie in one slice; `None` for a lent chain. The
+    /// read of a lent part a reader makes in place of [`Self::flat`], which walks the pieces of
+    /// any payload.
+    #[inline]
+    pub(crate) fn lent_flat(&self) -> Option<&[u8]> {
+        debug_assert!(self.block.is_none(), "a lent payload");
+        if self.extent & CHAIN != 0 {
+            return None;
+        }
+        // SAFETY: a lent payload of one piece lends `extent` bytes at `start` for as long as it
+        // lives (`Self::lent`).
+        Some(unsafe { core::slice::from_raw_parts(self.start.as_ptr(), self.extent) })
+    }
+
     /// Whether the payload holds the same bytes as `other`, read a window at a time from where
     /// each lies, a chain's pieces among them, with no copy of either joined: the comparison of
-    /// two encodings' schemas, which answers for any two and is refused nothing.
+    /// two encodings' schemas where one lies in pieces, which answers for any two and is refused
+    /// nothing.
     pub(crate) fn same_bytes(&self, other: &Self) -> bool {
-        if let (Some(mine), Some(theirs)) = (self.flat(), other.flat()) {
-            return mine == theirs;
-        }
         if self.len() != other.len() {
             return false;
         }

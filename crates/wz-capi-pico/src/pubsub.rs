@@ -1244,7 +1244,7 @@ pub(crate) fn hand_sample_over(closure: &CClosure, sample: &SampleRef<'_>, lent:
     let marshal = unsafe { SampleMarshal::lent(sample, true) };
     // SAFETY: no reader has the marshal yet; the payloads are lent and outlive it.
     unsafe { marshal.bind_lent(attachment, schema) };
-    let mut cell = if payload.flat().is_none() {
+    let mut cell = if payload.lent_flat().is_none() {
         // SAFETY: `payload` outlives the cell.
         unsafe { marshal.cell_over(payload) }
     } else {

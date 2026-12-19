@@ -194,12 +194,21 @@ impl EncodingState {
             .then(|| unsafe { ByteBuf::at_words(core::ptr::addr_of!(self.schema_start)) })
     }
 
+    /// Whether its schema is lent in pieces, which a reader of one slice joins ([`read_encoding`])
+    /// or refuses.
+    pub(crate) fn schema_in_pieces(&self) -> bool {
+        crate::bytes::LENDS_PIECES
+            && self
+                .schema()
+                .is_some_and(|schema| schema.lent_flat().is_none())
+    }
+
     /// The encoding as its readers see it, its schema where it lies in one slice. A schema lent in
     /// pieces reads as none here: its readers take it by [`Self::schema`] or joined
     /// ([`read_encoding`]).
     pub(crate) fn view(&self) -> EncodingRef<'_> {
         let schema = if crate::bytes::LENDS_PIECES {
-            self.schema().and_then(ByteBuf::flat)
+            self.schema().and_then(ByteBuf::lent_flat)
         } else if self.schema_start.is_null() {
             None
         } else {
@@ -543,6 +552,8 @@ impl EncodingRead<'_> {
 /// joined into a block of its own where a held sample's or a cached reply's marshal lends it in
 /// pieces, the one copy a reader of its bytes makes, in its own call. `Err` where the payload
 /// memory has no room for the join, which that call answers as its out of memory.
+// Out of line: the rendering, the clone and the publisher's metadata read through this one body.
+#[inline(never)]
 pub(crate) unsafe fn read_encoding<'a>(
     ptr: *const z_loaned_encoding_t,
 ) -> Result<Option<EncodingRead<'a>>, NoRoom> {
@@ -550,7 +561,7 @@ pub(crate) unsafe fn read_encoding<'a>(
         return Ok(None);
     };
     let schema = match state.schema() {
-        Some(schema) if crate::bytes::LENDS_PIECES => Some(schema.joined(0, schema.len())?),
+        Some(schema) if state.schema_in_pieces() => Some(schema.joined(0, schema.len())?),
         _ => state.view().schema.map(Joined::Lies),
     };
     Ok(Some(EncodingRead {
@@ -663,17 +674,25 @@ pub unsafe extern "C" fn z_encoding_equals(
     left: *const z_loaned_encoding_t,
     right: *const z_loaned_encoding_t,
 ) -> bool {
-    if !crate::bytes::LENDS_PIECES {
+    let in_pieces = |ptr| encoding_state(ptr).is_some_and(EncodingState::schema_in_pieces);
+    if !crate::bytes::LENDS_PIECES || !(in_pieces(left) || in_pieces(right)) {
         return encoding_view(left) == encoding_view(right);
     }
-    // A schema lent in pieces is compared where its pieces lie, with no copy, as two schemas of
-    // one slice are.
-    let read = |ptr| encoding_state(ptr).map(|state| (state.packed_id, state.schema()));
-    match (read(left), read(right)) {
-        (None, None) => true,
-        (Some((left, mine)), Some((right, theirs))) => {
-            left == right
-                && match (mine, theirs) {
+    same_in_pieces(left, right)
+}
+
+/// Whether two encodings, one of whose schemas is lent in pieces, are equal: the schemas compared
+/// where their pieces lie, with no copy. Out of line: only an encoding of a held sample or a
+/// cached reply reaches it.
+#[inline(never)]
+unsafe fn same_in_pieces(
+    left: *const z_loaned_encoding_t,
+    right: *const z_loaned_encoding_t,
+) -> bool {
+    match (encoding_state(left), encoding_state(right)) {
+        (Some(left), Some(right)) => {
+            left.packed_id == right.packed_id
+                && match (left.schema(), right.schema()) {
                     (None, None) => true,
                     (Some(mine), Some(theirs)) => mine.same_bytes(theirs),
                     _ => false,
