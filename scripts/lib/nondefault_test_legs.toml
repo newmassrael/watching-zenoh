@@ -3466,6 +3466,16 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
 
+# The registry's links, in the build of `tests::host_group::counted_when_lost`'s leg: one kept, lost
+# and retired, and one that joins a face.
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5" = "wz-capi-coop|hook|tests::stats_registry::|"
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 admin-space" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 group-host" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 listen" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 query" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 queryable" = ""
+"wz-capi-coop:tests::stats_registry:::6ddeb5e5 transport-stats" = ""
+
 # A peer that never ends its initial declarations under each value of `declaration-sync-timeout`
 # (`declaration-sync-lose-link`), over a link accepted and one dialled. NOT YET MEASURED.
 "wz-capi-coop:tests::sync_timeout:::5576e5dd" = "wz-capi-coop|hook|tests::sync_timeout::|"

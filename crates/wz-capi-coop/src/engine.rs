@@ -13797,6 +13797,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             #[cfg(not(feature = "transport-closed-whole"))]
             let _ = closed_whole;
         }
+        // Closed in the registry now, as every other read of the session has the face gone from
+        // here on: the loss, which comes once the link's Close is written, brings its last counts.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        {
+            let now_ms = self.engine.clock.now_us() / 1000;
+            if let Some(stats) = self.engine.face_stats.as_mut() {
+                stats.ended(at, now_ms);
+            }
+        }
     }
 
     #[cfg(feature = "group")]
