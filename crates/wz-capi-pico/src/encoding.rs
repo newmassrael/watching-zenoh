@@ -532,42 +532,52 @@ pub(crate) unsafe fn encoding_state<'a>(
     handle_ref::<z_loaned_encoding_t, EncodingState>(ptr)
 }
 
-/// `then` of the encoding behind a loaned encoding, `None` for a null loan, with its schema in one
-/// slice: where it lies in one, and joined into a block of its own, let go as `then` returns, where
-/// a held sample's or a cached reply's marshal lends it in pieces: the one copy a reader of its
-/// bytes makes, in its own call. `Err` where the payload memory has no room for the join, which
-/// that call answers as its out of memory.
-pub(crate) unsafe fn read_encoding<R>(
-    ptr: *const z_loaned_encoding_t,
-    then: impl FnOnce(Option<EncodingRef<'_>>) -> R,
-) -> Result<R, NoRoom> {
-    let state = handle_ref::<z_loaned_encoding_t, EncodingState>(ptr);
-    if let Some(state) = state.filter(|state| state.schema_in_pieces()) {
-        let mut then = Some(then);
-        let mut answer = None;
-        joined_view(state, &mut |view| {
-            answer = then.take().map(|then| then(Some(view)));
-        })?;
-        // `joined_view` calls its reader once when it answers `Ok`.
-        return answer.ok_or(NoRoom);
-    }
-    Ok(then(state.map(EncodingState::view)))
+/// An encoding read with its schema in one slice ([`read_encoding`]): its view, and the copy a
+/// schema lent in pieces was joined into, which the view reads and which goes with the read.
+pub(crate) struct EncodingRead<'a> {
+    view: EncodingRef<'a>,
+    _joined: Option<ByteBuf>,
 }
 
-/// `then` of `state` with its schema, lent in pieces, joined into a block of its own, let go as
-/// `then` returns. Out of line: the one join of a schema, for the rendering, the clone and the
-/// publisher's metadata.
-#[inline(never)]
-fn joined_view(state: &EncodingState, then: &mut dyn FnMut(EncodingRef<'_>)) -> Result<(), NoRoom> {
-    let joined = match state.schema() {
-        Some(schema) => Some(schema.joined(0, schema.len())?),
-        None => None,
+impl EncodingRead<'_> {
+    /// The encoding as its readers see it.
+    pub(crate) fn view(&self) -> EncodingRef<'_> {
+        self.view
+    }
+}
+
+/// The encoding behind a loaned encoding with its schema in one slice: where it lies in one, and
+/// joined into a block of its own where a held sample's or a cached reply's marshal lends it in
+/// pieces, the one copy a reader of its bytes makes, in its own call. `Err` where the payload
+/// memory has no room for the join, which that call answers as its out of memory.
+// Out of line where a schema can be lent in pieces: the rendering, the clone and the publisher's
+// metadata read through this one body, the join and the read of the copy in it alone. Where none
+// can, the read is the view's.
+#[cfg_attr(feature = "advanced", inline(never))]
+pub(crate) unsafe fn read_encoding<'a>(
+    ptr: *const z_loaned_encoding_t,
+) -> Result<Option<EncodingRead<'a>>, NoRoom> {
+    let Some(state) = handle_ref::<z_loaned_encoding_t, EncodingState>(ptr) else {
+        return Ok(None);
     };
-    then(EncodingRef {
-        packed_id: state.packed_id,
-        schema: joined.as_deref(),
-    });
-    Ok(())
+    let (schema, joined) = match state.schema() {
+        Some(schema) if state.schema_in_pieces() => {
+            let joined = schema.copied()?;
+            let bytes = joined.flat().unwrap_or_default();
+            // SAFETY: the copy's bytes lie in its block, which stays where it is as the payload
+            // moves into the read, and lives as long as the read, whose view alone reads them.
+            let bytes = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
+            (Some(bytes), Some(joined))
+        }
+        _ => (state.view().schema, None),
+    };
+    Ok(Some(EncodingRead {
+        view: EncodingRef {
+            packed_id: state.packed_id,
+            schema,
+        },
+        _joined: joined,
+    }))
 }
 
 /// Consume a moved encoding, handing back the encoding itself and nulling the source so the
@@ -653,16 +663,17 @@ pub unsafe extern "C" fn z_encoding_to_string(
         }
         // A schema lent in pieces is joined for the rendering, and the memory having no room for
         // the join or for the rendering is pico's out of memory, the string left null.
-        let rendered = read_encoding(encoding, |read| {
-            // The null encoding is rendered as the default it reads as, through the one rendering.
-            let (packed_id, schema) = match read {
-                Some(view) => (view.packed_id, view.schema),
-                None => (u32::from(ENCODING_ID_DEFAULT) << 1, None),
-            };
-            let parts = wz_session_core::encoding_hint::rendered_parts(packed_id, schema);
-            crate::bytes::store_joined_string(string, &parts)
-        });
-        rendered.unwrap_or_else(|no_room| no_room.code())
+        let read = match read_encoding(encoding) {
+            Ok(read) => read,
+            Err(no_room) => return no_room.code(),
+        };
+        // The null encoding is rendered as the default it reads as, through the one rendering.
+        let (packed_id, schema) = match read.as_ref().map(EncodingRead::view) {
+            Some(view) => (view.packed_id, view.schema),
+            None => (u32::from(ENCODING_ID_DEFAULT) << 1, None),
+        };
+        let parts = wz_session_core::encoding_hint::rendered_parts(packed_id, schema);
+        crate::bytes::store_joined_string(string, &parts)
     })
 }
 
@@ -943,14 +954,16 @@ pub unsafe extern "C" fn z_encoding_clone(
             return Z_ERR_NULL;
         }
         *dst = z_owned_encoding_t::null_value();
-        // A null / spent source clones to a null destination, which is the shape
-        // `z_internal_encoding_check` reports as absent. Upstream copies an empty encoding here
-        // rather than failing. A schema lent in pieces the memory has no room to join is pico's
-        // copy its heap cannot hold.
-        read_encoding(this_, |read| {
-            read.map_or(Z_OK, |view| store_encoding(dst, view))
-        })
-        .unwrap_or_else(|no_room| no_room.code())
+        match read_encoding(this_) {
+            Ok(Some(read)) => store_encoding(dst, read.view()),
+            // A null / spent source clones to a null destination, which is the
+            // shape `z_internal_encoding_check` reports as absent. Upstream
+            // copies an empty encoding here rather than failing.
+            Ok(None) => Z_OK,
+            // A schema lent in pieces the memory has no room to join: pico's copy its heap cannot
+            // hold.
+            Err(no_room) => no_room.code(),
+        }
     })
 }
 

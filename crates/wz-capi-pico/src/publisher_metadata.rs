@@ -12,9 +12,7 @@
 //! the publisher's write filter's row keeps (`crate::publisher_record`), so a write lends them and
 //! copies none.
 
-use wz_session_core::sample::EncodingRef;
-
-use crate::encoding::{read_encoding, z_loaned_encoding_t};
+use crate::encoding::{read_encoding, z_loaned_encoding_t, EncodingRead};
 use crate::publisher_record::{MetadataAt, MetadataChange, MetadataRoom};
 use crate::pubsub::{publisher_on, source_info_hint_of, z_loaned_publisher_t, z_source_info_t};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -157,7 +155,7 @@ fn metadata_of(at: &MetadataAt) -> zext_publisher_metadata_t {
 /// Each stated member of `metadata` is null or readable, the attachment for its length, for `'a`.
 unsafe fn change_of<'a>(
     metadata: &zext_publisher_metadata_t,
-    encoding: Option<EncodingRef<'a>>,
+    encoding: Option<&'a EncodingRead<'a>>,
 ) -> Result<MetadataChange<'a>, ZResult> {
     if metadata.reserved != 0 || metadata.stated & !METADATA_KNOWN != 0 {
         return Err(ZEXT_ERR_UNSUPPORTED);
@@ -180,7 +178,7 @@ unsafe fn change_of<'a>(
         }))
     };
     Ok(MetadataChange {
-        encoding: stated(ZEXT_METADATA_ENCODING).then_some(encoding),
+        encoding: stated(ZEXT_METADATA_ENCODING).then(|| encoding.map(EncodingRead::view)),
         attachment,
         // SAFETY: the caller's: a readable source or null.
         source_info: stated(ZEXT_METADATA_SOURCE_INFO).then(|| unsafe {
@@ -223,24 +221,24 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
             Err(code) => return code,
         };
         // The encoding stated, its schema joined where a marshal lends it in pieces, held for the
-        // change; the memory having no room for the join is the change's out of memory. One not
-        // stated is read as none, which the change does not look at.
+        // change; the memory having no room for the join is the change's out of memory.
         let encoding = if metadata.stated & ZEXT_METADATA_ENCODING == 0 {
-            core::ptr::null()
+            None
         } else {
-            metadata.encoding
+            // SAFETY: the caller's: a live loan or null.
+            match unsafe { read_encoding(metadata.encoding) } {
+                Ok(read) => read,
+                Err(no_room) => return no_room.code(),
+            }
         };
-        // SAFETY: the caller's: a live loan or null.
-        let changed = unsafe {
-            read_encoding(encoding, |encoding| match change_of(&metadata, encoding) {
-                Ok(_) if metadata.stated == 0 => Z_OK,
-                Ok(change) => handle
-                    .change_metadata(change)
-                    .map_or_else(|code| code, |()| Z_OK),
-                Err(code) => code,
-            })
-        };
-        changed.unwrap_or_else(|no_room| no_room.code())
+        // SAFETY: the caller's.
+        match unsafe { change_of(&metadata, encoding.as_ref()) } {
+            Ok(_) if metadata.stated == 0 => Z_OK,
+            Ok(change) => handle
+                .change_metadata(change)
+                .map_or_else(|code| code, |()| Z_OK),
+            Err(code) => code,
+        }
     })
 }
 

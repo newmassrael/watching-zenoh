@@ -6742,10 +6742,9 @@ mod tests {
             .and_then(crate::encoding::EncodingState::schema)
             .map(read)
             .unwrap_or_default();
-        found.joined = crate::encoding::read_encoding(encoding, |read| {
-            read.and_then(|view| view.schema.map(<[u8]>::to_vec))
-        })
-        .expect("room");
+        found.joined = crate::encoding::read_encoding(encoding)
+            .expect("room")
+            .and_then(|read| read.view().schema.map(<[u8]>::to_vec));
         let mut copy = core::mem::zeroed::<z_owned_sample_t>();
         if z_sample_clone(&mut copy, sample) == crate::result::Z_OK {
             let kept = z_sample_loan(&copy);
