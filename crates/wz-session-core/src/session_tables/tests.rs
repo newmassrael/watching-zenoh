@@ -84,7 +84,7 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     let lend = tables.held_lend();
     let mut held = Vec::new();
     tables.held.lend(lend).each_of(&chain, |row| {
-        let reply = row.record();
+        let reply = row.record(super::request_of(get));
         let mut payload = Vec::new();
         reply
             .payload
@@ -101,7 +101,7 @@ fn lent_keys<P: crate::bounded::Storage>(
 ) -> Vec<std::string::String> {
     let mut keys = Vec::new();
     // SAFETY: the tables these tests lend rows of stand and are not moved while they are read.
-    unsafe { lent.each(|row| keys.push(row.record().keyexpr.into())) };
+    unsafe { lent.each(|row| keys.push(row.record(0).keyexpr.into())) };
     keys
 }
 
