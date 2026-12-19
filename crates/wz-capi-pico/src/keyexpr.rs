@@ -1510,10 +1510,7 @@ unsafe fn key_make(
         };
         (b"".as_slice(), tail, form)
     };
-    // Left unfilled: the walk writes the form from the room's first byte and reads no further than
-    // it wrote, and a room of the bound filled first is a write of the whole bound at every call.
-    let mut room =
-        [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
+    let mut room = [0u8; wz_session_core::caps::MAX_KEYEXPR_BYTES];
     let canon = match canonize_parts_as(
         &[head.as_bytes(), seam, tail.as_bytes()],
         &mut room,

@@ -60,7 +60,6 @@
 //! API rewrite).
 
 use core::fmt;
-use core::mem::MaybeUninit;
 
 use crate::bounded::{BoundedString, Profile, Storage};
 use crate::caps;
@@ -261,7 +260,7 @@ pub fn keyexpr_includes_as_canon(superset: &str, subset: &str) -> bool {
 #[cold]
 #[inline(never)]
 fn includes_by_form(superset: &str, subset: &str) -> bool {
-    let mut room = [MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
+    let mut room = [0u8; caps::MAX_KEYEXPR_BYTES];
     match canonize_parts_as(
         &[superset.as_bytes()],
         &mut room,
@@ -299,19 +298,12 @@ pub fn into_canon_form(text: alloc::string::String) -> Option<alloc::string::Str
 /// that is UTF-8 is UTF-8 after it, and a text that is not is canonized byte for byte.
 ///
 /// It is the pass's own property that makes this sound: the form never grows past what is read,
-/// so every byte written lies before the bytes the pass has still to read. A write past them is
-/// refused rather than made; no text reaches that refusal.
+/// so every byte written lies before the bytes the pass has still to read.
 pub fn canonize_in_place(
     text: &mut [u8],
     dialect: KeyexprDialect,
 ) -> Result<usize, KeyexprCanonError> {
-    let mut over = OverText {
-        text,
-        at: 0,
-        len: 0,
-    };
-    canon_pass(&mut over, dialect, usize::MAX)?;
-    Ok(over.len)
+    write_form(None, text, dialect)
 }
 
 /// The canonical form of the text `parts` make, read in order as one text, written into `out`
@@ -326,34 +318,25 @@ pub fn canonize_parts_into(
     out: &mut [u8],
     dialect: KeyexprDialect,
 ) -> Result<usize, KeyexprCanonError> {
-    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the writer writes only initialized
-    // bytes through the view, so every byte of `out` is still initialized when it is read again.
-    let room = unsafe { &mut *(core::ptr::from_mut(out) as *mut [MaybeUninit<u8>]) };
-    canonize_parts_uninit(parts, room, dialect).map(<[u8]>::len)
+    write_form(Some(parts), out, dialect)
 }
 
-/// [`canonize_parts_into`] into room whose bytes need not be initialized, and the form written
-/// there: no byte of `out` past the form is read or written, so a caller that keeps the room on
-/// its stack does not fill it before the pass, as an initialized buffer of the bound would make it.
-pub fn canonize_parts_uninit<'o>(
-    parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
+/// The form written into `room` of the text `parts` make, or of the text `room` holds where there
+/// are none: the one writer into bytes, and the length of the form.
+fn write_form(
+    parts: Option<&[&[u8]]>,
+    room: &mut [u8],
     dialect: KeyexprDialect,
-) -> Result<&'o [u8], KeyexprCanonError> {
-    let mut room = IntoRoom {
+) -> Result<usize, KeyexprCanonError> {
+    let mut out = IntoRoom {
         parts,
-        part: 0,
         at: 0,
         last: 0,
-        room: &mut *out,
+        room,
         len: 0,
     };
-    canon_pass(&mut room, dialect, usize::MAX)?;
-    let len = room.len;
-    // SAFETY: the bytes of `out` before `len` were each written by the room's `put`, which
-    // writes the form from its first byte on with no gap; the slice borrows `out` for as long as
-    // it is read.
-    Ok(unsafe { core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), len) })
+    canon_pass(&mut out, dialect, usize::MAX)?;
+    Ok(out.len)
 }
 
 /// How a key made of parts takes a text that is not in canon form.
@@ -377,16 +360,18 @@ pub enum PartsRefusal {
 }
 
 /// The key the text `parts` make, read in order as one text, written into `out` as
-/// [`canonize_parts_uninit`] writes it and taken as `form` says, as text. The one body every
+/// [`canonize_parts_into`] writes it and taken as `form` says, as text. The one body every
 /// builder of a key from parts (a concatenation, a join, a canonizing constructor) holds its
 /// text to, so each keeps only what it stores; nothing is copied or allocated.
 pub fn canonize_parts_as<'o>(
     parts: &[&[u8]],
-    out: &'o mut [MaybeUninit<u8>],
+    out: &'o mut [u8],
     dialect: KeyexprDialect,
     form: PartsForm,
 ) -> Result<&'o str, PartsRefusal> {
-    let canon = canonize_parts_uninit(parts, out, dialect).map_err(PartsRefusal::Canon)?;
+    let len = canonize_parts_into(parts, out, dialect).map_err(PartsRefusal::Canon)?;
+    // The writer's length is never past the room it wrote.
+    let canon = out.get(..len).unwrap_or_default();
     if form == PartsForm::AsGiven && !spelled_by(parts, canon) {
         return Err(PartsRefusal::NotAsGiven);
     }
@@ -404,15 +389,6 @@ fn spelled_by(parts: &[&[u8]], form: &[u8]) -> bool {
         }
     }
     rest.is_empty()
-}
-
-/// `src` written over the start of `dst`, as many bytes as both hold, and how many that is.
-fn write_bytes(dst: &mut [MaybeUninit<u8>], src: &[u8]) -> usize {
-    let n = src.len().min(dst.len());
-    // SAFETY: `n` bytes are read from `src` and written into `dst`, each holding at least that
-    // many, and a shared and an exclusive borrow do not overlap.
-    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<u8>(), n) };
-    n
 }
 
 /// Whether `P` refuses `input` for its length before any chunk is judged: the length of the
@@ -453,23 +429,26 @@ fn collapsed_len(input: &str) -> usize {
     }
 }
 
-/// The form written over the text it is read from.
-struct OverText<'t> {
-    text: &'t mut [u8],
+/// The form written into `room` from its first byte, of a text in parts read in order as one text, or
+/// of the text the room itself holds.
+struct IntoRoom<'p, 'b, 'o> {
+    /// The parts not read to their end; `None` where the room holds the text.
+    parts: Option<&'p [&'b [u8]]>,
+    /// The next byte to read, of the first part left or of the room.
     at: usize,
+    last: u8,
+    room: &'o mut [u8],
     len: usize,
 }
 
-impl OverText<'_> {
-    /// `bytes` written at the end of the form; refused past the bytes already read, which the
-    /// pass's property promises no form reaches, rather than written where the pass has still
-    /// to read.
+impl IntoRoom<'_, '_, '_> {
     fn put(&mut self, bytes: &[u8]) -> bool {
         let end = self.len.saturating_add(bytes.len());
-        if end > self.at {
-            return false;
-        }
-        match self.text.get_mut(self.len..end) {
+        debug_assert!(
+            self.parts.is_some() || end <= self.at,
+            "the form of a text in the room is written over bytes not read yet"
+        );
+        match self.room.get_mut(self.len..end) {
             Some(dst) => {
                 dst.copy_from_slice(bytes);
                 self.len = end;
@@ -480,61 +459,22 @@ impl OverText<'_> {
     }
 }
 
-impl FormOut for OverText<'_> {
-    fn read(&mut self) -> Option<u8> {
-        let byte = *self.text.get(self.at)?;
-        self.at = self.at.saturating_add(1);
-        Some(byte)
-    }
-
-    fn keep(&mut self) -> bool {
-        match self.at.checked_sub(1).and_then(|at| self.text.get(at)) {
-            Some(&byte) => self.put(&[byte]),
-            None => false,
-        }
-    }
-
-    fn spell(&mut self, spelling: &'static str) -> bool {
-        self.put(spelling.as_bytes())
-    }
-}
-
-/// The form of a text in parts, read in order as one text, written into a caller's room.
-struct IntoRoom<'p, 'b, 'o> {
-    parts: &'p [&'b [u8]],
-    part: usize,
-    at: usize,
-    last: u8,
-    room: &'o mut [MaybeUninit<u8>],
-    len: usize,
-}
-
-impl IntoRoom<'_, '_, '_> {
-    fn put(&mut self, bytes: &[u8]) -> bool {
-        let end = self.len.saturating_add(bytes.len());
-        match self.room.get_mut(self.len..end) {
-            Some(dst) => {
-                write_bytes(dst, bytes);
-                self.len = end;
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 impl FormOut for IntoRoom<'_, '_, '_> {
     fn read(&mut self) -> Option<u8> {
-        loop {
-            let part = self.parts.get(self.part)?;
+        let byte = loop {
+            let Some(parts) = self.parts else {
+                break *self.room.get(self.at)?;
+            };
+            let (part, rest) = parts.split_first()?;
             if let Some(&byte) = part.get(self.at) {
-                self.at = self.at.saturating_add(1);
-                self.last = byte;
-                return Some(byte);
+                break byte;
             }
-            self.part = self.part.saturating_add(1);
+            self.parts = Some(rest);
             self.at = 0;
-        }
+        };
+        self.at = self.at.saturating_add(1);
+        self.last = byte;
+        Some(byte)
     }
 
     fn keep(&mut self) -> bool {
@@ -1004,34 +944,52 @@ mod tests {
         );
     }
 
-    /// The writer into room of no set bytes gives the form the writer into a buffer gives, as a
-    /// view of the room's first bytes, and writes no byte past the form; a form past the room is
-    /// refused as past the capacity. Turned red by a form read from past what was written, or a
-    /// piece written past it.
+    /// The writer into a room writes the form from the room's first byte and no byte past it; a form
+    /// past the room is refused as past the capacity. Turned red by a form that starts past the
+    /// room's first byte, or a piece written past it.
     #[test]
-    fn a_form_written_into_unset_room_is_its_first_bytes_and_no_more() {
+    fn a_form_written_into_a_room_is_its_first_bytes_and_no_more() {
         let parts: [&[u8]; 3] = [b"home/te", b"mp/$", b"*$*x"];
-        let mut out = [0u8; 32];
-        let len = canonize_parts_into(&parts, &mut out, KeyexprDialect::Pico).expect("a key");
-        let mut room = [MaybeUninit::new(0xa5u8); 32];
-        let form = canonize_parts_uninit(&parts, &mut room, KeyexprDialect::Pico).expect("a key");
-        assert_eq!(form, b"home/temp/$*x");
-        assert_eq!(form, &out[..len]);
-        // SAFETY: every byte of the room was set before the walk, which writes only bytes.
-        let after = room.map(|byte| unsafe { byte.assume_init() });
-        assert_eq!(&after[..len], b"home/temp/$*x");
-        assert!(after[len..].iter().all(|&byte| byte == 0xa5), "{after:?}");
+        let mut room = [0xa5u8; 32];
+        let len = canonize_parts_into(&parts, &mut room, KeyexprDialect::Pico).expect("a key");
+        assert_eq!(&room[..len], b"home/temp/$*x");
+        assert!(room[len..].iter().all(|&byte| byte == 0xa5), "{room:?}");
 
-        let mut short = [MaybeUninit::<u8>::uninit(); 12];
+        let mut short = [0u8; 12];
         assert_eq!(
-            canonize_parts_uninit(&parts, &mut short, KeyexprDialect::Pico),
+            canonize_parts_into(&parts, &mut short, KeyexprDialect::Pico),
             Err(KeyexprCanonError::ExceedsCapacity)
         );
         let refused: [&[u8]; 2] = [b"a?", b"b"];
         assert_eq!(
-            canonize_parts_uninit(&refused, &mut room, KeyexprDialect::Pico),
+            canonize_parts_into(&refused, &mut room, KeyexprDialect::Pico),
             Err(KeyexprCanonError::ContainsSharpOrQmark)
         );
+    }
+
+    /// The writer over the text it reads holds the pass to its property, that no byte is written
+    /// before it is read: a write ahead of the reading is caught where it is made. Every text the
+    /// tests canonize in place runs under it. Turned red by the assertion left out, or by one that
+    /// counts a write of parts, whose text no write touches, as this one.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "written over bytes not read yet")]
+    fn a_write_ahead_of_the_reading_of_the_same_bytes_is_caught() {
+        let writer = |parts, room| IntoRoom {
+            parts,
+            at: 0,
+            last: 0,
+            room,
+            len: 0,
+        };
+        let (mut apart, mut over) = (*b"....", *b"a/b.");
+        let whole: [&[u8]; 1] = [b"a/b"];
+        let mut out = writer(Some(&whole), &mut apart);
+        assert!(out.spell("**"), "CONTROL: a text apart from the room");
+        let mut out = writer(None, &mut over);
+        assert_eq!(out.read(), Some(b'a'));
+        assert!(out.keep(), "CONTROL: the byte just read");
+        out.spell("/");
     }
 
     /// A key made of parts is its form under `Canonized`, and under `AsGiven` only when the
@@ -1040,7 +998,7 @@ mod tests {
     /// the `AsGiven` check run under `Canonized`.
     #[test]
     fn a_key_of_parts_is_taken_as_its_form_says() {
-        let mut room = [MaybeUninit::<u8>::uninit(); 32];
+        let mut room = [0u8; 32];
         let rewritten: [&[u8]; 2] = [b"a/x$*", b"$*/b"];
         assert_eq!(
             canonize_parts_as(
@@ -1079,7 +1037,7 @@ mod tests {
                 Err(PartsRefusal::Canon(KeyexprCanonError::EmptyChunk))
             );
         }
-        let mut tight = [MaybeUninit::<u8>::uninit(); 3];
+        let mut tight = [0u8; 3];
         assert_eq!(
             canonize_parts_as(
                 &canon,
@@ -1315,9 +1273,20 @@ mod tests {
         use alloc::string::String;
 
         use super::super::{
-            caps, exceeds_byte_bound, write_bytes, BoundedString, ChunkShape, KeyexprCanonError,
-            KeyexprDialect, Storage, MAX_KEYEXPR_CHUNKS,
+            caps, exceeds_byte_bound, BoundedString, ChunkShape, KeyexprCanonError, KeyexprDialect,
+            Storage, MAX_KEYEXPR_CHUNKS,
         };
+
+        /// `src` written over the start of `dst`, as many bytes as both hold, and how many that is.
+        fn write_bytes(dst: &mut [MaybeUninit<u8>], src: &[u8]) -> usize {
+            let n = src.len().min(dst.len());
+            // SAFETY: `n` bytes are read from `src` and written into `dst`, each holding at least that
+            // many, and a shared and an exclusive borrow do not overlap.
+            unsafe {
+                core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<u8>(), n)
+            };
+            n
+        }
 
         /// The text the walk reads a byte at a time: the parts of a text, in order, read as the one text
         /// they make with no copy of it made. A text that lies in one place is one part. Every walk reads
