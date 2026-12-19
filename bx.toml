@@ -1327,6 +1327,20 @@ artifacts = ["target/cc-repro/manifest", "target/cc-repro/digest"]
 rerunnable = true
 keep = false
 
+# THE READING THE POSTSUBMIT TIER KEEPS OF A COMMIT (scripts/lib/measure_tier.py): the explanation of
+# the cases zenoh-pico is compared in, every body listed, built with the pinned C compiler (the
+# needed_by of [platform.linux.tools.cc] names size-explain.sh, which this run line holds). A
+# session does not call it: `python3 scripts/lib/measure_tier.py run` asks for it at the commit its
+# checkout holds where the clone's receipt store keeps no reading of that commit's code tree, and
+# keeps what comes back there. The memory is size-explain.sh's (EXPLAIN_FLOOR_MB, EXPLAIN_WANT_MB).
+# Not kept by bx: the receipt store is where a reading is kept, by what it read.
+[commands.measure-explain]
+run = "bash scripts/size-explain.sh --tier"
+memory = { floor_mb = 2560, want_mb = 4096 }
+artifacts = ["target/size-ledger/explain-pico-api-coop-nostd.json", "target/size-ledger/explain-pico-client-coop-nostd.json",
+             "target/size-ledger/explain-pico-peer-coop.json", "target/sz/explain-lines.txt"]
+keep = false
+
 # The checks that analyse whole trees. Each holds itself to its row of `scripts/lib/tool_budgets.toml`
 # (3072 MB, in the 15/16 of the grant a tool takes), and starts a worker per 512 MB of it and core it is
 # given, so it is asked by that and not by what its past runs held. How many processes a run is given is

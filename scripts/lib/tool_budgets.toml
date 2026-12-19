@@ -1030,6 +1030,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."measure_tier.py"]
+mem_mb = 1024
+where = "local"
+
+[tool."measure_tier.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."merge_drivers.py"]
 mem_mb = 512
 where = "local"
