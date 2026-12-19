@@ -560,7 +560,7 @@ put on.
 | D2 | the face's send is its walk's: `LinkLeg::send_as`, whose one caller in this form is `write_face`'s step once D1 lands, is written there, and the Push's parts are read where `send_put` writes them | the out-of-line `LinkLeg::send_as` and its call, the `PushParts` handed between them | api about -150 B, a put about -20 Ir |
 | D2b | `write_lane` one body out of line, called by `put_on_links` and `put_on_faces` alike: D1 inlined it into both | the copy of the walk in `put_on_faces` (+1,065 B at D2) | api about -1,000 B, a put one call more |
 | D3 | a Push the send lock's holder sends asks at one stage (S3-6-2's plan) | `put_by`'s ask match and `asked_pass` loop for a Push sent under the lock | a put about -100 Ir |
-| D4 | the door hands a bare publisher put to the lane (S3-6-1b) | `SendParts::fold`, `SendParts::of` for a bare put | api about -900 B, a put about -80 Ir |
+| D4 | the door hands a bare publisher put to the lane (S3-6-1b) | `SendParts::fold`; `SendParts::of` still stands | measured: nostd -96 B, pdef -64 B, api -80 B, ship -116 B; `write_family` took 346 B of the 890 B `fold` left in api, `SendParts::options` 497 B; a put's instructions not counted yet |
 
 Each step lands as it is ready, measured in its row (`S3-6-1d`); the whole is judged as section 8
 says.
