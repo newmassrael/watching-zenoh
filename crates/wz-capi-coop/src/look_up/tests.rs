@@ -227,11 +227,17 @@ fn a_look_nobody_answers_ends_at_its_budget() {
 }
 
 /// A look that asks again sends a Scout at the start of each window, each twice the last, until
-/// its budget ends; one that does not sends one (the CONTROL). Turned red by a look that asks
-/// again where it was told not to, or ends at its first window where it was told to ask again.
+/// its budget ends; one that does not sends one (the CONTROL), and is every look of a build without
+/// `scout-survey`. Turned red by a look that asks again where it was told not to, or ends at its
+/// first window where it was told to ask again.
 #[test]
 fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
-    for (asks_again, scouts) in [(false, 1), (true, 2)] {
+    let asks: &[(bool, usize)] = if cfg!(feature = "scout-survey") {
+        &[(false, 1), (true, 2)]
+    } else {
+        &[(false, 1)]
+    };
+    for &(asks_again, scouts) in asks {
         reset();
         let ask = ask(3000, asks_again);
         let mut place = Place::FREE;
@@ -250,7 +256,7 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
 #[test]
 fn a_look_with_no_socket_ends_with_no_node() {
     reset();
-    let ask = ask(1000, true);
+    let ask = ask(1000, cfg!(feature = "scout-survey"));
     let mut place = Place::FREE;
     let mut lookup = lookup(&mut place);
     OPENS.with(|opens| opens.set(false));
