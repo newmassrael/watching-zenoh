@@ -1,0 +1,18 @@
+title = "a key's form written into bytes by one writer: the writer over the text deleted"
+design = "docs/size/steps/key-form.md"
+section = "3"
+status = "branch"
+branch = "key-form-kf6-1220"
+change = "I349a5531b4c7e03faf96b06a6cfd962ba744716f"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd"]
+owner = "key-form-1219"
+# zenoh-pico writes a form in place alone (`_z_keyexpr_canonize`), over a copy of the text it made
+# first; the one writer here reads the text where it lies or in the room it writes.
+estimate = [150, 300]
+deletes = ["OverText", "canonize_parts_uninit", "write_bytes"]
+after = ["KF-5"]
+# Its own share: the tip's flash less KF-5's tip's, both read against one merge base. The room a key
+# is made in is now filled before the pass, which the step pays in instructions and not in bytes.
+# ship: not measured, as KF-3's row says; it is read on main after the landing.
+measured = ["nostd=-244", "pdef=-240"]
