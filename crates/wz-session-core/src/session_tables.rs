@@ -5893,7 +5893,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Rule the session's declarations by its policies, `policy`, at its open, before anything is
     /// declared: their life on the wire ([`KeyexprStage`]), what each declaration of the
     /// session's own is asked and refused ([`SessionTables::declare`]), and which reply of a key
-    /// its gets keep of a tie ([`Self::admit_reply`]). The tables read each policy as `policy`
+    /// its gets keep of a tie (`Self::admit_reply`). The tables read each policy as `policy`
     /// holds it, a copy of no other form.
     pub fn rule(&mut self, policy: &SessionPolicy) {
         self.keyexpr_rules = KeyexprRules::of(policy, self.keyexpr_rules.close_begun);
@@ -8410,7 +8410,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// kind whose calls are handed the record ([`KindFacts::record`]) that hears it, by what the
     /// row alone decides (its locality and its links; a liveliness subscriber's asking for history;
     /// a queryable's completeness), and whose pattern meets the key: named by the key's plan where
-    /// the walk read one, and matched otherwise ([`Self::walk_rows`]). A verdict's reach takes one
+    /// the walk read one, and matched otherwise (`Self::walk_rows`). A verdict's reach takes one
     /// matching listener a pin, the first owed its filter's status (`Self::owed_status`),
     /// recorded as told as it is taken. One pin of the one table serves them all, as zenoh-pico's
     /// one trigger of its subscriptions takes the kind as data

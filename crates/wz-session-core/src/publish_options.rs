@@ -105,10 +105,10 @@ pub struct PublishOptions<'a> {
     #[cfg(feature = "publish-targets")]
     pub target_nodes: Option<TargetNodes<'a>>,
     /// How the publish reaches its one node ([`Self::target_peer`]) where no link it may use
-    /// reaches it: [`NodeFallback::Nothing`] (the default, and upstream's behaviour) sends it
-    /// nowhere; [`NodeFallback::Groups`] sends it on one multicast group whose members include the
+    /// reaches it: `NodeFallback::Nothing` (the default, and upstream's behaviour) sends it
+    /// nowhere; `NodeFallback::Groups` sends it on one multicast group whose members include the
     /// node ([`crate::peer_target::fallback_leg`]), whose other members take it too, as
-    /// [`NodeFallback::GroupsEveryMember`] does. Read only with a node named. Held by value, so options kept past their call keep it.
+    /// `NodeFallback::GroupsEveryMember` does. Read only with a node named. Held by value, so options kept past their call keep it.
     #[cfg(feature = "publish-fallback")]
     pub node_fallback: crate::peer_target::NodeFallback,
     /// The caller's report of what became of each send of the publish, link by link

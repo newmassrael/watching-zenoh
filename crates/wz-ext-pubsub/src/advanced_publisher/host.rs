@@ -56,7 +56,7 @@ where
     ///
     /// A gate of each new link the plan asks for (`link-history-gate`) is stated on `filter` once
     /// the cache's queryable stands, and an engine's refusal of it is
-    /// [`AdvancedPublisherError::LinkGate`]. A publisher that writes to no link has no link to
+    /// `AdvancedPublisherError::LinkGate`. A publisher that writes to no link has no link to
     /// gate, and states none.
     pub fn declare(
         engine: &H,

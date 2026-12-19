@@ -448,7 +448,7 @@ pub(crate) const TEST_TABLE_BYTES: usize = MARKS_BYTES + caps::MAX_SCOUT_HELLOS 
 
 /// The record of a window that looks for one node: the first Hello it takes, kept whole where it
 /// was read, and none after it read. What a dial walk that looks its node up lends its window, in
-/// fixed storage of one Hello which each datagram is read into ([`Self::reading`]): a Hello longer
+/// fixed storage of one Hello which each datagram is read into (`Self::reading`): a Hello longer
 /// than [`FIRST_HELLO_BYTES`] is read into it by no socket whole and handed to nobody, so a window
 /// that ends at its first Hello waits for one it can keep, where a table's would end with nothing
 /// kept.

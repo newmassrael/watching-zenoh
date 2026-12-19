@@ -959,7 +959,7 @@ impl<
         }
     }
 
-    /// Write the session's own entries of a read's wait ([`Self::put_session_waits`]) in the
+    /// Write the session's own entries of a read's wait (`Self::put_session_waits`) in the
     /// reader's seat `seat`, for every pass to gather with nothing of the session held
     /// ([`seat_wait`]), at `now_us`, the session's clock: each dial's answer, whatever row
     /// holds it, `others`, and `beside`, the session's wake, waited on beside every wait for at
@@ -985,7 +985,7 @@ impl<
         seat.written = true;
     }
 
-    /// Put the session's own entries of a read's wait ([`Self::put_session_waits`]) in the wait's
+    /// Put the session's own entries of a read's wait (`Self::put_session_waits`) in the wait's
     /// buffer after the faces' half `faces`, and what they add beside them in `head`, for
     /// [`head_wait`] to make the wait of: a session whose half is written anew at each wait keeps
     /// no seat. A dial of a place of `dials` whose row is lent is passed over: its answer is the
@@ -1014,7 +1014,7 @@ impl<
     }
 
     /// The count of the changes of what the session's own entries of a read's wait are read off
-    /// ([`Self::put_session_waits`]): a port's, and, where the dials name their answers, every
+    /// (`Self::put_session_waits`): a port's, and, where the dials name their answers, every
     /// reach of a face, whose place holds its dial. Equal at two reads, an entry written in the
     /// reader's seat at the first still stands ([`Self::seat_waits`]). Wraps; only its change is
     /// read.

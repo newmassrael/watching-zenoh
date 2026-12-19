@@ -179,7 +179,7 @@ unsafe fn store_state(at: *mut c_void, state: WriterState) {
 }
 
 /// Owned bytes writer (pico `z_owned_bytes_writer_t`, 40 B measured): its words are the writer's
-/// state ([`WriterState`]), its first the chain's start, null for no writer.
+/// state (`WriterState`), its first the chain's start, null for no writer.
 #[repr(C)]
 pub struct z_owned_bytes_writer_t {
     pub(crate) handle: *mut c_void,
@@ -558,7 +558,7 @@ pub unsafe extern "C" fn ze_serializer_serialize_string(
 /// to an exported function, so nothing outside this crate reads them. Only the
 /// size is ABI, and it is pinned below. It borrows the payload itself, as
 /// zenoh-pico's borrows its `_z_bytes_t`, and reads across its pieces
-/// ([`ByteBuf::copy_to`]).
+/// (`ByteBuf::copy_to`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct z_bytes_reader_t {

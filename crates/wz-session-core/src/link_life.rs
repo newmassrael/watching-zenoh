@@ -40,7 +40,7 @@
 //! again from the first endpoint once the face's departure is told to the session's watchers of
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
 //! departure untold at most, so the arrival of the next link is never held beside the departure
-//! of the last ([`FaceIo::departure`]). An owner that holds no departure answers at once, and a
+//! of the last (`FaceIo::departure`). An owner that holds no departure answers at once, and a
 //! build without `face-departures` holds none: its lost link is dialled again at once, and the
 //! machine, the phase and the input have no departure in it. The cooperative engine keeps one
 //! such link for each face it holds, and carries out its effects with the face's I/O through the
@@ -1341,7 +1341,7 @@ impl UnicastLink {
     }
 
     /// The peer ended the link that is up with a Close: where the session's `peer-close-is-final`
-    /// holds, its endpoint is dialled no more once the end is told ([`Reconnect::after_peer_close`]).
+    /// holds, its endpoint is dialled no more once the end is told (`Reconnect::after_peer_close`).
     /// Told by the owner before the end, as it reads both off the link.
     pub fn closed_by_peer(&mut self) {
         #[cfg(feature = "carries-peer-close-final")]
@@ -2225,7 +2225,7 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
 
 impl<P: FaceLives> SessionState<P> {
     /// A look at the life of the face at `at`: `input`, what the face brings at `now_us`, told
-    /// to its life, and the effects carried out with the engine's I/O `io` ([`Self::carry`]):
+    /// to its life, and the effects carried out with the engine's I/O `io` (`Self::carry`):
     /// when the life is next to be looked at, `None` for no time of its own or a place no face
     /// holds. [`SessionEndedBy`] the refusal the face's place kept once the life ends the session.
     /// Under the session's lock, which the state is held under, the engine's part among it, which

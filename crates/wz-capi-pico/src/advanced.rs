@@ -816,7 +816,7 @@ crate::abi::retire_doors! {
 }
 
 /// Publish through an advanced publisher (pico `ze_advanced_publisher_put`): the plain write's
-/// one body ([`crate::pubsub::write_family`]) with the publisher's block handed in, which spends
+/// one body (`crate::pubsub::write_family`) with the publisher's block handed in, which spends
 /// the moved payload, encoding and attachment on every path, as pico does.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_put(
