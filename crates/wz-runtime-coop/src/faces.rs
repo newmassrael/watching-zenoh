@@ -5840,8 +5840,9 @@ mod tests {
             self.room.clear();
         }
 
-        /// The wait bounded at `bound` made with `waits`, then handed back: what a test of what a
-        /// wait found makes.
+        /// The wait bounded at `bound` made with `waits`, then handed back: what a test of the
+        /// ports a wait found makes.
+        #[cfg(feature = "listen")]
         fn wait_found(&mut self, bound: Option<u64>, waits: &impl LinkWaits) {
             let found = wait_rows(waits, &mut self.room, bound, |_| panic!("no sleep"));
             self.waited(found);
