@@ -8,6 +8,7 @@
 //! session whose config keeps no registry reads none.
 
 use wz_capi_port::{PeerLists, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::stats_registry::{
@@ -138,6 +139,23 @@ fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
     sim.steps_with_time(&engine, 10, "the lease to run out", || {
         engine.peer_identities().is_empty()
     });
+    // The face stands no more once its session ended, and its transport is open until its link is
+    // let go of, within a keep-alive interval of the lease. A zenoh node's is too: its transport
+    // is closed first
+    // (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `*status_guard = TransportStatus::Closed;`)
+    // and leaves the registry as the last hold of its statistics is dropped
+    // (`commons/zenoh-stats/src/transport.rs` @ `self.registry.remove_transport(&self.transport)`).
+    let ended_us = sim.clock().now_us();
+    sim.steps_with_time(&engine, 10, "the ended link to be let go of", || {
+        engine
+            .stats_registry()
+            .is_some_and(|registry| opened(&document(&registry)) == "0")
+    });
+    let waited_us = sim.clock().now_us() - ended_us;
+    assert!(
+        waited_us <= 600_000 / 3,
+        "within a keep-alive interval: {waited_us}"
+    );
     let lost = engine
         .stats_registry()
         .expect("the session outlives its link");

@@ -10741,11 +10741,13 @@ layer_c1ak_cargo_test_transport_stats() {
     _runci_leg payload-size-tests -- _runci_guarded_test "C1ak payload_size_tests" cargo test -p wz-session-core \
         --features transport-stats,codec-push,codec-request --lib payload_size_tests --quiet
     # A publication sent from its parts is counted as its owned Push. The all-features leg cannot
-    # hold the session half: its tx-lend-only sends no owned Push to compare with.
-    _runci_leg publications-from-parts -- _runci_guarded_test "C1ak publications counted from their parts" cargo test -p wz-session-core \
-        --features session-unicast,transport-stats,transport-tx-lend,codec-push,rx-push,action-trace,pubsub-attachment,pubsub-timestamp,pubsub-encoding \
+    # hold the session half: its tx-lend-only sends no owned Push to compare with. The cooperative
+    # engine's registry of its links shares the leg: its form turns on what the session half needs
+    # but the trace, and no other leg compiles its tests.
+    _runci_leg publications-from-parts -- _runci_guarded_test "C1ak counted from its parts + the coop registry" cargo test -p wz-session-core -p wz-capi-coop \
+        --features wz-session-core/action-trace,wz-capi-coop/push,wz-capi-coop/transport-stats,wz-capi-coop/admin-space \
         --lib --quiet -- counted_publications:: \
-        a_publication_written_from_its_parts_is_the_owned_builders_bytes
+        a_publication_written_from_its_parts_is_the_owned_builders_bytes tests::stats_registry::
     wz_test_args wz-runtime-tokio transport_stats_e2e
     _runci_leg transport-stats-e2e -- _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet
     # R2844 — the NODE registry: its lifecycle (open, closed, retired after the
