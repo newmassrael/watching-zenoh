@@ -13214,8 +13214,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// When the session's own timers are next due: a periodic job, a port refused after the open
     /// and the router's tick, in microseconds of the session's clock, `u64::MAX` for none. Read
-    /// as they stand, for the session's word (`Self::left_due_us`) and for a read's wait
-    /// (`Self::dues`).
+    /// as they stand, for the session's word (`Self::left_due_us`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn own_timers_us(&self) -> u64;
 

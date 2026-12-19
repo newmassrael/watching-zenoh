@@ -948,7 +948,10 @@ new one, no RAM grown.
    quiet wait takes no lock either. They are put anew after each turn of the session, which every
    move of the links owes, and after a pass that lent a row, whose reader settles the session off
    the seat; a session that joins groups, or whose dial or port is asked at each step, keeps none.
-   The wait's due is the word the last hold left. Deletes `Session::own_wait`, which 2e added,
+   The wait's due is the word the last hold left: whatever falls due earlier while a read sleeps
+   (a get's deadline, a replay's next turn, a job, a refused port) lowers the one value
+   `Timing::quiet_due_us` takes, `ledger.next_due_us().min(timers_us)`, and wakes the read by the
+   one wake kept in its rows. Deletes `Session::own_wait`, which 2e added,
    `Timing::dues` with `Dues`, and the due's reading of the ports. The whole wait with no group,
    port, dial or lock in it measured -3,256 B in the api: the most any step of this body gives.
 3. **The life told at the step.** `row_turn` hands the carry the event its step read (the
