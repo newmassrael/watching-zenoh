@@ -4461,16 +4461,16 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 
 /// A read step on a session with nothing due reads the session's clock once, before its tasks ran,
 /// and wakes their timers, moves every face, sweeps the gets and looks for a due job by that one
-/// reading, none for its tasks apart from it; its wait, with no deadline to work out, reads it not
-/// at all. The read steps its one link itself and keeps that link's deadlines (its keep-alive, its
-/// lease) with the session's: its wait has that deadline to work out, and reads the clock once for
-/// it. The session's lock is
-/// taken twice: for the wait and for the step. The counts are otherwise the same in every build,
+/// reading, none for its tasks apart from it. The read steps its one link itself and keeps that
+/// link's deadlines (its keep-alive, its lease) with the session's: its wait has that deadline to
+/// work out, and reads the clock once for it, a reading the step after the wait cannot use, as time
+/// passes while the read waits. The session's lock is taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
 /// and the look for a due job share the step's reading and its take. Where a read steps a face with
 /// no look (a build with threads that takes faces), the wait and the step each read the clock with
-/// nothing of the session held, and the second take hands the wait's buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
-/// the next read and takes the session once. A build whose read looks at its faces (one with no
+/// nothing of the session held (`SessionDue::now_us`), and the second take hands the wait's buffer
+/// back at the pass's end; where the session has one reader, the read keeps that buffer for the
+/// next read and takes the session once. A build whose read looks at its faces (one with no
 /// threads that takes faces) serves the session's entry at the reading of the last look, under a
 /// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
 /// session as the face-lock form does: its links' due words and its own due are the target's
