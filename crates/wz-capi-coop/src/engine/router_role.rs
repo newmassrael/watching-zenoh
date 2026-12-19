@@ -1982,7 +1982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// program's send that wrote what the link owed) is found at the latest by the next tick.
     /// Hand out what the router handed the session, as a read's turn does after its offer of what
     /// the router holds: a test's thread beside the one the world steps the session on.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "queryable", feature = "query"))]
     pub(crate) fn hand_routed_now(&self) {
         if let Some(role) = self.router.get() {
             self.hand_routed(role);
