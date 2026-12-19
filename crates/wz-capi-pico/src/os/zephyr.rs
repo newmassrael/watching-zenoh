@@ -18,29 +18,17 @@
 //!
 //! What the kernel offers only as a `static inline` or a system call wrapper (its sleeps, its
 //! random source, a condvar on the monotonic clock) is reached through that same file. The rest is
-//! called directly: `k_malloc` and `k_free`, as pico's `z_malloc` and `z_free` are; `clock_gettime`,
-//! `localtime` and `strftime`; and the `pthread_*` functions.
+//! called directly: `k_malloc` and `k_free`, as pico's `z_malloc` and `z_free` are;
+//! `clock_gettime`; and the `pthread_*` functions. The wall clock's elapsed reading and its local
+//! rendering are the C library's, which the FreeRTOS layer shares (`mod.rs`).
 
-use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use core::ffi::{c_int, c_long, c_ulong, c_void};
 
 use super::zephyr_arith as arith;
-use super::Unit;
+use super::{wide, wide_count, Unit};
 
-/// The parts of a second a `struct timespec` and a `struct timeval` count.
+/// The parts of a second a `struct timespec` counts.
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
-const MICROS_PER_SECOND: i64 = 1_000_000;
-
-/// A `long` field of a `struct timespec` or `struct timeval` as `i64`. A `long` is 32 bits on the
-/// kit's Cortex-M7 and 64 bits where the image's set is linted on a host, so the arithmetic is done
-/// in 64 bits whatever its width, and the widening names no width of its own.
-fn wide<T: Into<i64>>(field: T) -> i64 {
-    field.into()
-}
-
-/// An `unsigned long` count as `u64`, whatever its width: `wide` for a count.
-fn wide_count<T: Into<u64>>(count: T) -> u64 {
-    count.into()
-}
 
 /// pico `z_clock_t`: `struct timespec`, a 64-bit `time_t` and a `long`, 16 B. Returned BY VALUE
 /// from `clock_now`, which the Arm procedure call standard returns through memory the caller
@@ -69,8 +57,6 @@ extern "C" {
     fn k_malloc(size: usize) -> *mut c_void;
     fn k_free(ptr: *mut c_void);
     fn clock_gettime(clock_id: c_ulong, ts: *mut Clock) -> c_int;
-    fn localtime(time: *const i64) -> *mut c_void;
-    fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const c_void) -> usize;
     fn wz_pico_sleep_us(us: i32) -> i32;
     fn wz_pico_sleep_ms(ms: i32) -> i32;
     fn wz_pico_sleep_s(s: i32) -> i32;
@@ -174,35 +160,6 @@ pub fn wall_now() -> WallTime {
         tv_sec: now.tv_sec,
         tv_usec: now.tv_nsec / 1_000,
     }
-}
-
-/// Elapsed time in `unit` on the WALL clock since `time`, clamped as the monotonic family is: a
-/// `time` in the future reads 0, where pico's cast of the signed difference to `unsigned long`
-/// reads it as a huge interval.
-pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
-    let now = wall_now();
-    let elapsed = arith::elapsed(
-        (now.tv_sec, wide(now.tv_usec)),
-        (time.tv_sec, wide(time.tv_usec)),
-        MICROS_PER_SECOND,
-        unit,
-    );
-    c_ulong::try_from(arith::clamped(elapsed)).unwrap_or(c_ulong::MAX)
-}
-
-/// Render `time` as LOCAL time in `buf` as `%Y-%m-%dT%H:%M:%SZ` with the C library's
-/// `localtime` and `strftime`, as pico does, and say whether it fit.
-///
-/// # Safety
-/// `buf` must point at `buflen` writable bytes.
-pub unsafe fn wall_render_local(time: &WallTime, buf: *mut c_char, buflen: usize) -> bool {
-    let secs = time.tv_sec;
-    let tm = localtime(&secs);
-    if tm.is_null() {
-        return false;
-    }
-    let fmt = c"%Y-%m-%dT%H:%M:%SZ";
-    strftime(buf, buflen, fmt.as_ptr(), tm) != 0
 }
 
 // ---------------------------------------------------------------------------

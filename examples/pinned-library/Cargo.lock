@@ -1244,6 +1244,7 @@ dependencies = [
 name = "wz-capi-pico"
 version = "0.1.0"
 dependencies = [
+ "freertos-sys",
  "getrandom 0.2.17",
  "libc",
  "sce-forge-runtime",

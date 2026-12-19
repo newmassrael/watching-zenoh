@@ -617,6 +617,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/arith.rs` | S12 | |
+| `crates/wz-capi-pico/src/os/freertos.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/mod.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/unix.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |

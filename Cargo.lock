@@ -4863,6 +4863,7 @@ name = "wz-capi-pico"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "freertos-sys",
  "getrandom 0.2.17",
  "libc",
  "sce-forge-runtime",

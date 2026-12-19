@@ -49,8 +49,9 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # up the image and `multi-thread`, and every other set gives it up. A library has one `tls/` link
 # (`src/lib.rs`): the host's set takes rustls (`transport-link-tls`), the host's own channel, and the
 # arm of one thread takes Mbed TLS (`tls-mbedtls`), so each channel is built by one set. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
-# `os-lwip` is in no set either: its build has no host layer under the platform exports yet
-# (`src/os/mod.rs`), so every set gives it up.
+# `os-lwip` is a set of its own, the FreeRTOS image's arm of one context over lwIP: it gives up
+# what the image's set does, the Zephyr image and the arm of many threads, and the scout over one
+# socket (`src/lib.rs`), and builds the library alone (`clippy-targets`) as the image's set does.
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
@@ -93,6 +94,45 @@ feature-sets = [
         "transport-link-quic",
         "transport-link-unixpipe",
         "transport-link-ws",
+    ], clippy-targets = ["--lib"] },
+    { name = "lwip", except = [
+        "os-host",
+        "scout",
+        "peer",
+        "advanced",
+        "admin-space",
+        "clock-source",
+        "e2e-receiver",
+        "e2e-cell-expect",
+        "e2e-sender",
+        "e2e-supervision",
+        "config-e2e",
+        "event-ring",
+        "instance-key",
+        "link-tls",
+        "link-dtls",
+        "link-tls-psk-legacy-suite",
+        "tls-material-at-link",
+        "tls-empty-roots-refused",
+        "message-catalog",
+        "raweth-transport",
+        "replay-cache",
+        "resource-snapshot",
+        "segment-sender",
+        "supervision",
+        "time-base",
+        "entropy-source",
+        "transfer-endpoint",
+        "transfer-receiver",
+        "transfer-sender",
+        "transport-link-serial",
+        "host-std",
+        "transport-link-quic",
+        "transport-link-unixpipe",
+        "transport-link-ws",
+        "os-zephyr",
+        "multi-thread",
+        "scout-mcu",
     ], clippy-targets = ["--lib"] },
 ]
 
@@ -167,13 +207,15 @@ os-zephyr = [
 # cooperative engine over lwIP's sockets (`wz-link-lwip`'s port, in the engine's heap form) and
 # FreeRTOS's tick, the board's random source and wall clock (`wz-runtime-freertos`,
 # `src/coop_host.rs`). lwIP under `NO_SYS` is called from one context, so the library is the arm
-# of one thread (`single-thread`), refused beside `multi-thread` (`src/lib.rs`). Its host layer
-# under the platform exports (`src/os/mod.rs`) is not written yet, so a build of it is refused there
-# by name.
+# of one thread (`single-thread`), refused beside `multi-thread` (`src/lib.rs`). The host layer
+# of `src/os/freertos.rs` under the platform exports: the kernel heap, tick and delay, and the
+# board's random source and wall clock. The image links lwIP's port, the kernel, the board's two
+# hooks and a `critical-section` implementation, and builds this crate for the bare core.
 os-lwip = [
     "dep:wz-capi-coop",
     "dep:wz-link-lwip",
     "dep:wz-runtime-freertos",
+    "dep:freertos-sys",
     "wz-link-lwip/coop",
     "wz-link-lwip/alloc",
     # zenoh-pico's put, delete and publisher write the Push.
@@ -2425,6 +2467,8 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # session's links, and the kernel's tick, the board's random source and wall clock.
 wz-link-lwip = { path = "../wz-link-lwip", optional = true }
 wz-runtime-freertos = { path = "../wz-runtime-freertos", optional = true }
+# The kernel's heap, tick and delay, which the host layer of such an image calls (`src/os/freertos.rs`).
+freertos-sys = { path = "../freertos-sys", optional = true }
 # The session core's own types (key expression canon and matching, QoS, locality, samples, the
 # sinks), named where they live and not through an engine's re-exports of them: the ABI layer
 # knows no engine, and the engine this crate drives is a selection

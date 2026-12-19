@@ -316,7 +316,7 @@ mod lwip_host {
 
     /// The kernel's tick rate, `configTICK_RATE_HZ` of the FreeRTOS images this tree builds
     /// (`deploy/mcu-freertos-demo/FreeRTOSConfig.h`, `crates/freertos-sys/port/cross-test`).
-    const TICK_HZ: u32 = 1000;
+    pub(crate) const TICK_HZ: u32 = 1000;
 
     /// The receive buffer of a `tcp/` connection, which `LwipTcpSocket::connect` refuses below the
     /// receive window lwIP advertises: above the window of every port of `lwip-sys` (two segments

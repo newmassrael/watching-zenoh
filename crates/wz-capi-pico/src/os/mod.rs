@@ -24,7 +24,9 @@
 //! `wall_elapsed`, `wall_render_local`, `random_fill`, `mutex_init`, `mutex_destroy`,
 //! `mutex_lock`, `mutex_try_lock`, `mutex_unlock`, `condvar_init`, `condvar_destroy`,
 //! `condvar_signal`, `condvar_wait`, `condvar_wait_until`, `task_spawn`, `task_join`
-//! and `task_detach`. The ones that can fail return the code pico's own backend for
+//! and `task_detach` (the mutex, condvar and task ones, and their types, in the arm of many
+//! threads only). The two image layers share
+//! `wall_elapsed` and `wall_render_local`, over their `wall_now`. The ones that can fail return the code pico's own backend for
 //! that host returns, because a C caller reads that code.
 
 /// The unit of a duration or an interval, shared by the clock and wall-time
@@ -49,7 +51,14 @@ pub(crate) fn sleep(unit: Unit, time: usize) {
 /// `count` of `unit` in microseconds; a count past the `u64` microseconds, some half a million
 /// years, is read as the longest sleep there is. Only a 64-bit `usize` holds such a count: on a
 /// 32-bit target every count's microseconds fit.
-#[cfg(any(all(feature = "os-host", any(unix, windows)), test))]
+#[cfg(any(
+    all(feature = "os-host", any(unix, windows)),
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    ),
+    test
+))]
 fn micros_of(unit: Unit, count: usize) -> u64 {
     let per_unit: u64 = match unit {
         Unit::Micro => 1,
@@ -83,19 +92,122 @@ pub(crate) use windows::*;
 // `--all-features` build, which names the tokio engine too, keeps its host's layer.
 #[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 mod zephyr;
-// The Zephyr layer's clock arithmetic, compiled where the tests run as `arith` is.
-#[cfg(any(all(feature = "os-zephyr", not(feature = "os-host")), test))]
+// The clock arithmetic of the image layers, compiled where the tests run as `arith` is.
+#[cfg(any(
+    all(feature = "os-zephyr", not(feature = "os-host")),
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    ),
+    test
+))]
 mod zephyr_arith;
 #[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 pub(crate) use zephyr::*;
 
+// What the two image layers, Zephyr's and FreeRTOS's under lwIP, read of the wall clock alike: a
+// `struct timeval` whose `time_t` is 64-bit and whose microseconds a `long`, its elapsed reading,
+// and its local rendering by the C library's `localtime` and `strftime`, as pico's backends for
+// both do.
+#[cfg(any(
+    all(feature = "os-zephyr", not(feature = "os-host")),
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    )
+))]
+mod image_wall {
+    use core::ffi::{c_char, c_ulong, c_void};
+
+    use super::zephyr_arith as arith;
+    use super::{wall_now, Unit, WallTime};
+
+    /// The microseconds of a second a `struct timeval` counts.
+    const MICROS_PER_SECOND: i64 = 1_000_000;
+
+    extern "C" {
+        fn localtime(time: *const i64) -> *mut c_void;
+        fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const c_void) -> usize;
+    }
+
+    /// A `long` field of a `struct timespec` or `struct timeval` as `i64`. A `long` is 32 bits on
+    /// an image's Cortex-M and 64 bits where the image's set is linted on a host, so the arithmetic
+    /// is done in 64 bits whatever its width, and the widening names no width of its own.
+    pub(crate) fn wide<T: Into<i64>>(field: T) -> i64 {
+        field.into()
+    }
+
+    /// An `unsigned long` count as `u64`, whatever its width: `wide` for a count.
+    pub(crate) fn wide_count<T: Into<u64>>(count: T) -> u64 {
+        count.into()
+    }
+
+    /// Elapsed time in `unit` on the WALL clock since `time`, clamped as the monotonic family is: a
+    /// `time` in the future reads 0, where pico's cast of the signed difference to `unsigned long`
+    /// reads it as a huge interval.
+    pub(crate) fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
+        let now = wall_now();
+        let elapsed = arith::elapsed(
+            (now.tv_sec, wide(now.tv_usec)),
+            (time.tv_sec, wide(time.tv_usec)),
+            MICROS_PER_SECOND,
+            unit,
+        );
+        c_ulong::try_from(arith::clamped(elapsed)).unwrap_or(c_ulong::MAX)
+    }
+
+    /// Render `time` as LOCAL time in `buf` as `%Y-%m-%dT%H:%M:%SZ` with the C library's
+    /// `localtime` and `strftime`, as pico does, and say whether it fit.
+    ///
+    /// # Safety
+    /// `buf` must point at `buflen` writable bytes.
+    pub(crate) unsafe fn wall_render_local(
+        time: &WallTime,
+        buf: *mut c_char,
+        buflen: usize,
+    ) -> bool {
+        let secs = time.tv_sec;
+        let tm = localtime(&secs);
+        if tm.is_null() {
+            return false;
+        }
+        let fmt = c"%Y-%m-%dT%H:%M:%SZ";
+        strftime(buf, buflen, fmt.as_ptr(), tm) != 0
+    }
+}
+#[cfg(any(
+    all(feature = "os-zephyr", not(feature = "os-host")),
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    )
+))]
+pub(crate) use image_wall::*;
+
+// FreeRTOS under lwIP is no target of the compiler's own either, so the image names it: `os-lwip`,
+// refused beside another system (`src/lib.rs`).
+#[cfg(all(
+    feature = "os-lwip",
+    not(any(feature = "os-host", feature = "os-zephyr"))
+))]
+mod freertos;
+#[cfg(all(
+    feature = "os-lwip",
+    not(any(feature = "os-host", feature = "os-zephyr"))
+))]
+pub(crate) use freertos::*;
+
 #[cfg(not(any(
     all(feature = "os-host", any(unix, windows)),
-    all(feature = "os-zephyr", not(feature = "os-host"))
+    all(feature = "os-zephyr", not(feature = "os-host")),
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    )
 )))]
 compile_error!(
     "wz-capi-pico has no host layer for this build: a Unix or Windows host builds it with \
-     `os-host`, a Zephyr image with `os-zephyr`, and any other system needs src/os/<host>.rs \
+     `os-host`, a Zephyr image with `os-zephyr`, a FreeRTOS image over lwIP with `os-lwip`, and any other system needs src/os/<host>.rs \
      providing the names listed in src/os/mod.rs, modelled on zenoh-pico's \
      system/<host>/system.c"
 );

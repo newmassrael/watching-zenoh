@@ -154,13 +154,13 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         ),
     ),
     ("wz-capi-pico", "os-lwip"): Exemption(
-        "gap",
-        "the library of a FreeRTOS image over lwIP, which a host cannot link and whose host layer "
-        "under the platform exports is not written: src/os/mod.rs refuses every build of it by "
-        "name, so no leg can turn it on until that layer is",
+        "lane",
+        "the library of a FreeRTOS image over lwIP, which a host cannot link, so no test of it "
+        "runs on one: Layer C1bf clippies its library in the crate's `lwip` set",
         (
+            ("crates/wz-capi-pico/Cargo.toml", '{ name = "lwip", except = ['),
             ("crates/wz-capi-pico/Cargo.toml", "os-lwip = ["),
-            ("crates/wz-capi-pico/src/os/mod.rs", "any other system needs src/os/<host>.rs"),
+            ("scripts/run-ci.sh", "run_layer C1bf layer_c1bf_cargo_clippy_all_features"),
         ),
     ),
     ("wz-capi-pico", "transport-qos"): Exemption(
