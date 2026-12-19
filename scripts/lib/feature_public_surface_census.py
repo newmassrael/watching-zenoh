@@ -590,7 +590,6 @@ FACADE_ONLY: dict[str, frozenset[str]] = {
             "liveliness-token",
             "session-slot",
             "session-unicast-accept",
-            "static-link-storage",
             "tcp",
             "transport-multicast",
         }

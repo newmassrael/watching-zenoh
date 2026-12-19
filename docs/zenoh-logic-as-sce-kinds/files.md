@@ -817,13 +817,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
+| `crates/wz-link-lwip/src/datagram.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |
+| `crates/wz-link-lwip/src/group.rs` | S9 | |
 | `crates/wz-link-lwip/src/lib.rs` | S9 | |
+| `crates/wz-link-lwip/src/links.rs` | S9 | |
 | `crates/wz-link-lwip/src/mac_rx_pool.rs` | S9 | |
 | `crates/wz-link-lwip/src/rx_pool.rs` | S9 | |
 | `crates/wz-link-lwip/src/rx_ring.rs` | S9 | |
 | `crates/wz-link-lwip/src/rx_sockets.rs` | S9 | |
 | `crates/wz-link-lwip/src/static_slots.rs` | S9 | |
+| `crates/wz-link-lwip/src/stream.rs` | S9 | |
 | `crates/wz-link-lwip/src/tcp.rs` | S9 | |
 | `crates/wz-link-lwip/src/tx_pool.rs` | S9 | |
 | `crates/wz-link-quic/src/lib.rs` | S9 | |
