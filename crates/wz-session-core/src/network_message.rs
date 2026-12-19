@@ -1715,8 +1715,9 @@ pub(crate) struct LentBody<'s, 'f> {
 impl<'a, 'f> PublicationBody<'a, 'f> {
     /// The body as its delivery hands it, `Ok(None)` for one it drops (`Other`), and `Err` for a
     /// Put whose payload is a list of slices, which only the owned projection delivers.
-    // Out of line: the one reading of a body, whichever record carries it.
-    #[inline(never)]
+    // Out of line where a reply's delivery reads a body too, so both share one; with a
+    // publication's alone the compiler places it, as it did that delivery's own reading.
+    #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self) -> Result<Option<LentBody<'a, 'f>>, ()> {
         match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
