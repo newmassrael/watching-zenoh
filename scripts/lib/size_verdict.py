@@ -932,7 +932,7 @@ def selftest_script(expect: Callable[..., None]) -> None:
 
         def land() -> None:
             """origin's main moved to HEAD, as a landing moves it, so HEAD's merge base is HEAD."""
-            subprocess.run(["git", "-C", str(root / "origin"), "fetch", "-q", str(repo), "HEAD:refs/heads/main"],
+            subprocess.run(["git", "-C", str(root / "origin"), "fetch", "-q", "--refmap=", str(repo), "HEAD:refs/heads/main"],
                            env=env, check=True, capture_output=True)
 
         land()
@@ -972,7 +972,7 @@ def selftest_script(expect: Callable[..., None]) -> None:
         git("merge", "-q", "--no-ff", "-m", "H2", "mainline")
         git("checkout", "-q", "mainline")
         git("merge", "-q", "--no-ff", "-m", "M2", "main^1")
-        subprocess.run(["git", "-C", str(root / "origin"), "fetch", "-q", str(repo), "mainline:refs/heads/main"],
+        subprocess.run(["git", "-C", str(root / "origin"), "fetch", "-q", "--refmap=", str(repo), "mainline:refs/heads/main"],
                        env=env, check=True, capture_output=True)
         git("checkout", "-q", "main")
         named = {git("rev-parse", "--short=10", f"{side}") for side in ("main^1", "mainline^1")}
