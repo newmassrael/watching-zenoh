@@ -1,0 +1,11 @@
+title = "the Zephyr admin node's images and their hardware verdicts on the cooperative engine, the image's second-engine forms deleted"
+design = "docs/design/coop-zephyr-admin-node.md"
+section = "5"
+status = "not-started"
+# No case of the ledger links the image's code or wz_session_mcu::client_node (section 4).
+families = []
+cases = ["*"]
+owner = "one-owner"
+estimate = [0, 0]
+deletes = ["wz_session_mcu::client_node::ClientNode"]
+after = ["LWIP-coop"]
