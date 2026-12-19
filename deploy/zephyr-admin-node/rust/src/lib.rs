@@ -315,7 +315,7 @@ fn params(
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
         policy: *policy,
         limits: *limits,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(policy),
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::AsHeld,
         cookie_signing_key: SigningKey::new(signing_key.to_vec())
             .expect("32-byte key")
             .into(),
