@@ -1,7 +1,9 @@
 title = "the link admission's rows a row of the session's image"
 design = "docs/size/steps/open-placement.md"
 section = "5"
-status = "not-started"
+status = "branch"
+branch = "open-place-1219"
+change = "I8b90d83e9d8251f235495fe29073bc88544dd463"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "open-place-1219"
