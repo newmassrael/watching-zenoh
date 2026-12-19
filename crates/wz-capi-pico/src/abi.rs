@@ -150,7 +150,7 @@ impl HandleOwnership for z_owned_bytes_t {
     const BORROWABLE: bool = true;
 
     fn handle_is_borrowed(&self) -> bool {
-        self._pad[2] as usize == HANDLE_BORROWED_TAG
+        self._pad[2].addr() == HANDLE_BORROWED_TAG
     }
 }
 
@@ -168,7 +168,7 @@ impl z_owned_bytes_t {
                 .cast::<crate::bytes::ByteBuf>()
                 .write(core::ptr::read(buf))
         };
-        value._pad[2] = HANDLE_BORROWED_TAG as *mut c_void;
+        value._pad[2] = core::ptr::without_provenance_mut(HANDLE_BORROWED_TAG);
         value
     }
 }
@@ -1847,8 +1847,8 @@ mod tests {
     #[test]
     fn one_body_makes_and_one_calls_every_closure() {
         let mut block = ClosureBlock {
-            context: 0xAA as *mut c_void,
-            call: 0xAA as *const c_void,
+            context: core::ptr::without_provenance_mut::<c_void>(0xAA),
+            call: core::ptr::without_provenance::<c_void>(0xAA),
             drop: None,
         };
         let at = core::ptr::from_mut(&mut block).cast::<u8>();
@@ -1864,7 +1864,12 @@ mod tests {
                 crate::result::Z_ERR_NULL
             );
             assert_eq!(
-                closure_make(at, note_call as *const c_void, None, 0x100 as *mut c_void),
+                closure_make(
+                    at,
+                    note_call as *const c_void,
+                    None,
+                    core::ptr::without_provenance_mut::<c_void>(0x100)
+                ),
                 crate::result::Z_OK
             );
         }
@@ -1874,17 +1879,20 @@ mod tests {
         CALLED.store(0, Ordering::SeqCst);
         // SAFETY: the block made above; a null one and one with no callback call nothing.
         unsafe {
-            closure_call(at, 0x2 as *const c_void);
+            closure_call(at, core::ptr::without_provenance::<c_void>(0x2));
             assert_eq!(
                 CALLED.load(Ordering::SeqCst),
                 0x102,
                 "argument, then context"
             );
             CALLED.store(0, Ordering::SeqCst);
-            closure_call(core::ptr::null(), 0x2 as *const c_void);
+            closure_call(
+                core::ptr::null(),
+                core::ptr::without_provenance::<c_void>(0x2),
+            );
             assert!(closure_check(at));
             obj_null(at, CLOSURE);
-            closure_call(at, 0x2 as *const c_void);
+            closure_call(at, core::ptr::without_provenance::<c_void>(0x2));
         }
         assert_eq!(CALLED.load(Ordering::SeqCst), 0, "nothing called");
     }
@@ -1974,8 +1982,8 @@ mod tests {
     fn a_retire_row_lets_its_handle_go_once_and_answers_what_it_found() {
         let mut moved = RetireMoved {
             _this: RetireOwned {
-                handle: 0x3 as Handle,
-                _pad: 0x7 as Handle,
+                handle: core::ptr::without_provenance_mut::<core::ffi::c_void>(0x3),
+                _pad: core::ptr::without_provenance_mut::<core::ffi::c_void>(0x7),
             },
         };
         // SAFETY: the block's handle is a number `retire_counted` only adds, let go of once.
@@ -1998,7 +2006,7 @@ mod tests {
                 "a null block is let go of no more"
             );
             moved._this = RetireOwned {
-                handle: 0x10 as Handle,
+                handle: core::ptr::without_provenance_mut::<core::ffi::c_void>(0x10),
                 _pad: core::ptr::null_mut(),
             };
             wz_test_retire_drop(&mut moved);
@@ -2016,8 +2024,8 @@ mod tests {
     fn a_retire_row_answers_its_gravestones_code_and_its_releases_code() {
         let mut moved = RetireMoved {
             _this: RetireOwned {
-                handle: 0x5 as Handle,
-                _pad: 0x9 as Handle,
+                handle: core::ptr::without_provenance_mut::<core::ffi::c_void>(0x5),
+                _pad: core::ptr::without_provenance_mut::<core::ffi::c_void>(0x9),
             },
         };
         // SAFETY: the block's handle is a number `retire_closed` only counts, let go of once.
@@ -2179,7 +2187,7 @@ mod tests {
     #[test]
     fn a_closure_without_a_callback_is_not_live() {
         let closure = ClosureBlock {
-            context: 0x10 as *mut c_void,
+            context: core::ptr::without_provenance_mut::<c_void>(0x10),
             call: core::ptr::null(),
             drop: None,
         };
@@ -2292,7 +2300,7 @@ mod tests {
             z_internal_keyexpr_check, z_internal_keyexpr_null, z_keyexpr_move, z_keyexpr_take,
         };
         let mut src = z_owned_keyexpr_t {
-            _start: 0x40 as *const u8,
+            _start: core::ptr::without_provenance::<u8>(0x40),
             _len: 3,
             _handle: 0,
             _state: core::ptr::null_mut(),
