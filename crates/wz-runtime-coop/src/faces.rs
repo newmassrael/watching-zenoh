@@ -319,7 +319,7 @@ fn counted<W: LinkCounts, M>(link: &Link<W, M>) -> Option<BuildMessageReading> {
 /// ([`PlacedWire`]).
 pub trait PeerLink<N: CountKind = OneTask>:
     PeerParts<
-        Placed: LinkCounts + PlacedWire<PeerRow<Self>>,
+        Placed: LinkCounts + PlacedWire,
         Replay: Default,
         Facts: Default,
         Ingress: Default,
@@ -378,12 +378,9 @@ pub trait PeerLink<N: CountKind = OneTask>:
         established(row)
     }
 
-    /// The wire of the face's link while it is up ([`Self::up`]), its place `place` in `row`.
-    fn up_wire<'w>(
-        place: &'w PeerLocked<Self>,
-        row: &'w PeerRow<Self>,
-    ) -> Option<WireOf<'w, Self>> {
-        Self::up(place).map(|placed| placed.wire(row))
+    /// The wire of the face's link while it is up ([`Self::up`]).
+    fn up_wire(row: &PeerLocked<Self>) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
+        Self::up(row).map(PlacedWire::wire)
     }
 }
 
@@ -398,34 +395,28 @@ pub fn established<K: PeerParts>(row: &PeerLocked<K>) -> Option<&K::Placed> {
     }
 }
 
-/// The wire of the row's link while it is established ([`established`]), its place `place` in
-/// `row`.
-pub fn established_wire<'w, K: PeerParts>(
-    place: &'w PeerLocked<K>,
-    row: &'w PeerRow<K>,
-) -> Option<WireOf<'w, K>>
+/// The wire of the row's link while it is established ([`established`]).
+pub fn established_wire<K: PeerParts>(
+    row: &PeerLocked<K>,
+) -> Option<<K::Placed as PlacedWire>::Wire<'_>>
 where
-    K::Placed: PlacedWire<PeerRow<K>>,
+    K::Placed: PlacedWire,
 {
-    established(place).map(|placed| placed.wire(row))
+    established(row).map(PlacedWire::wire)
 }
 
-/// The wire of the link a face of engine `K` keeps placed, as a read of its row borrows it.
-pub type WireOf<'w, K> = <<K as PeerParts>::Placed as PlacedWire<PeerRow<K>>>::Wire<'w>;
-
-/// What a face's row keeps of its placed link ([`PeerParts::Placed`]), read as the link's wire
-/// with the row `R` it lies in: a view of that row's place ([`PlacedLink`]), or, for a record
-/// whose link lies in it, the link itself. The table of faces hands the row out beside the record,
-/// so the record keeps no pointer to the row it lies in.
-pub trait PlacedWire<R: ?Sized> {
+/// What a face's row keeps of its placed link ([`PeerParts::Placed`]), read as the link's wire:
+/// a view of the place of the row the link was placed from ([`PlacedLink`]), or, for a record whose
+/// link lies in it, the link itself. Read off the record alone, so a walk that reads its faces'
+/// links carries nothing of its own beside the walk.
+pub trait PlacedWire {
     /// The wire of the link, as a read borrows it.
     type Wire<'w>: FaceWire
     where
-        Self: 'w,
-        R: 'w;
+        Self: 'w;
 
-    /// The wire of the link the record keeps as `self`, in `row`.
-    fn wire<'w>(&'w self, row: &'w R) -> Self::Wire<'w>;
+    /// The wire of the link the record keeps as `self`.
+    fn wire(&self) -> Self::Wire<'_>;
 }
 
 /// What the supervisor reads of a face's link while it is up or in its handshake, and how it ends
@@ -1972,28 +1963,38 @@ impl Drop for OneTeller<'_> {
 }
 
 /// What the session's record of a face keeps of the link placed at the face's row while the link
-/// is up or in its handshake ([`Link::Placed`]): the wait on its room, read off the link once, as
-/// it is placed, and what it counts (`resource-snapshot`, `link-loss-count`). The link's parts
-/// and its end lie in the row, apart from the session's state, and are read through the row the
-/// table of faces hands out beside the record ([`PlacedWire::wire`]). The wait on its input is
-/// told to the row's facts as it is placed ([`SiteFacts::tell_wait`]), where a wait over the rows
-/// reads it with nothing of the session held.
+/// is up or in its handshake ([`Link::Placed`]): a handle on that row, the wait on its room, read
+/// off the link once, as it is placed, and what it counts (`resource-snapshot`,
+/// `link-loss-count`). The link's parts and its end lie in the row, apart from the session's
+/// state, and are read through the handle ([`Self::wire`]). The wait on its input is told to the
+/// row's facts as it is placed ([`SiteFacts::tell_wait`]), where a wait over the rows reads it
+/// with nothing of the session held.
+// One handle on the row, not the row found by its place at each read: a read by place carries the
+// rows' handle, the place and the row's lookup into every read of a link, which measured above
+// the one load of a handle in every build (e2d 8.2).
 pub struct PlacedLink<R: SiteRow> {
+    row: core::ptr::NonNull<R>,
     room: Option<WaitOn>,
-    of: core::marker::PhantomData<fn() -> R>,
     /// What the link counts, kept with the record ([`Self::counted_by`]).
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
     count: Option<<R::Parts as WireParts>::Count>,
 }
 
 impl<R: SiteRow> PlacedLink<R> {
-    /// The link placed in a row whose place's facts are `facts`, waited on by `input` for its
-    /// input and by `room` for its room.
-    pub fn new(facts: &SiteFacts, input: Option<WaitOn>, room: Option<WaitOn>) -> Self {
-        facts.tell_wait(input);
+    /// The link placed from `row`, waited on by `input` for its input and by `room` for its
+    /// room.
+    ///
+    /// # Safety
+    ///
+    /// `row` lives, at the address it has now, for as long as the link placed is read through
+    /// this record ([`Self::wire`]): the record may outlive the row only once nothing reads its
+    /// link again. What a read asks of the link inside a lend of the row's place finds the place
+    /// held, on every kind, and is owed or not done.
+    pub unsafe fn new(row: &R, input: Option<WaitOn>, room: Option<WaitOn>) -> Self {
+        row.site().facts().tell_wait(input);
         Self {
+            row: core::ptr::NonNull::from(row),
             room,
-            of: core::marker::PhantomData,
             #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
             count: None,
         }
@@ -2014,6 +2015,14 @@ impl<R: SiteRow> PlacedLink<R> {
     pub fn counted_by(mut self, count: <R::Parts as WireParts>::Count) -> Self {
         self.count = Some(count);
         self
+    }
+
+    /// The row the link was placed from.
+    #[inline(always)]
+    fn row(&self) -> &R {
+        // SAFETY: the row lives while the link is read (`Self::new`), and only a read of it
+        // reaches the row.
+        unsafe { self.row.as_ref() }
     }
 }
 
@@ -2066,17 +2075,17 @@ impl<R: SiteRow> LinkCounts for PlacedLink<R> {
     }
 }
 
-impl<R: SiteRow> PlacedWire<R> for PlacedLink<R> {
+impl<R: SiteRow> PlacedWire for PlacedLink<R> {
     type Wire<'w>
         = SiteWire<'w, R>
     where
         R: 'w;
 
-    /// The link as a read sees it: a view of the place of the row it lies in, its session ended
-    /// through the row's end.
+    /// The link as a read sees it: a view of the place of the row it was placed from, its session
+    /// ended through the row's end.
     #[inline(always)]
-    fn wire<'w>(&'w self, row: &'w R) -> SiteWire<'w, R> {
-        SiteWire { placed: self, row }
+    fn wire(&self) -> SiteWire<'_, R> {
+        SiteWire { placed: self }
     }
 }
 
@@ -2093,9 +2102,9 @@ impl<R: SiteRow> PlacedWire<R> for PlacedLink<R> {
 /// tries the place and waits for nothing; a close it cannot tell then is owed to the place's
 /// holder, which tells it before letting go. How its session ends is read and asked through its row's
 /// end ([`SiteRow::end`]), with no lend of the place.
+// One handle, the record's keep, which holds the row's: a view is one register.
 pub struct SiteWire<'a, R: SiteRow> {
     placed: &'a PlacedLink<R>,
-    row: &'a R,
 }
 
 /// A face's row as a view of its link reads it ([`SiteWire`]): the place the link's parts lie in
@@ -2194,7 +2203,7 @@ impl<'a, R: SiteRow> SiteWire<'a, R> {
     /// The row the link was placed from.
     #[inline(always)]
     fn row(&self) -> &'a R {
-        self.row
+        self.placed.row()
     }
 
     /// The end the link's session is ended by: where each face's end lies in its face, what
@@ -2424,28 +2433,25 @@ impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
 /// gave, as its row holds it ([`PeerLocked::link`]). A dial under way lies in the row's `dial`.
 pub use wz_session_core::peer_row::LinkStage as Link;
 
-/// Reading the wire of a link while it is in its handshake or up, in the row `R` it lies in
-/// ([`PlacedWire`]).
-pub trait LinkWire<R: ?Sized> {
+/// Reading the wire of a link while it is in its handshake or up ([`PlacedWire`]).
+pub trait LinkWire {
     /// The wire of the link, as a read borrows it.
     type Wire<'w>: FaceWire
     where
-        Self: 'w,
-        R: 'w;
+        Self: 'w;
 
-    /// The wire of the link while it is in its handshake or up, in `row`.
-    fn wire<'w>(&'w self, row: &'w R) -> Option<Self::Wire<'w>>;
+    /// The wire of the link while it is in its handshake or up.
+    fn wire(&self) -> Option<Self::Wire<'_>>;
 }
 
-impl<R: ?Sized, W: PlacedWire<R>, M> LinkWire<R> for Link<W, M> {
+impl<W: PlacedWire, M> LinkWire for Link<W, M> {
     type Wire<'w>
         = W::Wire<'w>
     where
-        Self: 'w,
-        R: 'w;
+        Self: 'w;
 
-    fn wire<'w>(&'w self, row: &'w R) -> Option<W::Wire<'w>> {
-        self.placed().map(|placed| placed.wire(row))
+    fn wire(&self) -> Option<W::Wire<'_>> {
+        self.placed().map(PlacedWire::wire)
     }
 }
 
@@ -3273,43 +3279,6 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     /// The row at place `at`, while it holds a face, to change.
     fn face_mut(&mut self, at: usize) -> Option<&mut PeerLocked<K>>;
 
-    /// The whole row of the face at place `at`, its locked part reached through the table alone,
-    /// while it holds a face: what the link the face keeps placed is read in.
-    fn row(&self, at: usize) -> Option<&PeerRow<K>>;
-
-    /// [`Self::face_mut`], beside the whole row it lies in.
-    fn face_with_row_mut(&mut self, at: usize) -> Option<(&mut PeerLocked<K>, &PeerRow<K>)>;
-
-    /// [`Self::face`], beside the whole row it lies in.
-    fn face_with_row(&self, at: usize) -> Option<(&PeerLocked<K>, &PeerRow<K>)> {
-        Some((self.face(at)?, self.row(at)?))
-    }
-
-    /// [`Self::placed`], each place beside the whole row it lies in.
-    fn placed_rows<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerLocked<K>, &'a PeerRow<K>)>
-    where
-        K: 'a,
-    {
-        self.placed()
-            .filter_map(move |(at, place)| Some((at, place, self.row(at)?)))
-    }
-
-    /// The wire of the link of the face at place `at`, while it is in its handshake or up.
-    fn wire(&self, at: usize) -> Option<WireOf<'_, K>> {
-        let (place, row) = self.face_with_row(at)?;
-        place.link.wire(row)
-    }
-
-    /// Each row that holds a face whose link is in its handshake or up, with its place and the
-    /// link's wire, in the order of their places.
-    fn wires<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerLocked<K>, WireOf<'a, K>)>
-    where
-        K: 'a,
-    {
-        self.placed_rows()
-            .filter_map(|(at, place, row)| Some((at, place, place.link.wire(row)?)))
-    }
-
     /// Each row that holds a face, with its place, in the order of their places.
     fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerLocked<K>)>
     where
@@ -3442,7 +3411,7 @@ impl<K, N, S, const P: usize, M> FacePlaces<K, N> for FaceTable<PeerLocked<K>, S
 where
     K: PeerLink<N>,
     N: CountKind,
-    S: wz_session_core::peer_row::RowStore<K>,
+    S: face_table::PlaceStore<PeerLocked<K>>,
 {
     const TAKES: bool = P > 1;
 
@@ -3460,15 +3429,6 @@ where
 
     fn face_mut(&mut self, at: usize) -> Option<&mut PeerLocked<K>> {
         FaceTable::get_mut(self, at).filter(|row| row.held)
-    }
-
-    fn row(&self, at: usize) -> Option<&PeerRow<K>> {
-        FacePlaces::<K, N>::face(self, at)?;
-        FaceTable::row(self, at)
-    }
-
-    fn face_with_row_mut(&mut self, at: usize) -> Option<(&mut PeerLocked<K>, &PeerRow<K>)> {
-        FaceTable::get_with_row_mut(self, at).filter(|(place, _)| place.held)
     }
 
     fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerLocked<K>)>
@@ -3725,16 +3685,6 @@ impl<
     ) -> Option<&'a mut PeerLocked<K>> {
         self.moved();
         faces.face_mut(at)
-    }
-
-    /// [`Self::face_mut`], beside the whole row the face lies in, which its link is read in.
-    pub fn face_with_row_mut<'a, P: FacePlaces<K, N>>(
-        &mut self,
-        faces: &'a mut P,
-        at: usize,
-    ) -> Option<(&'a mut PeerLocked<K>, &'a PeerRow<K>)> {
-        self.moved();
-        faces.face_with_row_mut(at)
     }
 
     /// The faces of `faces` with their places, to change what the session keeps of each: counted
@@ -4613,9 +4563,9 @@ impl<
         }
         #[cfg(not(feature = "listen"))]
         {
-            faces
-                .wires()
-                .any(|(_, place, wire)| place.id != id && wire.reaches(zid))
+            faces.placed().any(|(_, place)| {
+                place.id != id && place.link.wire().is_some_and(|wire| wire.reaches(zid))
+            })
         }
     }
 
@@ -4642,7 +4592,7 @@ impl<
         hold: &mut H,
     ) -> FaceRead {
         let role = P::role_at(at);
-        let Some((place, row)) = faces.face_with_row_mut(at) else {
+        let Some(place) = faces.face_mut(at) else {
             return FaceRead {
                 role,
                 input: LinkInput::Tick,
@@ -4663,7 +4613,7 @@ impl<
         // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
         // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
         let mut refused = false;
-        let read = place.link.wire(row).map(|wire| {
+        let read = place.link.wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
             refused = read.over
                 && !life.rests_when_unreached()
@@ -4837,7 +4787,7 @@ impl<
         if !P::shares_nodes() {
             return input;
         }
-        let own = faces.wire(at);
+        let own = faces.face(at).and_then(|face| face.link.wire());
         #[cfg(not(feature = "link-settings"))]
         let keeps_each = self.keeps_each_link();
         // A link whose endpoint states its own crossing is read by it, the session's otherwise.
@@ -4944,7 +4894,9 @@ impl<
                                 self.stood_by = Some(node);
                                 self.unreached = false;
                             }
-                            if let Some(wire) = faces.wire(rival_at) {
+                            if let Some(wire) =
+                                faces.face(rival_at).and_then(|face| face.link.wire())
+                            {
                                 wire.end();
                             }
                         }
@@ -4984,10 +4936,13 @@ impl<
         #[cfg(feature = "transport-multilink")] joins: bool,
     ) -> bool {
         let mut took = false;
-        for (_, place, wire) in faces.wires() {
+        for (_, place) in faces.placed() {
             if Some(place.id) == Some(id) {
                 continue;
             }
+            let Some(wire) = place.link.wire() else {
+                continue;
+            };
             if !wire.reaches(zid) {
                 continue;
             }
@@ -5029,10 +4984,11 @@ impl<
         own_dialled: bool,
         asked: NodeLinks,
     ) -> Option<(usize, bool)> {
-        faces.wires().find_map(|(place_at, place, wire)| {
+        faces.placed().find_map(|(place_at, place)| {
             if Some(place.id) == Some(id) {
                 return None;
             }
+            let wire = place.link.wire()?;
             if !wire.reaches(zid) {
                 return None;
             }
@@ -5072,7 +5028,7 @@ impl<
         at: usize,
         id: FaceId,
     ) -> Option<SessionZid> {
-        let node = faces.wire(at)?.node()?;
+        let node = faces.face(at)?.link.wire()?.node()?;
         if !self.node_is_held(faces, node.as_slice(), id) {
             return None;
         }
@@ -5093,7 +5049,7 @@ impl<
         // Read before the link is let go. Its task is ended and its link let go of through the
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
-        let (closed, loss) = match faces.wire(at) {
+        let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
             Some(wire) => (wire.close_reason(), loss),
             None => (None, HandshakeLoss::LinkLost),
         };
@@ -5107,7 +5063,7 @@ impl<
     /// several places.
     #[inline(never)]
     pub fn abort_link<P: FacePlaces<K, N>>(&self, faces: &P, at: usize) {
-        if let Some(wire) = faces.wire(at) {
+        if let Some(wire) = faces.face(at).and_then(|face| face.link.wire()) {
             wire.abort();
         }
     }
@@ -5118,7 +5074,7 @@ impl<
     /// stack failed its write ([`FaceWire::write_owed_now`]), every link written all the same.
     pub fn write_owed_now<P: FacePlaces<K, N>>(&self, faces: &P) -> Result<(), LostCause> {
         let mut wrote = Ok(());
-        for (_, _, wire) in faces.wires() {
+        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
             wrote = wrote.and(wire.write_owed_now());
         }
         wrote
@@ -5132,8 +5088,8 @@ impl<
         N: 'f,
     {
         faces
-            .wires()
-            .map(|(_, _, wire)| wire)
+            .placed()
+            .filter_map(|(_, place)| place.link.wire())
             .filter(|wire| wire.owes_write())
             .filter_map(|wire| wire.input_wait())
     }
@@ -5150,8 +5106,8 @@ impl<
     /// that ends only once every link wrote all it was handed reads, in one walk of the faces.
     pub fn first_owed<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<Option<WaitOn>> {
         faces
-            .wires()
-            .map(|(_, _, wire)| wire)
+            .placed()
+            .filter_map(|(_, place)| place.link.wire())
             .find(|wire| wire.owes_write())
             .map(|wire| wire.input_wait())
     }
@@ -5221,19 +5177,21 @@ impl<
             if matches!(face.link, Link::Made(_)) {
                 face.link = Link::Idle;
             }
-        }
-        if P::closes_side_by_side() {
-            for (_, _, wire) in faces.wires() {
-                wire.tell_close();
+            if P::closes_side_by_side() {
+                if let Some(wire) = face.link.wire() {
+                    wire.tell_close();
+                }
             }
         }
         if P::closes_side_by_side() {
             Self::drain_closes(faces, drain);
         }
         // A link the drain ended is told nothing again.
-        for (_, _, wire) in faces.wires() {
-            wire.close();
-            wire.abort();
+        for face in faces.faces() {
+            if let Some(wire) = face.link.wire() {
+                wire.close();
+                wire.abort();
+            }
         }
     }
 
@@ -5263,7 +5221,7 @@ impl<
             let mut first_due = None::<u64>;
             #[cfg(wz_link_steps)]
             let mut step_us = None::<u64>;
-            for (_, _, wire) in faces.wires() {
+            for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
                 let turn = wire.close_turn(now);
                 match turn {
                     CloseTurn::Owes { due_us } | CloseTurn::Reads { due_us } => {
@@ -5444,23 +5402,10 @@ mod tests {
         Replay = (),
         Facts = (),
         Ingress = (),
-        Slot = (),
-        Site: Default,
-        Session = (),
-        Body = (),
-        Group = (),
-        Common = (),
-        Words = (),
     >
     {
         /// The face's number, its link, its life and what its links lost.
         fn seed(self) -> Seeded<Self>;
-
-        /// What the row the face is made in holds of its link's place: none for a face whose link
-        /// lies in no place.
-        fn site(&self) -> Self::Site {
-            Self::Site::default()
-        }
 
         /// Make the face `self` in `row`, which holds it from then.
         fn seed_into(self, row: &mut PeerLocked<Self>) {
@@ -5525,7 +5470,7 @@ mod tests {
 
     /// The face table of these tests: the session core's, its rows in memory the test leaks.
     type TestTable<F, const NP: usize = 8> =
-        FaceTable<PeerLocked<F>, wz_session_core::peer_row::RowPlaces<F>, NP>;
+        FaceTable<PeerLocked<F>, face_table::Strided<PeerLocked<F>>, NP>;
 
     /// The rows a test table holds beside one of its places.
     type TestBeside<'a, F, const NP: usize> = <TestTable<F, NP> as FacePlaces<F>>::Beside<'a>;
@@ -5533,24 +5478,14 @@ mod tests {
     /// A table of `places` places, the session holding each, the dial role's at the first holding
     /// `dial` and every other free of a face.
     fn table<F: Seed, const NP: usize>(dial: F, places: usize) -> TestTable<F, NP> {
-        let mut site = Some(dial.site());
-        let leaked: &'static mut [PeerRow<F>] = Vec::leak(
-            (0..places)
-                .map(|_| {
-                    let mut row = PeerRow::bare();
-                    if let Some(site) = site.take() {
-                        row.site = site;
-                    }
-                    row
-                })
-                .collect(),
-        );
-        // SAFETY: the rows are a leaked array, each a row's size apart, reached by the table alone
-        // and never given back.
-        let store = unsafe {
-            wz_session_core::peer_row::RowPlaces::over(
-                core::ptr::NonNull::from(leaked).cast::<PeerRow<F>>(),
-                core::mem::size_of::<PeerRow<F>>(),
+        let leaked: &'static mut [MaybeUninit<PeerLocked<F>>] =
+            Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
+        // SAFETY: the places are a leaked array, each aligned for a row and a row's size apart,
+        // reached by the table alone and never given back.
+        let store: face_table::Strided<PeerLocked<F>> = unsafe {
+            face_table::Strided::over(
+                core::ptr::NonNull::from(leaked).cast::<u8>(),
+                core::mem::size_of::<PeerLocked<F>>(),
                 places,
             )
         };
@@ -5795,12 +5730,16 @@ mod tests {
 
         /// Whether a face's link holds input, as its handle reads it.
         fn holds_input(&self) -> bool {
-            self.table.wires().any(|(_, _, wire)| wire.holds_input())
+            self.table
+                .placed()
+                .any(|(_, place)| place.link.wire().is_some_and(|wire| wire.holds_input()))
         }
 
         /// Whether a face's link owes its stack a write, as its handle reads it.
         fn owes_write(&self) -> bool {
-            self.table.wires().any(|(_, _, wire)| wire.owes_write())
+            self.table
+                .placed()
+                .any(|(_, place)| place.link.wire().is_some_and(|wire| wire.owes_write()))
         }
 
         fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
@@ -6035,25 +5974,21 @@ mod tests {
     }
 
     /// A record that holds its link keeps the link itself as its placed link.
-    impl<E: LinkEnd, R: ?Sized> PlacedWire<R> for TestWire<E> {
+    impl<E: LinkEnd> PlacedWire for TestWire<E> {
         type Wire<'w>
             = &'w Self
         where
-            Self: 'w,
-            R: 'w;
+            Self: 'w;
 
-        fn wire<'w>(&'w self, _: &'w R) -> &'w Self {
+        fn wire(&self) -> &Self {
             self
         }
     }
 
-    impl<R: ?Sized> PlacedWire<R> for ApartWire {
-        type Wire<'w>
-            = &'w Self
-        where
-            R: 'w;
+    impl PlacedWire for ApartWire {
+        type Wire<'w> = &'w Self;
 
-        fn wire<'w>(&'w self, _: &'w R) -> &'w Self {
+        fn wire(&self) -> &Self {
             self
         }
     }
@@ -8228,13 +8163,10 @@ mod tests {
         }
     }
 
-    impl<R: ?Sized> PlacedWire<R> for DrainWire {
-        type Wire<'w>
-            = &'w Self
-        where
-            R: 'w;
+    impl PlacedWire for DrainWire {
+        type Wire<'w> = &'w Self;
 
-        fn wire<'w>(&'w self, _: &'w R) -> &'w Self {
+        fn wire(&self) -> &Self {
             self
         }
     }
@@ -8841,14 +8773,15 @@ mod tests {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         assert!(site.hold(held_parts(&aborted, &ended)).is_none());
         let bare_row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        let unplaced = PlacedLink::new(bare_row.site.facts(), None, None);
-        let bare = unplaced.wire(&bare_row);
+        // SAFETY: the row outlives every read of the link.
+        let unplaced = unsafe { PlacedLink::new(&bare_row, None, None) };
+        let bare = unplaced.wire();
         let counted = Ended::default();
         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
         // SAFETY: the row outlives every read of the link.
         let placed =
-            PlacedLink::new(row.site.facts(), None, None).counted_by(Ended::clone(&counted));
-        let at = placed.wire(&row);
+            unsafe { PlacedLink::new(&row, None, None) }.counted_by(Ended::clone(&counted));
+        let at = placed.wire();
         counted.store(3, Ordering::SeqCst);
         let lost = |frames: u64| LinkLoss {
             frames,
@@ -8882,14 +8815,15 @@ mod tests {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         assert!(site.hold(held_parts(&aborted, &ended)).is_none());
         let bare_row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        let unplaced = PlacedLink::new(bare_row.site.facts(), None, None);
-        let bare = unplaced.wire(&bare_row);
+        // SAFETY: the row outlives every read of the link.
+        let unplaced = unsafe { PlacedLink::new(&bare_row, None, None) };
+        let bare = unplaced.wire();
         let counted = Ended::default();
         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
         // SAFETY: the row outlives every read of the link.
         let placed =
-            PlacedLink::new(row.site.facts(), None, None).counted_by(Ended::clone(&counted));
-        let at = placed.wire(&row);
+            unsafe { PlacedLink::new(&row, None, None) }.counted_by(Ended::clone(&counted));
+        let at = placed.wire();
         counted.store(3, Ordering::SeqCst);
         assert_eq!(bare.message_reading().messages, 0, "CONTROL: no count kept");
         assert_eq!(at.message_reading().messages, 3, "the place free");
@@ -8976,8 +8910,9 @@ mod tests {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         assert!(site.hold(held_parts(&aborted, &ended)).is_none());
         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        let placed = PlacedLink::new(row.site.facts(), None, None);
-        let at = placed.wire(&row);
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&row, None, None) };
+        let at = placed.wire();
         at.close();
         assert_eq!(
             ended.load(Ordering::SeqCst),
@@ -9130,8 +9065,9 @@ mod tests {
         let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        let placed = PlacedLink::new(row.site.facts(), None, None);
-        let at = placed.wire(&row);
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&row, None, None) };
+        let at = placed.wire();
         assert_eq!(at.try_session(|wire| wire.holds), Lend::Empty);
         assert!(site.hold(held_parts(&aborted, &ended)).is_none());
         assert_eq!(at.try_session(|wire| wire.holds), Lend::Lent(true));
@@ -9196,8 +9132,9 @@ mod tests {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         let end = Rc::new(HeldEnd::default());
         let row = OnSite::new(&site, Rc::clone(&end));
-        let placed = PlacedLink::new(row.site.facts(), Some(WaitOn::Socket(3)), None);
-        let at = placed.wire(&row);
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&row, Some(WaitOn::Socket(3)), None) };
+        let at = placed.wire();
         assert!(!at.holds_input(), "an empty place reads as no input");
         assert!(!at.established(), "and as no link established");
         at.close();
@@ -9289,8 +9226,9 @@ mod tests {
         assert_eq!(wire(false, false).look(), WireLook::Quiet);
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        let placed = PlacedLink::new(row.site.facts(), None, None);
-        let at = placed.wire(&row);
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&row, None, None) };
+        let at = placed.wire();
         assert_eq!(at.look(), WireLook::Quiet, "an empty place looks quiet");
         let parts = ApartParts(Some(wire(true, true)), Ended::default());
         assert!(site.hold(parts).is_none());
@@ -10107,8 +10045,9 @@ mod tests {
             "CONTROL: a lend that closes nothing tells nothing"
         );
         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        let placed = PlacedLink::new(row.site.facts(), None, None);
-        let at = placed.wire(&row);
+        // SAFETY: the row outlives every read of the link.
+        let placed = unsafe { PlacedLink::new(&row, None, None) };
+        let at = placed.wire();
         at.close();
         assert!(
             site.facts().owes_write(),
@@ -10344,14 +10283,12 @@ mod tests {
     #[cfg(any(unix, windows))]
     struct SiteFace {
         id: FaceId,
-        link: Link<PlacedLink<PeerRow<SiteFace>>>,
+        link: Link<PlacedLink<SiteFaceRow>>,
         life: UnicastLink,
-        /// The place and the end the face's row stands on.
-        on: &'static SiteFaceRow,
     }
 
-    /// The place a [`SiteFace`]'s row holds its link's parts in, and its link's end, as the
-    /// engine's row holds them.
+    /// The row a [`SiteFace`]'s link is placed from, its place and its link's end: the engine's
+    /// row, which outlives the records that keep a handle on it.
     #[cfg(any(unix, windows))]
     type SiteFaceRow = OnSite<'static, crate::sync::Shared>;
 
@@ -10367,27 +10304,11 @@ mod tests {
         Box::leak(Box::new(OnSite::new(site, Rc::clone(end))))
     }
 
-    /// The link a [`SiteFace`]'s record keeps, placed in a row standing on `on`.
+    /// The link a [`SiteFace`]'s record keeps, placed from `row`.
     #[cfg(any(unix, windows))]
-    fn placed_from(on: &'static SiteFaceRow) -> Link<PlacedLink<PeerRow<SiteFace>>> {
-        Link::Placed(PlacedLink::new(on.site.facts(), None, None))
-    }
-
-    // The row's place and end are those the face stands on, which the test writes in the row as
-    // it makes the face.
-    #[cfg(any(unix, windows))]
-    impl PeerSite for SiteFace {
-        type Kind = crate::sync::Shared;
-        type Parts = ApartParts;
-        type End = Rc<HeldEnd>;
-
-        fn site(row: &PeerRow<Self>) -> &FaceSite<crate::sync::Shared, ApartParts> {
-            SiteRow::site(row.site.get().expect("the row stands on a place"))
-        }
-
-        fn end(row: &PeerRow<Self>) -> Rc<HeldEnd> {
-            SiteRow::end(row.site.get().expect("the row stands on a place"))
-        }
+    fn placed_from(row: &'static SiteFaceRow) -> Link<PlacedLink<SiteFaceRow>> {
+        // SAFETY: the row is never let go of, so it outlives every read of the link.
+        Link::Placed(unsafe { PlacedLink::new(row, None, None) })
     }
 
     #[cfg(any(unix, windows))]
@@ -10395,7 +10316,7 @@ mod tests {
     impl PeerParts for SiteFace {
         type Row = ();
         type Told = ();
-        type Placed = PlacedLink<PeerRow<SiteFace>>;
+        type Placed = PlacedLink<SiteFaceRow>;
         type Made = core::convert::Infallible;
         type Dial = Dial<Answer>;
         type Replay = ();
@@ -10404,7 +10325,7 @@ mod tests {
         type Lost = ();
         type Slot = ();
         type Words = ();
-        type Site = Cell<Option<&'static SiteFaceRow>>;
+        type Site = ();
         type Session = ();
         type Body = ();
         type Group = ();
@@ -10429,45 +10350,45 @@ mod tests {
                 lost: (),
             }
         }
-
-        fn site(&self) -> Cell<Option<&'static SiteFaceRow>> {
-            Cell::new(Some(self.on))
-        }
     }
 
-    /// A link placed at a face's place is read through the row the table of faces hands out for
-    /// that place: the record keeps no handle on a row of its own, so a place that holds no link
-    /// reads none, and a link placed again is read through the same row. CONTROL: the row is read
-    /// while its link is placed. Turned red by a wire read off a place that holds no link, or by a
-    /// link placed again that its place's row does not end.
+    /// A link placed again at a face's place is read through the row it was placed from, and the
+    /// row of the link let go of before it is read no more: the record keeps one handle, its own
+    /// link's. CONTROL: the first row is read while its link is placed. Turned red by a record
+    /// that keeps the first link's handle past `put_link` (the walk then reads the first row and
+    /// aborts its end), or by a walk that reads a link its record let go of.
     #[cfg(any(unix, windows))]
     #[test]
-    fn a_placed_link_is_read_through_its_places_row() {
-        let end = Rc::new(HeldEnd::default());
-        let on = site_face_row(None, &end);
+    fn a_link_placed_again_reads_its_own_row_and_not_the_last() {
+        let (first_end, second_end) = (Rc::new(HeldEnd::default()), Rc::new(HeldEnd::default()));
+        let first = site_face_row(None, &first_end);
+        let second = site_face_row(None, &second_end);
         let dial = SiteFace {
             id: 100,
-            link: placed_from(on),
+            link: placed_from(first),
             life: idle_life(),
-            on,
         };
         let mut faces: Supervised<Net, SiteFace> =
             Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
-        let wire = FacePlaces::wire(&faces.table, 0).expect("a link is placed");
+        let face = faces.face(0).expect("the dial role's face");
+        let wire = face.link.wire().expect("a link is placed");
         assert!(
-            Rc::ptr_eq(&wire.end(), &end),
-            "CONTROL: the link reads its place's row"
+            Rc::ptr_eq(&wire.end(), &first_end),
+            "CONTROL: the first link reads its row"
         );
         faces.put_link(0, Link::Idle);
-        assert!(
-            FacePlaces::wire(&faces.table, 0).is_none(),
-            "a place that holds no link reads no wire"
-        );
-        faces.put_link(0, placed_from(on));
+        let first_reads = first.reads.get();
+        faces.put_link(0, placed_from(second));
         faces.end_faces(&mut ());
+        assert!(second_end.aborted.get(), "the link placed again is ended");
         assert!(
-            end.aborted.get(),
-            "the link placed again is ended through its place's row"
+            !first_end.aborted.get(),
+            "the link let go of is not ended again"
+        );
+        assert_eq!(
+            first.reads.get(),
+            first_reads,
+            "the row of the link let go of is read no more"
         );
     }
 
@@ -12305,7 +12226,7 @@ mod tests {
         // session was ended.
         let up = |faces: &mut Supervised<Net>, held_told: &Rc<Cell<u32>>| {
             let input = faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false);
-            let held = FacePlaces::wire(&faces.table, 0).expect("the held link stays placed");
+            let held = dial(faces).link.wire().expect("the held link stays placed");
             (input, held_told.get(), held.finished())
         };
 
@@ -13308,12 +13229,12 @@ mod tests {
             let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
             let end = Rc::new(HeldEnd::default());
             let row = site_face_row(Some(held_parts(&aborted, &ended)), &end);
-            let link = Link::Placed(PlacedLink::new(row.site.facts(), Some(on), Some(on)));
+            // SAFETY: the row is never let go of, so it outlives every read of the link.
+            let link = Link::Placed(unsafe { PlacedLink::new(row, Some(on), Some(on)) });
             let face = SiteFace {
                 id: 100,
                 link,
                 life: idle_life(),
-                on: row,
             };
             let mut faces: Supervised<Net, SiteFace> =
                 Supervised::new(Net, face, 1, 2).expect("the heap holds two waits");
@@ -15422,8 +15343,9 @@ mod tests {
                 scope(|threads| {
                     threads.spawn(|| {
                         let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-                        let placed = PlacedLink::new(row.site.facts(), None, None);
-                        let at = placed.wire(&row);
+                        // SAFETY: the row outlives every read of the link.
+                        let placed = unsafe { PlacedLink::new(&row, None, None) };
+                        let at = placed.wire();
                         let _ = (at.look(), at.established(), at.node(), at.close_reason());
                     });
                     for _ in 0..2 {
@@ -15452,8 +15374,9 @@ mod tests {
                     ..ReadFacts::default()
                 });
                 let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-                let placed = PlacedLink::new(row.site.facts(), None, None);
-                let at = placed.wire(&row);
+                // SAFETY: the row outlives every read of the link.
+                let placed = unsafe { PlacedLink::new(&row, None, None) };
+                let at = placed.wire();
                 assert!(at.holds_input(), "CONTROL: a place no thread holds");
                 let (taken, done) = (Parker::new(), Parker::new());
                 scope(|threads| {
@@ -15491,7 +15414,6 @@ mod tests {
                     id: 100,
                     link: placed_from(row),
                     life: idle_life(),
-                    on: row,
                 };
                 let mut faces: Supervised<Net, SiteFace> =
                     Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");

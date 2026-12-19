@@ -2649,13 +2649,12 @@ const _: fn(
     core::convert::identity;
 
 /// The link of a face while it is up or in its handshake, as the session reads it: a view of what
-/// the session's record keeps of the link ([`DirectPlaced`]) with the face's row the table of faces
-/// hands out beside it, which reaches the face's place and the link's parts in it; made for each
-/// read.
+/// the session's record keeps of the link ([`DirectPlaced`]), which reaches the face's place, the
+/// link's parts in it, through its handle on the face's row; made for each read.
 pub(super) type DirectWire<'w, L, C, Abi> = SiteWire<'w, DirectFace<L, C, Abi>>;
 
-/// What the session's record of a face keeps of the link placed in the face's row: the waits the
-/// session owns and what the link counts (`Session::place_link_session`), and no handle on the row.
+/// What the session's record of a face keeps of the link placed in the face's row: a handle on the
+/// row, the waits the session owns and what the link counts (`Session::place_link_session`).
 pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectFace<L, C, Abi>>;
 
 /// The place of the one link's send part.
@@ -14472,11 +14471,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the step due at once below.
         #[cfg(feature = "udp-listen")]
         face.site.facts().hear_sorted();
-        // The record keeps no handle on the face's row: every read of the link is handed the row
-        // beside the record by the table of faces (`PlacedLink::wire`). Placing it tells the row's
-        // facts the wait on the link's input, before the due below wakes the read that waits on the
-        // row (`SiteFacts::tell_wait`).
-        let placed = DirectPlaced::new(face.site.facts(), input, room);
+        // The record keeps a handle on the face's row, which every read of the link goes through
+        // (`PlacedLink::wire`). This is the one place the engine places a link, so the one place
+        // such a handle is made.
+        // SAFETY: the row outlives every read of the handle, by order. (1) The row lies in the
+        // engine's table of rows (`FaceSlots`), inline in the engine's fixed place, lent from the
+        // session's arena or in an allocation of its own made at its place's first use; each is
+        // made once and none moves or is let go of before the table goes, with the engine. (2) The
+        // record that keeps the handle is the session's state's, read only under the engine. (3)
+        // The handle goes with the record's link: a link let go of or placed over (`put_link`,
+        // the link's drop) takes it, and a link placed again is placed from the same row, here.
+        // (4) The engine's drop ends the links (`end_links`: each record's link let go of)
+        // before its fields go, the table of rows among them; the session's state goes with
+        // them, holding no placed link.
+        // The handle tells the row's facts the wait on the link's input, before the due below wakes
+        // the read that waits on the row (`SiteFacts::tell_wait`).
+        let placed = unsafe { DirectPlaced::new(face, input, room) };
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);

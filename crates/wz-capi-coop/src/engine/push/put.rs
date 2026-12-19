@@ -3191,11 +3191,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &'r DroppedOn,
     ) -> impl Iterator<Item = usize> + 'r {
         core.faces
-            .placed_rows()
-            .filter(|(at, place, row)| {
-                leg_goes_to(reached, *at, || FaceRec::up_wire(place, row).is_some())
-            })
-            .map(|(at, _, _)| at)
+            .placed()
+            .filter(|(at, place)| leg_goes_to(reached, *at, || FaceRec::up_wire(place).is_some()))
+            .map(|(at, _)| at)
     }
 
     /// The faces' legs of a put whose take read `reached` (`Self::put_on_faces`), dropped
