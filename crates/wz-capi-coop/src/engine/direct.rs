@@ -10845,6 +10845,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let anew = self.joins_groups;
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let now_us = self.due.clock.now_us();
+        // Where the session's due, as its last hold left it, owes no turn, a count a step moved
+        // with no hold is left to the look after the wait, which the wait is not shortened for:
+        // only a due that came, or a group's half that moves with each datagram, settles it now.
+        #[cfg(all(feature = "threads", feature = "group"))]
+        let settles = self.joins_groups || self.session_came(now_us);
+        #[cfg(all(feature = "threads", feature = "listen", not(feature = "group")))]
+        let settles = self.session_came(now_us);
         #[cfg(test)]
         self.takes.pass_gathers.fetch_add(1, Ordering::Relaxed);
         let Some(mut held) = self.live() else {
@@ -10866,7 +10873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0;
         // A count a step with no look moved is settled by the look after this wait.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let bound_us = if core.engine.ledger.counts_moved(core.seen()) {
+        let bound_us = if settles && core.engine.ledger.counts_moved(core.seen()) {
             0
         } else {
             most_us

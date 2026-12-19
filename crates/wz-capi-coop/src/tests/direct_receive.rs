@@ -2879,8 +2879,7 @@ fn a_message_reads_no_clock() {
 /// nothing and takes nothing of the session for that wait. Where a read looks at each face it
 /// turns, the session is taken once, for that look, where a read that waits takes it for the wait
 /// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
-/// nothing of the session at all, where a read that waits takes it for its wait and to hand the
-/// buffer back at its pass's end. The CONTROLs are the count of the reads that found input held
+/// nothing of the session at all, where a read that waits takes it once, for its wait. The CONTROLs are the count of the reads that found input held
 /// and the takes of the read that waits. The one-lock form
 /// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
 /// atomic word, read with nothing held. Turned red
@@ -2913,8 +2912,8 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
         assert_eq!(held, 1, "CONTROL: the read found the input held");
         if STEPS_WITH_NO_LOOK {
             assert_eq!(
-                waiting, 2,
-                "CONTROL: a read that waits takes the session for its wait and its pass's end alone"
+                waiting, 1,
+                "CONTROL: a read that waits takes the session for its wait alone"
             );
             assert_eq!(on_held, 0, "the read on held input took the session");
         } else {

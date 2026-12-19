@@ -1378,8 +1378,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 #[cfg(not(wz_one_lock))]
 /// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
 /// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
-/// bound ([`ONE_TRIP`]), and neither read task takes the session's lock after its callback
-/// returned, so the asking side's next put meets no lock its read holds. A listener answers each
+/// bound ([`ONE_TRIP`]), and each read task takes the session's lock once after its callback
+/// returned, for its next wait (`Session::seat_wait`), and for nothing else. A listener answers each
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
@@ -1483,8 +1483,8 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 ping.takes.core.load(Ordering::SeqCst) - ping_after.load(Ordering::SeqCst),
                 pong.takes.core.load(Ordering::SeqCst) - pong_after.load(Ordering::SeqCst),
             ),
-            (0, 0),
-            "trip {trip}: a read task took the session's lock after its callback returned"
+            (1, 1),
+            "trip {trip}: a read task took the session's lock after its callback returned other than for its next wait"
         );
     }
     assert_eq!(
