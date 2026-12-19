@@ -8778,15 +8778,21 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
 /// The Pushes of one publisher are handed as runs (`wz_push_runs`) by exactly the builds that name
 /// `push-runs` and whose read task steps a host's faces with the session's lock let go of, whether
 /// its faces share one send place (the send-lock form) or each keep one, a read team's build and one
-/// whose faces join a second link among them. Turned red by a script that asks for each face's own
-/// send place, that leaves either of those out, or that keeps the runs in a build without the
-/// switch.
+/// whose faces join a second link among them, where the session core's walk hands the records it
+/// knows by their bytes (`wz_walk_repeats`): a core that counts each record on its way
+/// (`transport-stats`, `rx-shared-bytes`) hands none. Turned red by a script that asks for each
+/// face's own send place, that leaves either of those out, that keeps the runs in a build without
+/// the switch, or that keeps them where the core's walk hands none.
 #[test]
 fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
     let steps_beside = cfg!(any(wz_send_lock, wz_face_places));
     assert_eq!(
         cfg!(wz_push_runs),
-        cfg!(all(feature = "push", feature = "push-runs")) && steps_beside
+        cfg!(all(
+            feature = "push",
+            feature = "push-runs",
+            wz_walk_repeats
+        )) && steps_beside
     );
 }
 
