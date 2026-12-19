@@ -964,8 +964,8 @@ new one, no RAM grown.
    role stands in and not a mark kept of it. An endpoint dialled beside the dial role's has its
    first dial made by its own life's first look, as every dial after it is, where a body of its own
    began it, read its refusal and told the life both; and one walk gives the endpoints their
-   faces, so one that refuses its dial leaves its place to the next. Every face a session adds
-   asks one body for its place (`Session::free_place`). Deletes `Effects::wake_at`,
+   faces, each once, so one that refuses its dial leaves its place to the next. Every face a
+   session adds asks one body for its place (`Session::free_place`). Deletes `Effects::wake_at`,
    `FaceUp::brought_up`, `Besides::look_at` and its `Due`, the endpoint arm of
    `AddedFaces::dial_face` with `Beside`, `AddedFaces::besides_dialled` and
    `AddedFaces::room_for_taken`.
