@@ -786,7 +786,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/chunks/shared.rs` | S3 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
-| `crates/wz-heap/src/pool.rs` | S9 | |
 | `crates/wz-host-file/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |
