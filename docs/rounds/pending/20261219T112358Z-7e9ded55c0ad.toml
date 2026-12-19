@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A reply's body is read as a publication's body (codec-one-form step AX-7): PublicationBody::lent is the one reader, and the reply's own Put/Del reads, kept_attachment, lent_timestamp and pubsub's LentBody are deleted.
+'''
+changes = '''
+crates/wz-session-core: reply/in_place.rs and pubsub/in_place.rs read through PublicationBody::lent in network_message.rs, out of line only where codec-response gives it two callers; scripts/host-bench/op_stages.tsv names today's get stages; register row AX-7.
+'''
+verification = '''
+size-verdict of 307e654cb5 (same code) against merge-base c1914c8de9: nostd +96, pdef -128, api -496, ship -612, RAM +0. The nostd growth is hand_lent_push_held's shape after LTO and is recorded in the AX-7 row (structural replacement step). clippy -D warnings rc 0 in the session-core forms; static gates rc 0.
+'''
+carry = '''
+The put path's door step (put-door) is restacked on this landing.
+'''
