@@ -159,10 +159,8 @@ Decided by the coordinator on 2026-12-17:
   records.
 - **D2, `size-verdict.sh` stays**, for the author's reading before landing against the merge base a
   command computes (3.6).
-- **D3, deferred.** A landing that turns a capability of the release profile on: the record gives the
-  whole DLL's move and names the capabilities that changed, which is enough for now; the split into
-  the common capabilities' DLL and the value of the new one (`size_verdict.py`, "A capability turned
-  on") is not made here.
+- **D3, no split.** The DLL is of one profile of zenoh-pico's features. A landing that moves the
+  features it resolves to is recorded with the whole DLL's move and the names that changed.
 
 ## 5. Steps
 

@@ -2379,14 +2379,14 @@ def cmd_macros() -> int:
 # What decides a capability macro's value or which record declares it: an item that moves none of it
 # brings no finding.
 MACRO_READS = ("configs", ":(glob)deploy/Kconfig*", "deploy/wz-config.toml",
-               "deploy/ship_capabilities.toml", "crates/wz-capi-pico/Cargo.toml", "docs/abi",
+               "crates/wz-capi-pico/Cargo.toml", "docs/abi",
                "scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
 # The files of a commit --macros runs on: those the resolution of a profile and the reading of a
 # record open, and the modules that make them. A file it lacks ends --macros without a finding,
 # which says it did not judge and is no pass; the process arms of the selftest run it on exactly this.
 # Each single file is named whole: the planner of the lanes reads a path out of this text, and the
 # half of one an alternation leaves (`deploy/`) is a directory to it, the test records under it too.
-MACRO_TREE_FILES = ("bx.toml", "deploy/wz-config.toml", "deploy/ship_capabilities.toml",
+MACRO_TREE_FILES = ("bx.toml", "deploy/wz-config.toml",
                     "crates/wz-capi-core/src/lib.rs", "crates/wz-capi-pico/src/lib.rs",
                     "crates/wz-capi-c/src/lib.rs", "crates/wz-capi-c/include/wz_capi_c.h",
                     "crates/wz-zenoh/DEFAULT_CONFIG.json5", "scripts/requirements-kconfig.txt")
