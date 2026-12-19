@@ -14,16 +14,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-buffers 1.10.2, file
 // src/slice.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2).
+// Unlike upstream, `&mut [u8]` is no `BacktrackableWriter`: a rewind to a mark taken after
+// one already rewound to reaches memory the writer no longer borrows, from safe code.
 
 //! A slice of bytes as a buffer, a writer and a reader: what is read is the front of the slice,
 //! and what is written the front of the slice that is left, which is how the slice is consumed.
 
-use core::{marker::PhantomData, mem, num::NonZeroUsize, option, slice};
+use core::{mem, num::NonZeroUsize, option};
 
 use crate::{
     buffer::{Buffer, SplitBuffer},
     reader::{BacktrackableReader, DidntRead, DidntSiphon, HasReader, Reader, SiphonableReader},
-    writer::{BacktrackableWriter, DidntWrite, HasWriter, Writer},
+    writer::{DidntWrite, HasWriter, Writer},
     ZBuf, ZSlice,
 };
 
@@ -109,48 +111,6 @@ impl Writer for &mut [u8] {
         );
         *self = &mut mem::take(self)[written..];
         NonZeroUsize::new(written).ok_or(DidntWrite)
-    }
-}
-
-/// Where a slice writer was: the slice it had, which a rewind gives it back.
-///
-/// The mark holds the slice as a pointer and a length and not as a borrow, because the writer has
-/// the same memory borrowed mutably while it goes on writing; the lifetime ties the mark to the
-/// memory all the same.
-#[derive(Debug)]
-pub struct SliceMark<'s> {
-    ptr: *const u8,
-    len: usize,
-    // Enforce lifetime for the pointer
-    _phantom: PhantomData<&'s u8>,
-}
-
-impl<'s> BacktrackableWriter for &'s mut [u8] {
-    type Mark = SliceMark<'s>;
-
-    fn mark(&mut self) -> Self::Mark {
-        SliceMark {
-            ptr: self.as_ptr(),
-            len: self.len(),
-            _phantom: PhantomData,
-        }
-    }
-
-    /// Gives the writer back the slice it had at the mark, and says so; false, with the writer
-    /// unchanged, if the mark is not of a slice this one was cut from the front of (upstream takes
-    /// any mark of the same lifetime, and so can be made to hold two mutable borrows of one memory).
-    fn rewind(&mut self, mark: Self::Mark) -> bool {
-        let here = self.as_ptr() as usize;
-        let (from, end) = (mark.ptr as usize, mark.ptr as usize + mark.len);
-        if here < from || here + self.len() != end {
-            return false;
-        }
-        // SAFETY: the mark was taken from a slice of lifetime `'s` that ends where this one does,
-        // and this one begins inside it, so this one was cut from the front of it; the part cut off
-        // was only handed out by a write, which is over. The memory from the mark to its end is
-        // therefore borrowed by this writer alone, and is valid and initialised for `'s`.
-        *self = unsafe { slice::from_raw_parts_mut(mark.ptr as *mut u8, mark.len) };
-        true
     }
 }
 
@@ -262,24 +222,6 @@ mod tests {
         assert_eq!(w.write(&[3; 9]).unwrap().get(), 4);
         assert!(!w.can_write() && w.write(&[1]).is_err());
         assert_eq!(storage, [1, 2, 3, 3, 3, 3]);
-    }
-
-    #[test]
-    fn a_mark_gives_the_slice_back_but_only_a_mark_of_the_same_slice() {
-        let mut a = [0u8; 4];
-        let mut b = [0u8; 4];
-        let mut wa: &mut [u8] = &mut a;
-        let mark = wa.mark();
-        wa.write_exact(&[1, 2, 3]).unwrap();
-        assert_eq!(wa.remaining(), 1);
-        assert!(wa.rewind(mark));
-        assert_eq!(wa.remaining(), 4);
-        wa.write_exact(&[9, 9]).unwrap();
-        let mut wb: &mut [u8] = &mut b;
-        let foreign = wb.mark();
-        assert!(!wa.rewind(foreign), "a mark of another slice is refused");
-        assert_eq!(wa.remaining(), 2);
-        assert_eq!(a, [9, 9, 3, 0]);
     }
 
     #[test]
