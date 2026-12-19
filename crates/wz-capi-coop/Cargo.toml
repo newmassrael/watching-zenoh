@@ -949,7 +949,8 @@ scouting-ext-read-past = [
 # session whose `outbound-key-canon` policy is on, a key a face is told a declaration of is
 # refused when it is not in canon form or when a zenoh-pico peer's canonizer aborts on it. The
 # feature puts `on` in the policy's domain (`wz-session-core`'s `carries-outbound-key-canon`).
-# Without it, or with the policy off, every key is sent as the program holds it.
+# Without it, or with the policy off, every key is sent as the program holds it, but for the
+# dialect a door names: read only with it (`engine::carried_form`), its canon form is sent.
 outbound-key-canon = [
     "wz-session-core/outbound-key-canon",
     "wz-session-core/carries-outbound-key-canon",
