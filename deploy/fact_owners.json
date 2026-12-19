@@ -1430,22 +1430,12 @@
       "lane_owner": "one-owner-1218",
       "seeds": [
         "wz-session-core::session_tables::OpenedInterest",
-        "wz-session-core::interest_build::InterestAsk",
-        "wz-session-core::app_link_table::LinkInterest",
-        "wz-capi-coop::engine::InterestTimeout"
+        "wz-session-core::interest_build::InterestAsk"
       ],
       "seeds_from": "entity-holders-1218, read from the interest rows",
+      "seeds_why": "wz-capi-coop::engine::InterestTimeout and wz-session-core::app_link_table::LinkInterest are not seeds: InterestTimeout is one number of the session's config, the bound on how long any current interest waits for its end (crates/wz-capi-coop/src/engine.rs:1756, CoopConfig.interest_timeout at :960, read from the open plan's routing/interests/timeout at crates/wz-capi-coop/src/open_plan.rs:470), and names no interest; LinkInterest is what a wait on a link asks, input to read or room to write (crates/wz-session-core/src/app_link_table.rs:1269, read by AppLinkTable::wait_link at :2374), unrelated to a peer's interest (crates/wz-session-core/src/pubsub.rs:745)",
       "identity": [],
       "holders": [
-        "wz-capi-coop::engine::CoopConfig",
-        "wz-capi-coop::engine::EngineHalf",
-        "wz-capi-coop::engine::InterestTimeout",
-        "wz-capi-coop::engine::Session",
-        "wz-capi-coop::engine::open::Lent",
-        "wz-capi-coop::engine::open::on_use::OpenHold",
-        "wz-capi-coop::open_plan::PlannedOpen",
-        "wz-capi-coop::open_source::OpenInput",
-        "wz-session-core::app_link_table::LinkInterest",
         "wz-session-core::interest_build::InterestAsk",
         "wz-session-core::reconnect::CachedDeclaration",
         "wz-session-core::reconnect::DeclarationCache",
