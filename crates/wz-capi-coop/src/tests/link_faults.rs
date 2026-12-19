@@ -388,7 +388,7 @@ fn messages_lost(side: &IpEngine) -> Option<(Option<u64>, Option<u64>)> {
 /// whole count. The CONTROL is the first life before the drop, which lost nothing. Turned red by a
 /// face's count read from its link's life alone (`EngineState::face_link_facts_at`), or a face
 /// that is not handed what each link it lets go of lost (`LinkSupervisor::link_in`,
-/// `FaceRecord::life_lost`).
+/// `PeerLink::life_lost`).
 #[cfg(feature = "link-facts")]
 #[test]
 fn a_dialled_face_counts_what_it_lost_over_every_life_of_its_link() {

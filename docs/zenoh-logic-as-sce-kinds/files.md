@@ -1386,6 +1386,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_axes.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
+| `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
@@ -1499,7 +1500,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/passive_messages.rs` | S3 | |
 | `crates/wz-session-core/src/peer_init_caps.rs` | S1 | |
 | `crates/wz-session-core/src/peer_planner.rs` | S1 | |
-| `crates/wz-session-core/src/peer_rx.rs` | S1 | |
 | `crates/wz-session-core/src/peer_table.rs` | S1 | |
 | `crates/wz-session-core/src/peer_tables.rs` | S1 | |
 | `crates/wz-session-core/src/peer_target.rs` | S1 | |

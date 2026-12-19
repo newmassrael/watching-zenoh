@@ -406,7 +406,7 @@ unsafe fn state_parts<
         feature = "queryable",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
-    ))] Rec: 'static,
+    ))] Rec: registry::RowParts,
     Abi: EngineCallbacks,
 >(
     #[cfg(any(

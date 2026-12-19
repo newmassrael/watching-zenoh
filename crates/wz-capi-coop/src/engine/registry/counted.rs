@@ -84,7 +84,7 @@ impl super::Sets {
     /// # Safety
     /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
     /// what it held is overwritten without a drop.
-    pub(in crate::engine) unsafe fn write_face_table<Rec>(
+    pub(in crate::engine) unsafe fn write_face_table<Rec: wz_session_core::peer_row::PeerParts>(
         self,
         at: NonNull<FaceTable<Rec>>,
         places: usize,
@@ -179,12 +179,12 @@ mod tests {
         // SAFETY: the budget outlives the table, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
         let sets = super::super::Sets::counted(keys, plan.peers(), &limits);
-        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+        let mut table = MaybeUninit::<FaceTable<super::super::NoLink>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
         let table = unsafe {
             sets.write_face_table(
-                NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                NonNull::from(&mut table).cast::<FaceTable<super::super::NoLink>>(),
                 plan.peers().sets(),
             );
             table.assume_init()

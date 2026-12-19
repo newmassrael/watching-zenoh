@@ -958,7 +958,7 @@ enum HeadAdmission {
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
 struct HeadGates {
-    head: crate::peer_rx::RxHead,
+    head: crate::peer_row::RxHead,
     received_ms: u64,
     /// Whether the head is a `Fragment`'s.
     fragment: bool,
@@ -1028,7 +1028,7 @@ fn admit_head_in_place<
 fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
-    head: crate::peer_rx::RxHead,
+    head: crate::peer_row::RxHead,
     fragment: bool,
     verdict: Option<crate::sn::RxAdmit>,
     on_event: &mut F,
@@ -1096,7 +1096,7 @@ fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     on_event: &mut F,
 ) -> HeadAdmission {
     let gates = HeadGates {
-        head: crate::peer_rx::RxHead {
+        head: crate::peer_row::RxHead {
             priority: head.priority(),
             reliable: head.reliable,
             sn: head.sn,
@@ -2261,7 +2261,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     // A resumed frame's head was admitted by the step that stopped in it.
     if !resumed {
         let gates = HeadGates {
-            head: crate::peer_rx::RxHead {
+            head: crate::peer_row::RxHead {
                 priority,
                 reliable,
                 sn,

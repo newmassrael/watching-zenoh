@@ -317,8 +317,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let required = self.engine.config.persistence.connect_required;
         matches!(self.engine.besides, Besides::Dialled { .. })
             && self.faces.placed().any(|(_, place)| {
-                place.row.id != DIAL_FACE
-                    && match place.row.life.phase() {
+                place.id != DIAL_FACE
+                    && match place.life.phase() {
                         LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. } => true,
                         LinkPhase::Backoff { .. } => required,
                         _ => false,
@@ -339,7 +339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let now_us = self.now_us();
-        let life = &self.faces.get(0)?.row.life;
+        let life = &self.faces.get(0)?.life;
         let (settled, retry) = (life.endpoint_row(), life.retry_left(now_us));
         // A row is below MAX_STATIC_CONNECT, far below the bound.
         let row = u16::try_from(settled).unwrap_or(u16::MAX);
@@ -454,10 +454,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The life dials its endpoint at its open, the dial begun above; a refusal waits at
             // the retry's pace, the read looking at the life once it is due.
             let lives = &mut self.engine.lives;
-            let _ = place.row.life.input(LinkInput::Open, now_us, lives);
+            let _ = place.life.input(LinkInput::Open, now_us, lives);
             #[cfg(feature = "link-settings")]
-            place.row.life.bound_dial(times);
-            let _ = place.row.life.input(answer, now_us, lives);
+            place.life.bound_dial(times);
+            let _ = place.life.input(answer, now_us, lives);
         }
         Ok(id)
     }
@@ -510,8 +510,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.faces
                 .placed()
                 .filter(|(_, place)| {
-                    place.row.id != DIAL_FACE
-                        && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
+                    place.id != DIAL_FACE
+                        && matches!(place.life.phase(), LinkPhase::Handshaking { .. })
                 })
                 .count(),
             "the census counts each handshake of a face beside the dial role's"
@@ -562,7 +562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
         // The face's row first, its life and its tables where they lie in the session's table of
-        // faces, its record free, then the face, built in its record where it lies.
+        // faces, no link in it, then the face, held in the row where it lies.
         if !self.take_row(held, FaceKind::Taken, life, slot) {
             return false;
         }
@@ -573,22 +573,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         } = self;
         let at = held.at();
-        let Some(place) = transport.links.vacant_place(faces, at) else {
+        if transport.links.hold_place(faces, at).is_none() {
             // The row is the table's taken just above, free of a face, so this is not reached;
             // were it, the row goes as a refused place's does.
             faces.let_go(at);
             return false;
-        };
-        // SAFETY: nothing else reaches the place.
-        let placed = place
-            .fill(|place| unsafe { Face::make_in(place, Link::Idle) })
-            .is_some();
-        if placed {
-            matching.wrote();
-        } else {
-            faces.let_go(at);
         }
-        placed
+        matching.wrote();
+        true
     }
 
     fn note_besides_up(&mut self, role: LinkRole) {
@@ -602,7 +594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((id, owed)) = self
             .faces
             .get(at)
-            .map(|place| (place.row.id, registry::place_is_owed(place)))
+            .map(|place| (place.id, registry::place_is_owed(place)))
         else {
             return false;
         };

@@ -4,7 +4,7 @@
 //! What the session's watchers of its faces are not told yet, held where the faces are, with
 //! nothing allocated, and the faces as the changes told so far announced them.
 //!
-//! Each face's place holds its arrival and its departure untold (`Face::untold`, two changes at
+//! Each face's place holds its arrival and its departure untold (`registry::Told`, two changes at
 //! most), and each row of a group's member table, one member each, its own (`group`): the plane
 //! queues the seat of each change as it is held ([`RowAt::seat`]), and the hand-out takes out the
 //! change of the seat at the queue's front, so in the order the face table made them
@@ -22,6 +22,7 @@
 use super::*;
 #[cfg(feature = "link-facts")]
 use wz_runtime_coop::faces::LinkCounts;
+use wz_runtime_coop::faces::LinkWire;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, Seat, UntoldChange, SEATS_PER_CELL};
 
@@ -210,25 +211,22 @@ impl Pick {
     }
 }
 
-/// The row of the face `face`, at the place whose row is `row` and which holds `told` untold, as
-/// `asked` reads it: `None` for a face that does not stand so, and for one asked for its change,
-/// whose row the change names.
-fn face_row<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    face: &'a Face<C, L, Abi>,
-    row: &'a registry::RowHold,
-    told: &'a registry::Told,
+/// The row of the face whose row is `face`, as `asked` reads it: `None` for a face that does
+/// not stand so, and for one asked for its change, whose row the change names.
+fn face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    face: &FaceLocked<C, L, Abi>,
     asked: AskedRow,
-) -> Option<&'a FaceLinkRow> {
+) -> Option<&FaceLinkRow> {
     match asked {
         AskedRow::Untold => return None,
         AskedRow::Standing(_) => {}
-        AskedRow::Announced(_) => match told.untold.announced() {
+        AskedRow::Announced(_) => match face.told.untold.announced() {
             Announced::Absent => return None,
             Announced::As(row) => return Some(row),
             Announced::AsItStands => {}
         },
     }
-    face.facts(row)?.standing_row()
+    FaceRec::facts(face)?.standing_row()
 }
 
 /// What a link said beyond its row, where its place keeps it: none of a group's member and of a
@@ -383,7 +381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 let mut pick = Pick { asked, found: None };
                 for (at, place) in self.faces.placed() {
-                    let stands = face_row(place.face, place.row, place.told, asked).is_some();
+                    let stands = face_row(place, asked).is_some();
                     // A face that holds joined links stands by a row for each of them.
                     #[cfg(wz_face_joins)]
                     if let (true, AskedRow::Standing(left)) = (stands, &mut pick.asked) {
@@ -423,31 +421,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = 'read: {
                 match at {
                     RowAt::Face(at) => {
-                        let Some(place) = self.faces.place_mut(at) else {
+                        let Some(place) = self.faces.face_mut(at) else {
                             break 'read None;
                         };
                         let names = &place.up.names;
                         if let AskedRow::Untold = asked {
                             let (kind, row) = match place.told.untold.take_first() {
-                                Some(UntoldChange::Came(went)) => (
-                                    FaceEventKind::Up,
-                                    went.or_else(|| place.face.up.facts.get()?.row),
-                                ),
+                                Some(UntoldChange::Came(went)) => {
+                                    (FaceEventKind::Up, went.or_else(|| place.facts.get()?.row))
+                                }
                                 Some(UntoldChange::Went(row)) => (FaceEventKind::Down, Some(row)),
                                 None => break 'read None,
                             };
-                            Some((kind, row, Some(names), said_at(place.told)))
+                            Some((kind, row, Some(names), said_at(&place.told)))
                         } else {
                             #[cfg(wz_face_joins)]
                             let (row, names) = match joined {
                                 Some(row) => (row, &joined_names),
-                                None => match face_row(place.face, place.row, place.told, asked) {
+                                None => match face_row(place, asked) {
                                     Some(row) => (*row, names),
                                     None => break 'read None,
                                 },
                             };
                             #[cfg(not(wz_face_joins))]
-                            let Some(&row) = face_row(place.face, place.row, place.told, asked) else {
+                            let Some(&row) = face_row(place, asked) else {
                                 break 'read None;
                             };
                             Some((FaceEventKind::Up, Some(row), Some(names), Said::default()))
@@ -460,7 +457,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // by now.
                     #[cfg(wz_face_joins)]
                     RowAt::Link(place_at) => {
-                        let Some(place) = self.faces.place_mut(place_at) else {
+                        let Some(place) = self.faces.face_mut(place_at) else {
                             break 'read None;
                         };
                         let (kind, told) = match place.told.links.take_first() {
@@ -558,13 +555,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ReadRow { at, told, .. } = self.read_row(AskedRow::Standing(at), direct)?;
         let (said, side) = match at {
             RowAt::Face(at) => {
-                let place = self.faces.place(at)?;
-                let face = place.face;
-                let facts = face.facts(place.row)?;
+                let place = self.faces.face(at)?;
+                let face = place;
+                let facts = FaceRec::facts(face)?;
                 // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
                 let loss = face.link.placed().and_then(LinkCounts::link_loss);
-                let ours = face.up.replay.finished();
+                let ours = face.replay.finished();
                 let said = wz_capi_port::LinkFacts {
                     role: facts.role(),
                     declarations_synced: wz_capi_port::LinkFacts::synced(
@@ -580,7 +577,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
                     // The lives that ended, the face's, and the one up now, its link's.
                     messages_lost_every_life: loss
-                        .map(|loss| face.lost_earlier.saturating_add(loss.messages_this_life)),
+                        .map(|loss| face.lost.saturating_add(loss.messages_this_life)),
                     // The session's paths are read past the engine's lock (`Session`).
                     dispatch_lost: None,
                     #[cfg(feature = "link-loss-detail")]
@@ -665,7 +662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .faces
             .placed()
             .find(|(index, _)| *index == said.place)?;
-        let facts = place.face.facts(place.row)?;
+        let facts = FaceRec::facts(place)?;
         (facts.row.as_ref()?.said == said).then(|| {
             read(SaidLink {
                 interfaces: facts.interfaces.as_ref(),
@@ -690,7 +687,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.faces;
         let faces = rows.placed().filter_map(move |(index, place)| {
-            let face = place.face;
+            let face = place;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
@@ -705,7 +702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 groups,
             };
-            let facts = face.facts(place.row)?;
+            let facts = FaceRec::facts(face)?;
             let snapshot = facts.snapshot(&link, &texts)?;
             #[cfg(wz_face_joins)]
             let snapshot = with_joined_links(direct, index, snapshot);
@@ -774,7 +771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .faces
             .placed()
             .filter_map(|(_, place)| {
-                let facts = place.face.facts(place.row)?;
+                let facts = FaceRec::facts(place)?;
                 let zid = facts.peer.as_ref()?.to_padded();
                 let whatami = facts
                     .whatami

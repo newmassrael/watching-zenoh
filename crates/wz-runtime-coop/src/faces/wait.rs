@@ -823,10 +823,10 @@ impl WaitRoom {
 
 impl<
         L: SessionLinks<N>,
-        F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>,
+        K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
         N: CountKind,
         S: SeqsGrow,
-    > LinkSupervisor<L, F, N, S>
+    > LinkSupervisor<L, K, N, S>
 {
     /// The session's own entries of a read's wait, put in `waits` after the faces' half: what
     /// a dial whose stack gives word of its answer waits on, a connection on every port that gives
@@ -838,7 +838,7 @@ impl<
     /// what a port names is counted (`Self::entries_moves`). `wakes`: the session's wake is
     /// waited on beside the entries. What bounds the wait at a look, and the earliest a port's
     /// stack keeps a timer of its own, are answered.
-    fn put_session_waits<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+    fn put_session_waits<P: FacePlaces<K, N>, R: RowsLent>(
         &mut self,
         waits: &mut WaitRows,
         dials: WaitedFaces<'_, P, R>,
@@ -965,7 +965,7 @@ impl<
     /// holds it, `others`, and `beside`, the session's wake, waited on beside every wait for at
     /// most `most_us`. Under the session's lock, by the reader that sits in the seat; the count
     /// it was written at ([`Self::entries_moves`]) is the caller's to keep.
-    pub fn seat_waits<P: FacePlaces<F, N, Dial = L::Dial>>(
+    pub fn seat_waits<P: FacePlaces<K, N>>(
         &mut self,
         seat: &mut SeatWaits,
         dials: &P,
@@ -993,7 +993,7 @@ impl<
     /// the buffer was not put back: that wait is none, or a look, whatever the session's half.
     /// Under the session's lock, at `now_us`, the session's clock.
     #[allow(clippy::too_many_arguments)]
-    pub fn seat_into<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+    pub fn seat_into<P: FacePlaces<K, N>, R: RowsLent>(
         &mut self,
         faces: &mut FacesWaited<'_>,
         head: &mut SeatHead,
@@ -1037,7 +1037,7 @@ impl<
     /// and the wait made of both ([`head_wait`]), on the session's clock read as 0. What a test
     /// of the supervisor waits with.
     #[cfg(test)]
-    pub(crate) fn wait_anew<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+    pub(crate) fn wait_anew<P: FacePlaces<K, N>, R: RowsLent>(
         &mut self,
         mut faces: FacesWaited<'_>,
         dials: WaitedFaces<'_, P, R>,
@@ -1055,7 +1055,7 @@ impl<
     /// row is lent passed over: what a test of the supervisor, whose faces lie in no rows, hands
     /// [`Self::wait_anew`] in the place of the rows' half (`super::row_wait`).
     #[cfg(test)]
-    pub(crate) fn wire_waits<'r, P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+    pub(crate) fn wire_waits<'r, P: FacePlaces<K, N>, R: RowsLent>(
         &self,
         room: &'r mut WaitRoom,
         faces: WaitedFaces<'_, P, R>,
@@ -1067,7 +1067,7 @@ impl<
                 .placed()
                 .filter(move |(at, _)| !lent.holds(*at))
                 .filter_map(|(at, place)| {
-                    let wire = place.face.link().wire()?;
+                    let wire = place.link.wire()?;
                     let look = wire.look();
                     let on = wire.input_wait();
                     #[cfg(wz_link_steps)]
@@ -1101,7 +1101,7 @@ impl<
     /// One body for the session's half a read gathers apart (`Self::put_session_waits`) and the
     /// entries a read whose one face is its dial role's puts in its rows itself
     /// ([`WaitRoom::rows`]).
-    pub fn dial_answers<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+    pub fn dial_answers<P: FacePlaces<K, N>, R: RowsLent>(
         &self,
         dials: WaitedFaces<'_, P, R>,
         mut each: impl FnMut(LinkWait),
@@ -1111,11 +1111,11 @@ impl<
         }
         let WaitedFaces { table, lent } = dials;
         for (at, place) in table.placed() {
-            if lent.holds(at) || place.face.link().wire().is_some() {
+            if lent.holds(at) || place.link.wire().is_some() {
                 continue;
             }
             if let Some(on) = place
-                .dials
+                .dial
                 .as_ref()
                 .and_then(|dial| dial.pending.answer_wait())
             {

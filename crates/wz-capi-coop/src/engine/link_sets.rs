@@ -202,13 +202,11 @@ pub(super) fn face_link(row: &FaceRow) -> FaceLink {
     all(feature = "link-sets", feature = "liveliness")
 ))]
 pub(super) enum LinkUp<'a, F> {
-    /// A face that is up: its place in the table of faces, its record and its row.
+    /// A face that is up: its place in the table of faces and its row.
     Face {
         #[cfg(all(feature = "link-sets", feature = "liveliness"))]
         at: usize,
         face: &'a F,
-        #[cfg(feature = "filter-links")]
-        row: &'a super::registry::RowHold,
     },
     /// A group the session joined: its row in the list of groups, what its declarations
     /// announce, whether it ended, and its face's row while a face holds its place.

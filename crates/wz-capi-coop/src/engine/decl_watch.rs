@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use wz_capi_port::EngineCallbacks;
 use wz_capi_port::Refusal as Declined;
 use wz_platform::os::{self, Mutex};
-use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
+use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::bounded::{LendRefused, Storage};
 use wz_session_core::callbacks::DeclWatchCallback;
@@ -1010,17 +1010,16 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     {
         let faces = move || {
             faces.placed().filter_map(move |(_, place)| {
-                let face = place.face;
-                face.link.placed()?;
-                let up = face.up(place.row).is_some();
+                place.link.placed()?;
+                let up = super::FaceRec::up(place).is_some();
                 let peer = named(|| {
-                    face.up
+                    place
                         .facts
                         .get()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
-                Some((&**place.row, peer))
+                Some((&*place.row, peer))
             })
         };
         self.next_call(faces, told)
