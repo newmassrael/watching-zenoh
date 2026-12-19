@@ -1,0 +1,18 @@
+{
+  "integrators": {
+    "m4ebcafa55b94": {
+      "capacity": {
+        "cores": 32,
+        "memory_mb": 56777
+      },
+      "expires": 1797717729,
+      "fit": true,
+      "format": 1,
+      "machine": "m4ebcafa55b94",
+      "pid": 1765,
+      "reason": "candidate",
+      "release": "7e3e3ad578108a245fd0f8f8b87392b86f98e0f7",
+      "said": "runs, fit, and stands for the lease: it takes a free one when no integrator ranked above it takes it first (docs/rfc/0024, 4.4h)"
+    }
+  }
+}
