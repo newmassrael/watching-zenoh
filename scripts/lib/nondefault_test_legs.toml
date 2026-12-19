@@ -736,6 +736,7 @@
 "wz-capi-coop:*:329fc648 close-scope-link" = ""
 "wz-capi-coop:*:329fc648 connectivity" = ""
 "wz-capi-coop:*:329fc648 dial-in-flight" = ""
+"wz-capi-coop:*:329fc648 group-answer-resume" = ""
 "wz-capi-coop:*:329fc648 group-shared-port" = ""
 "wz-capi-coop:*:329fc648 grow-with-peers" = ""
 "wz-capi-coop:*:329fc648 handshake-offer" = ""
@@ -2291,32 +2292,6 @@
 "wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a group" = ""
 "wz-capi-coop:tests::group::lost_messages_of_a_group_member_are_its_group_links:5d60402a link-facts" = ""
 
-# A member's answer the group's socket refused part of, without `group-answer-resume` (a default
-# of the crate) and with the send socket's hold, as the zenoh-pico preset answers: the answer stops
-# at the refused reply with no Final (`tests::group::member_interest::owed::`). The crate's other
-# defaults the module reads are named, so the resume is the one switch the row leaves out.
-# NOT YET MEASURED.
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb" = "wz-capi-coop|hook|tests::group::member_interest::owed::|"
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb -default" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb accept-cookie" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb app-transport" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb dial-address-reader" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb dial-in-flight" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb engine-rows" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb face-send-places" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb group" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb handshake-regions" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb key-matching-listener" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb multicast-locator-keys" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb multicast-send-hold" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb query-replies-with-final" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb std" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb threads" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb transport-stats" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb tx-expiry-run" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb tx-fragment-credit" = ""
-"wz-capi-coop:tests::group::member_interest::owed:::0a42eddb tx-held-wait" = ""
-
 # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
 # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
 "wz-capi-coop:tests::group::shared_memory:::4415e362" = "wz-capi-coop|hook|tests::group::shared_memory::|"
@@ -2388,13 +2363,16 @@
 # The same module where one send lock takes every face's sends (`threads` without
 # `face-send-places`) and the groups lie beside the links (`multicast-beside-unicast`): a put
 # there reads its groups through its wait and none through a fan-out, so a body only a fan-out
-# calls is left out of the build, which this row compiles.
+# calls is left out of the build, which this row compiles. What a full socket makes of a put and of
+# an answer is held there too (`multicast-send-hold`, `group-answer-resume`).
 # NOT YET MEASURED.
 "wz-capi-coop:tests::group_congested:::cdabcb8c" = "wz-capi-coop|hook|tests::group_congested::|"
 "wz-capi-coop:tests::group_congested:::cdabcb8c -default" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c app-transport" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c group" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c group-answer-resume" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c multicast-send-hold" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
 
@@ -2417,6 +2395,32 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 group" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 listen" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
+
+# A member's answer the group's socket refused part of, without `group-answer-resume` (a default
+# of the crate) and with the send socket's hold, as the zenoh-pico preset answers: the answer stops
+# at the refused reply with no Final (`tests::group_congested::owed::`). The crate's other
+# defaults the module reads are named, so the resume is the one switch the row leaves out.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb" = "wz-capi-coop|hook|tests::group_congested::owed::|"
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb -default" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb accept-cookie" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb app-transport" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb dial-address-reader" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb dial-in-flight" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb engine-rows" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb face-send-places" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb group" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb handshake-regions" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb key-matching-listener" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb multicast-locator-keys" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb query-replies-with-final" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb std" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb threads" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb transport-stats" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-expiry-run" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
 
 # A reply a group's full socket had no room for is dropped and charged to the transport's
 # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's

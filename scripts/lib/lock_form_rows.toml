@@ -239,7 +239,6 @@
 "gap link-tasks send-lock" = ""
 "gap memory-rows face-places" = ""
 "gap memory-rows send-lock" = ""
-"gap multicast-send-hold send-lock" = ""
 "gap prepared-group-puts one-thread" = ""
 "gap push-runs face-places" = ""
 "gap push-runs send-lock" = ""

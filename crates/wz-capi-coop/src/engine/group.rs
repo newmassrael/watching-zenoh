@@ -2607,7 +2607,6 @@ impl<
             test,
             feature = "std",
             feature = "app-transport",
-            feature = "threads",
             feature = "multicast-send-hold"
         )
     ))]
