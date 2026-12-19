@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: gate_ledger.py --selftest failed on main since 247b2f4854 ("scripts/verify-once.sh runs its bx calls as landing work, and its plan as none"): the derive step's bx call sat before export BX_CLASS=land in the text and set the class a second time on its own line. A plan or a check already ran no derive; the plan is now one function, the plan/check branch plans and exits with no bx call, and after it the class is exported once, the derive runs and the plan is made on what it derived. The rule in gate_ledger.py is unchanged.
+'''
+changes = '''
+scripts/verify-once.sh.
+'''
+verification = '''
+Coordinator, on the commit: python3 scripts/lib/gate_ledger.py --selftest OK (rc 0; rc 1 on origin/main 664eed661b with exactly this check), bash -n scripts/verify-once.sh rc 0; fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: static gates 14 rc 0.
+'''
+carry = '''
+None.
+'''
