@@ -68,6 +68,10 @@ struct Model {
     /// Caller memory outside the DMA area that the controller can read:
     /// `(host address, length)`.
     ext: Vec<(*const u8, usize)>,
+    /// Each pointer the driver handed over inside a window of `ext`: the controller reaches
+    /// a window's bytes by the pointer the driver gave for them, which a window exposed by
+    /// its address alone (the pool's span) does not carry.
+    handed: Vec<*const u8>,
     /// Each transmit descriptor the driver published, and its second word at that
     /// moment, in order.
     desc_cleans: Vec<(usize, u32)>,
@@ -126,6 +130,7 @@ impl Model {
             rx_idx: 0,
             tx_halted: false,
             ext: Vec::new(),
+            handed: Vec::new(),
             desc_cleans: Vec::new(),
             assembling: Vec::new(),
             assembling_first: None,
@@ -176,6 +181,10 @@ impl Model {
         if self.area_at.is_none() && at >= self.start && outside {
             self.area_at = Some(ptr.cast_mut());
         }
+        if !outside {
+            self.handed.retain(|known| known.addr() != at);
+            self.handed.push(ptr);
+        }
     }
 
     fn bus(&self, ptr: *const u8) -> u32 {
@@ -196,7 +205,16 @@ impl Model {
         if bus >= EXT_BUS_BASE {
             let i = ((bus - EXT_BUS_BASE) / EXT_BUS_STRIDE) as usize;
             let off = ((bus - EXT_BUS_BASE) % EXT_BUS_STRIDE) as usize;
-            return self.ext[i].0.cast_mut().wrapping_add(off);
+            let window = self.ext[i].0;
+            let at = window.addr() + off;
+            let by = self
+                .handed
+                .iter()
+                .copied()
+                .filter(|known| (window.addr()..=at).contains(&known.addr()))
+                .max_by_key(|known| known.addr())
+                .unwrap_or(window);
+            return by.cast_mut().with_addr(at);
         }
         self.at(self.start + (bus - BUS_BASE) as usize)
     }
