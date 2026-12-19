@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-decl, step 2 (D4), by deletion: the second translation of a declaration's row order between the port request and the coop row is deleted and the coop builds the row from the request it is given; the ONE-decl register row is folded into its steps (ONE-decl-2). No new type.
+'''
+changes = '''
+ed85b75851 (crates/wz-capi-coop, crates/wz-capi-port), b81d7a1029 (deploy/size-steps/register/ONE-decl.toml, ONE-decl-2.toml), and a conflict-free merge of origin/main 4a87edd171.
+'''
+verification = '''
+Coordinator size-verdict of 81d2140621 against its one merge base 4a87edd171: nostd -32, pdef -64, api -384, ship -952, RAM 0 in all four (log sv-decl-81d2). fact_owner_gate --entities: decl GREEN; --check rc 0; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: size_register --check rc 0; cargo check --all-targets rc 0 of the packages wz-capi-coop, wz-capi-port, and wz-capi-pico with its advanced feature.
+'''
+carry = '''
+None; decl is closed (D3 dropped: it would move the remaining fifteen lines, not delete them).
+'''
