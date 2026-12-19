@@ -82,6 +82,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         self.0.facts()
     }
 
+    /// [`FaceSite::read_wrote`]. In this form the place is a flag, which keeps no waiting
+    /// writer to tell (`FaceSite::TELLS`), so the read takes nothing of the place and needs no
+    /// key.
+    #[cfg(wz_one_lock)]
+    #[inline(always)]
+    pub(super) fn read_wrote<Link: ?Sized + SessionDatagramLink>(
+        &self,
+        mark: WriteMark,
+        link: &Link,
+        told: &mut ReadFacts,
+    ) {
+        self.0.read_wrote(mark, link, told);
+    }
+
     /// [`FaceSite::empty_or_next`], by the holder of the face's read.
     #[inline(always)]
     pub(super) fn empty_under(&self, _key: PlaceKey<'_>) {
