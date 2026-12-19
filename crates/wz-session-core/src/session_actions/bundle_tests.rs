@@ -11280,7 +11280,7 @@ mod unicast_transport {
         use super::holds_in;
         use crate::driver_loop::EventSink;
 
-        /// A host whose link keeps its datagram and that takes one message a lend.
+        /// A host that takes one message a lend.
         #[derive(Default)]
         struct OneALend {
             events: usize,
@@ -11293,10 +11293,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 false
-            }
-
-            fn holds_datagram(&self) -> bool {
-                true
             }
 
             // A test hand: each unit is a take of its own.
@@ -11321,7 +11317,7 @@ mod unicast_transport {
 
         let mut first = transport.input_at(0);
         first.datagram(
-            &datagram,
+            crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
             &mut engine,
             &*actions,
             actions.kernel_peer(),
@@ -11335,7 +11331,7 @@ mod unicast_transport {
 
         let mut second = transport.input_at(0);
         second.datagram(
-            &datagram,
+            crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
             &mut engine,
             &*actions,
             actions.kernel_peer(),
@@ -11350,7 +11346,7 @@ mod unicast_transport {
         let mut third = transport.input_at(0);
         let holds = holds_in(|| {
             third.datagram(
-                &[],
+                crate::drive::LentDatagram::bytes(&[]).kept_by_link(true),
                 &mut engine,
                 &*actions,
                 actions.kernel_peer(),
@@ -11371,9 +11367,8 @@ mod unicast_transport {
     /// The read of a datagram asks the session's sink alone whether it takes another record, and
     /// the receive alone whether the datagram stays where it lies: a session closed by the first of
     /// two KeepAlives in a datagram its link keeps takes that one and notes where it stopped. Turned
-    /// red by a `ReadSink::takes_another` that answers anything but the session's sink (both read),
-    /// or a `ReadSink::holds_datagram` that answers the sink's and not the receive's (the datagram
-    /// the receive does not keep stopped part-way).
+    /// red by a dispatch that asks its sink nothing (both read), or one that stops in a datagram its
+    /// receive does not keep (`LentDatagram::kept`).
     #[cfg(all(
         feature = "rx-in-place",
         feature = "alloc",
@@ -11381,9 +11376,9 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_read_stops_where_the_sessions_sink_takes_no_further_record() {
-        use crate::driver_loop::{EventSink, ReadSink};
+        use crate::driver_loop::EventSink;
 
-        /// A session that closes on the first event when `closes`, and would keep any datagram.
+        /// A session that closes on the first event when `closes`.
         struct Closing {
             closes: bool,
             closed: bool,
@@ -11400,10 +11395,6 @@ mod unicast_transport {
                 !self.closed
             }
 
-            fn holds_datagram(&self) -> bool {
-                true
-            }
-
             // A test hand: each unit is a take of its own.
             fn runs_on(&mut self) -> bool {
                 false
@@ -11413,7 +11404,7 @@ mod unicast_transport {
         }
 
         // Each read over a transport of its own: where a read stopped is the transport's.
-        let read = |holds: bool, closes: bool| -> (usize, bool) {
+        let read = |kept: bool, closes: bool| -> (usize, bool) {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -11430,11 +11421,11 @@ mod unicast_transport {
             };
             let mut turn = transport.input_at(0);
             turn.datagram(
-                &[keep_alive, keep_alive],
+                crate::drive::LentDatagram::bytes(&[keep_alive, keep_alive]).kept_by_link(kept),
                 &mut engine,
                 &*actions,
                 actions.kernel_peer(),
-                &mut ReadSink::new(holds, &mut session),
+                &mut session,
             );
             (session.events, turn.resumes_datagram())
         };
@@ -11473,7 +11464,7 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_request_its_sink_leaves_is_read_again_from_its_datagram() {
-        use crate::driver_loop::{EventSink, InPlaceRecord, ReadSink, RecordKind};
+        use crate::driver_loop::{EventSink, InPlaceRecord, RecordKind};
         use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
 
         /// A host that leaves Requests unread while `leaves`, and notes what it was handed.
@@ -11520,7 +11511,7 @@ mod unicast_transport {
         let datagram = [&head[..], &push, &request].concat();
         // What each lend of the datagram over one transport hands a host that leaves Requests as
         // `leaves` says, whether the link is to keep it, and the empty frames told.
-        let lends = |holds: bool, leaves: &[bool]| {
+        let lends = |kept: bool, leaves: &[bool]| {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -11538,11 +11529,11 @@ mod unicast_transport {
                     };
                     let mut turn = transport.input_at(0);
                     turn.datagram(
-                        &datagram,
+                        crate::drive::LentDatagram::bytes(&datagram).kept_by_link(kept),
                         &mut engine,
                         &*actions,
                         actions.kernel_peer(),
-                        &mut ReadSink::new(holds, &mut host),
+                        &mut host,
                     );
                     (host.handed, turn.resumes_datagram(), host.empty_frames)
                 })
@@ -11580,9 +11571,9 @@ mod unicast_transport {
     ))]
     #[test]
     fn a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped() {
-        use crate::driver_loop::{EventSink, ReadSink};
+        use crate::driver_loop::EventSink;
 
-        /// A session that closes on its first event while `closes`, and keeps any datagram.
+        /// A session that closes on its first event while `closes`.
         struct Closing {
             closes: bool,
             closed: bool,
@@ -11597,10 +11588,6 @@ mod unicast_transport {
 
             fn takes_another(&mut self) -> bool {
                 !self.closed
-            }
-
-            fn holds_datagram(&self) -> bool {
-                true
             }
 
             // A test hand: each unit is a take of its own.
@@ -11640,11 +11627,11 @@ mod unicast_transport {
                     };
                     let mut turn = transport.input_at(0);
                     turn.datagram(
-                        &datagram,
+                        crate::drive::LentDatagram::bytes(&datagram).kept_by_link(true),
                         &mut engine,
                         &*actions,
                         actions.kernel_peer(),
-                        &mut ReadSink::new(true, &mut session),
+                        &mut session,
                     );
                     (session.events, turn.resumes_datagram())
                 })

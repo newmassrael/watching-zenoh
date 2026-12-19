@@ -118,21 +118,19 @@ impl EventSink for Locked {
 #[cfg(all(test, feature = "storage-profile"))]
 mod tests {
     use super::{Held, Locked};
-    use crate::driver_loop::ReadSink;
 
-    /// The proof is had of a sink that holds its lock, through the sink of one datagram's read:
-    /// the first takes it, the next finds it held, and one made after a record takes it again.
-    /// Turned red by a `Held` made without asking (`Held::of`), and by a `ReadSink` that does
-    /// not pass the asking on.
+    /// The proof is had of a sink that holds its lock: the first takes it, the next finds it held,
+    /// and one made after a record takes it again. Turned red by a `Held` made without asking
+    /// (`Held::of`).
     #[test]
     fn a_hold_is_taken_of_the_sink_where_a_record_let_it_go() {
         let mut sink = Locked::default();
-        let _ = Held::of(&mut ReadSink::new(false, &mut sink)).hold();
+        let _ = Held::of(&mut sink).hold();
         assert_eq!((sink.held, sink.takes), (true, 1));
-        let _ = Held::of(&mut ReadSink::new(false, &mut sink)).hold();
+        let _ = Held::of(&mut sink).hold();
         assert_eq!((sink.held, sink.takes), (true, 1), "held already");
         sink.held = false;
-        let _ = Held::of(&mut ReadSink::new(false, &mut sink)).hold();
+        let _ = Held::of(&mut sink).hold();
         assert_eq!((sink.held, sink.takes), (true, 2), "let go of since");
         assert!(sink.handed.is_empty());
     }

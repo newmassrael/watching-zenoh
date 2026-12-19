@@ -1596,10 +1596,6 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.end_records()
     }
 
-    fn holds_datagram(&self) -> bool {
-        self.sink.holds_datagram()
-    }
-
     fn runs_on(&mut self) -> bool {
         self.sink.runs_on()
     }
