@@ -31,7 +31,8 @@ fn drain_us() -> u64 {
 }
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
-/// `keeps` says.
+/// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
+/// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
 fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
@@ -43,6 +44,7 @@ fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
                 no_progress_us: None,
                 expiry_keeps_session: keeps,
                 batching: false,
+                sizes: [1; wz_session_core::qos::Priority::NUM],
                 ..config.tx_queue
             },
             ..config

@@ -33,7 +33,9 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
     opened_keeping(sim, true)
 }
 
-/// [`opened`], its session kept through an expiry where `keeps`, closed by one otherwise.
+/// [`opened`], its session kept through an expiry where `keeps`, closed by one otherwise. A lane
+/// of its link holds one batch, as a link of the arena does whatever its queue says, so the fills
+/// find no room where a link has lanes of its own (`link-pipeline`) too.
 fn opened_keeping(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let config = sim.config();
@@ -46,6 +48,7 @@ fn opened_keeping(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
                     no_progress_us: None,
                     expiry_keeps_session: keeps,
                     batching: false,
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
                     ..base.tx_queue
                 },
                 ..base
@@ -252,6 +255,7 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
                         no_progress_us: None,
                         expiry_keeps_session: true,
                         batching: false,
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
                         ..base.tx_queue
                     },
                     redial_ms: core::num::NonZeroU64::new(50),
@@ -323,6 +327,7 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
                     no_progress_us: None,
                     expiry_keeps_session: true,
                     batching: false,
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
                     ..base.tx_queue
                 },
                 ..base
