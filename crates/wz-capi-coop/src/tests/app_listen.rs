@@ -1474,8 +1474,9 @@ mod under_way {
     /// by a pace counted anew at each refusal, whose bound would never pass, and by one never
     /// joined again (`GroupFace::life_input` holding back a refused join as one under way). Where
     /// the session plans no link beside its group, turned red too by a refused join that keeps its
-    /// row of the stack's links (`GroupTx::close_link` passing over a link never opened).
-    #[cfg(feature = "group")]
+    /// row of the stack's links (`GroupTx::close_link` passing over a link never opened). The
+    /// retry is `group-join-retry`'s, beyond zenoh-pico's open of a group.
+    #[cfg(all(feature = "group", feature = "group-join-retry"))]
     #[test]
     fn a_group_join_refused_after_the_open_is_joined_again_at_the_opens_pace() {
         let group_at = crate::tests::group_stack::GROUP;
@@ -1541,6 +1542,40 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// Without `group-join-retry`, as zenoh-pico's open of a group: a group whose first join the
+    /// program reports failed after the open returned is judged at once whatever the open's listen
+    /// retry, the step that hears it ending the session that requires the group, which is never
+    /// joined again and sent nothing. The CONTROL is the step before the report. Turned red by
+    /// the retry read where the switch is off (`JoinLife::walk_on` pacing the join without it).
+    #[cfg(all(feature = "group", not(feature = "group-join-retry")))]
+    #[test]
+    fn a_group_join_refused_after_the_open_under_a_retry_is_judged_at_once_without_the_switch() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let retried = OpenPersistence {
+            listen: OpenRetry::For { ms: 60_000 },
+            ..OpenPersistence::default()
+        };
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Ok(()),
+            "CONTROL: under way"
+        );
+        let refused = asked.port(group_at);
+        transport.event(refused, ProgramEvent::Closed).unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "judged at once: the group was required"
+        );
+        assert_eq!(asked.opens(group_at), 1, "never joined again");
+        assert!(!asked.sent_on(refused), "nothing on the refused join");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group whose join the program leaves under way past the open's timeout
     /// (`CoopConfig::open_timeout_ms`, the deadline of the dial of the group's row) is given up
     /// and judged as a join the program refused: joined again at the pace of the open's
@@ -1552,8 +1587,9 @@ mod under_way {
     /// life keeps waiting on), and by a late report built into a session (`GroupPump::give_up`
     /// keeping the join). Where the session plans no link beside its group, turned red too by a
     /// join given up whose send half keeps its row of the stack's links (`GroupPump::give_up`
-    /// closing no link).
-    #[cfg(feature = "group")]
+    /// closing no link). The deadline and the retry are `group-join-retry`'s, beyond zenoh-pico's
+    /// open of a group.
+    #[cfg(all(feature = "group", feature = "group-join-retry"))]
     #[test]
     fn a_group_join_under_way_past_the_open_timeout_is_joined_again_at_the_opens_pace() {
         let group_at = crate::tests::group_stack::GROUP;
@@ -1595,6 +1631,42 @@ mod under_way {
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert!(asked.sent_on(again), "the join again's first JOIN");
         assert!(engine.has_transport(), "the join again is a transport");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// Without `group-join-retry`, as zenoh-pico's open of a group waits on its socket's join: a
+    /// group whose join the program leaves under way past the open's timeout
+    /// (`CoopConfig::open_timeout_ms`) is still waited on, neither given up nor joined again,
+    /// whatever the open's listen retry, and joined once the program reports it. The CONTROL is
+    /// the report, which the next step sends the join's first JOIN on. Turned red by a deadline
+    /// read where the switch is off (`JoinLife::deadline_from` counting the open's timeout).
+    #[cfg(all(feature = "group", not(feature = "group-join-retry")))]
+    #[test]
+    fn a_group_join_under_way_past_the_open_timeout_is_waited_on_without_the_switch() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let retried = OpenPersistence {
+            listen: OpenRetry::For { ms: 60_000 },
+            ..OpenPersistence::default()
+        };
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        let group = asked.port(group_at);
+        for wait_ms in [5_000, 100, 60_000] {
+            sim.advance_ms(wait_ms);
+            assert_eq!(
+                SessionDrive::step_once(&*engine, 0),
+                Ok(()),
+                "the session goes on"
+            );
+        }
+        assert_eq!(asked.opens(group_at), 1, "the join is waited on");
+        assert!(!engine.has_transport(), "a group under way is no transport");
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(group), "CONTROL: the join's first JOIN");
+        assert!(engine.has_transport(), "the group joined is a transport");
         drop(engine);
         transport.release_drive(word);
     }
@@ -1687,8 +1759,9 @@ mod under_way {
     /// join whose link stays, which the session holds as a transport from the open. Turned red by
     /// a join again whose link did not open read as a lost group (`GroupFace::life_input` telling
     /// the life the join went on when the session is built), whose next join waits a second, and
-    /// by a join counted as a transport before its first step (`GroupFace::joined`).
-    #[cfg(feature = "group")]
+    /// by a join counted as a transport before its first step (`GroupFace::joined`). The retry
+    /// is `group-join-retry`'s, beyond zenoh-pico's open of a group.
+    #[cfg(all(feature = "group", feature = "group-join-retry"))]
     #[test]
     fn a_group_whose_link_goes_before_its_first_step_is_joined_again_at_the_opens_pace() {
         use std::cell::RefCell;
@@ -1745,6 +1818,71 @@ mod under_way {
         );
         assert_eq!(closed.borrow().len(), 3);
         drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// Without `group-join-retry`, as zenoh-pico's open fails with its transport: the open's join
+    /// of a group whose link goes before the session's first step on it, none joined yet, fails
+    /// the open by the group's row (`Refusal::GroupLinkDidNotOpen`) whatever the open's listen
+    /// retry, joined once and never again. The CONTROL is a join whose link stays, which the
+    /// session holds as a transport from the open. Turned red by the retry read where the switch
+    /// is off, which opens the session with the group to be joined again.
+    #[cfg(all(feature = "group", not(feature = "group-join-retry")))]
+    #[test]
+    fn a_group_whose_link_goes_before_its_first_step_fails_the_open_without_the_switch() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let group_at = crate::tests::group_stack::GROUP;
+        let retried = OpenPersistence {
+            listen: OpenRetry::For { ms: 150 },
+            ..OpenPersistence::default()
+        };
+        let sim = Sim::new(SEED);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up]);
+        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        assert!(engine.has_transport(), "CONTROL: the join's link stays");
+        drop(engine);
+        transport.release_drive(word);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up]);
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let _unhook = crate::engine::seams::on_group_join_answered({
+            let (asked, closed) = (Arc::clone(&asked), Rc::clone(&closed));
+            let transport = Arc::downgrade(&transport);
+            move |row| {
+                assert_eq!(row, 0, "the config's one group");
+                let link = asked.port(group_at);
+                let transport = transport.upgrade().expect("the transport asks");
+                transport.event(link, ProgramEvent::Closed).unwrap();
+                closed.borrow_mut().push(link);
+            }
+        });
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                limits: crate::tests::rejoined_after(1_000),
+                persistence: retried,
+                ..config
+            });
+        match open_with(&sim, &transport, config) {
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+                assert_eq!(why.why, crate::Refusal::GroupLinkDidNotOpen, "{why}");
+            }
+            Err(other) => panic!("refused as {other:?}"),
+            Ok(_) => panic!("opened"),
+        }
+        sim.advance_ms(150);
+        assert_eq!(asked.opens(group_at), 1, "never joined again");
+        assert_eq!(
+            *closed.borrow(),
+            asked.handles(group_at),
+            "the seam ran for the one join, and its link went there"
+        );
+        assert_eq!(closed.borrow().len(), 1);
         transport.release_drive(word);
     }
 
