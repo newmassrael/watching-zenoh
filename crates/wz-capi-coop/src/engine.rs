@@ -13091,7 +13091,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 legs,
             );
         }
-        for key in gone.keys.iter().flatten() {
+        if let Some(key) = gone.key.as_ref() {
             self.tell_key_gone(key, legs);
         }
     }
@@ -17396,8 +17396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tables = tables(&core.0.app);
         let mut recorded: Vec<KeyexprHandle> = Vec::new();
         for (_, row) in tables.entity_rows() {
-            let (named, own) = row.key().holds();
-            recorded.extend(named.into_iter().chain(own));
+            recorded.extend(row.key().holds());
         }
         for (_, row) in tables.write_filters().iter() {
             recorded.extend(row.own());

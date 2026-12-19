@@ -3471,7 +3471,7 @@ mod tests {
                 panic!("the subscriber stood");
             };
             assert_eq!(
-                undeclared.keys[0].map(|gone| gone.id),
+                undeclared.key.map(|gone| gone.id),
                 Some(declared.id),
                 "the declaration went with the row"
             );
