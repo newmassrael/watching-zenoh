@@ -15,4 +15,4 @@ after = ["KF-5"]
 # Its own share: the tip's flash less KF-5's tip's, both read against one merge base. The room a key
 # is made in is now filled before the pass, which the step pays in instructions and not in bytes.
 # ship: not measured, as KF-3's row says; it is read on main after the landing.
-measured = ["nostd=-244", "pdef=-240"]
+measured = ["nostd=-244", "pdef=-240", "api=-240"]
