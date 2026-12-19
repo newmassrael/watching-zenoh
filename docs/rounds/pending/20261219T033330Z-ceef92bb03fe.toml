@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-value, step 5, by deletion: a reply's byte strings are lent as lend_runs hands them. ReplyParts {payload, attachment, schema}, a view bundling three references, and the closure in lend_parts that built it are deleted; lend_parts passes its continuation to lend_runs unchanged, and sample_of, hand_whole and lent_over take the payload and the run array. The register's duplicates row naming ReplyParts, which the gate finds no more, is taken off. No new type.
+'''
+changes = '''
+crates/wz-capi-pico/src/get.rs and its tests; deploy/fact_owners.json (value holders and the duplicates row: ReplyParts removed); merge of origin/main 4a87edd171 (conflict-free).
+'''
+verification = '''
+Coordinator size-verdict of b0aa47d73b, whose tree ceef92bb03 changes only in deploy/fact_owners.json, against its one merge base 4a87edd171: nostd 0, pdef -48, api -128, ship -152, RAM 0 in all four (log sv-val-b0aa). fact_owner_gate --check rc 0 on ceef92bb03; prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: cargo test -p wz-capi-pico --lib get:: 37 passed; clippy wz-capi-pico default, nostd and api forms --all-targets -D warnings rc 0; after the merge cargo check -p wz-capi-pico --tests rc 0.
+'''
+carry = '''
+None.
+'''
