@@ -1,7 +1,9 @@
 title = "a well-known encoding is its id: the constants' loaned views hold marks, no address"
 design = "docs/size/steps/reloc-free.md"
 section = "3.1"
-status = "not-started"
+status = "branch"
+branch = "reloc-free-1219"
+change = "I5e7ac5c0cb4e9de56c93cbcbe267cfb3e161f425"
 families = ["payload"]
 cases = ["*"]
 owner = "reloc-free-1219"
