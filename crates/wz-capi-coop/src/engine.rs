@@ -18134,6 +18134,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owed.load(Ordering::SeqCst)
     }
 
+    /// Whether a droppable publish is told a read holds the session over a run of declarations.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "push",
+        feature = "tx-held-wait",
+        wz_one_lock
+    ))]
+    pub(crate) fn told_of_run(&self) -> bool {
+        self.declares_run.load(Ordering::SeqCst)
+    }
+
     /// Run `held` while holding the session as a publish's send on the face at place `at` holds
     /// it: what a test of a droppable publish that finds one face's send under way runs beside one.
     #[cfg(all(
