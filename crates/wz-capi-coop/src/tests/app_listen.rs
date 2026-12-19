@@ -1397,15 +1397,15 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// A group seated while the program's batch window is open takes the window, as a link brought
-    /// up then does: two small puts made after it is joined leave as one datagram, at the flush. So
-    /// does a join again after the group was lost, and after the window is stopped a join leaves
-    /// each put as a datagram of its own (the CONTROL). Turned red by a join seated with the window
-    /// not read (`Session::open_group_window`), where each put leaves as it is made, and by a stop
-    /// a group not seated yet takes nothing of and opens all the same.
+    /// A join of a group made while the program's batch window stands holds no window, as
+    /// zenoh-pico's transport opened again holds none: each put on it leaves as it is made, none of
+    /// them lost, on the group's first join and on a join again after the group was lost. The
+    /// program's next start opens the join's window, where two puts leave as one datagram at the
+    /// flush (the CONTROL). Turned red by a join that takes the window the program opened before it,
+    /// where the puts wait for a flush, and by a start that opens nothing on a join made after one.
     #[cfg(feature = "group")]
     #[test]
-    fn a_group_seated_in_an_open_batch_window_takes_the_window() {
+    fn a_group_joined_in_an_open_batch_window_holds_none_until_the_next_start() {
         use wz_capi_port::{BatchStep, WireKey};
         use wz_session_core::locality::Locality;
         use wz_session_core::publish_options::PublishOptions;
@@ -1459,26 +1459,24 @@ mod under_way {
             put_two();
             assert_eq!(
                 asked.sends_on(group),
-                before,
-                "{join}: the window holds both"
+                before + 2,
+                "{join}: each put leaves as it is made"
+            );
+            assert_eq!(engine.batch_all(BatchStep::Start), 1, "{join}");
+            put_two();
+            assert_eq!(
+                asked.sends_on(group),
+                before + 2,
+                "CONTROL: {join}: the window started on it holds both"
             );
             assert_eq!(engine.batch_all(BatchStep::Flush), 1, "{join}");
-            assert_eq!(asked.sends_on(group), before + 1, "{join}: one datagram");
+            assert_eq!(
+                asked.sends_on(group),
+                before + 3,
+                "CONTROL: {join}: one datagram"
+            );
             lose(group);
         }
-        assert_eq!(
-            engine.batch_all(BatchStep::Stop),
-            0,
-            "the group is not seated yet"
-        );
-        let group = seat();
-        let before = asked.sends_on(group);
-        put_two();
-        assert_eq!(
-            asked.sends_on(group),
-            before + 2,
-            "CONTROL: each put leaves by itself"
-        );
         drop(engine);
         transport.release_drive(word);
     }

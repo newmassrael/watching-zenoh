@@ -11103,24 +11103,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 asks = after.is_some() && group.owes_asks();
             }
         }
-        #[cfg(not(wz_place_waits))]
-        if opened {
-            let key = PlaceKey::under(state);
-            let _ = super::group::GroupRowPlace::try_tx(
-                face,
-                key,
-                super::group::LendTx::new(&mut |tx| self.open_group_window(tx)),
-            );
-        }
         let gets_ended = self.ended_gets(state);
         drop(held);
         #[cfg(wz_place_waits)]
-        {
-            if let Some(tx) = row.as_mut().filter(|_| opened).and_then(|hold| hold.tx()) {
-                self.open_group_window(tx);
-            }
-            drop(row);
-        }
+        drop(row);
         if ended {
             self.leave_group_row(face, slot);
             self.end_gets(gets_ended);
@@ -11405,18 +11391,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reached = reached.saturating_add(1);
         }
         reached
-    }
-
-    /// Open the program's batch window on the group's send part `tx` of a join just seated, where
-    /// the program holds one open (`Session::batching`), as a link brought up takes it
-    /// (`DirectIo::bring_up`). Read with the row's send place held, which a step of the window
-    /// takes after it writes the window: a step before this hold is read here, and one after it
-    /// finds the part in the place.
-    #[cfg(feature = "group")]
-    fn open_group_window(&self, tx: &GroupTxOf<L, C>) {
-        if self.batching.load(Ordering::SeqCst) {
-            tx.batch(BatchStep::Start);
-        }
     }
 
     /// One step of the group's session in `face`'s row, `slot` its read slot, which the read

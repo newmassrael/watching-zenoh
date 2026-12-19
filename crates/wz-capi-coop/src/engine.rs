@@ -23963,9 +23963,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
-    /// link's is. Where each face keeps its own send place, a face's window takes the step under a
-    /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
-    /// another face.
+    /// link's is. A join of a group made while a window stands opens none, as zenoh-pico's
+    /// transport opened again holds none
+    /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+    /// `ztm->_common._batch_state = _Z_BATCHING_IDLE;`): what is sent on it leaves as it is made
+    /// until the program starts a window again. Where each face keeps its own send place, a face's
+    /// window takes the step under a hold of that face's place alone, as a put's leg is sent, so a
+    /// step waits behind no send on another face.
     pub fn batch_all(&self, step: BatchStep) -> usize {
         self.batch_step(step).took
     }
