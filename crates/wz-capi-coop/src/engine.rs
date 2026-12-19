@@ -2751,7 +2751,13 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
 /// groups' tables, and the admission's rows, the entropy's cell and the engine's own allocation
 /// where the tables take their memory on use). A build that takes none of them of the heap at its
 /// open refuses none this way.
-#[cfg(any(wz_on_use, test, feature = "udp-listen", feature = "group"))]
+#[cfg(any(
+    wz_on_use,
+    test,
+    feature = "udp-listen",
+    feature = "group",
+    feature = "app-transport"
+))]
 #[inline(always)]
 pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
     ArenaRefused::NoMemory { bytes }
@@ -10890,6 +10896,10 @@ pub(crate) struct OpenHolds {
     /// (`ArenaPlan::lay_program_queues`): links over a transport the program supplies.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     pub(crate) program_queues: bool,
+    /// The layout of the one wake the session's links park on, whose place the arena then holds
+    /// (`ArenaPlan::lay_links_wake`): links over a transport the program supplies make one.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(crate) links_wake: core::alloc::Layout,
 }
 
 /// What an open lays its plan out from (`lend_session`): a region whose every row was laid out
@@ -11018,6 +11028,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_face_rows(holds.face_row);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(holds.program_queues);
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_links_wake(holds.links_wake);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -14694,6 +14706,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
         let holds = OpenHolds {
             program_queues: <S as SessionLinks<LinkCount>>::PROGRAM_QUEUES,
+            links_wake: <S as SessionLinks<LinkCount>>::WAKE_LAYOUT,
             ..holds
         };
         #[cfg(not(feature = "lookup-walk"))]
@@ -14806,6 +14819,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // region is laid out for (`Self::open_region_over`).
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             program_queues: false,
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            links_wake: <L as SessionLinks<LinkCount>>::WAKE_LAYOUT,
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
             // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
@@ -15201,24 +15216,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
-        // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
-        // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
-        // (a port of the session's own) wakes the waits the reader waits on.
-        let waits = links.waits();
-        // What the stack's waits keep for each handle the session's links may hold at once, kept
-        // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
-        // wait.
-        waits
-            .hold_links(planned.handles)
-            .map_err(|refused| match refused {
-                wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
-                    OpenError::from(ArenaRefused::NoMemory { bytes })
-                }
-                #[cfg(windows)]
-                wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
-                    OpenError::NoWait { code }
-                }
-            })?;
         // The link admission, over a row for each link the plan holds buffers for, which the lend
         // hands it (`LinkBookRows`): a link the session takes after its open is admitted in place. A
         // link taken off a port supersedes the ones its node held that the session's
@@ -15249,6 +15246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait_rows,
             #[cfg(feature = "connectivity")]
             watchers,
+            waits,
         } = lend_session::<L, C, Abi>(
             &mut links,
             &from,
@@ -15262,6 +15260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups: (planned.group_rows, member_keys),
                 tables,
                 clock: &clock,
+                handles: planned.handles,
             },
             #[cfg(feature = "link-admission")]
             admit,

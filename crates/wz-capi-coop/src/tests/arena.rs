@@ -3319,6 +3319,9 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     // Links over a program's transport, which keep their queues in a table of the arena.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(true);
+    // Their one wake, a place of the arena too.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    plan.lay_links_wake(core::alloc::Layout::new::<[u64; 8]>());
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     // A table's record is read off its entries' row, which the count counts alone.

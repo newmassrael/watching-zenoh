@@ -144,9 +144,11 @@ use wait_turns as wait;
 #[cfg(any(unix, windows))]
 mod wait_parked {
     use crate::atomic::{AtomicBool, Ordering};
-    use alloc::sync::Arc;
-    use alloc::task::Wake;
-    use core::task::Waker;
+    use crate::kept::Shared;
+    use crate::session_drive::WakePlace;
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+    use core::task::{RawWaker, RawWakerVTable, Waker};
     use core::time::Duration;
 
     use wz_host_sync::{Condvar, Mutex, MutexGuard};
@@ -161,28 +163,18 @@ mod wait_parked {
         beside: Mutex<Option<Waker>>,
     }
 
-    /// The stack's wake ([`Waits::stack_waker`]): it marks itself woken before it wakes the
-    /// link's waiters, so a wait that begins after the wake still finds it, as a descriptor
-    /// stays readable until it is read.
-    struct StackWoken(Arc<LinkWake>);
-
-    impl Wake for StackWoken {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
+    impl LinkWake {
+        fn new() -> Self {
+            Self {
+                wakes: Mutex::new(0),
+                changed: Condvar::new(),
+                woken: AtomicBool::new(false),
+                beside: Mutex::new(None),
+            }
         }
 
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.0.woken.store(true, Ordering::Release);
-            Wake::wake_by_ref(&self.0);
-        }
-    }
-
-    impl Wake for LinkWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
+        /// Wake every waiter, and the wake beside these.
+        fn wake(&self) {
             let mut wakes = lock(&self.wakes);
             *wakes = wakes.wrapping_add(1);
             drop(wakes);
@@ -191,6 +183,93 @@ mod wait_parked {
                 beside.wake_by_ref();
             }
         }
+
+        /// The stack's wake ([`Waits::stack_waker`]): marked woken before the waiters are woken,
+        /// so a wait that begins after the wake still finds it, as a descriptor stays readable until
+        /// it is read.
+        fn stack_wake(&self) {
+            self.woken.store(true, Ordering::Release);
+            self.wake();
+        }
+    }
+
+    /// The wakers of a wake: each holds a count of it, as `Arc`'s waker holds its value, so a
+    /// waker the program keeps past the session keeps the wake and the memory it lies in. The
+    /// links' waker wakes the waiters; the stack's marks the wake woken first.
+    const LINK: RawWakerVTable =
+        RawWakerVTable::new(clone_link, wake_link, wake_link_by_ref, let_go);
+    const STACK: RawWakerVTable =
+        RawWakerVTable::new(clone_stack, wake_stack, wake_stack_by_ref, let_go);
+
+    /// A waker of `wake` that runs `table`, holding a count of its own.
+    fn waker_of(wake: &Shared<LinkWake>, table: &'static RawWakerVTable) -> Waker {
+        let at = Shared::into_raw(wake.clone())
+            .as_ptr()
+            .cast_const()
+            .cast::<()>();
+        // SAFETY: the word is a wake's place with a count of it handed over, which each function
+        // of the table reads as such and gives back once.
+        unsafe { Waker::from_raw(RawWaker::new(at, table)) }
+    }
+
+    /// The wake a waker's word names.
+    ///
+    /// # Safety
+    /// `at` is a word [`waker_of`] made, whose count is still held.
+    unsafe fn wake_at(at: *const ()) -> NonNull<LinkWake> {
+        // SAFETY: the caller's: the word is a wake's place, which is not null.
+        unsafe { NonNull::new_unchecked(at.cast_mut().cast::<LinkWake>()) }
+    }
+
+    /// Another count of the wake at `at`, as a word of `table`.
+    ///
+    /// # Safety
+    /// As [`wake_at`]'s.
+    unsafe fn another(at: *const (), table: &'static RawWakerVTable) -> RawWaker {
+        // SAFETY: the caller's: the waker being cloned holds a count for this call.
+        let held = unsafe { Shared::another_of(wake_at(at)) };
+        RawWaker::new(Shared::into_raw(held).as_ptr().cast_const().cast(), table)
+    }
+
+    unsafe fn clone_link(at: *const ()) -> RawWaker {
+        // SAFETY: the table's caller hands a word of this table.
+        unsafe { another(at, &LINK) }
+    }
+
+    unsafe fn clone_stack(at: *const ()) -> RawWaker {
+        // SAFETY: as `clone_link`'s.
+        unsafe { another(at, &STACK) }
+    }
+
+    unsafe fn wake_link_by_ref(at: *const ()) {
+        // SAFETY: the waker's count holds the wake for this call.
+        unsafe { wake_at(at).as_ref() }.wake();
+    }
+
+    unsafe fn wake_stack_by_ref(at: *const ()) {
+        // SAFETY: as `wake_link_by_ref`'s.
+        unsafe { wake_at(at).as_ref() }.stack_wake();
+    }
+
+    unsafe fn wake_link(at: *const ()) {
+        // SAFETY: the waker is consumed: woken under its count, then the count given back.
+        unsafe {
+            wake_link_by_ref(at);
+            let_go(at);
+        }
+    }
+
+    unsafe fn wake_stack(at: *const ()) {
+        // SAFETY: as `wake_link`'s.
+        unsafe {
+            wake_stack_by_ref(at);
+            let_go(at);
+        }
+    }
+
+    unsafe fn let_go(at: *const ()) {
+        // SAFETY: the waker's count, handed out by `waker_of` or `another`, is taken back once.
+        drop(unsafe { Shared::from_raw(wake_at(at)) });
     }
 
     /// The lock, taken as a panic left it: a count has no state a panic can leave half made.
@@ -245,39 +324,82 @@ mod wait_parked {
         }
     }
 
-    /// The waits of one link: its wake and the waker made of it, once, when the link is opened.
-    /// A clone is a second reference to the same wake, for a wait on the link made from outside
-    /// the loop that owns it.
+    /// The waits of the links: their wake, made once in the place the session lends it
+    /// ([`Self::lend`]), and the waker made of it. A clone is a second reference to the same wake,
+    /// for a wait on a link made from outside the loop that owns it. Waits that were lent no wake
+    /// park on none: each wait looks once and returns, as an image's waits do.
     #[derive(Clone)]
     pub(super) struct Waits {
-        wake: Arc<LinkWake>,
-        waker: Waker,
+        wake: Option<Lent>,
         /// The session's clock every bounded wait counts on, when it is one the program moves.
         /// Held here and not in the wake: the clock's watch holds the wake's waker.
         clock: Option<super::SharedClock>,
     }
 
+    /// A wake lent, and the waker every wait on it hands the program's calls.
+    #[derive(Clone)]
+    struct Lent {
+        wake: Shared<LinkWake>,
+        waker: Waker,
+    }
+
     impl Waits {
-        /// The waits of a new link, sharing one wake.
-        pub(super) fn new() -> Self {
-            let wake = Arc::new(LinkWake {
-                wakes: Mutex::new(0),
-                changed: Condvar::new(),
-                woken: AtomicBool::new(false),
-                beside: Mutex::new(None),
-            });
-            let waker = Waker::from(Arc::clone(&wake));
+        /// The place a wake takes ([`Self::lend`]).
+        pub(super) const LAYOUT: Layout = Shared::<LinkWake>::layout();
+
+        /// The waits of new links, which have no wake until one is lent them.
+        pub(super) const fn new() -> Self {
             Self {
-                wake,
-                waker,
+                wake: None,
                 clock: None,
             }
+        }
+
+        /// The waits of new links, with a wake of the heap: the waits of links no session lends a
+        /// wake, as an `Arc` would make it, a heap with no room for it ending the program.
+        pub(super) fn heap() -> Self {
+            let mut waits = Self::new();
+            // SAFETY: the heap's place is the waits' own.
+            if unsafe { waits.lend(WakePlace::Heap) }.is_err() {
+                alloc::alloc::handle_alloc_error(Self::LAYOUT);
+            }
+            waits
+        }
+
+        /// Make the wake in `place`, which the waits and each clone made of them from now on wait
+        /// on, its moves of the session's clock among what wakes it. `Err` with the bytes the
+        /// wake takes when the heap has no room for it, the waits as they were.
+        ///
+        /// # Safety
+        /// A place `WakePlace::At` names is aligned and valid for writes of [`Self::LAYOUT`],
+        /// and used by nothing else while a count of its memory is held.
+        pub(super) unsafe fn lend(&mut self, place: WakePlace) -> Result<(), usize> {
+            let wake = match place {
+                // SAFETY: the caller's.
+                WakePlace::At { at, memory } => unsafe {
+                    Shared::placed(at, LinkWake::new(), &memory)
+                },
+                // Waits that have a wake keep it where the session has no place for one: a second
+                // of the heap would be the same wake.
+                WakePlace::Heap if self.wake.is_some() => return Ok(()),
+                WakePlace::Heap => {
+                    Shared::try_boxed(LinkWake::new()).map_err(|_| Self::LAYOUT.size())?
+                }
+            };
+            let waker = waker_of(&wake, &LINK);
+            if let Some(clock) = &self.clock {
+                clock.watch_moves(waker.clone());
+            }
+            self.wake = Some(Lent { wake, waker });
+            Ok(())
         }
 
         /// Count every bounded wait on these, and on each clone made of them from now on, on
         /// `clock`, the session's, whose every move wakes them.
         pub(super) fn count_on(&mut self, clock: super::SharedClock) {
-            clock.watch_moves(self.waker.clone());
+            if let Some(lent) = &self.wake {
+                clock.watch_moves(lent.waker.clone());
+            }
             self.clock = Some(clock);
         }
     }
@@ -286,49 +408,55 @@ mod wait_parked {
         /// The stack's wake of these: a waker of its own, made when asked, that ends a wait on
         /// them from any thread, and is taken by the wait that finds it ([`Self::take_woken`]).
         pub(super) fn stack_waker(&self) -> Option<Waker> {
-            Some(Waker::from(Arc::new(StackWoken(Arc::clone(&self.wake)))))
+            self.wake.as_ref().map(|lent| waker_of(&lent.wake, &STACK))
         }
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
-            self.wake.woken.swap(false, Ordering::AcqRel)
+            self.wake
+                .as_ref()
+                .is_some_and(|lent| lent.wake.woken.swap(false, Ordering::AcqRel))
         }
 
         /// The waker every wait on these hands the program's calls.
         pub(super) fn waker(&self) -> Option<&Waker> {
-            Some(&self.waker)
+            self.wake.as_ref().map(|lent| &lent.waker)
         }
 
         /// Wake `waker` as well at every wake of these from now on, in place of any named before.
         pub(super) fn wake_beside(&self, waker: &Waker) -> bool {
-            *self.wake.beside.lock() = Some(waker.clone());
+            let Some(lent) = &self.wake else {
+                return false;
+            };
+            *lent.wake.beside.lock() = Some(waker.clone());
             true
         }
 
-        /// How many wakes the link has had: read before a look is made, so a wake that comes between
-        /// its answer and the wait ends the wait at once.
-        fn seen(&self) -> u64 {
-            *lock(&self.wake.wakes)
-        }
-
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
-        /// it the waker the program's calls wake the link's waiters by.
+        /// it the waker the program's calls wake the link's waiters by. Waits lent no wake look
+        /// once.
         pub(super) fn wait_while(&self, timeout_ms: u64, look: &mut dyn super::Look) {
+            let Some(lent) = &self.wake else {
+                let _ = look.pending(None);
+                return;
+            };
             // A wait of no time is a look: it makes no deadline and reads no clock.
             if timeout_ms == 0 {
-                let _ = look.pending(Some(&self.waker));
+                let _ = look.pending(Some(&lent.waker));
                 return;
             }
             let deadline = Deadline::after_ms(self.clock.as_ref(), timeout_ms);
             loop {
-                let seen = self.seen();
-                if !look.pending(Some(&self.waker)) {
+                // The wakes counted before the look, so a wake between its answer and the wait
+                // ends the wait at once.
+                let seen = *lock(&lent.wake.wakes);
+                if !look.pending(Some(&lent.waker)) {
                     return;
                 }
                 let Some(left) = deadline.left() else {
                     return;
                 };
-                wait_past(&self.wake.changed, lock(&self.wake.wakes), seen, left);
+                wait_past(&lent.wake.changed, lock(&lent.wake.wakes), seen, left);
             }
         }
     }
@@ -349,6 +477,25 @@ mod wait_turns {
         /// The waits of a new link: nothing to make.
         pub(super) const fn new() -> Self {
             Self
+        }
+
+        /// No place: an image's waits make no wake.
+        pub(super) const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+
+        /// The waits of new links: nothing to make.
+        pub(super) const fn heap() -> Self {
+            Self
+        }
+
+        /// Nothing to make: an image's waits park on no wake.
+        ///
+        /// # Safety
+        /// None: the place is not written.
+        pub(super) unsafe fn lend(
+            &mut self,
+            _place: crate::session_drive::WakePlace,
+        ) -> Result<(), usize> {
+            Ok(())
         }
 
         /// Nothing to count: an image's wait is bounded by its turns, never by a clock.
@@ -915,6 +1062,15 @@ pub struct AppWaits {
 impl AppWaits {
     /// The waits of the links of `transport`, with a wake of their own.
     pub fn new(transport: Arc<AppTransport>) -> Self {
+        Self {
+            transport,
+            wake: wait::Waits::heap(),
+        }
+    }
+
+    /// The waits of the links of `transport`, whose wake the session lends them at its open
+    /// (`SessionLinks::lend_wake`).
+    fn unwoken(transport: Arc<AppTransport>) -> Self {
         Self {
             transport,
             wake: wait::Waits::new(),
@@ -1749,7 +1905,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             owner_waits,
             clock,
         } = making;
-        let mut waits = AppWaits::new(Arc::clone(&transport.transport));
+        let mut waits = AppWaits::unwoken(Arc::clone(&transport.transport));
         if let Some(clock) = clock {
             waits.wake.count_on(clock);
         }
@@ -1963,6 +2119,14 @@ where
         self.rows = self.transport.lend_rows(queues);
     }
 
+    // The links' one wake, which every link they open and every waiter on them waits on.
+    const WAKE_LAYOUT: core::alloc::Layout = wait::Waits::LAYOUT;
+
+    unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
+        // SAFETY: the caller's, which is the waits' own.
+        unsafe { self.waits.wake.lend(place) }
+    }
+
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
     const LINK_CELL_BYTES: usize = CellRc::<BodyOf<N, P>>::cell_bytes();
 
@@ -2109,7 +2273,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::session_drive::HeldDial;
+    use crate::session_drive::{HeldDial, WakePlace};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
@@ -3397,7 +3561,7 @@ mod tests {
         }) else {
             panic!("the accepted source waits on the listener");
         };
-        let held = Held::accepted(&transport, &wait::Waits::new(), handle);
+        let held = Held::accepted(&transport, &wait::Waits::heap(), handle);
         let socket = AppDatagramSocket {
             held,
             peer,
@@ -3756,7 +3920,7 @@ mod tests {
     #[test]
     fn a_look_reads_no_clock() {
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut asked = 0;
         waits.wait_while(0, &mut |_: Option<&core::task::Waker>| {
@@ -3785,7 +3949,7 @@ mod tests {
         // The looks after which a wait still going has missed its bound.
         const STALL: usize = 64;
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         assert!(
             until.moves.lock().is_some(),
@@ -3823,7 +3987,7 @@ mod tests {
     fn a_wait_on_the_sessions_clock_standing_still_ends_only_on_what_it_waits_for() {
         const WAKES: usize = 16;
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut looks = 0;
         waits.wait_while(1, &mut |_: Option<&core::task::Waker>| {
@@ -3904,7 +4068,7 @@ mod tests {
             .counted_on(Arc::clone(&until) as SharedClock);
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
-        let made = unsafe {
+        let mut made = unsafe {
             <AppLinks>::make_in(
                 NonNull::from(&mut place).cast(),
                 session(&transport, 64),
@@ -3916,6 +4080,9 @@ mod tests {
             );
             place.assume_init()
         };
+        // The wake a session lends links made where they lie at its open.
+        // SAFETY: the heap's place is the links' own.
+        assert_eq!(unsafe { made.lend_wake(WakePlace::Heap) }, Ok(()));
         assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
         assert_eq!(made.datagram_rx, built.datagram_rx);
         assert!(made.place.owner_waits && built.place.owner_waits);
@@ -3961,6 +4128,79 @@ mod tests {
         };
         assert_eq!(made.datagram_rx, 1, "a buffer is at least one byte");
         assert!(!made.place.owner_waits && !fresh.place.owner_waits);
+    }
+
+    /// The count of the memory a test lends a wake in: how many holders it has, read by the last
+    /// run of none (the memory is the test's).
+    #[cfg(any(unix, windows))]
+    unsafe fn memory_kept(_memory: NonNull<crate::kept::Kept>) {}
+
+    /// Links made where they lie park on no wake until the session lends them one, and a wake lent
+    /// at a place of the session's image lies there, its wakers and the waits each holding a count
+    /// of the image's memory: a waker the program keeps past the links keeps the memory, and the
+    /// last one gives it back. Turned red by links made with a wake of their own (the heap's,
+    /// `AppWaits::new`), by a lent wake made elsewhere than its place, or by a waker that holds no
+    /// count of it.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_wait_on_the_wake_the_session_lends() {
+        let transport = Arc::new(AppTransport::new(
+            Box::new(HostLock::new()),
+            Box::new(Unanswered),
+        ));
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let mut made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: 0,
+                    owner_waits: false,
+                    clock: None,
+                },
+            );
+            place.assume_init()
+        };
+        assert!(made.waits.wake.waker().is_none(), "no wake before the lend");
+        assert!(made.waits.wake.stack_waker().is_none());
+        let memory = NonNull::from(Box::leak(Box::new(crate::kept::Kept::new(memory_kept))));
+        // SAFETY: the count of one holder made just above is the test's, handed over once.
+        let hold = unsafe { crate::kept::KeptHold::of(memory) };
+        let holders = || {
+            // SAFETY: the test leaks the memory's count, so its place stands.
+            unsafe { memory.as_ref() }.holders()
+        };
+        let mut room = core::mem::MaybeUninit::<[u64; 32]>::uninit();
+        const { assert!(wait::Waits::LAYOUT.size() <= core::mem::size_of::<[u64; 32]>()) };
+        const { assert!(wait::Waits::LAYOUT.align() <= core::mem::align_of::<[u64; 32]>()) };
+        let at = NonNull::from(&mut room).cast::<u8>();
+        // SAFETY: the room is aligned and large enough for the wake, the test's alone, and stands
+        // past every holder of the wake, dropped below before it.
+        let lent = unsafe {
+            made.lend_wake(WakePlace::At {
+                at,
+                memory: hold.clone(),
+            })
+        };
+        assert_eq!(lent, Ok(()));
+        let waker = made.waits.wake.waker().expect("the lent wake").clone();
+        let range = at.as_ptr() as usize..at.as_ptr() as usize + wait::Waits::LAYOUT.size();
+        assert!(
+            range.contains(&(waker.data() as usize)),
+            "the wake lies in its place"
+        );
+        assert_eq!(holders(), 2, "the wake holds a count of the memory");
+        let stack = made.waits.wake.stack_waker().expect("the stack's waker");
+        assert!(!made.waits.wake.take_woken());
+        stack.wake_by_ref();
+        assert!(made.waits.wake.take_woken(), "the stack's waker marks it");
+        drop(stack);
+        drop(made);
+        assert_eq!(holders(), 2, "a waker kept past the links keeps the wake");
+        waker.wake();
+        assert_eq!(holders(), 1, "the last waker gives the memory's count back");
+        drop(hold);
     }
 
     /// The links open each link held by its session's sink, the one owner, and read by its pump
@@ -4596,7 +4836,7 @@ mod tests {
             check(|| {
                 use core::task::Waker;
 
-                let waits = wait::Waits::new();
+                let waits = wait::Waits::heap();
                 let ready = AtomicBool::new(false);
                 let held: wz_host_sync::Mutex<Option<Waker>> = wz_host_sync::Mutex::new(None);
                 let waited = spent_ms(|| {

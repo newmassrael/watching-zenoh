@@ -142,6 +142,27 @@ impl<K: SessionWake + 'static> alloc::task::Wake for Counted<K> {
     }
 }
 
+/// The place that holds a value of the layout `a` or of `b`: the longer of the two, at the
+/// stricter alignment.
+#[cfg(feature = "app-link")]
+const fn wider(a: core::alloc::Layout, b: core::alloc::Layout) -> core::alloc::Layout {
+    let size = if a.size() > b.size() {
+        a.size()
+    } else {
+        b.size()
+    };
+    let align = if a.align() > b.align() {
+        a.align()
+    } else {
+        b.align()
+    };
+    match core::alloc::Layout::from_size_align(size, align) {
+        Ok(layout) => layout,
+        // Each is a layout, so the longer one padded to the stricter of two powers of two is too.
+        Err(_) => panic!("the wider of two layouts is a layout"),
+    }
+}
+
 /// The session's wake of `counted`: named as its stack names it, written through a waker that
 /// holds it.
 fn session_wake<K: SessionWake + 'static>(counted: &Arc<Counted<K>>) -> StackWake {
@@ -152,12 +173,15 @@ fn session_wake<K: SessionWake + 'static>(counted: &Arc<Counted<K>>) -> StackWak
 }
 
 /// The session's wake of a stack's `wake`, every wake of which writes: no wait over it tells its
-/// end.
+/// end. A wake whose waker owns what it wakes is held as it is; one whose waker counts nothing is
+/// held under a count of its own.
 fn every_wake<K: SessionWake + 'static>(wake: K) -> StackWake {
-    session_wake(&Arc::new(Counted {
-        wake,
-        written: None,
-    }))
+    wake.into_owning().unwrap_or_else(|wake| {
+        session_wake(&Arc::new(Counted {
+            wake,
+            written: None,
+        }))
+    })
 }
 
 /// The waits of [`EitherLinks`], one body for whichever stacks the session holds: the system's,
@@ -751,6 +775,33 @@ where
         }
     }
 
+    // The place holds the wake of either stack; over both, the stack whose wake is the larger
+    // takes it, and the other one its own of the heap, where it makes one.
+    #[cfg(feature = "app-link")]
+    const WAKE_LAYOUT: core::alloc::Layout = wider(A::WAKE_LAYOUT, B::WAKE_LAYOUT);
+
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
+        // SAFETY: the caller's, for the stack the place goes to.
+        unsafe {
+            match self {
+                Self::Left(links) => links.lend_wake(place),
+                Self::Right(links) => links.lend_wake(place),
+                #[cfg(feature = "link-settings")]
+                Self::Both(both) => {
+                    if A::WAKE_LAYOUT.size() > B::WAKE_LAYOUT.size() {
+                        both.system.lend_wake(place)?;
+                        both.program
+                            .lend_wake(crate::session_drive::WakePlace::Heap)
+                    } else {
+                        both.program.lend_wake(place)?;
+                        both.system.lend_wake(crate::session_drive::WakePlace::Heap)
+                    }
+                }
+            }
+        }
+    }
+
     // Both stacks take their links' buffers from the one session's tables.
     fn lend_buffers(&mut self, tables: N::Buffers) {
         match self {
@@ -1208,6 +1259,21 @@ mod tests {
     /// waits: a socket with the system's, a link of the program's with the program's. Turned red
     /// by joined waits that leave `attach` to the provided form, which registers nothing, or that
     /// route a link to the other stack.
+    /// The place of either stack's wake holds the longer of the two at the stricter alignment,
+    /// whichever stack is named first. Turned red by a place of one stack's layout alone.
+    #[cfg(feature = "app-link")]
+    #[test]
+    fn the_wake_of_either_stack_takes_the_wider_place() {
+        use core::alloc::Layout;
+        let wide = wider(Layout::new::<[u8; 24]>(), Layout::new::<u64>());
+        assert_eq!(
+            (wide.size(), wide.align()),
+            (24, core::mem::align_of::<u64>())
+        );
+        assert_eq!(wider(Layout::new::<u64>(), Layout::new::<[u8; 24]>()), wide);
+        assert_eq!(wider(Layout::new::<()>(), Layout::new::<()>()).size(), 0);
+    }
+
     #[test]
     fn either_stacks_waits_register_a_link_with_the_chosen_side() {
         use core::sync::atomic::Ordering;
@@ -1939,6 +2005,19 @@ mod tests {
             assert_eq!(wake.on(), WAKE);
             wake.wake();
             assert_eq!(program.woken.0.load(SeqCst), 1, "the program's written");
+        }
+
+        /// A wake whose waker owns what it wakes is held as its stack made it, with no count of the
+        /// session's beside it: the waker a session over the program's transport alone holds is the
+        /// program's own. Turned red by such a wake held under a count of its own
+        /// (`every_wake`'s `Counted`), whose waker is another.
+        #[test]
+        fn an_owning_wake_is_held_as_its_stack_made_it() {
+            let program = Asked::default();
+            let made = program.wake().expect("the program's wake");
+            let waits: JoinedWaits<Asked, Asked> = JoinedWaits::program(program);
+            let held = waits.wake().expect("the program's wake");
+            assert!(held.waker.will_wake(&made.waker), "the program's own waker");
         }
     }
 

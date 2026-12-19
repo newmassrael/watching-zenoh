@@ -68,6 +68,7 @@ pub(in crate::engine) fn lend_session<
         groups,
         tables,
         clock,
+        handles,
     } = asks;
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -115,6 +116,12 @@ pub(in crate::engine) fn lend_session<
         state,
         engine: claim,
     } = crate::image::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(memory)?;
+    // The links' one wake, of the heap, as every part of a session whose tables take their memory
+    // on use, lent before the session's waits are taken (`session_waits`).
+    // SAFETY: the heap's place is the links' own.
+    #[cfg(feature = "app-transport")]
+    unsafe { lend_wake(links, wz_runtime_coop::session_drive::WakePlace::Heap) }?;
+    let waits = session_waits(links, handles)?;
     let transport = plan.transport().counted()?;
     // What the open fills or keeps once nothing after it refuses, each taken of the allocator
     // before any part is written where the engine keeps it, so nothing the open makes of the
@@ -355,6 +362,7 @@ pub(in crate::engine) fn lend_session<
         wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
+        waits,
     })
 }
 
