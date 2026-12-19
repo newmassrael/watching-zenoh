@@ -25,8 +25,8 @@ tests;`) is test code, the tests of the module that declares it.
 
 A module that calls the host's C library, a foreign library or the processor's own instructions is
 left out by rule (`ffi`): the interpreter runs none of them. The signs are an extern block
-(`extern "C" { .. }`), a path into `libc`, `windows_sys`, `winapi` or a crate named `*_sys`, an
-assembly macro, a `#[link]` and `core::arch` or `std::arch`; a member named `*-sys` is all of it, and
+(`extern "C" { .. }`), a path into `libc`, `windows_sys`, `winapi`, `libloading` (the host's
+dynamic loader) or a crate named `*_sys`, an assembly macro, a `#[link]` and `core::arch` or `std::arch`; a member named `*-sys` is all of it, and
 so is a procedural macro's library, which cargo builds for the host and the interpreter runs no test
 of. A module of that kind the lane must read anyway (the host's lock, whose futex the interpreter has)
 is a unit written in `scripts/lib/verify_plan.py`, which this file reads as covering what it runs.
@@ -89,7 +89,7 @@ from lane_graph import TomlError, read_toml  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unread modules of unsafe code this tree holds; see "The count".
-UNREAD_CEILING = 122
+UNREAD_CEILING = 121
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
 #: that needs more.
@@ -113,7 +113,7 @@ _MARK = re.compile(
     r"|\b(?:b\"|c\"|(?:r|br|cr)#*\"|b'"
     r"|unsafe\b|extern\b|impl\b|trait\b"
     r"|(?:mod|fn)\b[ \t\r\n]*(?:r#)?(?:[A-Za-z_][A-Za-z0-9_]*)?"
-    r"|(?:libc|windows_sys|winapi)[ \t\r\n]*::|[A-Za-z0-9_]*_sys[ \t\r\n]*::"
+    r"|(?:libc|windows_sys|winapi|libloading)[ \t\r\n]*::|[A-Za-z0-9_]*_sys[ \t\r\n]*::"
     r"|(?:core|std)[ \t\r\n]*::[ \t\r\n]*arch\b"
     r"|(?:global_asm|naked_asm|asm|compile_error)[ \t\r\n]*!)")
 # Inside an attribute: every identifier and every punctuation mark it is made of.
@@ -968,8 +968,8 @@ def selftest() -> int:
 
     # Red if a comment, a string or a character is read as code, or a raw string ends early.
     toks = tokens("unsafe /* b /* mod */ d */ \"e{\" r#\"f\"g\"# 'h' '{' 'a fn  x // mod\n{ libc :: y "
-                  "core::arch std::fs asm ! #[cfg(feature = \"a\")] }")
-    assert toks == ["unsafe", '"e{', '"f"g', "fn", "x", "{", "libc::", "core::arch", "asm!", "#", "[", "cfg", "(",
+                  "libloading::Library core::arch std::fs asm ! #[cfg(feature = \"a\")] }")
+    assert toks == ["unsafe", '"e{', '"f"g', "fn", "x", "{", "libc::", "libloading::", "core::arch", "asm!", "#", "[", "cfg", "(",
                     "feature", "=", '"a', ")", "]", "}"], toks
     cases += 1
 
