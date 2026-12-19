@@ -236,7 +236,7 @@ pub enum InboundRefusal {
     /// carries ([`AppLinkTable::state_datagram_facts`]): nothing was taken.
     FactMissing,
     /// The session the link would be accepted for holds a link in every row it lent the table
-    /// ([`AppLinkTable::lend_rows`]), and takes no storage past them: nothing was taken. A row is
+    /// (`AppLinkTable::lend_rows`), and takes no storage past them: nothing was taken. A row is
     /// free again once a link of the session is closed.
     NoRoom,
 }
@@ -1083,6 +1083,25 @@ impl Link {
             && !self.remainder.is_lent()
     }
 
+    /// Whether a writer may offer the program what the link holds now: the link is open and holds
+    /// bytes, no call of the program's is out on it and no run of them is lent to another writer.
+    fn offerable(&self) -> bool {
+        self.state() == AppLinkState::Open
+            && !self.remainder.is_empty()
+            && self.calls_out == 0
+            && !self.remainder.is_lent()
+    }
+
+    /// Wake the writer's side where what the link holds may be offered now: a waiter that found
+    /// it lent or under a call kept its waker there (`AppLinkTable::owes_program`).
+    fn wake_offerable(&mut self) -> Effects {
+        if !self.offerable() {
+            return Effects::default();
+        }
+        let writer = self.writer.take();
+        self.wake(writer)
+    }
+
     /// A call the table let through on the link ended: a close or a drained left due for it is
     /// the host's to take now.
     fn call_ended(&mut self) -> Effects {
@@ -1276,9 +1295,9 @@ pub struct LinkInterest {
     pub room: bool,
 }
 
-/// A session's lend of storage for the rows of its links ([`AppLinkTable::lend_rows`]): what its
+/// A session's lend of storage for the rows of its links (`AppLinkTable::lend_rows`): what its
 /// links take those rows by ([`AppLinkTable::reserve_lent`]), and what it gives them back by
-/// ([`AppLinkTable::withdraw`]).
+/// (`AppLinkTable::withdraw`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lender(NonZeroU64);
 
@@ -1787,7 +1806,7 @@ impl AppLinkTable {
         }
     }
 
-    /// The rows the table holds in storage sessions lent it ([`Self::lend_rows`]), free and held
+    /// The rows the table holds in storage sessions lent it (`Self::lend_rows`), free and held
     /// alike: none once every lender has withdrawn its own.
     pub fn lent_rows(&self) -> usize {
         self.rows.lent_len()
@@ -1800,7 +1819,7 @@ impl AppLinkTable {
 
     /// Take now the room for every row a session's `links` links and `ports` ports (each
     /// endpoint it listens on, each group it joins) take, told at its open before its links' rows
-    /// are provisioned ([`Self::provision`]), so no link or port it opens later grows the table
+    /// are provisioned (`Self::provision`), so no link or port it opens later grows the table
     /// and moves every row of it. Free rows count toward the room, so a session opened again over
     /// the transport takes no more.
     pub fn count_rows(&mut self, links: usize, ports: usize) {
@@ -1975,7 +1994,7 @@ impl AppLinkTable {
     }
 
     /// [`Self::reserve`] for a link of the session that lent the table rows as `lender`
-    /// ([`Self::lend_rows`]): the link takes a free row of those and nothing of the heap, and
+    /// (`Self::lend_rows`): the link takes a free row of those and nothing of the heap, and
     /// `None`, with nothing taken, when every one of them holds a link. A listener carries no
     /// bytes and takes a row with no storage of its own, as [`Self::reserve`] does; the links the
     /// program accepts on it take the lender's rows.
@@ -2392,12 +2411,25 @@ impl AppLinkTable {
         false
     }
 
-    /// Whether `handle` holds bytes for a program that takes bytes again: it said so, or
-    /// another send was out when they were held. A writer offers them, and no later call of the
-    /// program's announces it.
-    pub fn owes_program(&self, handle: LinkHandle) -> bool {
-        self.link(handle)
-            .is_some_and(|link| link.state() == AppLinkState::Open && !link.remainder.is_empty())
+    /// Whether `handle` holds bytes a writer may offer a program that takes bytes again: it said
+    /// so, or another send was out when they were held. A writer offers them, and no later call of
+    /// the program's announces it. Bytes another writer is offering (a run of them lent) or held
+    /// behind a call out on the link are not owed yet: `waker` is kept for the writer's side, and
+    /// woken when the run comes back or the call ends while they are still held
+    /// ([`Self::give_back_remainder`], [`Self::send_answered`]). A waiter that took them as owed
+    /// would look again and again while its turn holds the writer that gives them back.
+    pub fn owes_program(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> bool {
+        let Some(link) = self.link_mut(handle) else {
+            return false;
+        };
+        if link.state() != AppLinkState::Open || link.remainder.is_empty() {
+            return false;
+        }
+        if link.offerable() {
+            return true;
+        }
+        keep(&mut link.writer, waker);
+        false
     }
 
     /// The next datagram queued on `handle`, lent to `take` where the queue holds it and let go
@@ -2622,6 +2654,7 @@ impl AppLinkTable {
                 }
             }
         };
+        effects.absorb(link.wake_offerable());
         self.free_if_done(handle);
         (step, effects)
     }
@@ -2718,12 +2751,14 @@ impl AppLinkTable {
             return Effects::default();
         };
         let taken = link.remainder.give_back(taken);
+        // Emptied, the link has room again; still holding bytes no writer offers now, it owes them
+        // to the writer that found them lent (`Self::owes_program`).
         let effects =
             if taken > 0 && link.remainder.is_empty() && link.state() == AppLinkState::Open {
                 let writer = link.writer.take();
                 link.wake(writer)
             } else {
-                Effects::default()
+                link.wake_offerable()
             };
         self.free_if_done(handle);
         effects
@@ -2768,7 +2803,8 @@ impl AppLinkTable {
         let Some(link) = self.link_mut(handle) else {
             return Effects::default();
         };
-        let effects = link.call_ended();
+        let mut effects = link.call_ended();
+        effects.absorb(link.wake_offerable());
         self.free_if_done(handle);
         effects
     }
@@ -3054,17 +3090,64 @@ mod tests {
     #[test]
     fn an_open_link_that_holds_bytes_owes_the_program_and_no_other_does() {
         let mut table = AppLinkTable::new();
-        assert!(!table.owes_program(0), "0 names no link");
+        assert!(!table.owes_program(0, None), "0 names no link");
         let link = open_stream(&mut table);
-        assert!(!table.owes_program(link), "nothing held");
+        assert!(!table.owes_program(link, None), "nothing held");
         table
             .hold_remainder(link, b"held")
             .expect("an open link holds a remainder");
-        assert!(table.owes_program(link));
+        assert!(table.owes_program(link, None));
         let _ = table.event(link, ProgramEvent::Closed).expect("open");
         assert_ne!(table.state(link), Some(AppLinkState::Open));
-        assert!(!table.owes_program(link), "a link the program closed");
-        assert!(!table.owes_program(link.wrapping_add(1)), "no such link");
+        assert!(!table.owes_program(link, None), "a link the program closed");
+        assert!(
+            !table.owes_program(link.wrapping_add(1), None),
+            "no such link"
+        );
+    }
+
+    /// Held bytes are owed only while no writer offers them: not while a run of them is lent to
+    /// another writer, nor while a send is out on the link. The waiter that asked then is woken
+    /// when the run comes back with the bytes still held, and when the send ends. Turned red by a
+    /// link that owes bytes lent or under a call (its waiter looks again and again while its turn
+    /// holds the writer), or by a return or an end that wakes no waiter.
+    #[test]
+    fn held_bytes_no_writer_offers_are_owed_and_the_waiter_is_woken_for_them() {
+        let mut table = AppLinkTable::new();
+        let link = open_stream(&mut table);
+        table
+            .hold_remainder(link, b"held")
+            .expect("an open link holds a remainder");
+        let (count, waker) = counter();
+        let _ = table.lend_remainder(link).expect("the front run");
+        assert!(
+            !table.owes_program(link, Some(&waker)),
+            "lent to another writer"
+        );
+        assert_eq!(
+            wakes(&mut table, |table| table.give_back_remainder(link, 0)),
+            1
+        );
+        assert_eq!(
+            count.0.load(Ordering::SeqCst),
+            1,
+            "woken as the run came back"
+        );
+        assert!(table.owes_program(link, Some(&waker)), "offered by no one");
+
+        let SendGate::Go(ticket) = table.begin_send(link, None) else {
+            panic!("an open link lets a send through");
+        };
+        assert!(!table.owes_program(link, Some(&waker)), "a send is out");
+        assert_eq!(
+            wakes(&mut table, |table| {
+                table.send_answered(ticket, 2, ProgramSend::Wrote(2)).1
+            }),
+            1
+        );
+        assert_eq!(count.0.load(Ordering::SeqCst), 2, "woken as the send ended");
+        assert!(table.owes_program(link, None));
+        assert_eq!(held(&table, link), b"held", "CONTROL: still held");
     }
 
     /// The bytes `handle` holds for the program, in order.

@@ -504,10 +504,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// State that write filter `filter` holds none of its entity's writes back, once, when the
     /// entity is declared: each goes to every link, as zenoh's publisher writes whatever its
     /// Interest found, while the filter still asks its Interest and answers its matching status.
-    /// So such an entity writes through its filter ([`SessionApi::publish_filtered`]) and by the
+    /// So such an entity writes through its filter (`SessionApi::publish_filtered`) and by the
     /// plain way the filter's row keeps. Whether the engine will do so: an engine that does not,
     /// which is the provided answer, leaves the filter holding, and its caller writes past it
-    /// ([`SessionApi::publish_on_wire_all`]).
+    /// (`SessionApi::publish_on_wire_all`).
     fn lift_write_filter(&self, filter: FilterId) -> bool {
         let _ = filter;
         false
@@ -959,7 +959,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// negotiated shared memory is sent the buffer's descriptor, any other its bytes, and a
     /// queryable of this session is handed the buffer. The value is `value` under the encoding
     /// `query` states, and not its payload. The provided answer asks with the bytes, which is right
-    /// for an engine with no shared memory, and is what [`Self::publish_shm_on_wire_all`]'s is for
+    /// for an engine with no shared memory, and is what `Self::publish_shm_on_wire_all`'s is for
     /// a publication.
     #[cfg(feature = "transport-shm")]
     fn get_shm_on_wire(

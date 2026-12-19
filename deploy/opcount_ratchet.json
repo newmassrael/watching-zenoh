@@ -1,6 +1,107 @@
 {
   "about": "The instructions per operation the pico C library executes, each held to the least it was read at (scripts/lib/opcount_ratchet.py, written by its --write and never by hand): a row is one operation and the process counted, wz's instructions outside its waits in a scripts/pico-compare.sh opcount run, the commit that run was of and the instrument that read it; none/wait is what one wait costs. A reading above a row past 0.1% or 0.5 instructions is red; one below it becomes the row in deploy/opcount-ratchet/lowered.json, at the next landing; a row goes up only with a reason and the recorded item that owes it.",
   "schema": "wz-opcount-ratchet/1",
-  "cells": {},
-  "instruments": {}
+  "cells": {
+    "put/op": {
+      "ir": 2529.9,
+      "waits": 0.0,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "2000 12000",
+      "instrument": "a125a3805a8d"
+    },
+    "get/op": {
+      "ir": 13141.1,
+      "waits": 1.001,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "400 1200",
+      "instrument": "a125a3805a8d"
+    },
+    "get/peer": {
+      "ir": 11127.7,
+      "waits": 0.999,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "400 1200",
+      "instrument": "a125a3805a8d"
+    },
+    "declare-sub/op": {
+      "ir": 17426.2,
+      "waits": 0.0,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "2000 12000",
+      "instrument": "a125a3805a8d"
+    },
+    "declare-pub/op": {
+      "ir": 13210.3,
+      "waits": 0.0,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "2000 12000",
+      "instrument": "a125a3805a8d"
+    },
+    "declare-qbl/op": {
+      "ir": 18050.3,
+      "waits": 0.0,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "2000 12000",
+      "instrument": "a125a3805a8d"
+    },
+    "declare-recv/op": {
+      "ir": 3270.5,
+      "waits": 0.016,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "16 80",
+      "instrument": "a125a3805a8d"
+    },
+    "open/op": {
+      "ir": 45415.2,
+      "waits": 2.81,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "20 120",
+      "instrument": "a125a3805a8d"
+    },
+    "none/op": {
+      "ir": 155.0,
+      "waits": 0.0,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "2000 12000",
+      "instrument": "a125a3805a8d"
+    },
+    "none/wait": {
+      "ir": 276.37,
+      "waits": 0.0,
+      "commit": "13619cd1a8229b34998d318cd2ca3e63c23db171",
+      "date": "2026-12-19",
+      "counts": "2000 12000",
+      "instrument": "a125a3805a8d"
+    }
+  },
+  "instruments": {
+    "a125a3805a8d": {
+      "bench_api.h": "9644ad3b27ec3a13",
+      "bench_window.h": "a6c89787a6c822af",
+      "cc": "cc (GCC) 13.3.0",
+      "count_sub.c": "da88bc156f7a8044",
+      "form": "pico-client-coop-nostd",
+      "get_link": "get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier; its port the system's)",
+      "get_relay.c": "4cf30c2f0ce8a990",
+      "glibc": "glibc 2.39",
+      "op_probe.c": "c65c731569325f94",
+      "opcount_waits.py": "b5f66f7f48021506",
+      "pico-compare.sh": "fc2327f6f096109a",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+      "separate_threads": "0",
+      "shape": "size=8 seconds=20 guard_ms=1000 window=16",
+      "transport": "tcp",
+      "valgrind": "valgrind-3.22.0",
+      "valgrind_cpuid": "avx2+f16c+rdrand+rdseed"
+    }
+  }
 }

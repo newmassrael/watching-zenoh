@@ -7,7 +7,8 @@ makes of the models of docs/formal, a unit of the lane of its own.
 A unit is what `sce-codegen formal models --manifest <manifest> --list` prints one line for (SCE
 docs/adr/0226; the schema `LIST_SCHEMA` of the pinned SCE): the declaration of the manifest,
 `<manifest file>/declaration`, then each run TLC searches, inductive run, Houdini entry and
-symbolic run (SCE's `units_of`), named `<module>/<unit>` as `--unit` takes it, with its weight,
+symbolic run, and of a judgement of one machine's properties what it says of the machine, each
+guarantee and each invariant (SCE's `units_of`), named `<module>/<unit>` as `--unit` takes it, with its weight,
 the files the judge reads to judge it (the modules of its EXTENDS and INSTANCE closure, those
 imported from another manifest, its configuration, each where the judge read it, with the sha256
 of its content) and its key, under the definition the word `UNIT_KEY_SCHEME` names. Which files
@@ -110,7 +111,7 @@ LIST_SCHEMA = "schemas/sce-formal-unit-list.v1.schema.json"
 #: word of the definition of its key, and its anchored patterns, each matched whole. The selftest
 #: holds them to the pinned file.
 LIST_FIELDS = ("unit", "kind", "weight", "inputs", "key", "scheme", "generator")
-LIST_KINDS = ("declaration", "run", "inductive", "houdini", "symbolic")
+LIST_KINDS = ("declaration", "run", "inductive", "houdini", "symbolic", "machine", "guarantee", "invariant")
 UNIT_KEY_SCHEME = "sce-formal-unit-key.1"
 LIST_PATTERNS = {"unit": "^[^/]+/.+$", "key": "^[0-9a-f]{64}$", "generator": "^([0-9a-f]{64}|unavailable)$",
                  "sha256": "^[0-9a-f]{64}$"}

@@ -366,7 +366,7 @@ impl<T: TxBuf + ?Sized> TxBuf for &mut T {
 
 /// The buffer every body encoder is written against, in a build that lends outbound slots
 /// (`transport-tx-lend`) or has no heap: a mutable borrow of one of the buffers the build writes
-/// a frame into, so one encoder serves a heap vector ([`over_vec`]) and a link's slot alike.
+/// a frame into, so one encoder serves a heap vector (`over_vec`) and a link's slot alike.
 ///
 /// The set is closed: a buffer is handed over by its `From`, and a buffer of a type it does not
 /// name is a compile error where it is handed over. Each write is one match over the set, so the
