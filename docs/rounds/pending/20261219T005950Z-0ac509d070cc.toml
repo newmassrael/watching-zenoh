@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: clippy -D warnings of wz-capi-coop with the features group, tables-on-use and connectivity, tests included, failed with lent_of (tests.rs:288) never used: its one user, mod held_keys, is built only under cfg(not(wz_on_use)). lent_of now carries that same cfg.
+'''
+changes = '''
+crates/wz-capi-coop/src/tests.rs (one cfg line).
+'''
+verification = '''
+Lane: cargo check -p wz-capi-coop --tests --features group,tables-on-use,connectivity rc 0 and cargo check -p wz-capi-coop --tests rc 0. Coordinator: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+None.
+'''
