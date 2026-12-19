@@ -4769,29 +4769,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core.publish_verdicts_at(inputs.verdicts, lock.published());
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         lock.due.leave(core);
-        #[cfg(all(
-            test,
-            feature = "std",
-            feature = "push",
-            feature = "listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "threads"
-        ))]
-        if lock.quiet_due_word() == 0 {
-            let trace = std::backtrace::Backtrace::force_capture().to_string();
-            let frames: std::vec::Vec<&str> = trace
-                .lines()
-                .filter(|line| line.contains("wz_capi_coop::") && !line.contains("let_go"))
-                .take(6)
-                .collect();
-            std::eprintln!(
-                "DEBUGLETGO s={:x} moved={} at {}",
-                lock as *const Session<L, C, Abi> as usize & 0xffff,
-                core.engine.ledger.counts_moved(core.seen()),
-                frames.join(" <- ")
-            );
-        }
         core.engine.let_go_at.set(Some(inputs));
         #[cfg(all(test, feature = "std"))]
         core.engine

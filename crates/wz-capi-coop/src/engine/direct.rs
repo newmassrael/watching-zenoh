@@ -10286,12 +10286,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let found = false;
             #[cfg(feature = "scout-answer")]
             let found = found || own.scouts;
-            #[cfg(all(test, feature = "listen"))]
-            std::eprintln!(
-                "DEBUGEND s={:x} found={found} came={}",
-                self as *const Self as usize & 0xffff,
-                self.session_came(pass.now_us)
-            );
             if found || self.session_came(pass.now_us) {
                 return self.session_turn(
                     own,
@@ -10923,18 +10917,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // read, which reads the ports as that put left them (a port asked, one let sleep). Its
         // stack's timer is read against the instant it is written at, 0, so no clock is read for
         // it.
-        #[cfg(all(test, feature = "threads", feature = "listen"))]
-        let moves_before = core.engine.transport.links.moves();
         let mut head = SeatHead::new();
         core.seat_waits(&mut faces, &mut head, lent, 0);
-        #[cfg(all(test, feature = "threads", feature = "listen"))]
-        if core.engine.transport.links.moves() != moves_before {
-            std::eprintln!(
-                "DEBUGMOVE s={:x} ports_to_ask={} now={now_us}",
-                self as *const Self as usize & 0xffff,
-                core.engine.transport.links.ports_to_ask()
-            );
-        }
         // Where the session's due owes no turn, the wait is bounded by the due its last hold left
         // (`SessionDue`) and the faces', as a read that holds nothing reads them: what moved since
         // with no hold is left to the look after the wait.
@@ -10974,25 +10958,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some((faces.none(), u64::MAX));
         }
         let wait = wz_runtime_coop::faces::head_wait(faces, &head, lent, left_us, 0);
-        #[cfg(all(test, feature = "threads", feature = "listen"))]
-        {
-            let (us, n) = match &wait {
-                IdleWait::Input { us, on, .. } => (Some(*us), on.len()),
-                IdleWait::Sleep(us) => (Some(*us), 0),
-                IdleWait::None => (None, 0),
-            };
-            if us.is_none_or(|us| us == 0) {
-                let core = &held.0;
-                std::eprintln!(
-                    "DEBUGWAIT s={:x} us={us:?} n={n} left_us={left_us} head_most={} settles={settles} bound_us={bound_us} counts_moved={} came={} faces_due={faces_due_us} now={now_us} due_word={:?}",
-                    self as *const Self as usize & 0xffff,
-                    head.most_us(),
-                    core.engine.ledger.counts_moved(core.seen()),
-                    self.session_came(now_us),
-                    self.due.due_us(self.epoch_us)
-                );
-            }
-        }
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
