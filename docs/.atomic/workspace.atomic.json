@@ -12549,6 +12549,21 @@
         "the 12-17 night shows 232 legs red (about 18 compile clusters, about 120 panicking tests), being reproduced on main by cluster",
         "the night change run of 39a89f0b88 has been queued for hours with no runner"
       ]
+    },
+    "Round 6494": {
+      "decision_summary": "Structural replacement NH-coop, step 2 A+C, by deletion: every coop session opens by one form (Session::assemble and open_made_in), endpoint texts handed in only as views. Deleted: the EndpointList trait and its two impls, EndpointTextList and its strings path, OpenSource for a closure, the CoopConfig generic over its endpoint form (endpoints and listen are now counted), CoopConfig::counted and endpoint_text, Session::open, open_with_policy, open_with_key_ids and open_in; Session::listening walks with a callback instead of returning a Vec of strings. Tests open through the test-side Stated (tests/stated.rs). No new library type.",
+      "changes_bullets": [
+        "crates/wz-capi-coop (library +123/-515 lines, tests moved to Stated), crates/wz-capi-pico, crates/wz-capi-c, crates/wz-zenoh, crates/wz-tls-mbedtls tests, the fuzz target, the logic census row; two conflict-free merges of origin/main."
+      ],
+      "verification_bullets": [
+        "Coordinator size-verdict of 50daf9b565 against its one merge base (log sv-nhAC-50da): nostd -192, pdef -64, api -96, ship at or below 0, RAM 0. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. git grep of the deleted names over the six crates: 0. Lane: clippy -D warnings rc 0 of eight wz-capi-coop forms, wz-capi-pico, wz-capi-c, zenoh, wz-tls-mbedtls; tests by name ran=86 passed. tests::arena_host::resident::an_open_over_fresh_pages_leaves_its_links_buffers_unwritten fails on this tip and equally on origin/main 1789d2e3cd, 05ecfa8170 and 4a87edd171 (coordinator, bx cargo test rc 101, same message), so it is not this change's; its owner is the NH-coop lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "NH-coop steps 3 to 5; the resident test red, owned by the NH-coop lane."
+      ]
     }
   },
   "inventory_entries": {
