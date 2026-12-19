@@ -457,7 +457,7 @@ impl PublisherState {
     /// its QoS, its reliability and its destination, the encoding a put is declared with and its
     /// schema where the row keeps one, and what its declaration stated.
     fn options(&self, facts: &FilterFacts, kind: SampleKind) -> PublishOptions<'_> {
-        let opts = facts.options(kind, || {
+        let opts = facts.options(kind, &|| {
             // SAFETY: the row keeps the schema while the filter stands, which it does while the
             // publisher does, whose borrow the options hold.
             self.engine
