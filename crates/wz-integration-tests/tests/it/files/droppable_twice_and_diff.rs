@@ -22,14 +22,15 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_host_test_support::RefusingPort;
+use wz_integration_tests::bounded::{accept_before, BoundedOutput as _, CHILD_RUN_BOUND};
 use wz_integration_tests::common::{
     baked_library_dir, compile_zenoh_c_example, read_captured, wz_capi_c_cdylib,
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
@@ -287,11 +288,14 @@ fn spawn(program: &Path, args: &[String], what: &str) -> (ChildGuard, File) {
 
 /// A relay of one connection to `upstream` that stops reading the dialler's bytes while
 /// `stalled` is set, so the dialler's link has no room once the buffers between them are full.
-fn stalling_relay(upstream: u16, stalled: Arc<AtomicBool>) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the relay");
-    let port = listener.local_addr().expect("the relay's address").port();
+/// Its number is held for as long as the answer is: a redial past the one connection is refused,
+/// not answered by whatever took a number let go.
+fn stalling_relay(upstream: u16, stalled: Arc<AtomicBool>) -> RefusingPort {
+    let held = wz_host_test_support::refusing_port();
+    let listener = held.listen();
     std::thread::spawn(move || {
-        let Ok((dialler, _)) = listener.accept() else {
+        // The dialler is a program the test started, which can die before it dials.
+        let Some(dialler) = accept_before(&listener, Instant::now() + CHILD_RUN_BOUND) else {
             return;
         };
         drop(listener);
@@ -306,7 +310,7 @@ fn stalling_relay(upstream: u16, stalled: Arc<AtomicBool>) -> u16 {
         pump(subscriber, dialler, None);
         let _ = up.join();
     });
-    port
+    held
 }
 
 /// Carry `from`'s bytes to `to` until `from` ends, reading nothing while `stall` is set.
@@ -363,7 +367,7 @@ fn run_arm(publisher: &Path, subscriber: &Path, arm: &str) -> Run {
     let stalled = Arc::new(AtomicBool::new(false));
     let relay = stalling_relay(port, Arc::clone(&stalled));
     let argv = [
-        format!("tcp/127.0.0.1:{relay}"),
+        format!("tcp/127.0.0.1:{}", relay.addr().port()),
         BURST.to_string(),
         PUBLISH_AFTER_MS.to_string(),
     ];
