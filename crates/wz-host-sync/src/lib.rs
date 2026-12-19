@@ -2467,6 +2467,10 @@ mod tests {
         feature = "thread-names"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter names a new thread none, where Linux has it keep its maker's"
+    )]
     fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
         static ROLE: ThreadRole = ThreadRole::new("zext-test");
         let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
@@ -2647,8 +2651,10 @@ mod tests {
             })
         }
 
+        /// The record, named by a pointer to the whole owner: the give-back reaches the owner
+        /// back from it, which a pointer made from the field alone does not reach.
         fn record(&self) -> NonNull<ThreadRecord> {
-            NonNull::from(&self.record)
+            NonNull::from(self).cast::<ThreadRecord>()
         }
 
         /// How many times the give-back ran, and the thread it ran on last.
