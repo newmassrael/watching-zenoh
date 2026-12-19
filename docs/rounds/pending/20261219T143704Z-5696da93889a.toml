@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A wait reads each row's own due (one-drive steps 2a and 2b): the kept timer bounds and the session's kept due are deleted.
+'''
+changes = '''
+wz-capi-coop and wz-runtime-coop: RowsTimers, SessionTimers, walk_dues, timers_due_us, due_bound, settle_timers, bound_came, the row form of wait_due, DueWord::lower_bound (2a), and due_left, LeftDue, left_dues, quiet_dues (2b) deleted; a wait walks the rows' due words and reads own_timers_us. The ticker test a_read_with_no_job_due expects one lock take of a quiet read, which step 1a brought.
+'''
+verification = '''
+size-verdict against merge-base 13619cd1a8, with step 1b (item 3075) in it: nostd -80, pdef -1864, api -1680, ship -1180, RAM +0 in all four; 2a and 2b alone: nostd -48, pdef -1272, api -1056, ship -220. Named tests: listen form 14/15, concurrent-reads form 14/15, group 5/5, read-team form 21/21, ticker 12/12 in three forms after its expectation changed; the one red before that change is red on 13619cd1a8 too. clippy -D warnings rc 0 in seven forms; static gates rc 0. Main 0d886102a7 is merged after that measurement (one conflict, in due_word.rs's documentation); ticker 12/12 and clippy wz-session-core rc 0 on the merge.
+'''
+carry = '''
+A quiet read takes the session lock once since step 1a (it took none before) and 2a walks the rows twice a wait; an instruction count of put and get reads both, and a loss there is repaid by the next step.
+'''
