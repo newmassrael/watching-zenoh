@@ -1527,7 +1527,6 @@
   ],
   "duplicates": [
     {"kind": "fields", "types": ["wz-runtime-coop::owned_session::GatedActions", "wz-session-core::session_slot::SessionSlots"]},
-    {"kind": "fields", "types": ["wz-runtime-tokio::session::queryable::OwnedQueryEvent", "wz-session-core::reply_hold::HeldReply"]},
     {"kind": "name", "types": ["wz-capi-c::advanced::AdvPubState", "wz-capi-pico::advanced::AdvPubState"]},
     {"kind": "name", "types": ["wz-capi-c::drive_mode::DriveThread", "wz-capi-pico::drive_mode::DriveThread"]},
     {"kind": "name", "types": ["wz-capi-c::encoding::EncodingState", "wz-capi-pico::encoding::EncodingState"]},
