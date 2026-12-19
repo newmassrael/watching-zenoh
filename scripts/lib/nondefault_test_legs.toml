@@ -2319,7 +2319,7 @@
 "wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 app-transport" = ""
 "wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 connectivity" = ""
 "wz-capi-coop:tests::group::watched::each_members_departure_is_told_once:7d3386d5 group" = ""
-"wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5" = "wz-capi-coop|hook|tests::group::watched::every_reader_reads_the_members_in_the_order_they_came|"
+"wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5" = "wz-capi-coop|hook|tests::group::watched::every_reader_reads_the_members_in_the_order_of_their_rows|"
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 app-transport" = ""
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 connectivity" = ""
 "wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_they_came:7d3386d5 group" = ""
@@ -3607,7 +3607,7 @@
 
 # The host's `dtls/` sessions (`link-dtls`): a dial and a port of one key meet and carry
 # datagrams, another key is refused, and a key is found for its own endpoint alone.
-"wz-capi-coop:tls::dtls:::0cdc68d1" = "wz-capi-coop|hook|tls::dtls::|"
+"wz-capi-coop:tls::dtls:::0cdc68d1" = "wz-capi-coop|hook|tests::dtls_keys::|"
 "wz-capi-coop:tls::dtls:::0cdc68d1 link-dtls" = ""
 
 # The bounds of a pre-shared key the material holds are the channel's (`link-tls-psk`).
@@ -8074,7 +8074,7 @@
 "wz-session-core:ext_admit:::08f80a50 transport-fragmentation" = ""
 "wz-session-core:ext_admit:::08f80a50 transport-keepalive" = ""
 "wz-session-core:ext_admit:::08f80a50 tx-lend-only" = ""
-"wz-session-core:ext_admit::tests::the_chain_hook:93a632b5" = "wz-session-core|hook|ext_admit::tests::the_chain_hook|"
+"wz-session-core:ext_admit::tests::the_chain_hook:93a632b5" = "wz-session-core|hook|ext_admit::chain::tests::|"
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 codec-declare" = ""
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 codec-frame" = ""
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 rx-control" = ""
@@ -8253,7 +8253,7 @@
 
 # The declarations a node relays, written by the one writer, in a build of `declare-relay` and no
 # declaration plane.
-"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes|"
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_a_peers_record|"
 "wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
 "wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
 

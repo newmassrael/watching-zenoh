@@ -1383,7 +1383,7 @@ mod tests {
                 "dtls/127.0.0.1:7447#root_ca_certificate=/a/ca.pem",
             )]);
             let open = crate::session::open_config(&cfg).unwrap();
-            assert!(tls_files_named(&cfg, &open).is_empty());
+            assert!(tls_files_named(&cfg, &open, false).is_empty());
         }
     }
 

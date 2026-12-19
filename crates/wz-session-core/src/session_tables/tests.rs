@@ -12359,7 +12359,7 @@ fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
         congestion_control: crate::qos::CongestionControl::Block,
         priority: crate::qos::Priority::from_wire(6),
         is_express: true,
-        reliability: crate::sample::Reliability::BestEffort,
+        reliability: crate::reliability::Reliability::BestEffort,
         destination: crate::locality::Locality::Remote,
     };
     let widest = (1 << FilterFacts::ENCODING_BITS) - 1;

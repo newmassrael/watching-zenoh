@@ -355,6 +355,12 @@ fn wait_us_of(wait_ms: WaitMs) -> u64 {
     u64::from(wait_ms).saturating_mul(1000)
 }
 
+/// The shortest wait before a round of dials comes again, in microseconds: the smallest the engine
+/// counts. A first wait of 0, upstream's dial again at once, waits it, as a session's re-dial of no
+/// first wait does: a dial refused at once would otherwise be dialled again in the same turn.
+#[cfg(feature = "link-times")]
+const LEAST_WAIT_US: u64 = 1000;
+
 impl PaceRule {
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`] (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
@@ -419,13 +425,11 @@ impl PaceRule {
     }
 
     /// The wait, in microseconds, after a round of dials that ended with `rounds` rounds before
-    /// it, of an endpoint whose stated waits this rule paces ([`Self::of_endpoint`]). A first wait
-    /// of 0, upstream's dial again at once, waits the smallest wait the engine counts, as a
-    /// session's re-dial of no first wait does: a dial refused at once would otherwise be dialled
-    /// again in the same turn, round after round.
+    /// it, of an endpoint whose stated waits this rule paces ([`Self::of_endpoint`]), no shorter
+    /// than `LEAST_WAIT_US`.
     #[cfg(feature = "link-times")]
     pub fn round_wait_us(self, rounds: u32) -> u64 {
-        wait_us_of(self.wait_after(rounds)).max(1000)
+        wait_us_of(self.wait_after(rounds)).max(LEAST_WAIT_US)
     }
 
     /// The rule of the schedule `policy` states.
@@ -1047,10 +1051,11 @@ impl RoundWait {
     /// own is `session_us`.
     #[cfg(feature = "link-times")]
     fn over(self, session_us: u64) -> u64 {
+        let least_us = self.least_us.max(LEAST_WAIT_US);
         if self.unstated {
-            self.least_us.min(session_us)
+            least_us.min(session_us)
         } else {
-            self.least_us
+            least_us
         }
     }
 
@@ -1075,7 +1080,9 @@ impl LinkData {
     fn leave_row(&mut self) {
         match self.dial_retry.take() {
             Some(pace) => {
-                let wait_us = pace.round_wait_us(self.rounds);
+                // The wait as stated, a 0 kept: the hold reads it as a dial made once
+                // (`RoundWait::states_no_wait`), and the round's wait floors it (`RoundWait::over`).
+                let wait_us = wait_us_of(pace.wait_after(self.rounds));
                 self.round.least_us = self.round.least_us.min(wait_us);
             }
             None => self.round.unstated = true,
@@ -4181,11 +4188,12 @@ mod tests {
         let link = made(&mut slot, times, 2);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
         link.bound_dial(LifeTimes {
-            handshake_ms: None,
-            retry: Some(crate::link_settings::LinkRetry {
-                first_ms: 0,
-                most_ms: 0,
-            }),
+            retry: crate::link_settings::RetryStated {
+                first_ms: Some(0),
+                most_ms: Some(0),
+                factor_bits: None,
+            },
+            ..LifeTimes::default()
         });
         assert_eq!(
             link.input(LinkInput::DialRefused, 1).dial(),
@@ -4301,14 +4309,42 @@ mod tests {
         assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
     }
 
+    /// The session's attempt timeout the attempt tests state, and the milliseconds a dial after a
+    /// loss is then given: 200 where the build's domain holds it; where the build keeps its own
+    /// value alone (a library whose limits are lent at the open, as zenoh-pico's), that value,
+    /// whose 0 gives such a dial the open's timeout, as zenoh-pico's reopen runs its whole open.
+    fn stated_attempt_timeout() -> (crate::limits::ReconnectAttemptTimeoutMsHeld, u64) {
+        use crate::limit_binding::LimitSpec;
+        use crate::limits::{ReconnectAttemptTimeoutMs, ReconnectAttemptTimeoutMsHeld};
+        if ReconnectAttemptTimeoutMs::DOMAIN.is_singleton() {
+            let build = ReconnectAttemptTimeoutMs::DEFAULT as u64;
+            if build != 200 {
+                assert!(
+                    ReconnectAttemptTimeoutMsHeld::select(200).is_err(),
+                    "a build that keeps its own value refuses every other"
+                );
+            }
+            let given = if build == 0 {
+                TIMES.open_timeout_ms
+            } else {
+                build
+            };
+            return (ReconnectAttemptTimeoutMsHeld::build_default(), given);
+        }
+        let held = ReconnectAttemptTimeoutMsHeld::select(200)
+            .expect("a domain of more than one value holds 200");
+        (held, 200)
+    }
+
     /// A dial after a loss is given the session's attempt timeout where it states one, its
-    /// handshake too, where the open's dials are given the open's timeout. Turned red by
-    /// `LinkData::deadline_from` leaving the attempt timeout unread, or reading it for the open.
+    /// handshake too, where the open's dials are given the open's timeout; a build that keeps an
+    /// attempt timeout of 0 gives it the open's timeout. Turned red by `LinkData::deadline_from`
+    /// leaving the attempt timeout unread, reading it for the open, or reading a 0 as a deadline.
     #[test]
     fn a_dial_after_a_loss_is_given_the_attempt_timeout() {
+        let (attempt_timeout, given_ms) = stated_attempt_timeout();
         let mut reconnect = Reconnect::AT_ONCE;
-        reconnect.attempt_timeout = crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
-            .expect("a test build's domain holds it");
+        reconnect.attempt_timeout = attempt_timeout;
         let times = LinkTimes { reconnect, ..TIMES };
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, times, 1);
@@ -4326,8 +4362,8 @@ mod tests {
         assert_eq!(redial_of(link, lost, 10 * MS).dial(), Some(0));
         assert!(link.input(LinkInput::DialPending, 10 * MS).is_empty());
         assert_eq!(
-            link.wake_at(10 * MS + 199_500),
-            Some(10 * MS + 200 * MS),
+            link.wake_at(10 * MS + given_ms * MS - 500),
+            Some(10 * MS + given_ms * MS),
             "the dial after the loss is given the attempt timeout"
         );
     }
@@ -4340,8 +4376,7 @@ mod tests {
     #[test]
     fn a_dial_after_a_loss_is_given_its_endpoints_own_attempt_bound() {
         let mut reconnect = Reconnect::AT_ONCE;
-        reconnect.attempt_timeout = crate::limits::ReconnectAttemptTimeoutMsHeld::select(200)
-            .expect("a test build's domain holds it");
+        reconnect.attempt_timeout = stated_attempt_timeout().0;
         let times = LinkTimes { reconnect, ..TIMES };
         let own = LifeTimes {
             attempt_ms: Some(50),
@@ -4367,7 +4402,7 @@ mod tests {
         assert_eq!(
             link.wake_at(10 * MS + 49_500),
             Some(10 * MS + 50 * MS),
-            "the endpoint's bound, not the session's 200"
+            "the endpoint's bound, not the session's"
         );
     }
 

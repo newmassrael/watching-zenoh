@@ -1416,8 +1416,10 @@ fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
 /// the form, which takes what the form's own text declared as it is takes and is shared by it,
 /// no room kept for the text; a text with no form is refused at its key, nothing declared or
 /// kept. Turned red by a dialect the engine leaves unread (`EngineHalf::declare_row`), which
-/// declares the text as given, or a form kept apart from the block that keeps it.
+/// declares the text as given, or a form kept apart from the block that keeps it. A build without
+/// the outbound key gate reads no dialect (`carried_form`).
 #[test]
+#[cfg(feature = "outbound-key-canon")]
 fn a_filtered_key_named_in_a_dialect_is_declared_on_its_canon_form() {
     use wz_session_core::keyexpr_canon::KeyexprDialect;
     each_seed(|seed| {

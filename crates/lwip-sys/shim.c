@@ -233,7 +233,11 @@ int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name) {
 }
 
 /* Bind `pcb`, at the port it holds, to the IPv4 address of the netif lwIP
- * names `name`, and send its multicast out of that netif: what zenoh-pico's
+ * names by the two letters `letter0` `letter1` and the number `num`, which
+ * the caller read off the name as `netif_find` reads it, and send its
+ * multicast out of that netif. The netif is found by its own fields, so the
+ * C library `netif_find` parses its number with is linked into no image
+ * that has none. This is what zenoh-pico's
  * lwIP open does to a unicast UDP socket whose endpoint names an interface
  * (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c` @
  * `static z_result_t _z_udp_lwip_configure_interface(`), its checks in its
@@ -245,8 +249,19 @@ int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name) {
  * err_t. lwIP rebinds a bound pcb in place (`udp_bind` @ `rebind of the
  * same pcb`), so the pcb keeps its callback. The netif's flags and address
  * are macros, which is why this is C. */
-int wz_lwip_udp_bind_netif(struct udp_pcb *pcb, const char *name, u32_t *bound) {
-    struct netif *n = netif_find(name);
+static struct netif *wz_lwip_netif_of(u8_t letter0, u8_t letter1, u8_t num) {
+    struct netif *n;
+    LWIP_ASSERT_CORE_LOCKED();
+    NETIF_FOREACH(n) {
+        if (n->num == num && (u8_t)n->name[0] == letter0 && (u8_t)n->name[1] == letter1) {
+            return n;
+        }
+    }
+    return NULL;
+}
+
+int wz_lwip_udp_bind_netif(struct udp_pcb *pcb, u8_t letter0, u8_t letter1, u8_t num, u32_t *bound) {
+    struct netif *n = wz_lwip_netif_of(letter0, letter1, num);
     if (n == NULL || !netif_is_up(n) || !netif_is_link_up(n)) {
         return 1;
     }

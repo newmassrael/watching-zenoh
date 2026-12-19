@@ -51,9 +51,10 @@ pub enum When {
     /// The session holds no transport: its first link is not up yet, or the last one ended and
     /// none came up since (`session.h`, `before the transport`).
     NoLinkUp,
-    /// The link could not take the message at once: one that came up again may not be ready, and a
-    /// chain of fragments may be more than the link's bound holds (`session.h`, `no call waits`).
-    LinkEndedOrChained,
+    /// No link took the message: none is up (`session.h`, `before the transport`), one that came
+    /// up again may not be ready, and a chain of fragments may be more than the link's bound holds
+    /// (`session.h`, `no call waits`).
+    NotTaken,
 }
 
 impl When {
@@ -64,7 +65,7 @@ impl When {
             Self::Retried => at.retried,
             Self::LinkEnded => at.link_ended,
             Self::NoLinkUp => !at.link_up,
-            Self::LinkEndedOrChained => at.link_ended || at.chained,
+            Self::NotTaken => !at.link_up || at.link_ended || at.chained,
         }
     }
 }
@@ -72,7 +73,7 @@ impl When {
 /// The codes a door answers a call whose arguments it has no refusal for, each with its condition.
 pub struct Answers(&'static [(ZResult, When)]);
 
-use When::{Always, LinkEnded, LinkEndedOrChained, NoLinkUp, Retried, Stated};
+use When::{Always, LinkEnded, NoLinkUp, NotTaken, Retried, Stated};
 
 /// A door that refuses its arguments or answers `Z_OK`: `zext_link_set_from_slots`, a channel's
 /// storage size, placing and counts, `zext_session_set_history_clock`,
@@ -100,8 +101,7 @@ pub const WRITE: Answers = Answers(&[
     (ZEXT_ERR_POLICY_OFF, Stated),
     (ZEXT_ERR_UNSUPPORTED, Stated),
     (ZEXT_ERR_BUSY, Retried),
-    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
-    (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
+    (Z_ERR_TRANSPORT_TX_FAILED, NotTaken),
 ]);
 
 /// A put or a delete of a publisher: a session's, and its session closed.
@@ -111,8 +111,7 @@ pub const PUBLISHER_WRITE: Answers = Answers(&[
     (ZEXT_ERR_UNSUPPORTED, Stated),
     (ZEXT_ERR_BUSY, Retried),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
-    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
-    (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
+    (Z_ERR_TRANSPORT_TX_FAILED, NotTaken),
 ]);
 
 /// A get (`routing.h`): out of memory is a session with no place left for a pending one.
@@ -186,8 +185,7 @@ pub const ADVANCED_WRITE: Answers = Answers(&[
     (Z_ERR_TIMESTAMP_GENERATION_FAILED, Always),
     (Z_ERR_SYSTEM_OUT_OF_MEMORY, Always),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
-    (Z_ERR_TRANSPORT_NOT_AVAILABLE, NoLinkUp),
-    (Z_ERR_TRANSPORT_TX_FAILED, LinkEndedOrChained),
+    (Z_ERR_TRANSPORT_TX_FAILED, NotTaken),
 ]);
 
 impl Answers {
@@ -283,12 +281,9 @@ mod tests {
         let write = |refused, at, rc| WRITE.judge(refused, at, rc).is_ok();
         assert!(write(None, up, Z_OK));
         assert!(!write(None, up, Z_ERR_TRANSPORT_NOT_AVAILABLE));
-        assert!(write(None, ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
-        assert!(write(
-            None,
-            Moment::default(),
-            Z_ERR_TRANSPORT_NOT_AVAILABLE
-        ));
+        assert!(!write(None, ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
+        assert!(write(None, ended, Z_ERR_TRANSPORT_TX_FAILED));
+        assert!(write(None, Moment::default(), Z_ERR_TRANSPORT_TX_FAILED));
         assert!(!write(None, up, Z_ERR_TRANSPORT_TX_FAILED));
         assert!(write(None, chain, Z_ERR_TRANSPORT_TX_FAILED));
         assert!(!write(None, up, ZEXT_ERR_POLICY_OFF));
@@ -300,8 +295,9 @@ mod tests {
         assert!(!write(Some(Z_EINVAL), ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
         // The generic error is a payload past the protocol's length alone, which no input holds.
         let advanced = |at, rc| ADVANCED_WRITE.judge(None, at, rc).is_ok();
-        assert!(advanced(ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
-        assert!(!advanced(up, Z_ERR_TRANSPORT_NOT_AVAILABLE));
+        assert!(advanced(ended, Z_ERR_TRANSPORT_TX_FAILED));
+        assert!(!advanced(up, Z_ERR_TRANSPORT_TX_FAILED));
+        assert!(!advanced(ended, Z_ERR_TRANSPORT_NOT_AVAILABLE));
         assert!(!advanced(ended, Z_ERR_GENERIC));
     }
 
@@ -357,7 +353,7 @@ mod tests {
             WRITE.hold("zext_put", invalid(!whole), at, rc);
             rc
         };
-        assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_TX_FAILED);
         assert_eq!(judged(&far, NONE, false), Z_EINVAL);
         for _ in 0..4 {
             far.step();
@@ -375,7 +371,7 @@ mod tests {
         };
         assert_eq!(far.fail(&cause), Z_OK);
         assert!(far.link_ended() && !far.link_up());
-        assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(judged(&far, NONE, true), Z_ERR_TRANSPORT_TX_FAILED);
         assert_eq!(judged(&far, NONE, false), Z_EINVAL);
         // SAFETY: the session was opened with no declaration.
         unsafe { far.close(&mut []) };

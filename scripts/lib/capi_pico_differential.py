@@ -363,7 +363,12 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
 def tree_reader(root: pathlib.Path) -> Reader:
     def read(path: str) -> str | None:
         target = root / path
-        if ".." in pathlib.PurePosixPath(path).parts or not target.is_file():
+        # A path that leaves the tree reads nothing, whatever place the tree has.
+        try:
+            target.resolve().relative_to(root.resolve())
+        except ValueError:
+            return None
+        if not target.is_file():
             return None
         return target.read_text(encoding="utf-8", errors="replace")
     return read

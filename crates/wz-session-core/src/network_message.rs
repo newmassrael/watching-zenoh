@@ -4922,7 +4922,8 @@ fn del_view_class(
     )
 }
 
-/// The class of a lent Request: [`request_stats_class`]'s rules, read off its view.
+/// The class of a lent Request: [`request_stats_class`]'s rules, read off its view. Read where a
+/// walk lends a Request ([`RecordClass::of_lent`]), which a build that reads none never does.
 #[cfg(all(
     feature = "transport-stats",
     feature = "alloc",
@@ -4938,7 +4939,8 @@ fn del_view_class(
         feature = "session-unicast",
         wz_group_frames
     ),
-    feature = "codec-request"
+    feature = "codec-request",
+    feature = "rx-request"
 ))]
 fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> RecordClass<'f> {
     let (id, suffix, _) =
@@ -4971,7 +4973,8 @@ fn lent_request_class<'f>(request: &wz_codecs::request::RequestView<'f>) -> Reco
         feature = "session-unicast",
         wz_group_frames
     ),
-    feature = "codec-request"
+    feature = "codec-request",
+    feature = "rx-request"
 ))]
 fn request_body_class(
     body: &wz_codecs::request::RequestViewVariant<'_>,
@@ -5022,6 +5025,8 @@ fn request_body_class(
         feature = "session-unicast",
         wz_group_frames
     ),
+    feature = "codec-request",
+    feature = "rx-request",
     feature = "request-query"
 ))]
 fn query_view_class(

@@ -332,7 +332,6 @@ impl TwoSessions {
             &local,
             router_link,
             entropy.clone(),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: SessionRole::Acceptor,
@@ -359,7 +358,6 @@ impl TwoSessions {
             &local,
             client_link,
             entropy,
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: SessionRole::Initiator,

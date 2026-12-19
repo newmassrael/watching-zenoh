@@ -592,12 +592,7 @@ pub unsafe extern "C" fn z_querier_get(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     let len = crate::abi::c_str_len(parameters);
-    crate::get::order_get(
-        GetFrom::Querier { querier, options },
-        crate::get::parameters_in(parameters, len),
-        callback,
-        crate::get_end::GetExt::NONE,
-    )
+    z_querier_get_with_parameters_substr(querier, parameters, len, callback, options)
 }
 
 /// Issue a get through a querier with explicitly-sized parameters (pico
@@ -896,9 +891,10 @@ mod handle_tests {
     /// the form, which the declaration each names on the wire covers whole, so the declaration's
     /// bytes are the form's. A key with no form is refused with `Z_EINVAL`, at either door. Turned
     /// red by a door that declares the caller's text as given (`crate::keyexpr::declared_form`
-    /// unread), or an engine that keeps the text and not its form (`KeySpace::canon_key`).
+    /// unread), or an engine that keeps the text and not its form (`KeySpace::canon_key`). A build
+    /// without the outbound key gate sends no form (`a_key_not_in_canon_form_is_declared_and_lent_as_given`).
     #[test]
-    #[cfg(feature = "link-tcp")]
+    #[cfg(all(feature = "link-tcp", feature = "outbound-key-canon"))]
     fn a_key_not_in_canon_form_is_declared_and_lent_in_its_canon_form() {
         use crate::pubsub::{
             z_declare_publisher, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
@@ -959,6 +955,76 @@ mod handle_tests {
                     wire.names_in(form),
                     (wire.mapping_id, None),
                     "the declaration covers the whole form"
+                );
+            }
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
+        }
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A publisher and a querier on a key not in canon form, in a build without the outbound key
+    /// gate, are declared on the text as the key holds it, as zenoh-pico declares the text a key
+    /// holds: `z_publisher_keyexpr` and `z_querier_keyexpr` lend that text, which the
+    /// declaration each names on the wire covers whole. Turned red by a door that names a form in
+    /// this build (`crate::keyexpr::declared_form`), which declares and lends the text rewritten.
+    #[test]
+    #[cfg(all(feature = "link-tcp", not(feature = "outbound-key-canon")))]
+    fn a_key_not_in_canon_form_is_declared_and_lent_as_given() {
+        use crate::pubsub::{
+            z_declare_publisher, z_owned_publisher_t, z_publisher_loan, z_publisher_move,
+            z_undeclare_publisher,
+        };
+        use crate::session::z_publisher_keyexpr;
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle =
+            unsafe { session_handle(loaned_session) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let shared = EngineHold::as_ref(&engine);
+        let text = "demo/$*$*/given";
+        let caller = z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
+        // SAFETY: zeroed blocks are null entities.
+        let (mut publisher, mut querier): (z_owned_publisher_t, z_owned_querier_t) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        unsafe {
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_querier(loaned_session, &mut querier, &caller, core::ptr::null_mut()),
+                Z_OK
+            );
+        }
+        // SAFETY: the publisher is live, a loan of its own block.
+        let loaned_publisher = unsafe { z_publisher_loan(&publisher) };
+        let loaned_querier = core::ptr::from_ref(&querier).cast::<z_loaned_querier_t>();
+        // SAFETY: both entities stand until their undeclarations below, and so do their rows.
+        unsafe {
+            for lent in [
+                z_publisher_keyexpr(loaned_publisher),
+                z_querier_keyexpr(loaned_querier),
+            ] {
+                assert_eq!(
+                    crate::keyexpr::keyexpr_str(lent),
+                    Some(text),
+                    "lent as given"
+                );
+                let wire = crate::keyexpr::wire_key_of(lent, shared);
+                assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
+                assert_eq!(
+                    wire.names_in(text),
+                    (wire.mapping_id, None),
+                    "the declaration covers the whole text"
                 );
             }
             assert_eq!(
