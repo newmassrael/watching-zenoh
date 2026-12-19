@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE-query, step 1, by deletion: a get's call ends at one place of the hand-out. call_pinned's two arms each inlined get_call_ended; it is now called from one place. A chain of record-shape steps the lane had made (a ReplyRecord form in core, its RecordBytes generalisation, a table wrapper) is not landed: main already keeps one kept record and one writing body. No new type. query stays RED with 5 holders; this step removes none of them.
+'''
+changes = '''
+crates/wz-capi-coop/src/engine/pinned.rs; deploy/size-steps/register (ONE-query-1, its pending record, ONE-query's after line).
+'''
+verification = '''
+Coordinator size-verdict of fd409d7f65 against its one merge base 664eed661b: nostd 0, pdef -32, api -16, ship -28 flash; RAM 0 in all four. fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy wz-capi-coop default and thumbv7em query rc 0; check thumbv7em no-default rc 0; cargo test -p wz-capi-coop --features query,std,threads tests::get:: 51 passed; static gates 16 rc 0; size_register_gate --check rc 0.
+'''
+carry = '''
+The 64 B compaction of a kept sample is not taken: it needs a value-returning parts() and a field-to-SampleRef copy, a new body that grows flash. query's 5 holders remain for the next deletion steps.
+'''
