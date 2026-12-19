@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Two reds on main. The config generator's selftest expected the set of features refused alone beside the engine without lwIP, which the change naming lwIP on FreeRTOS as a system of the library made one; the set now holds it, compared as before. The sources' mutable walk of the ext-pubsub crate lost its only reader in an advanced-recovery build when a callback's call came to be walked at once; it is now built where a reader is.
+'''
+changes = '''
+- scripts/lib/wz_config.py selftest: lwIP among the systems refused alone
+- wz-ext-pubsub state/sources.rs: the mutable walk's cfg
+'''
+verification = '''
+- wz_config selftest and check; clippy -D warnings of wz-ext-pubsub in four forms, red before in the advanced-recovery form
+- nondefault legs check
+'''
+carry = '''
+- none
+'''
