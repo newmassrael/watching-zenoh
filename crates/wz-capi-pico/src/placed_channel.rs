@@ -49,21 +49,22 @@ pub const ZEXT_CHANNEL_FULL_REFUSE: zext_channel_full_t = 0;
 /// The oldest held element is dropped for the newest: a ring.
 pub const ZEXT_CHANNEL_FULL_DROP_OLDEST: zext_channel_full_t = 1;
 
-/// zenoh's own default for its channels (`zenoh/src/api/session.rs` @
-/// `API_DATA_RECEPTION_CHANNEL_SIZE: usize = 256;` at 1.10.2): the most places the default options
-/// ask.
-const ZENOH_CAPACITY: usize = 256;
+/// The capacity `zext_channel_options_default` writes: [`default_capacity`] of the build's arena
+/// and of its count of the largest payload blocks.
+const DEFAULT_CAPACITY: usize = default_capacity(
+    crate::process_pool::BUILT_ARENA_AREA,
+    wz_session_core::caps::HELD_LARGE_PAYLOAD_BLOCKS,
+);
 
-/// The capacity `zext_channel_options_default` writes: [`default_capacity`] of the build's arena.
-const DEFAULT_CAPACITY: usize = default_capacity(crate::process_pool::BUILT_ARENA_AREA);
-
-/// The capacity of the default options where the payload arena's blocks span `area` bytes: the
-/// most places of the default element whose reservation that arena admits at a channel's `new_in`
-/// while it holds nothing else, so the default options make a channel in every profile, the
-/// smallest among them. At most zenoh's own default, and at least one, the least a channel holds:
-/// an arena of no slot refuses it at `new_in`, as it refuses every channel.
-const fn default_capacity(area: usize) -> usize {
-    match crate::bytes::Reservation::slots_within(DEFAULT_ELEMENT_BYTES, area, ZENOH_CAPACITY) {
+/// The capacity of the default options where the payload arena's blocks span `area` bytes and the
+/// limits state `held_large` payloads of the largest size held at once: the fewer of those and of
+/// the places of the default element whose reservation the arena admits at a channel's `new_in`
+/// while it holds nothing else. A channel of the default options takes the largest blocks' share
+/// of the arena and leaves the small and middle ones' to the payloads a program owns, and is made
+/// in every profile, the smallest among them. At least one, the least a channel holds: an arena
+/// of no slot refuses it at `new_in`, as it refuses every channel.
+const fn default_capacity(area: usize, held_large: usize) -> usize {
+    match crate::bytes::Reservation::slots_within(DEFAULT_ELEMENT_BYTES, area, held_large) {
         0 => 1,
         slots => slots,
     }
@@ -1080,7 +1081,7 @@ static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaul
     crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
 ]));
 
-/// The defaults of a channel's options: the places the build's arena admits, at most 256
+/// The defaults of a channel's options: the places of the largest blocks the build's arena admits
 /// ([`DEFAULT_CAPACITY`]), refusing when full, no bound in bytes.
 ///
 /// # Safety
@@ -1427,15 +1428,28 @@ mod tests {
         );
     }
 
-    /// The default capacity is one where the arena holds no slot of the default element and
-    /// zenoh's own where it holds all of them. Turned red by a capacity of 0 for an arena of no
-    /// slot, or one past zenoh's default (`default_capacity`).
+    /// The default capacity is the fewer of the largest payload blocks the limits state and the
+    /// places the arena admits, each winning where it is the fewer, and one where the arena holds
+    /// no slot or the limits state no largest block. Turned red by a capacity past either term, or
+    /// of 0 (`default_capacity`).
     #[test]
-    fn the_default_capacity_is_at_least_one_and_at_most_zenohs() {
-        assert_eq!(default_capacity(0), 1);
-        assert_eq!(default_capacity(DEFAULT_ELEMENT_BYTES), 1);
-        assert_eq!(default_capacity(usize::MAX), ZENOH_CAPACITY);
-        assert!((1..=ZENOH_CAPACITY).contains(&DEFAULT_CAPACITY));
+    fn the_default_capacity_is_the_fewer_of_the_largest_blocks_and_the_arenas_places() {
+        // Four elements' bytes hold three slots, each a head and a granule past its element.
+        let three = 4 * DEFAULT_ELEMENT_BYTES;
+        assert_eq!(default_capacity(three, 20), 3, "the arena the fewer");
+        assert_eq!(
+            default_capacity(three, 2),
+            2,
+            "the largest blocks the fewer"
+        );
+        assert_eq!(default_capacity(usize::MAX, 7), 7);
+        assert_eq!(default_capacity(0, 20), 1);
+        assert_eq!(default_capacity(DEFAULT_ELEMENT_BYTES, 20), 1);
+        assert_eq!(default_capacity(usize::MAX, 0), 1);
+        assert!(
+            (1..=wz_session_core::caps::HELD_LARGE_PAYLOAD_BLOCKS.max(1))
+                .contains(&DEFAULT_CAPACITY)
+        );
     }
 
     /// A reserved byte set is refused as a member this library does not have, 0 written. Turned red
@@ -2393,21 +2407,23 @@ mod tests {
             }
         }
 
-        /// A channel of the default options is made in an arena of the build's shape, and one place
-        /// more is refused, where the arena holds fewer than zenoh's default. Turned red by a
-        /// default past the build's arena, which made every channel of the default options
-        /// refused, or one short of what it admits (`default_capacity`).
+        /// A channel of the default options is made in an arena of the build's shape, and beside
+        /// it the program still owns a payload of the small blocks' size and one of the middle
+        /// ones'. Turned red by a default past the build's arena, which refused every channel of
+        /// the default options, or one that takes the small and middle blocks' share
+        /// (`default_capacity`).
         #[test]
-        fn a_channel_of_the_default_options_is_made_in_the_builds_arena() {
+        fn a_channel_of_the_default_options_leaves_the_owned_payloads_their_share() {
+            use wz_session_core::caps::{PAYLOAD_MEDIUM_BLOCK_BYTES, PAYLOAD_SMALL_BLOCK_BYTES};
             in_own_arena(|before| {
                 let channel = Channel::of(&sized(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE, 0))
                     .expect("the default admitted");
+                let owned = [PAYLOAD_SMALL_BLOCK_BYTES, PAYLOAD_MEDIUM_BLOCK_BYTES].map(|bytes| {
+                    crate::bytes::ByteBuf::copy_of(&vec![0x5A; bytes - crate::bytes::HEAD])
+                        .expect("an owned payload beside the channel")
+                });
+                drop(owned);
                 drop(channel);
-                if DEFAULT_CAPACITY < ZENOH_CAPACITY {
-                    let more =
-                        Channel::of(&sized(DEFAULT_CAPACITY + 1, ZEXT_CHANNEL_FULL_REFUSE, 0));
-                    assert_eq!(more.err(), Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
-                }
                 assert_eq!(crate::bytes::block_tests::arena_free_bytes(), before);
             });
         }

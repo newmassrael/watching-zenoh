@@ -405,21 +405,23 @@ its bit back and lets its share go; the channel lets its own share go at its rel
 goes back to the arena once the channel is gone and the program has dropped the last element it
 received.
 
-The default capacity (owner, 2026-12-19) is the one a declaration is admitted with: the most
-places of the default e whose reservation the build's arena takes while it holds nothing else, at
-most zenoh's 256 and at least 1 (`placed_channel.rs` `default_capacity`, worked out when the
-library is compiled from `process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`).
-So each profile computes its own, and a channel of the default options is made in the smallest.
+The default capacity (owner, 2026-12-19) is min(HELD_LARGE_PAYLOAD_BLOCKS, the most places of
+the default e whose reservation the build's arena takes while it holds nothing else), at least 1
+(`placed_channel.rs` `default_capacity`, worked out when the library is compiled from
+`process_pool.rs` `BUILT_ARENA_AREA` and `Reservation::slots_within`). The limits already state
+how many payloads of the largest size a program holds at once, so the default channel takes the
+largest blocks' share of the arena and leaves the small and middle blocks' share to the payloads
+the program owns; a channel of the default options is made in every profile, the smallest among
+them. No count in the limits divides the arena among several channels: a program with a second
+channel states its capacity or its e, as a zenoh-pico or zenoh-c program states every channel's
+capacity (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `if (capacity < 1) {`).
 Per profile, e = round16(message + key + 16) - 16 and the arena its counts state:
 
-| profile | e | arena (blocks' area) | default capacity | arena left |
-|---|---|---|---|---|
-| the limits' defaults | 4,352 | 136,784 | 31 | 832 |
-| host-peer-ext | 4,352 | 187,984 | 42 | 3,808 |
-| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 100,144 |
-
-A channel of the default options takes nearly the whole arena; a program that keeps other payloads
-beside it states a smaller capacity or e.
+| profile | e | arena (blocks' area) | admitted | HELD_LARGE | default capacity | arena left |
+|---|---|---|---|---|---|---|
+| the limits' defaults | 4,352 | 136,784 | 31 | 20 | 20 | 49,056 |
+| host-peer-ext | 4,352 | 187,984 | 42 | 20 | 20 | 100,256 |
+| host-peer-ext-admin, host-peer-all, and their -st | 300,256 | 6,105,952 | 20 | 20 | 20 | 100,128 |
 
 ## 4. Every wz body the replacement deletes
 
