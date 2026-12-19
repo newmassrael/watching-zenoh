@@ -1539,6 +1539,37 @@ mod tests {
         drop(b);
     }
 
+    /// A table of the atomic form keeps one count of its buffers and its holders while two
+    /// threads claim and let go through handles of their own at once, as the faces of one session
+    /// stepped on two threads do: each thread holds one buffer at most, so every claim is served,
+    /// every buffer is the table's again at the end, and the count still refuses a claim past it.
+    /// Turned red by counts of one task's form under an atomic flag (`HeapCells`' counts as
+    /// `Cell<usize>`), which leaves the table not `Send`, or a claim that reads the count and adds
+    /// to it in two steps (`HeapByteCells::claim`).
+    #[cfg(all(feature = "alloc", target_has_atomic = "8"))]
+    #[test]
+    fn a_heap_table_of_the_atomic_form_keeps_its_count_across_two_threads() {
+        const ROUNDS: usize = 100_000;
+        let table: HeapByteCells<AtomicBool> =
+            HeapByteCells::try_new(4, 2).expect("the allocator has the count");
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let handle = table.clone();
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        drop(handle.claim().expect("two threads, two buffers"));
+                    }
+                });
+            }
+        });
+        assert_eq!(table.in_use(), 0, "every buffer is the table's again");
+        let (a, b) = (table.claim(), table.claim());
+        assert!(a.is_some() && b.is_some(), "the count lends both");
+        assert!(table.claim().is_none(), "and refuses a third");
+        drop((a, b));
+        assert_eq!(table.in_use(), 0, "both given back");
+    }
+
     /// A claim kept past its own life is taken back by the address it starts at, once, and an
     /// address no cell starts at, or a cell not lent, is refused and changes nothing. Turned red
     /// by a release that frees the cell an address merely falls inside.
