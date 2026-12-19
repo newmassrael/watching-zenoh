@@ -219,7 +219,9 @@ where
         if self.listening {
             return;
         }
-        if let Ok(socket) = self.host.stack().net().bind_listener(self.listen_port) {
+        if let Ok(socket) =
+            crate::datagram::bind_listener(self.host.stack().net(), self.listen_port)
+        {
             // A listener that already has a socket hands the new one back, which
             // drops it, returning its cell to the pool.
             self.listening = self.listener.listen(socket).is_ok();

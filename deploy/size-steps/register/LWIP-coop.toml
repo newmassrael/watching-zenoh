@@ -3,6 +3,12 @@ design = "docs/design/coop-os-lwip-port.md"
 section = "5"
 status = "not-started"
 # No case of the ledger links lwIP (section 6): the step reaches no family of those cases.
+# Its steps: 1 moves the sockets into wz-link-lwip (LWIP-coop-1); 1b names lwIP on FreeRTOS as a
+# system of the pico library in its arm of one context, NO_SYS=1 (LWIP-coop-1b); 1c gives that
+# system its layer under the platform exports and the port's os; 2 and 3 delete the second
+# engine's lwIP bodies below. lwIP's RTOS arm (an lwip-sys port with NO_SYS=0, tcpip.c and a
+# FreeRTOS sys_arch, every call under LOCK_TCPIP_CORE, and the link handle marked Sync under that
+# lock) is a step of its own after 3, not written yet.
 families = []
 cases = ["*"]
 owner = "one-owner"

@@ -153,6 +153,16 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("deploy/zephyr-capi-pico/rust/Cargo.toml", '"os-zephyr"'),
         ),
     ),
+    ("wz-capi-pico", "os-lwip"): Exemption(
+        "lane",
+        "the library of a FreeRTOS image over lwIP, which a host cannot link, so no test of it "
+        "runs on one: Layer C1bf clippies its library in the crate's `lwip` set",
+        (
+            ("crates/wz-capi-pico/Cargo.toml", '{ name = "lwip", except = ['),
+            ("crates/wz-capi-pico/Cargo.toml", "os-lwip = ["),
+            ("scripts/run-ci.sh", "run_layer C1bf layer_c1bf_cargo_clippy_all_features"),
+        ),
+    ),
     ("wz-capi-pico", "transport-qos"): Exemption(
         "forward",
         "the engine's QoS transport, the cooperative engine's feature of the same name, which only a "

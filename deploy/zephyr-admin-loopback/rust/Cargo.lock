@@ -990,7 +990,9 @@ dependencies = [
  "heapless",
  "lwip-sys",
  "sce-forge-runtime",
+ "wz-runtime-coop",
  "wz-runtime-core",
+ "wz-session-core",
 ]
 
 [[package]]

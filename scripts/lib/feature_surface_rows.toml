@@ -87,9 +87,16 @@
 # receive pool's emit and `mac_rx_pool`) and `rx-hold` (`rx_hold`). `tcp` gates one
 # crate-root `pub mod tcp`, the same simple shape.
 "axis_reachable wz-link-lwip" = ""
+
+# The cooperative engine's port: `coop` gates four crate-root `pub mod`s, the simple
+# shape; `alloc` and `session-slot` gate only items inside them under an `all(..)`
+# or a `not(..)`, which the second clause reads off the sites.
+"axis_reachable wz-link-lwip alloc" = ""
 "axis_reachable wz-link-lwip buffer-pool-session-rx-slim" = ""
+"axis_reachable wz-link-lwip coop" = ""
 "axis_reachable wz-link-lwip mac-rx-pool" = ""
 "axis_reachable wz-link-lwip rx-hold" = ""
+"axis_reachable wz-link-lwip session-slot" = ""
 "axis_reachable wz-link-lwip static-link-storage" = ""
 "axis_reachable wz-link-lwip tcp" = ""
 "axis_reachable wz-link-lwip test-support" = ""
@@ -1019,14 +1026,23 @@
 "off_axis wz-link-cause std" = ""
 "off_axis wz-link-lwip" = "an MCU link crate whose consumers are the deploy probes, not an external caller reaching for a path"
 
+# The cooperative engine's port over lwIP: `coop` gates its four crate-root modules
+# (`datagram`, `group`, `links`, `stream`), and `alloc` and `session-slot` the
+# forms inside them (the heap form's links, the slot form's stack handle). Their
+# consumers are `wz-session-lwip`, which turns them on, and the C library's lwIP
+# host; neither reaches for a path an external caller adds.
+"off_axis wz-link-lwip alloc" = ""
+
 # Round 3277 -- `static-link-storage` joins: a SELECTOR for the MCU final
 # binary (it takes the allocating constructors out and puts the pool-taking
 # ones in), gating `pub mod static_slots` and the `*_in` binders. `tcp` gates
 # `pub mod tcp` (the stream socket over lwIP's raw TCP API) at the crate root,
 # a firmware's to use; it also builds lwIP's TCP sources (`lwip-sys/tcp`).
 "off_axis wz-link-lwip buffer-pool-session-rx-slim" = ""
+"off_axis wz-link-lwip coop" = ""
 "off_axis wz-link-lwip mac-rx-pool" = ""
 "off_axis wz-link-lwip rx-hold" = ""
+"off_axis wz-link-lwip session-slot" = ""
 "off_axis wz-link-lwip static-link-storage" = ""
 "off_axis wz-link-lwip tcp" = ""
 "off_axis wz-link-lwip test-support" = ""
@@ -1386,11 +1402,12 @@
 "off_axis wz-session-lwip liveliness-token" = ""
 "off_axis wz-session-lwip session-slot" = ""
 "off_axis wz-session-lwip session-unicast-accept" = ""
-"off_axis wz-session-lwip static-link-storage" = ""
 
-# `tcp` joins, for the same reason as `static-link-storage`: the cooperative
-# engine's TCP stream (`pub mod stream`) is chosen by an MCU final binary, and
-# the facade forwards it no more than it does the storage selector.
+# `tcp` joins, for the same reason as `session-slot`: the slot profile's stack over
+# the cooperative engine's TCP stream (`pub mod stream`) is chosen by an MCU final
+# binary, and the facade forwards it no more than it does the selector. The stream's
+# own storage selector (`static-link-storage`) gates no public item here since the
+# sockets moved to `wz-link-lwip`.
 "off_axis wz-session-lwip tcp" = ""
 "off_axis wz-session-lwip transport-multicast" = ""
 

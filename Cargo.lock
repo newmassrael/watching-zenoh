@@ -4863,6 +4863,7 @@ name = "wz-capi-pico"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "freertos-sys",
  "getrandom 0.2.17",
  "libc",
  "sce-forge-runtime",
@@ -4879,12 +4880,14 @@ dependencies = [
  "wz-heap",
  "wz-host-sync",
  "wz-host-test-support",
+ "wz-link-lwip",
  "wz-node-time",
  "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",
  "wz-router-core",
+ "wz-runtime-freertos",
  "wz-runtime-posix",
  "wz-runtime-zephyr",
  "wz-session-core",
@@ -5281,11 +5284,14 @@ dependencies = [
 name = "wz-link-lwip"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "heapless",
  "lwip-sys",
  "sce-forge-runtime",
  "wz-link-lwip",
+ "wz-runtime-coop",
  "wz-runtime-core",
+ "wz-session-core",
 ]
 
 [[package]]

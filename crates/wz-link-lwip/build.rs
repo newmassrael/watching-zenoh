@@ -22,6 +22,8 @@
 // The single source of truth for the build mode lives in lwip-sys's build.rs;
 // this crate just relays the bit to the cfg surface.
 
+const HEAP_WAITS: &str = "DEP_WZ_RUNTIME_COOP_HEAP_WAITS";
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(lwip_real_build)");
     println!("cargo:rerun-if-env-changed=DEP_LWIP_LWIP_REAL_BUILD");
@@ -29,5 +31,15 @@ fn main() {
 
     if std::env::var("DEP_LWIP_LWIP_REAL_BUILD").unwrap_or_default() == "1" {
         println!("cargo:rustc-cfg=lwip_real_build");
+    }
+
+    // Whether the cooperative engine's datagram socket declares its heap form's `Waits`, as the
+    // engine's build script says it (`DEP_WZ_RUNTIME_COOP_HEAP_WAITS`): any crate of the graph can
+    // turn the engine's heap form on, so this crate's features cannot say it. Absent without
+    // `coop`, and the cfg off.
+    println!("cargo:rustc-check-cfg=cfg(wz_runtime_heap_waits)");
+    println!("cargo:rerun-if-env-changed={HEAP_WAITS}");
+    if std::env::var(HEAP_WAITS).is_ok_and(|declared| declared == "1") {
+        println!("cargo:rustc-cfg=wz_runtime_heap_waits");
     }
 }

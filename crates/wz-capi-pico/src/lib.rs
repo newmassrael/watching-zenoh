@@ -158,10 +158,10 @@ extern crate std;
 // A session runs on an engine (`docs/capi-pico-on-coop-engine.md`, decision D4), so a build
 // that names neither has no `z_open` to give; it is refused here, by name, rather than by the
 // unresolved crates of the engine the open would have reached.
-#[cfg(not(any(feature = "os-host", feature = "os-zephyr")))]
+#[cfg(not(any(feature = "os-host", feature = "os-zephyr", feature = "os-lwip")))]
 compile_error!(
     "wz-capi-pico: a build needs a system to run its sessions on: `os-host` for a POSIX or a \
-     Windows host, `os-zephyr` for a Zephyr image"
+     Windows host, `os-zephyr` for a Zephyr image, `os-lwip` for a FreeRTOS image over lwIP"
 );
 
 // The library's log is handed to the program through the one logger of the process, which the
@@ -308,11 +308,60 @@ compile_error!(
 );
 
 // A library is for one system: `os-host` a POSIX host's or Windows', `os-zephyr` a Zephyr
-// image's.
-#[cfg(all(feature = "os-host", feature = "os-zephyr"))]
+// image's, `os-lwip` a FreeRTOS image's over lwIP.
+#[cfg(any(
+    all(feature = "os-host", feature = "os-zephyr"),
+    all(feature = "os-lwip", any(feature = "os-host", feature = "os-zephyr"))
+))]
 compile_error!(
-    "wz-capi-pico: `os-host` and `os-zephyr` each name the system the library is for; a build \
-     names one"
+    "wz-capi-pico: `os-host`, `os-zephyr` and `os-lwip` each name the system the library is \
+     for; a build names one"
+);
+
+// lwIP's raw API under `NO_SYS` is called from one context, so an lwIP image's library is the arm
+// of one thread: a read task would call into lwIP beside the program.
+#[cfg(all(feature = "os-lwip", feature = "multi-thread"))]
+compile_error!(
+    "wz-capi-pico: `os-lwip` runs lwIP's raw API in one context (`NO_SYS=1`), so the library is \
+     the arm of one thread: build it with `single-thread` and `--no-default-features`"
+);
+
+// An lwIP image's links are lwIP's UDP socket and TCP dial (`src/coop_host.rs`); the links over a
+// host's raw packet sockets, QUIC, ttys, rustls over the host's wall clock, named FIFOs and
+// WebSocket are a host's, and are refused here by name rather than by the missing opener.
+#[cfg(all(
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    ),
+    any(
+        feature = "raweth-transport",
+        feature = "transport-link-quic",
+        feature = "transport-link-serial",
+        feature = "transport-link-tls",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-ws"
+    )
+))]
+compile_error!(
+    "wz-capi-pico: an lwIP image (`os-lwip`) has lwIP's UDP socket and TCP dial in \
+     src/coop_host.rs, and raw Ethernet, QUIC, serial, rustls, unixpipe and WebSocket links are a \
+     host's: drop them from this library"
+);
+
+// A scout asks by a socket bound in no stack (`wz-capi-coop`'s `scout_datagram`), and lwIP's
+// socket is bound in its one stack (`wz_link_lwip::links::LwipLinks`), so an lwIP image has no
+// scout yet; and its links in `src/coop_host.rs` listen on nothing, so it has no `peer`.
+#[cfg(all(
+    all(
+        feature = "os-lwip",
+        not(any(feature = "os-host", feature = "os-zephyr"))
+    ),
+    any(feature = "scout", feature = "scout-mcu", feature = "peer")
+))]
+compile_error!(
+    "wz-capi-pico: an lwIP image (`os-lwip`) has no scout and no listener in src/coop_host.rs: \
+     drop `scout`, `scout-mcu` and `peer` (which `multicast-transport` brings) from this library"
 );
 
 // And the host it names is one whose layer this crate has: a POSIX host, or Windows on an MSVC

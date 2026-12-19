@@ -1,0 +1,12 @@
+title = "step 1 of 3 of the lwIP host as a port of the cooperative engine: its sockets moved into lwIP's crate and re-exported where they were"
+design = "docs/design/coop-os-lwip-port.md"
+section = "5"
+status = "branch"
+branch = "lwip-port-1"
+change = "Ic16a413518d1804dd05273420fe873a08b759f70"
+# No case of the ledger links lwIP (section 6), and the step deletes nothing: the second engine's
+# images name the moved bodies through the re-exports until step 3.
+families = []
+cases = ["*"]
+owner = "one-owner"
+estimate = [0, 0]
