@@ -5174,8 +5174,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::publish_on_wire_all`] of `keyexpr` in the form its door read it must be sent in:
     /// as it is for `None`, and otherwise its canon form in that dialect, named whole on the wire
     /// (`wz_capi_port::in_canon_form`). The door measured the form within the build's bound; a text with
-    /// none past it is refused as one the session's codec does not carry. A build that sends no form
-    /// sends every key as it is (`carried_form`).
+    /// none past it is refused as one the session's codec does not carry. A door of a build that
+    /// sends no form names none, so the dialect is not read again here.
     #[inline]
     pub fn publish_in_form(
         &self,
@@ -5185,7 +5185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        let Some(dialect) = carried_form(canon) else {
+        let Some(dialect) = canon else {
             return self.publish_on_wire_all(keyexpr, wire, payload, opts);
         };
         wz_capi_port::in_canon_form(keyexpr, dialect, |form| {
