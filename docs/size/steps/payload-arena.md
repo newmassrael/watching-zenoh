@@ -546,6 +546,26 @@ go. Tests: a writer of 100,000 bytes in 1,000-byte writes on the default limits 
 refused past 69,632); a writer whose next cut no free block holds refused with -78 and left as it
 was; an append of 40 payloads (past the old 16). Estimate -700 to -1,200 in each image; RAM 0.
 
+As built: `ChainWriter::cut` is zenoh-pico's two cases alone (exactly the bytes left after a piece
+that is not the writer's, else twice the last); `write_all` refuses no length before it writes
+and cuts back what it wrote when a block is refused, where zenoh-pico keeps it; `open` only opens;
+`own_table` doubles with no bound and tries no smaller table after a refused one, as
+`_z_svec_expand` does; `append` takes any number of pieces. `make_room`, `gather`,
+`ByteBuf::advance`, `MOST_PIECES` and `LARGEST_ROOM` are gone, and with them the test-only
+blocks of the heap the two tests of the largest writer took. `PAYLOAD_CHAIN_PIECES` left
+`deploy/wz-config.toml` and every file generated from it; a put's run holds its rest word in every
+build (`byte_run::PUT_REST`), as it did in every build before, no build having set the limit to 1.
+A receive buffer's claim writes its cell's room, a whole number of heads
+(`byte_cells::CountedByteCells::claim`), so `Block::room` reads every head by one mask: the branch
+5.2 left goes in this step. The change of meaning is the ABI record
+`docs/abi/pending/pico-payload-pieces-bounded-by-memory.toml` (the owner, 2026-12-19). Tests: a
+writer of 100,000 bytes in 1,000-byte writes on the build's own arena of the default limits is
+seven pieces of zenoh-pico's cuts, and a byte past its full last piece, whose cut of 128,000 no
+free block holds while a smaller one is free, is refused with -78, the writer as it was; forty
+appends are forty shared pieces in at most seven tables, a write after them opens piece 41 and
+copies none, and an append whose table no block holds is refused as it was; forty appends keep
+every piece in order; a claim of a 33-byte receive buffer writes a room of 48.
+
 ### 5.4 PA-4: the reservations
 
 The inventory: every block the session's own thread takes (every caller of `Block::with_room` and

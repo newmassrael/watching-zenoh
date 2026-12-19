@@ -1,12 +1,16 @@
 title = "a writer and a table bounded by the memory alone, as zenoh-pico's slices are"
 design = "docs/size/steps/payload-arena.md"
 section = "5.3"
-status = "not-started"
+status = "branch"
+branch = "capi-pico-arena-pa3-1219"
+change = "Ia2d7f4ac483b718b143c8733117805bdb6fcc845"
 families = ["doors"]
 cases = ["*"]
 owner = "capi-pico-arena-design-1218"
 # Replacement PA, step 3 of 5: the writer's cut unclamped and refused when no free block holds
 # it (no fallback), the table doubled with no bound; PAYLOAD_CHAIN_PIECES and LARGEST_ROOM retired.
+# A receive buffer's room written as whole heads, so Block::room reads one mask (note 5.2's
+# last branch). Not measured yet.
 estimate = [700, 1200]
 deletes = ["ChainWriter::make_room", "ChainWriter::gather", "ByteBuf::advance"]
 after = ["PA-2"]
