@@ -5719,15 +5719,18 @@ mod split_tests {
     fn joined(
         failed: bool,
     ) -> (
-        Box<FaceLinkCell<Socket>>,
+        &'static FaceLinkCell<Socket>,
         FaceLink<Socket>,
         GroupSide<Socket, Half>,
         Sent,
     ) {
         let sent = Rc::new(RefCell::new(Vec::new()));
-        let cell = Box::new(GroupLinkCell::new(Socket(Rc::clone(&sent))));
-        // SAFETY: the cell is boxed, so it does not move, and the test holds it past every handle.
-        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        // Leaked rather than returned in its box: moving the box out would take the handles'
+        // claim on it away.
+        let cell: &'static FaceLinkCell<Socket> =
+            Box::leak(Box::new(GroupLinkCell::new(Socket(Rc::clone(&sent)))));
+        // SAFETY: the cell is never freed, so it outlives every handle.
+        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(cell)) };
         assert!(link.open());
         let side = GroupSide::new(link, Half { failed });
         (cell, link, side, sent)

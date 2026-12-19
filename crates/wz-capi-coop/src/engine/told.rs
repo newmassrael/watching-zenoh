@@ -1084,20 +1084,22 @@ mod pick_tests {
     #[test]
     fn a_cells_seat_is_its_own_and_names_it_back() {
         let last = crate::arena::MAX_FACE_SETS - 1;
+        // A build of one set of faces has one place, its first and its last.
+        let places: &[usize] = if last == 0 { &[0] } else { &[0, last] };
         #[cfg(wz_face_joins)]
-        let links = [RowAt::Link(0), RowAt::Link(last)];
+        let links = places.iter().map(|&at| RowAt::Link(at));
         #[cfg(not(wz_face_joins))]
-        let links: [RowAt; 0] = [];
+        let links = core::iter::empty::<RowAt>();
         #[cfg(feature = "group")]
-        let members = [
-            RowAt::Member(0, 0),
-            RowAt::Member(last, 0),
-            RowAt::Member(0, group::GROUP_MEMBERS + 7),
-        ];
+        let members = places
+            .iter()
+            .map(|&at| RowAt::Member(at, 0))
+            .chain([RowAt::Member(0, group::GROUP_MEMBERS + 7)]);
         #[cfg(not(feature = "group"))]
-        let members: [RowAt; 0] = [];
-        let cells: alloc::vec::Vec<RowAt> = [RowAt::Face(0), RowAt::Face(last)]
-            .into_iter()
+        let members = core::iter::empty::<RowAt>();
+        let cells: alloc::vec::Vec<RowAt> = places
+            .iter()
+            .map(|&at| RowAt::Face(at))
             .chain(links)
             .chain(members)
             .collect();
