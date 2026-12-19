@@ -58,13 +58,10 @@ fn open_dialling(
     limits: SessionLimits,
     memory: &'static dyn ArenaMemory,
 ) -> Result<EngineHold<SimEngine>, OpenError> {
-    let config = CoopConfig {
-        limits,
-        ..sim.config()
-    };
+    let config = sim.config().with(|config| CoopConfig { limits, ..config });
     sim.try_open_made_in(
         sim.entropy(),
-        move || config,
+        config,
         SessionPolicy::defaults(),
         crate::arena::OpenStorage {
             memory,
@@ -141,10 +138,7 @@ fn row(plan: &ArenaPlan, part: &str) -> crate::arena::ArenaRow {
 #[test]
 fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
     let plan = ArenaPlan::of(
-        &CoopConfig {
-            endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-            ..client_config()
-        },
+        &client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]),
         &SessionLimits::defaults(),
     )
     .expect("the build's limits lay an arena out");
@@ -190,7 +184,7 @@ fn an_open_reserves_the_arena_its_plan_lays_out() {
 /// reckoning; the links' cells are read off their type, as a region laid out when the build is
 /// compiled reads them.
 pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    config: &CoopConfig<impl crate::open_source::EndpointList>,
+    config: &CoopConfig,
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
     plan_into::<L, C, { crate::arena::ARENA_ROWS }>(&mut plan, config)?;
@@ -205,7 +199,7 @@ pub(super) fn plan_into<
     const ROWS: usize,
 >(
     plan: &mut ArenaPlan<ROWS>,
-    config: &CoopConfig<impl crate::open_source::EndpointList>,
+    config: &CoopConfig,
 ) -> Result<(), ArenaRefused> {
     plan.count(config, &config.limits)?;
     #[cfg(not(wz_on_use))]
@@ -403,10 +397,10 @@ fn each_declaration_limit_is_the_snapshots_under_the_builds_value() {
 fn the_links_batch_is_held_to_the_snapshots() {
     let lowered = lowered(|l| l.select_pico_unicast_batch_bytes(512));
     let fits = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             batch_size: 512,
-            ..client_config()
-        },
+            ..config
+        }),
         &lowered,
     )
     .expect("a batch the snapshot holds lays an arena out");
@@ -418,10 +412,10 @@ fn the_links_batch_is_held_to_the_snapshots() {
     );
     assert_eq!(
         ArenaPlan::of(
-            &CoopConfig {
+            &client_config().with(|config| CoopConfig {
                 batch_size: 513,
-                ..client_config()
-            },
+                ..config
+            }),
             &lowered,
         ),
         Err(ArenaRefused::Limit {
@@ -448,10 +442,10 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
     const { assert!(LINK_HANDSHAKE_BYTES >= HANDSHAKE_MESSAGE_MAX_BYTES + STREAM_BATCH_LENGTH_BYTES) };
     let limits = SessionLimits::defaults();
     let small = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             batch_size: 64,
-            ..client_config()
-        },
+            ..config
+        }),
         &limits,
     )
     .expect("a batch under the room lays an arena out");
@@ -486,11 +480,14 @@ fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {
     const BATCH: u16 = 2_048;
     const { assert!(LINK_HANDSHAKE_BYTES < UDP_LINK_MTU && UDP_LINK_MTU < BATCH as usize) };
     let limits = SessionLimits::defaults();
-    let dialling = |endpoint: &str| CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        batch_size: BATCH,
-        max_faces: 0,
-        ..client_config()
+    let dialling = |endpoint: &str| {
+        client_config()
+            .with(|config| CoopConfig {
+                batch_size: BATCH,
+                max_faces: 0,
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()])
     };
     let datagrams = ArenaPlan::of(&dialling("udp/127.0.0.1:7447"), &limits)
         .expect("the batch lays an arena out");
@@ -534,12 +531,15 @@ fn a_region_of_streams_admits_datagrams_and_not_the_other_way() {
     use crate::arena::{ArenaRegion, PlanShape};
 
     let limits = SessionLimits::defaults();
-    let dialling = |endpoint: &str| CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        batch_size: 2_048,
-        max_faces: 0,
-        limits,
-        ..client_config()
+    let dialling = |endpoint: &str| {
+        client_config()
+            .with(|config| CoopConfig {
+                batch_size: 2_048,
+                max_faces: 0,
+                limits,
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()])
     };
     let (udp, tcp) = (
         dialling("udp/127.0.0.1:7447"),
@@ -584,9 +584,11 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
     use wz_runtime_coop::link_storage::room_for_message;
     use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 
-    let presenting = |user: usize, config: CoopConfig| CoopConfig {
-        usrpwd: Some(SessionUsrPwd::default().presenting(vec![b'u'; user], b"secret".to_vec())),
-        ..config
+    let presenting = |user: usize, config: crate::tests::Stated| {
+        config.with(|config| CoopConfig {
+            usrpwd: Some(SessionUsrPwd::default().presenting(vec![b'u'; user], b"secret".to_vec())),
+            ..config
+        })
     };
     let widest = |user: usize| {
         SessionUsrPwd::default()
@@ -598,9 +600,11 @@ fn a_users_extension_widens_the_buffers_of_a_session_that_presents_it() {
         widest(300) > HANDSHAKE_MESSAGE_MAX_BYTES,
         "CONTROL: the user widens the OpenSyn"
     );
-    let small = || CoopConfig {
-        batch_size: 64,
-        ..client_config()
+    let small = || {
+        client_config().with(|config| CoopConfig {
+            batch_size: 64,
+            ..config
+        })
     };
     assert_eq!(
         PlanShape::of(&presenting(300, client_config())).handshake,
@@ -691,12 +695,13 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         // A session that dials as well as joining, so its dial role's face is counted whatever
         // the groups it joins.
         let plan = ArenaPlan::of(
-            &CoopConfig {
-                endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-                max_faces: most,
-                groups: vec![join.clone(); asked],
-                ..client_config()
-            },
+            &client_config()
+                .with(|config| CoopConfig {
+                    max_faces: most,
+                    groups: vec![join.clone(); asked],
+                    ..config
+                })
+                .dial(vec!["tcp/127.0.0.1:7447".to_owned()]),
             &SessionLimits::defaults(),
         )
         .expect("lays an arena out");
@@ -749,11 +754,12 @@ fn a_build_that_takes_no_face_counts_its_dial_face_alone() {
 #[test]
 fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     let listening = ArenaPlan::of(
-        &CoopConfig {
-            listen: vec!["udp/127.0.0.1:0".to_owned()],
-            max_faces: 2,
-            ..client_config()
-        },
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: 2,
+                ..config
+            })
+            .listen(vec!["udp/127.0.0.1:0".to_owned()]),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -819,11 +825,12 @@ fn an_on_use_listening_session_sizes_its_ports_and_lays_out_none() {
     use wz_runtime_coop::udp_link::HeapPorts;
 
     let listening = ArenaPlan::of(
-        &CoopConfig {
-            listen: vec!["udp/127.0.0.1:0".to_owned()],
-            max_faces: 2,
-            ..client_config()
-        },
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: 2,
+                ..config
+            })
+            .listen(vec!["udp/127.0.0.1:0".to_owned()]),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -855,10 +862,13 @@ fn an_on_use_listening_session_sizes_its_ports_and_lays_out_none() {
 #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
 #[test]
 fn a_session_that_listens_on_tcp_alone_is_lent_no_port_slot() {
-    let config = |listen: &[&str]| CoopConfig {
-        listen: listen.iter().map(|text| (*text).to_owned()).collect(),
-        max_faces: 2,
-        ..client_config()
+    let config = |listen: &[&str]| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 2,
+                ..config
+            })
+            .listen(listen.iter().map(|text| (*text).to_owned()))
     };
     let tcp = ArenaPlan::of(&config(&["tcp/127.0.0.1:0"]), &SessionLimits::defaults())
         .expect("lays an arena out");
@@ -907,11 +917,14 @@ fn a_session_that_listens_on_tcp_alone_is_lent_no_port_slot() {
 #[cfg(feature = "listen")]
 #[test]
 fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one() {
-    let listening = sim_plan(&CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 2,
-        ..client_config()
-    })
+    let listening = sim_plan(
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: 2,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    )
     .expect("the build's limits lay an arena out");
     assert_eq!(
         listening.rows().any(|laid| laid.part() == "link admission"),
@@ -958,10 +971,7 @@ fn the_link_buffers_read_without_a_plan_are_the_plans_rows() {
 
     let mut configs = vec![client_config()];
     if cfg!(feature = "listen") {
-        configs.push(CoopConfig {
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            ..client_config()
-        });
+        configs.push(client_config().listen(vec!["tcp/127.0.0.1:0".to_owned()]));
     }
     let limits = SessionLimits::defaults();
     for config in configs {
@@ -1019,20 +1029,14 @@ fn a_reports_pool_of_chains_is_what_its_links_claim() {
     }
 }
 
-/// A list of endpoints counts its `udp/` ones, in the host's form and in a source's alike.
-/// Turned red by a count that reads another scheme as udp, or a source's count that drops one.
+/// A list of endpoints counts its `udp/` ones. Turned red by a count that reads another scheme
+/// as udp, or one that drops one.
 #[test]
 fn a_list_of_endpoints_counts_its_udp_ones() {
-    use crate::open_source::{Counted, EndpointList};
+    use crate::open_source::Counted;
 
-    let texts = ["tcp/127.0.0.1:7447", "udp/127.0.0.1:7447", "udp/[::1]:7447"];
-    let host = texts
-        .iter()
-        .map(|text| (*text).to_owned())
-        .collect::<std::vec::Vec<_>>();
-    assert_eq!((host.count(), host.udp()), (3, 2));
-    let counted = Counted::of(texts);
-    assert_eq!((counted.count(), counted.udp()), (3, 2));
+    let counted = Counted::of(["tcp/127.0.0.1:7447", "udp/127.0.0.1:7447", "udp/[::1]:7447"]);
+    assert_eq!((counted.count, counted.udp), (3, 2));
     assert_eq!(Counted::of(None::<&str>), Counted::default());
 }
 
@@ -1057,10 +1061,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = vec![group_join(1_024), group_join(2_048)];
     let asked = crate::arena::group_rows(groups.len());
     let plan = ArenaPlan::of(
-        &CoopConfig {
-            groups,
-            ..client_config()
-        },
+        &client_config().with(|config| CoopConfig { groups, ..config }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -1106,11 +1107,8 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
 fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     let groups = vec![group_join(1_024), group_join(2_048)];
     let asked = crate::arena::group_rows(groups.len());
-    let plan = sim_plan(&CoopConfig {
-        groups,
-        ..client_config()
-    })
-    .expect("lays an arena out");
+    let plan = sim_plan(&client_config().with(|config| CoopConfig { groups, ..config }))
+        .expect("lays an arena out");
     let rows = row(&plan, "group rows");
     assert_eq!(rows.count, asked);
     assert_eq!(
@@ -1141,10 +1139,10 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 ))]
 #[test]
 fn the_rows_of_a_sessions_group_take_these_bytes() {
-    let plan = sim_plan(&CoopConfig {
+    let plan = sim_plan(&client_config().with(|config| CoopConfig {
         groups: vec![group_join(2_048)],
-        ..client_config()
-    })
+        ..config
+    }))
     .expect("lays an arena out");
     let rows: Vec<(&str, usize, usize)> = plan
         .rows()
@@ -1214,10 +1212,10 @@ fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
     use wz_runtime_coop::faces::ListenRows;
     use wz_runtime_coop::session_drive::SessionLinks;
     type Listener = <SimLinks as SessionLinks<crate::LinkCount>>::Listener;
-    let plan = sim_plan(&CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned(), "tcp/127.0.0.1:1".to_owned()],
-        ..client_config()
-    })
+    let plan = sim_plan(&client_config().listen(vec![
+        "tcp/127.0.0.1:0".to_owned(),
+        "tcp/127.0.0.1:1".to_owned(),
+    ]))
     .expect("lays an arena out");
     let rows = row(&plan, "port rows");
     assert_eq!(rows.count, 1, "one span of the ports' rows");
@@ -1242,11 +1240,11 @@ fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
 #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
 #[test]
 fn a_group_session_lays_one_group_and_no_link_rows() {
-    let alone = CoopConfig {
+    let alone = client_config().with(|config| CoopConfig {
         groups: vec![group_join(1_024)],
         max_faces: 4,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&alone, &SessionLimits::defaults()).expect("lays an arena out");
     assert_eq!(plan.links(), 0, "no link beside the group");
     assert_eq!(crate::arena::links_of(&alone), Some(0));
@@ -1271,19 +1269,19 @@ fn a_group_session_lays_one_group_and_no_link_rows() {
         "no link's buffer, slot or place is laid out: {plan:?}"
     );
     // CONTROL: the same config with no group counts its faces.
-    let linked = CoopConfig {
+    let linked = client_config().with(|config| CoopConfig {
         groups: Vec::new(),
         max_faces: 4,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&linked, &SessionLimits::defaults()).expect("lays an arena out");
     assert!(plan.links() > 0, "a session with no group holds its links");
     // A config that names two groups counts the one the open makes a place for.
-    let two = CoopConfig {
+    let two = client_config().with(|config| CoopConfig {
         groups: vec![group_join(1_024), group_join(2_048)],
         max_faces: 4,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&two, &SessionLimits::defaults()).expect("lays an arena out");
     assert_eq!(plan.peers().tables, 1);
     #[cfg(not(wz_on_use))]
@@ -1327,10 +1325,10 @@ fn a_groups_buffer_holds_the_batch_its_join_states_past_the_pico_interfaces_boun
     let stated = caps::PICO_MULTICAST_BATCH_BYTES + 1;
     let batch = u16::try_from(stated).expect("the bound is under a Join's widest batch");
     let plan = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             groups: vec![group_join(batch)],
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -1354,10 +1352,10 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
     use wz_runtime_coop::group_transport::HeapGroups;
 
     let plan = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             groups: vec![group_join(1_024), group_join(2_048)],
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -1385,10 +1383,10 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
 /// allocation of their own, and its open lays out no row of them (`tests::on_use`).
 #[test]
 fn the_plan_lays_out_the_faces_rooms_and_their_places() {
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: BESIDE_DIAL,
-        ..client_config()
-    };
+        ..config
+    });
     let limits = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     assert!(limits.rows().all(|laid| laid.part() != "room places"));
     assert!(
@@ -1446,22 +1444,23 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
 #[test]
 fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
     let dial = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: 0,
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
     // Two handshakes at once where the build admits them: a build at a preset of one admits one.
     let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
     let listening = ArenaPlan::of(
-        &CoopConfig {
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            max_faces: 3,
-            accept_pending: handshakes,
-            ..client_config()
-        },
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: 3,
+                accept_pending: handshakes,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -1496,12 +1495,15 @@ fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
 fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     // Two handshakes at once where the build admits them: a build at a preset of one admits one.
     let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
-    let listener = |endpoints: Vec<String>| CoopConfig {
-        endpoints,
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 3,
-        accept_pending: handshakes,
-        ..client_config()
+    let listener = |endpoints: Vec<String>| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 3,
+                accept_pending: handshakes,
+                ..config
+            })
+            .dial(endpoints)
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()])
     };
     let plan = |config: &CoopConfig| {
         ArenaPlan::of(config, &SessionLimits::defaults()).expect("lays an arena out")
@@ -1525,10 +1527,10 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
         only.reserved_bytes() < dialling.reserved_bytes(),
         "the listener that dials nothing reserves less"
     );
-    let nothing = CoopConfig {
+    let nothing = client_config().with(|config| CoopConfig {
         max_faces: 0,
-        ..client_config()
-    };
+        ..config
+    });
     assert!(
         crate::arena::dials(&nothing),
         "its open tries the dial role"
@@ -1544,12 +1546,15 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
 #[test]
 fn the_plans_face_sets_are_its_peers_sets_read_once() {
     let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
-    let listener = |endpoints: Vec<String>| CoopConfig {
-        endpoints,
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 3,
-        accept_pending: handshakes,
-        ..client_config()
+    let listener = |endpoints: Vec<String>| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 3,
+                accept_pending: handshakes,
+                ..config
+            })
+            .dial(endpoints)
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()])
     };
     let plan = |config: &CoopConfig| {
         ArenaPlan::of(config, &SessionLimits::defaults()).expect("lays an arena out")
@@ -1618,18 +1623,18 @@ fn each_faces_peer_tables_are_lent_no_stage() {
 #[test]
 fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     let one = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: 0,
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
     let four = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: 3,
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -1660,10 +1665,10 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     }
     let lowered = lowered(|l| l.select_session_max_remote_decls(Quota::at_most(1)));
     let at_one = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: 3,
-            ..client_config()
-        },
+            ..config
+        }),
         &lowered,
     )
     .expect("lays an arena out");
@@ -1734,10 +1739,10 @@ fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
 fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
     use wz_session_core::policy::HeldPublishDrop;
 
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: 2,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     let batch = plan.link_bytes();
     let places = row(&plan, "handed leg places");
@@ -1764,10 +1769,10 @@ fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
     use wz_session_core::policy::HeldPublishDrop;
     use wz_session_core::publish_options::PublishOptions;
 
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: 2,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     for part in ["handed leg places", "handed leg record", "handed legs"] {
         assert!(
@@ -1812,10 +1817,10 @@ fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
 #[cfg(all(feature = "listen", not(wz_one_lock)))]
 #[test]
 fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: 2,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     assert!(
         link_receive_buffers(&plan) > 0,
@@ -1841,10 +1846,10 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
 #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
 fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_and_length() {
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: BESIDE_DIAL,
-        ..client_config()
-    };
+        ..config
+    });
     let built = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
     let links = crate::arena::links_of(&config).expect("the links are counted");
     let chains = chains_of(links);
@@ -1855,10 +1860,10 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     );
     assert_eq!(built.reassembly(), (caps::PICO_FRAG_MAX_BYTES, chains));
     let one_link = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: 0,
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -1965,10 +1970,10 @@ fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
 #[cfg(all(feature = "group", not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
 fn a_group_sessions_pool_holds_what_its_member_rows_claim() {
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         groups: vec![group_join(1_024)],
-        ..client_config()
-    };
+        ..config
+    });
     let links = crate::arena::links_of(&config).expect("the links are counted");
     let claimed = crate::engine::LINK_CHAINS
         .and_then(|each| links.checked_mul(each))
@@ -2019,10 +2024,10 @@ fn a_links_stage_claims_a_buffer_a_reliability_or_a_routers_slots_and_its_kept_m
 #[test]
 fn the_arenas_reassembly_bytes_are_the_pool_its_links_claim_times_a_buffer() {
     let spans = |max_faces: usize| {
-        let config = CoopConfig {
+        let config = client_config().with(|config| CoopConfig {
             max_faces,
-            ..client_config()
-        };
+            ..config
+        });
         let links = crate::arena::links_of(&config).expect("the links are counted");
         let claimed = chains_of(links);
         let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
@@ -2112,7 +2117,7 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
         engine.with_chain_router(|reassembly, _| reassembly.staging().refused())
     }
     /// The session `config` opens on `sim`, rejoining in its faces' Routers.
-    fn routed(sim: &Sim, config: CoopConfig) -> EngineHold<SimEngine> {
+    fn routed(sim: &Sim, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = super::in_routers(crate::engine::resolve_policy(&config));
         sim.open_under(config, policy)
     }
@@ -2123,10 +2128,10 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
         let router = sim.stand_in(CatchAll::None);
         let one = routed(
             &sim,
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 limits: lowered(|l| l.select_reassembly_chains(Quota::at_most(1))),
-                ..sim.config()
-            },
+                ..config
+            }),
         );
         assert_eq!(ingest(&one, true, 1, 1), IngestOutcome::Begun);
         assert_eq!(
@@ -2208,10 +2213,10 @@ fn the_session_lock_hands_its_state_whole_from_one_thread_to_the_next() {
 #[test]
 fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     let plan = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: BESIDE_DIAL,
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
@@ -2290,11 +2295,12 @@ fn a_config_past_its_faces_or_handshakes_is_refused_by_name() {
     let two_faces = lowered(|l| l.select_max_faces(Quota::at_most(2)));
     assert_eq!(
         ArenaPlan::of(
-            &CoopConfig {
-                listen: listen.clone(),
-                max_faces: 3,
-                ..client_config()
-            },
+            &client_config()
+                .with(|config| CoopConfig {
+                    max_faces: 3,
+                    ..config
+                })
+                .listen(listen.clone()),
             &two_faces,
         ),
         Err(ArenaRefused::Limit {
@@ -2306,23 +2312,25 @@ fn a_config_past_its_faces_or_handshakes_is_refused_by_name() {
         })
     );
     let at_two = ArenaPlan::of(
-        &CoopConfig {
-            listen: listen.clone(),
-            max_faces: 2,
-            ..client_config()
-        },
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: 2,
+                ..config
+            })
+            .listen(listen.clone()),
         &two_faces,
     )
     .expect("CONTROL: the faces the session admits lay an arena out");
     assert_eq!(at_two.peers().tables, 2);
 
     let one_handshake = lowered(|l| l.select_max_accept_pending(Quota::at_most(1)));
-    let listener = CoopConfig {
-        listen,
-        max_faces: 2,
-        accept_pending: 2,
-        ..client_config()
-    };
+    let listener = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 2,
+            accept_pending: 2,
+            ..config
+        })
+        .listen(listen);
     assert_eq!(
         ArenaPlan::of(&listener, &one_handshake),
         Err(ArenaRefused::Limit {
@@ -2333,21 +2341,15 @@ fn a_config_past_its_faces_or_handshakes_is_refused_by_name() {
             },
         })
     );
-    ArenaPlan::of(
-        &CoopConfig {
-            listen: Vec::new(),
-            ..listener
-        },
-        &one_handshake,
-    )
-    .expect("a session that only dials takes no handshake");
+    ArenaPlan::of(&listener.listen(Vec::<String>::new()), &one_handshake)
+        .expect("a session that only dials takes no handshake");
 
     assert_eq!(
         ArenaPlan::of(
-            &CoopConfig {
+            &client_config().with(|config| CoopConfig {
                 max_faces: usize::MAX,
-                ..client_config()
-            },
+                ..config
+            }),
             &SessionLimits::defaults(),
         ),
         Err(ArenaRefused::Limit {
@@ -2378,10 +2380,10 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
     assert_eq!(admitted_faces(&SessionLimits::defaults()), Ok(0));
     assert_eq!(
         ArenaPlan::of(
-            &CoopConfig {
+            &client_config().with(|config| CoopConfig {
                 max_faces: 1,
-                ..client_config()
-            },
+                ..config
+            }),
             &SessionLimits::defaults(),
         ),
         Err(ArenaRefused::Limit {
@@ -2393,10 +2395,10 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
         })
     );
     let plan = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             max_faces: 0,
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("CONTROL: the dial role's face alone lays an arena out");
@@ -2412,10 +2414,10 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
 fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     use crate::arena::LINK_TX_SLOTS;
 
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: BESIDE_DIAL,
-        ..client_config()
-    };
+        ..config
+    });
     let held = 1 + BESIDE_DIAL;
     let batch = usize::from(config.batch_size);
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
@@ -2467,11 +2469,11 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
     use wz_session_core::byte_cells::CELL_HEAD;
 
     for batch in [1024_u16, 1000] {
-        let config = CoopConfig {
+        let config = client_config().with(|config| CoopConfig {
             batch_size: batch,
             max_faces: BESIDE_DIAL,
-            ..client_config()
-        };
+            ..config
+        });
         let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
         let buffers = row(&plan, "link receive buffers");
         let heads = row(&plan, "link receive heads");
@@ -2516,12 +2518,12 @@ fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             max_faces: 0,
-            ..sim.config()
-        });
+            ..config
+        }));
         sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
         router.send(Command::Close);
         drop(router);
@@ -2548,10 +2550,10 @@ fn a_face_past_max_faces_is_not_attached() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let _second = sim.stand_in_as(SECOND_AT, 0xc4, CatchAll::None);
-        let one = CoopConfig {
+        let one = sim.config().with(|config| CoopConfig {
             max_faces: 0,
-            ..sim.config()
-        };
+            ..config
+        });
         let plan = ArenaPlan::of(&one, &SessionLimits::defaults()).expect("lays an arena out");
         assert_eq!(link_receive_buffers(&plan), 1);
         let engine = sim.open(one);
@@ -2616,11 +2618,11 @@ pub(super) fn pico_preset_limits() -> SessionLimits {
 
 /// What the pico interface opens for a session that listens on nothing: the dial role's face and
 /// no other, as zenoh-pico's client holds its one transport.
-fn one_face_client() -> CoopConfig {
-    CoopConfig {
+fn one_face_client() -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         max_faces: 0,
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// The value the pico preset gives `id`, if it gives one.
@@ -2919,20 +2921,21 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     assert_eq!((faces, handshakes), (10, 1));
 
     let client = ArenaPlan::of(
-        &CoopConfig {
+        &one_face_client().with(|config| CoopConfig {
             accept_pending: handshakes,
-            ..one_face_client()
-        },
+            ..config
+        }),
         &limits,
     )
     .expect("the preset is under the build");
     let peer = ArenaPlan::of(
-        &CoopConfig {
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            max_faces: faces,
-            accept_pending: handshakes,
-            ..client_config()
-        },
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: faces,
+                accept_pending: handshakes,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         &limits,
     )
     .expect("the preset is under the build");
@@ -3088,10 +3091,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     #[cfg(not(wz_on_use))]
     {
         let at_the_build = ArenaPlan::of(
-            &CoopConfig {
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                ..client_config()
-            },
+            &client_config().listen(vec!["tcp/127.0.0.1:0".to_owned()]),
             &SessionLimits::defaults(),
         )
         .expect("lays an arena out")
@@ -3147,21 +3147,22 @@ fn the_arena_of_a_session_by_row_measured() {
         let faces = admitted_faces(&limits).expect("the limits are under the build");
         let handshakes = admitted_handshakes(&limits).expect("the limits are under the build");
         let client = ArenaPlan::of(
-            &CoopConfig {
+            &one_face_client().with(|config| CoopConfig {
                 accept_pending: handshakes,
-                ..one_face_client()
-            },
+                ..config
+            }),
             &limits,
         )
         .expect("a client's plan lays out");
         print(&format!("client at the {name}"), &client);
         let peer = ArenaPlan::of(
-            &CoopConfig {
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                max_faces: faces,
-                accept_pending: handshakes,
-                ..client_config()
-            },
+            &client_config()
+                .with(|config| CoopConfig {
+                    max_faces: faces,
+                    accept_pending: handshakes,
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
             &limits,
         )
         .expect("a peer's plan lays out");
@@ -3211,22 +3212,23 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         Vec::new()
     };
     let mut plan = ArenaPlan::of(
-        &CoopConfig {
-            max_faces: BESIDE_DIAL,
-            groups: vec![join; groups],
-            listen,
+        &client_config()
+            .with(|config| CoopConfig {
+                max_faces: BESIDE_DIAL,
+                groups: vec![join; groups],
+                // A session that gossips, whose gossip takes rows of the arena where it is held in
+                // rows (`wz_gossip_rows`).
+                #[cfg(feature = "gossip")]
+                whatami: wz_session_core::WhatAmI::Peer,
+                #[cfg(feature = "gossip")]
+                gossip: Some(wz_router_core::gossip::GossipPolicy::shipped(
+                    wz_session_core::WhatAmI::Peer,
+                )),
+                ..config
+            })
             // A stream among its links, whose reader keeps Requests in a place of the arena.
-            endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-            // A session that gossips, whose gossip takes rows of the arena where it is held in
-            // rows (`wz_gossip_rows`).
-            #[cfg(feature = "gossip")]
-            whatami: wz_session_core::WhatAmI::Peer,
-            #[cfg(feature = "gossip")]
-            gossip: Some(wz_router_core::gossip::GossipPolicy::shipped(
-                wz_session_core::WhatAmI::Peer,
-            )),
-            ..client_config()
-        },
+            .dial(vec!["tcp/127.0.0.1:7447".to_owned()])
+            .listen(listen),
         &SessionLimits::defaults(),
     )
     .expect("the build's limits lay an arena out");
@@ -3310,10 +3312,10 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         loopback: None,
     };
     let mut plan = ArenaPlan::of(
-        &CoopConfig {
+        &client_config().with(|config| CoopConfig {
             groups: vec![join(7447), join(7448)],
-            ..client_config()
-        },
+            ..config
+        }),
         &SessionLimits::defaults(),
     )
     .expect("the build's limits lay an arena out");
@@ -3408,10 +3410,7 @@ fn an_open_refused_for_a_texts_row_takes_nothing() {
         let refused = sim
             .try_open_made_in(
                 sim.entropy(),
-                || CoopConfig {
-                    endpoints: vec![long.clone()],
-                    ..client_config()
-                },
+                client_config().dial(vec![long.clone()]),
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: recorded,
@@ -3446,7 +3445,7 @@ fn a_session_let_go_of_whole_gives_its_arena_back_once() {
         let engine = sim
             .try_open_made_in(
                 sim.entropy(),
-                || sim.config(),
+                sim.config(),
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: recorded,
@@ -3490,10 +3489,10 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
         let refused = sim
             .try_open_made_in(
                 Dry,
-                || CoopConfig {
+                client_config().with(|config| CoopConfig {
                     zid: None,
-                    ..client_config()
-                },
+                    ..config
+                }),
                 policy,
                 OpenStorage {
                     memory: recorded,
@@ -3548,11 +3547,12 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
         let open = |memory: &'static dyn ArenaMemory| {
             sim.try_open_made_in(
                 Dry,
-                || CoopConfig {
-                    zid: None,
-                    endpoints: vec![long.clone()],
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: None,
+                        ..config
+                    })
+                    .dial(vec![long.clone()]),
                 policy,
                 OpenStorage {
                     memory,
@@ -3648,7 +3648,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             BookRefused(sim.links()),
             sim.clock(),
             sim.entropy(),
-            client_config,
+            client_config(),
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
             OpenStorage {
@@ -3695,13 +3695,17 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
     const DIALER_PLAN: Result<ArenaPlan, ArenaRefused> =
         ArenaPlan::planned(DIALER.datagrams_only(), &SessionLimits::BUILD);
-    let dialer = CoopConfig {
-        endpoints: vec![String::from("udp/127.0.0.1:7447"); caps::MAX_STATIC_CONNECT],
-        max_faces: 0,
-        accept_pending: 0,
-        limits: SessionLimits::BUILD,
-        ..client_config()
-    };
+    let dialer = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            accept_pending: 0,
+            limits: SessionLimits::BUILD,
+            ..config
+        })
+        .dial(vec![
+            String::from("udp/127.0.0.1:7447");
+            caps::MAX_STATIC_CONNECT
+        ]);
     assert_eq!(PlanShape::of(&dialer), DIALER.datagrams_only());
     let at_open = ArenaPlan::of(&dialer, &SessionLimits::BUILD);
     assert!(at_open.is_ok(), "CONTROL: the build lays the dialer out");
@@ -3738,13 +3742,14 @@ const fn dialer_rows() -> crate::arena::ArenaRegion {
 static DIALER_REGION: crate::arena::ArenaRegion = dialer_rows();
 
 /// A client of [`DIALER_REGION`]'s shape and limits that dials `dials` endpoints.
-pub(super) fn dialer_client(dials: usize) -> CoopConfig {
-    CoopConfig {
-        endpoints: vec![String::from("udp/127.0.0.1:7447"); dials],
-        max_faces: 0,
-        limits: SessionLimits::BUILD,
-        ..client_config()
-    }
+pub(super) fn dialer_client(dials: usize) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            limits: SessionLimits::BUILD,
+            ..config
+        })
+        .dial(vec![String::from("udp/127.0.0.1:7447"); dials])
 }
 
 /// The build's limits with one limit moved off its value: limits a region of the build's was not
@@ -3849,17 +3854,17 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
         why: UnlentRows::NoCeiling,
     });
     assert_eq!(
-        lay_out(&CoopConfig {
+        lay_out(&dialer_client(1).with(|config| CoopConfig {
             batch_size: 512,
-            ..dialer_client(1)
-        }),
+            ..config
+        })),
         other_shape
     );
     assert_eq!(
-        lay_out(&CoopConfig {
+        lay_out(&dialer_client(1).with(|config| CoopConfig {
             max_faces: 1,
-            ..dialer_client(1)
-        }),
+            ..config
+        })),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::MaxFaces,
             why: UnlentRows::OverCeiling {
@@ -3869,17 +3874,14 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
         })
     );
     assert_eq!(
-        lay_out(&CoopConfig {
-            listen: vec![String::from("tcp/127.0.0.1:7447")],
-            ..dialer_client(1)
-        }),
+        lay_out(&dialer_client(1).listen(vec![String::from("tcp/127.0.0.1:7447")])),
         other_shape
     );
     assert_eq!(
-        lay_out(&CoopConfig {
+        lay_out(&dialer_client(1).with(|config| CoopConfig {
             limits: other_than_build(),
-            ..dialer_client(1)
-        }),
+            ..config
+        })),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::LimitsDifferFromBuild,
             why: UnlentRows::NoCeiling,
@@ -3974,14 +3976,17 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
     use crate::arena::{admitted_faces, admitted_handshakes, ArenaRegion, PlanShape};
 
     let held = engine_places();
-    let listener = |dials: usize, listen: &str| CoopConfig {
-        endpoints: vec![String::from("tcp/127.0.0.1:7448"); dials],
-        listen: vec![String::from(listen)],
-        max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
-        accept_pending: admitted_handshakes(&SessionLimits::BUILD)
-            .expect("the build admits handshakes"),
-        limits: SessionLimits::BUILD,
-        ..client_config()
+    let listener = |dials: usize, listen: &str| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
+                accept_pending: admitted_handshakes(&SessionLimits::BUILD)
+                    .expect("the build admits handshakes"),
+                limits: SessionLimits::BUILD,
+                ..config
+            })
+            .dial(vec![String::from("tcp/127.0.0.1:7448"); dials])
+            .listen(vec![String::from(listen)])
     };
     let mut configs = vec![
         dialer_client(1),
@@ -3994,10 +3999,10 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
         listener(0, "udp/127.0.0.1:7447"),
         listener(1, "udp/127.0.0.1:7447"),
     ]);
-    let over = CoopConfig {
+    let over = listener(0, "tcp/127.0.0.1:7447").with(|config| CoopConfig {
         max_faces: usize::MAX,
-        ..listener(0, "tcp/127.0.0.1:7447")
-    };
+        ..config
+    });
     assert!(
         plan_over::<SimLinks, SetClock>(&over).is_err(),
         "CONTROL: the walk refuses a config past the build's faces"
@@ -4062,10 +4067,10 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let open_by = |config: CoopConfig, region: &'static OpenRegion| {
+        let open_by = |config: crate::tests::Stated, region: &'static OpenRegion| {
             sim.try_open_made_in(
                 sim.entropy(),
-                move || config,
+                config,
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
@@ -4084,12 +4089,13 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
         let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
         let refused = open_by(
-            CoopConfig {
-                endpoints: vec![format!("udp/{NOBODY_AT}")],
-                open_timeout_ms: 300,
-                limits: other_than_build(),
-                ..dialer_client(0)
-            },
+            dialer_client(0)
+                .with(|config| CoopConfig {
+                    open_timeout_ms: 300,
+                    limits: other_than_build(),
+                    ..config
+                })
+                .dial(vec![format!("udp/{NOBODY_AT}")]),
             laid(dialer_rows()),
         )
         .err();
@@ -4154,7 +4160,7 @@ fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
         let engine = sim
             .try_open_made_in(
                 sim.entropy(),
-                || sim.config(),
+                sim.config(),
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory,
@@ -4186,10 +4192,12 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
     // The dial role's one face: a block an image holds is sized by the sessions it opens, and the
     // build's bound of faces is no session's here.
-    let one_face = |sim: &Sim| CoopConfig {
-        max_faces: 0,
-        accept_pending: 0,
-        ..sim.config()
+    let one_face = |sim: &Sim| {
+        sim.config().with(|config| CoopConfig {
+            max_faces: 0,
+            accept_pending: 0,
+            ..config
+        })
     };
     // A world of its own for each open, so the second session meets a stand-in that never knew
     // the first; the block is the one thing the two share.
@@ -4204,7 +4212,7 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
         let open = || {
             sim.try_open_made_in(
                 sim.entropy(),
-                || one_face(&sim),
+                one_face(&sim),
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &BLOCKS,
@@ -4257,10 +4265,10 @@ fn a_set_of_regions_admits_a_config_by_the_region_at_its_place() {
     assert_eq!(kept.refused(), Some(ArenaRefused::TooLarge));
     let kept: &OpenRegions = &kept;
     let batch_of = |at, config: &CoopConfig| kept.admitted(at, config).map(|r| r.shape().batch);
-    let half = CoopConfig {
+    let half = dialer_client(caps::MAX_STATIC_CONNECT).with(|config| CoopConfig {
         batch_size: 512,
-        ..dialer_client(caps::MAX_STATIC_CONNECT)
-    };
+        ..config
+    });
     let other_shape = Err(ArenaRefused::Limit {
         limit: ArenaLimit::ShapeDiffersFromBuild,
         why: UnlentRows::NoCeiling,
@@ -4286,10 +4294,10 @@ fn a_set_of_regions_admits_a_config_by_the_region_at_its_place() {
     assert_eq!(
         batch_of(
             1,
-            &CoopConfig {
+            &dialer_client(1).with(|config| CoopConfig {
                 limits: other_than_build(),
-                ..dialer_client(1)
-            }
+                ..config
+            })
         ),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::LimitsDifferFromBuild,
@@ -4361,14 +4369,14 @@ fn every_form_of_a_set_of_regions_admits_by_one_rule() {
         dialer_client(1),
         dialer_client(caps::MAX_STATIC_CONNECT),
         dialer_client(caps::MAX_STATIC_CONNECT + 1),
-        CoopConfig {
+        dialer_client(1).with(|config| CoopConfig {
             batch_size: 512,
-            ..dialer_client(1)
-        },
-        CoopConfig {
+            ..config
+        }),
+        dialer_client(1).with(|config| CoopConfig {
             limits: other_than_build(),
-            ..dialer_client(1)
-        },
+            ..config
+        }),
     ];
     for at in [0, 1] {
         for config in &sessions {
@@ -4410,18 +4418,18 @@ fn a_set_of_several_regions_admits_at_each_place_as_the_same_set_over_a_slice() 
     let sessions = [
         dialer_client(1),
         dialer_client(caps::MAX_STATIC_CONNECT + 1),
-        CoopConfig {
+        dialer_client(1).with(|config| CoopConfig {
             batch_size: 512,
-            ..dialer_client(1)
-        },
-        CoopConfig {
+            ..config
+        }),
+        dialer_client(1).with(|config| CoopConfig {
             batch_size: 256,
-            ..dialer_client(1)
-        },
-        CoopConfig {
+            ..config
+        }),
+        dialer_client(1).with(|config| CoopConfig {
             limits: other_than_build(),
-            ..dialer_client(1)
-        },
+            ..config
+        }),
     ];
     for at in 0..=3 {
         for config in &sessions {
@@ -4456,18 +4464,18 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
             sim.config().limits,
             [
-                Ok(PlanShape::of(&CoopConfig {
+                Ok(PlanShape::of(&sim.config().with(|config| CoopConfig {
                     batch_size: other_batch,
-                    ..sim.config()
-                })),
+                    ..config
+                }))),
                 Ok(PlanShape::of(&sim.config())),
             ],
             HeldPlaces::NONE,
         )));
-        let open_by = |config: CoopConfig, plan: PlanFrom| {
+        let open_by = |config: crate::tests::Stated, plan: PlanFrom| {
             sim.try_open_made_in(
                 sim.entropy(),
-                move || config,
+                config,
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
@@ -4504,9 +4512,11 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         drop(engine);
         drop(router);
         // Moved off the set's own limits, so the config keeps the faces they admit.
-        let other = || CoopConfig {
-            limits: other_than(sim.config().limits),
-            ..sim.config()
+        let other = || {
+            sim.config().with(|base| CoopConfig {
+                limits: other_than(sim.config().limits),
+                ..base
+            })
         };
         assert_eq!(
             open_by(
@@ -4524,10 +4534,10 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         );
         #[cfg(feature = "runtime-plan")]
         {
-            let by_rows = |config: CoopConfig| {
+            let by_rows = |config: crate::tests::Stated| {
                 sim.try_open_made_in(
                     sim.entropy(),
-                    move || config,
+                    config,
                     SessionPolicy::defaults(),
                     OpenStorage {
                         memory: &AllocatorMemory,
@@ -4557,12 +4567,15 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
 fn a_listeners_shape_is_the_shape_of_its_config() {
     use crate::arena::PlanShape;
 
-    let listener = |dials: usize, listen: &str| CoopConfig {
-        endpoints: vec![String::from("tcp/127.0.0.1:7448"); dials],
-        listen: vec![String::from(listen)],
-        max_faces: 3,
-        accept_pending: 2,
-        ..client_config()
+    let listener = |dials: usize, listen: &str| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 3,
+                accept_pending: 2,
+                ..config
+            })
+            .dial(vec![String::from("tcp/127.0.0.1:7448"); dials])
+            .listen(vec![String::from(listen)])
     };
     for dials in [0, 1] {
         let config = listener(dials, "tcp/127.0.0.1:7447");
@@ -4598,15 +4611,14 @@ fn a_group_members_shape_is_the_shape_of_its_config() {
     use wz_capi_port::group::GroupDeclarations;
 
     for told in [GroupDeclarations::Entities, GroupDeclarations::Mapped] {
-        let config = CoopConfig {
-            endpoints: Vec::new(),
+        let config = client_config().with(|config| CoopConfig {
             groups: vec![wz_capi_port::group::GroupJoin {
                 declarations: told,
                 ..group_join(2_048)
             }],
             max_faces: 0,
-            ..client_config()
-        };
+            ..config
+        });
         // The member dials and listens on nothing, so its links are datagrams alone.
         assert_eq!(
             PlanShape::joining(config.batch_size, 2_048, told, &SessionPolicy::defaults())
@@ -4631,18 +4643,20 @@ fn a_session_reserves_its_groups_members_aliases_only_where_it_keeps_them() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 
     let keeping = |told: &[GroupDeclarations]| {
-        PlanShape::of(&CoopConfig {
-            groups: told
-                .iter()
-                .map(|declarations| GroupJoin {
-                    declarations: *declarations,
-                    ..group_join(2_048)
-                })
-                .collect(),
-            // No face beside the groups', whose aliases would fill the pool to the session's bound.
-            max_faces: 0,
-            ..client_config()
-        })
+        PlanShape::of(&client_config().with(|config| {
+            CoopConfig {
+                groups: told
+                    .iter()
+                    .map(|declarations| GroupJoin {
+                        declarations: *declarations,
+                        ..group_join(2_048)
+                    })
+                    .collect(),
+                // No face beside the groups', whose aliases would fill the pool to the session's bound.
+                max_faces: 0,
+                ..config
+            }
+        }))
     };
     let off = keeping(&[GroupDeclarations::Entities]);
     assert_eq!((off.groups, off.member_keyexprs), (1, 0));
@@ -4783,10 +4797,10 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
 /// session whose tables take their memory on use, or whose chains grow, lays out no pool.
 #[test]
 fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: BESIDE_DIAL,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = sim_plan(&config).expect("lays an arena out");
     let sets = plan.peers().sets();
     if crate::arena::TAKES_FACES {
@@ -4813,10 +4827,10 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
 #[cfg(wz_face_spans)]
 #[test]
 fn the_face_table_is_lent_the_engines_place_for_each_place() {
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         max_faces: BESIDE_DIAL,
-        ..client_config()
-    };
+        ..config
+    });
     let plan = sim_plan(&config).expect("lays an arena out");
     let sets = plan.peers().sets();
     let places = row(&plan, "face rows");
@@ -4932,10 +4946,16 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
 fn the_seat_holds_the_sessions_own_entries_and_none_beside_a_group() {
     use crate::engine::seat_wait_room;
     assert_eq!(seat_wait_room(&client_config(), false), 1, "the wake alone");
-    let listener = || CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned(), "tcp/127.0.0.1:0".to_owned()],
-        max_faces: 4,
-        ..client_config()
+    let listener = || {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 4,
+                ..config
+            })
+            .listen(vec![
+                "tcp/127.0.0.1:0".to_owned(),
+                "tcp/127.0.0.1:0".to_owned(),
+            ])
     };
     assert_eq!(
         seat_wait_room(&listener(), false),
@@ -4950,10 +4970,10 @@ fn the_seat_holds_the_sessions_own_entries_and_none_beside_a_group() {
     #[cfg(feature = "group")]
     assert_eq!(
         seat_wait_room(
-            &CoopConfig {
+            &listener().with(|config| CoopConfig {
                 groups: vec![group_join(1_024)],
-                ..listener()
-            },
+                ..config
+            }),
             true
         ),
         0,
@@ -4968,7 +4988,7 @@ fn the_seat_holds_the_sessions_own_entries_and_none_beside_a_group() {
 /// config (`crate::engine::plan_session`), or by a shape not read over the links' streams.
 #[test]
 fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
-    let plan_of = |config: &CoopConfig<crate::open_source::Counted>, streams: bool| {
+    let plan_of = |config: &CoopConfig, streams: bool| {
         crate::engine::plan_session(
             config,
             &SessionPolicy::defaults(),
@@ -4978,7 +4998,7 @@ fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
             streams,
         )
     };
-    let (config, _, _) = super::client_config().counted();
+    let config = super::client_config().into_config();
     let plan = plan_of(&config, true).expect("a client's config is admitted");
     assert_eq!(Some(plan.handles), crate::arena::handles_of(&config));
     #[cfg(feature = "group")]
@@ -4994,12 +5014,13 @@ fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
     let datagrams = plan_of(&config, false).expect("a client's config is admitted");
     assert_eq!(datagrams.shape, PlanShape::of(&config).datagrams_only());
 
-    let (past, _, _) = CoopConfig {
-        listen: std::vec![std::string::String::from("tcp/127.0.0.1:0")],
-        max_faces: usize::MAX,
-        ..super::client_config()
-    }
-    .counted();
+    let past = super::client_config()
+        .with(|config| CoopConfig {
+            max_faces: usize::MAX,
+            ..config
+        })
+        .listen(std::vec![std::string::String::from("tcp/127.0.0.1:0")])
+        .into_config();
     assert!(matches!(
         plan_of(&past, true),
         Err(crate::OpenError::Arena(

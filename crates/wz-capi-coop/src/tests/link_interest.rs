@@ -89,13 +89,14 @@ fn a_client_dials_the_listener(
 ) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
     let listener = sim.open_handed_under(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{LISTENER_AT}")],
-            initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                ..config
+            })
+            .listen(vec![format!("tcp/{LISTENER_AT}")]),
         policy,
     );
     let heard = Arc::new(AtomicUsize::new(0));
@@ -282,11 +283,12 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
             });
         let client = sim.open_handed(
             CLIENT_HOST_COOP,
-            CoopConfig {
-                endpoints: vec![format!("tcp/{LISTENER_AT}")],
-                zid: config_zid(0xc2),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{LISTENER_AT}")]),
         );
         let ask = || {
             Some(InterestAsk {
@@ -780,13 +782,14 @@ fn a_dialled_peers_token_interest_is_answered_and_later_changes_reach_it() {
             sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc4, WhatAmI::Peer, CatchAll::None);
         let owner = sim.open_handed_under(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa2),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa2),
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             answering(),
         );
         sim.turns_until("the owner to hold the observer's face", || {
@@ -925,13 +928,14 @@ fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_i
         let asker = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc6, WhatAmI::Peer, CatchAll::None);
         let session = sim.open_handed_under(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa4),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa4),
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             answering(),
         );
         sim.turns_until("the session to hold the asker's face", || {
@@ -977,13 +981,14 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
         let sim = Sim::new(seed);
         let listener = sim.open_handed_under(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa3),
-                listen: vec![format!("tcp/{LISTENER_AT}")],
-                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa3),
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    ..config
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]),
             SessionPolicy::defaults(),
         );
         declare_mixed(&listener);

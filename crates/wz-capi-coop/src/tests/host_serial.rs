@@ -43,12 +43,12 @@ type Engine = Session<Links, host::Clock>;
 const STALL: Duration = Duration::from_secs(20);
 
 /// The open of a session over the host's links and its ttys, under `config`.
-fn open_on(config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
+fn open_on(config: crate::tests::Stated) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
     let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         with_serial(links).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -213,12 +213,15 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
     const KEY: &str = "demo/serial/x";
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
     let listener = Driven::open(move || {
-        open_on(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("serial/{listened}#baudrate=115200")],
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("serial/{listened}#baudrate=115200")]),
+        )
         .expect("the listener opens on its tty")
     });
     let heard = Arc::new(AtomicUsize::new(0));
@@ -241,11 +244,14 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
             .expect("the listener declares the subscriber");
     });
     let dialler = Driven::open(move || {
-        open_on(CoopConfig {
-            endpoints: vec![format!("serial/{dialled}#baudrate=115200")],
-            zid: config_zid(0xc1),
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial(vec![format!("serial/{dialled}#baudrate=115200")]),
+        )
         .expect("the dialler reaches the listener over the wire")
     });
     let stalled = Instant::now() + STALL;
@@ -270,11 +276,14 @@ fn a_put_crosses_a_serial_wire_between_two_sessions() {
 /// pins as a path, or a dial that takes the refusal for a line still to be answered.
 #[test]
 fn a_pin_pair_names_no_tty_of_the_host() {
-    let refused = open_on(CoopConfig {
-        endpoints: vec!["serial/12.13#baudrate=9600".to_owned()],
-        zid: config_zid(0xc2),
-        ..client_config()
-    });
+    let refused = open_on(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc2),
+                ..config
+            })
+            .dial(vec!["serial/12.13#baudrate=9600".to_owned()]),
+    );
     assert!(refused.is_err(), "a session opened over a pin pair");
 }
 
@@ -290,14 +299,17 @@ fn a_serial_listener_s_read_waits_on_its_seat_between_puts() {
     const KEY: &str = "demo/serial/kept";
     let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
     let listener = Driven::open(move || {
-        open_on(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("serial/{listened}#baudrate=115200")],
-            idle_wait_ms: 2_000,
-            lease_ms: 60_000,
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    idle_wait_ms: 2_000,
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .listen(vec![format!("serial/{listened}#baudrate=115200")]),
+        )
         .expect("the listener opens on its tty")
     });
     let heard = Arc::new(AtomicUsize::new(0));
@@ -316,12 +328,15 @@ fn a_serial_listener_s_read_waits_on_its_seat_between_puts() {
         )
         .expect("the listener declares the subscriber");
     let dialler = Driven::open(move || {
-        open_on(CoopConfig {
-            endpoints: vec![format!("serial/{dialled}#baudrate=115200")],
-            zid: config_zid(0xc1),
-            lease_ms: 60_000,
-            ..client_config()
-        })
+        open_on(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![format!("serial/{dialled}#baudrate=115200")]),
+        )
         .expect("the dialler reaches the listener over the wire")
     });
     let remote = PublishOptions::put().with_locality(Locality::Remote);

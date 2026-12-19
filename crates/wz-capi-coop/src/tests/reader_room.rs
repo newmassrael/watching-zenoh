@@ -156,12 +156,15 @@ fn assert_refused_for_room(answers: &Answers, arrived: &[Vec<u8>], who: &str) {
 fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
     let sim = Sim::new(seed);
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let publisher = sim.open_ip(CoopConfig {
-        zid: config_zid(0xbd),
-        tx_queue: queue(keeps),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    });
+    let publisher = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xbd),
+                tx_queue: queue(keeps),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     let declares_before = peer.seen(|seen| seen.declares);
     let answers = answering(&publisher, "demo/ask", "demo/answer", u8::MAX);
     sim.reads_until(&publisher, "the peer to see the subscriber", || {
@@ -229,28 +232,30 @@ const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 fn mutual_fill(seed: u64, keeps: bool) {
     let sim = Sim::new(seed);
     let at = SocketAddr::new(SESSION_HOST, 7447);
-    let open = |host: IpAddr, config: CoopConfig| sim.open_ip_on(host, config);
+    let open = |host: IpAddr, config: crate::tests::Stated| sim.open_ip_on(host, config);
     let listener = open(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{at}")],
-            tx_queue: queue(keeps),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                tx_queue: queue(keeps),
+                ..config
+            })
+            .listen(vec![format!("tcp/{at}")]),
     );
     let to_listener = answering(&listener, "demo/fill/l", "demo/fill/c", HOPS);
     let client = {
         let _listener_turned = sim.beside(&listener);
         open(
             CLIENT_HOST,
-            CoopConfig {
-                endpoints: vec![format!("tcp/{at}")],
-                zid: config_zid(0xc1),
-                tx_queue: queue(keeps),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    tx_queue: queue(keeps),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{at}")]),
         )
     };
     let to_client = answering(&client, "demo/fill/c", "demo/fill/l", HOPS);
@@ -347,16 +352,19 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let publisher = sim.open_ip(CoopConfig {
-            zid: config_zid(0xbe),
-            lease_ms: 60_000,
-            tx_queue: TxQueueConf {
-                wait_before_close_us: 30_000_000,
-                ..queue(true)
-            },
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let publisher = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xbe),
+                    lease_ms: 60_000,
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: 30_000_000,
+                        ..queue(true)
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let declares_before = peer.seen(|seen| seen.declares);
         let answers = answering(&publisher, "demo/ask", "demo/answer", u8::MAX);
         sim.reads_until(&publisher, "the peer to see the subscriber", || {
@@ -470,12 +478,15 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let session = sim.open_ip(CoopConfig {
-            zid: config_zid(0xc0),
-            tx_queue: queue(true),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let session = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc0),
+                    tx_queue: queue(true),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let told_before = peer.seen(|seen| seen.subscribers.len());
         let victim = silent_subscriber(&session, "demo/victim");
         sim.reads_until(&session, "the peer to see the victim", || {
@@ -564,12 +575,15 @@ fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let session = sim.open_ip(CoopConfig {
-            zid: config_zid(0xc2),
-            tx_queue: queue(true),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let session = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    tx_queue: queue(true),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let told_before = peer.seen(|seen| seen.subscribers.len());
         let declared: Arc<Mutex<Option<bool>>> = Arc::default();
         let refused = Arc::new(Mutex::new(0usize));
@@ -720,14 +734,17 @@ fn resynced<T: Send + 'static>(
 ) -> (usize, usize, usize, Option<T>) {
     let sim = Sim::new(seed);
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let session = sim.open_ip(CoopConfig {
-        zid: config_zid(zid),
-        tx_queue: queue(true),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..sim.config()
-    });
+    let session = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(zid),
+                tx_queue: queue(true),
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     #[cfg(feature = "connectivity")]
     let causes = super::sim::departure_causes(&session);
     let told_before = peer.seen(|seen| seen.subscribers.len());
@@ -868,13 +885,15 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
             wz_session_core::WhatAmI::Client,
             CatchAll::None,
         );
-        let config = CoopConfig {
-            whatami: wz_session_core::WhatAmI::Peer,
-            zid: config_zid(0xc1),
-            tx_queue: queue(true),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        };
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                tx_queue: queue(true),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
@@ -1004,13 +1023,15 @@ fn interests_stopped_for_room(
         wz_session_core::WhatAmI::Client,
         CatchAll::None,
     );
-    let config = CoopConfig {
-        whatami: wz_session_core::WhatAmI::Peer,
-        zid: config_zid(0xc4),
-        tx_queue: queue(true),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    };
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: config_zid(0xc4),
+            tx_queue: queue(true),
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
@@ -1153,14 +1174,16 @@ fn aggregate_stopped_for_room(
         wz_session_core::WhatAmI::Client,
         CatchAll::None,
     );
-    let config = CoopConfig {
-        whatami: wz_session_core::WhatAmI::Peer,
-        // Not the stand-in's (`ROUTER_ZID`): an Init of the node's own zid is refused.
-        zid: config_zid(0xc5),
-        tx_queue: queue(true),
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    };
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            // Not the stand-in's (`ROUTER_ZID`): an Init of the node's own zid is refused.
+            zid: config_zid(0xc5),
+            tx_queue: queue(true),
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)

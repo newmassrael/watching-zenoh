@@ -25,11 +25,11 @@ fn a_row_names_its_links_record_alone_and_only_while_it_stands() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let (first, _) = engine
             .face_link_at(0)
             .expect("the face the open brought up");
@@ -94,7 +94,7 @@ type Settled = (Option<(u8, u8)>, Option<(u8, u8)>);
 /// end's row reads them back (`SaidLink::priorities`), the client dialling the listener's
 /// endpoint with `tail` after it.
 #[cfg(all(feature = "push", feature = "listen"))]
-fn priorities_over(sim: &Sim, offers: fn() -> CoopConfig, tail: &str) -> Settled {
+fn priorities_over(sim: &Sim, offers: fn() -> crate::tests::Stated, tail: &str) -> Settled {
     use super::transport_mode::{dialler, listener};
     let (listener, endpoint) = listener(sim, offers());
     let client = dialler(sim, &listener, &format!("{endpoint}{tail}"), offers());
@@ -127,11 +127,11 @@ fn a_link_reads_back_the_priorities_its_handshake_settled() {
     });
     #[cfg(feature = "transport-qos")]
     {
-        fn qos() -> CoopConfig {
-            CoopConfig {
+        fn qos() -> crate::tests::Stated {
+            super::client_config().with(|config| CoopConfig {
                 transport_mode: Some(crate::SessionTransport::Qos),
-                ..super::client_config()
-            }
+                ..config
+            })
         }
         each_seed(|seed| {
             let sim = Sim::new(seed);

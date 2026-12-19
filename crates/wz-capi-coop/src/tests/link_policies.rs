@@ -162,20 +162,17 @@ fn told_under(policy: SessionPolicy) -> Heard {
 }
 
 /// [`told_under`] for a session opened with `config`, its endpoints aside.
-fn told_with(policy: SessionPolicy, config: CoopConfig) -> Heard {
+fn told_with(policy: SessionPolicy, config: crate::tests::Stated) -> Heard {
     let heard = Arc::new(Mutex::new(Heard::default()));
     let links = Told {
         inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         heard: heard.clone(),
     };
-    let refused = Session::<_, _>::open_with_policy(
+    let refused = Session::<_, _>::open_stated_under(
         links,
         host::Clock,
         host::Entropy,
-        CoopConfig {
-            endpoints: vec!["tcp/127.0.0.1:1".into()],
-            ..config
-        },
+        config.dial(["tcp/127.0.0.1:1"]),
         policy,
     )
     .err();
@@ -280,10 +277,10 @@ fn a_session_tells_its_links_the_interface_bounds_its_process_lends() {
         link_interface_name_bytes: 8,
         ..ProcessRows::BUILD
     };
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         process_rows: lent,
-        ..client_config()
-    };
+        ..config
+    });
     assert_eq!(
         told_with(SessionPolicy::defaults(), config).interfaces,
         [InterfaceBounds {
@@ -306,10 +303,10 @@ fn a_session_holds_its_links_dials_to_the_time_it_gives_an_endpoint() {
         [given],
         "the open's own time"
     );
-    let config = CoopConfig {
+    let config = client_config().with(|config| CoopConfig {
         open_timeout_ms: given.saturating_add(1_234),
-        ..client_config()
-    };
+        ..config
+    });
     assert_eq!(
         told_with(SessionPolicy::defaults(), config).dial_waits,
         [given.saturating_add(1_234)]

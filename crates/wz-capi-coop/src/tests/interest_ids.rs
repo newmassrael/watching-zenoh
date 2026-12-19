@@ -17,7 +17,7 @@ use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
 use super::{CatchAll, Command, ROUTER_ZID};
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// The keys of the tokens the router holds, each as long as the others, so each token's answer
 /// takes as many bytes as another's.
@@ -54,10 +54,7 @@ impl Drop for Ends {
 /// A router stand-in on TCP and a client session of `sim` that dials it, the link up.
 fn linked(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-    let engine = sim.open_ip(CoopConfig {
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    });
+    let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
     sim.rest(&engine);
     (router, engine)
 }

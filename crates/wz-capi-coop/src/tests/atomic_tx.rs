@@ -96,12 +96,13 @@ const WAIT_US: u64 = 200_000;
 /// one frame a put, and kept past a send that finds no room: handed to the world, with the
 /// address its port is bound to.
 fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
-    let mut config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{SESSION_HOST}:0")],
-        ..client_config()
-    };
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
     config.batch_size = u16::try_from(SHORT_BATCH).expect("a batch a wire length holds");
     config.tx_queue.wait_before_close_us = WAIT_US;
     config.tx_queue.batching = false;
@@ -115,7 +116,9 @@ fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
             crate::OpenKeyIds::none(),
         )
         .expect("the session opens");
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     let at = endpoint
         .trim_start_matches("tcp/")
         .parse()
@@ -170,14 +173,17 @@ fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
 fn two_clients(sim: &Sim, listener: &HandedSession, at: SocketAddr) -> Vec<HandedSession> {
     (0..2u8)
         .map(|n| {
-            let client = sim.hand(sim.open_ip_on(
-                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
-                CoopConfig {
-                    endpoints: vec![format!("tcp/{at}")],
-                    zid: config_zid(0xc1 + n),
-                    ..client_config()
-                },
-            ));
+            let client = sim.hand(
+                sim.open_ip_on(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc1 + n),
+                            ..config
+                        })
+                        .dial(vec![format!("tcp/{at}")]),
+                ),
+            );
             sim.turns_until("the listener to hold the client's face", || {
                 listener.faces_up() == usize::from(n) + 1
             });
@@ -449,18 +455,21 @@ mod through_the_gate {
         let engine = sim
             .open_ip_keyed(
                 SESSION_HOST,
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
-                    listen: vec![format!("tcp/{SESSION_HOST}:0")],
-                    traffic_policy: policy,
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        traffic_policy: policy,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
                 atomic_policy(),
                 crate::OpenKeyIds::none(),
             )
             .expect("the session opens");
-        let endpoint = engine.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound");
         (sim.hand(engine), endpoint)
     }
 
@@ -473,14 +482,17 @@ mod through_the_gate {
         (byte, host): (u8, u8),
         faces: usize,
     ) -> HandedSession {
-        let client = sim.hand(sim.open_ip_on(
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
-            CoopConfig {
-                endpoints: vec![endpoint.to_owned()],
-                zid: config_zid(byte),
-                ..client_config()
-            },
-        ));
+        let client = sim.hand(
+            sim.open_ip_on(
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(byte),
+                        ..config
+                    })
+                    .dial(vec![endpoint.to_owned()]),
+            ),
+        );
         sim.turns_until("the listener to hold the client's face", || {
             listener.faces_up() == faces
         });

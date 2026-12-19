@@ -119,10 +119,7 @@ fn a_put_whose_link_has_room_waits_for_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let client = sim.open_ip(CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let client = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         sim.rest(&client);
         let _settling = sim.take_asked_waits();
         let since = sim.clock().now_us();
@@ -212,12 +209,12 @@ fn a_step_bounded_at_nothing_reads_what_came_after_a_step_found_nothing() {
 fn a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         lease_ms: 600,
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..sim.config()
-    });
+        ..config
+    }));
     let received = counted(&engine);
     sim.steps_until(&engine, 10, "the stand-in to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
@@ -288,10 +285,10 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
 fn a_peer_with_no_link_left_waits_its_bound_on_each_read() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
-    let peer = sim.open(CoopConfig {
+    let peer = sim.open(sim.config().with(|config| CoopConfig {
         whatami: wz_session_core::WhatAmI::Peer,
-        ..sim.config()
-    });
+        ..config
+    }));
     sim.rest(&peer);
     let _settling = sim.take_waits();
     SessionDrive::read(&*peer, false).expect("the peer reads");

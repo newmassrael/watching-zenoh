@@ -22,7 +22,7 @@ const DIALLER_HOST: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::
 /// `config` in zenoh-pico's dialect, its queue telling a link's end where `tells`: the pico ABI's
 /// open without `close-tells-peers` and with it.
 #[cfg(feature = "udp-listen")]
-fn pico_telling(config: CoopConfig, tells: bool) -> CoopConfig {
+fn pico_telling(config: crate::tests::Stated, tells: bool) -> crate::tests::Stated {
     let mut config = config.spoken_in(WireDialect::Pico);
     config.tx_queue.tells_its_end = tells;
     config
@@ -47,11 +47,9 @@ fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open(
-                CoopConfig {
-                    whatami,
-                    ..sim.config()
-                }
-                .spoken_in(dialect),
+                sim.config()
+                    .with(|config| CoopConfig { whatami, ..config })
+                    .spoken_in(dialect),
             );
             assert!(
                 !router.ended(),
@@ -92,13 +90,14 @@ fn a_pico_peers_close_tells_every_link_it_holds_where_its_abi_tells() {
             let session = sim.open_handed(
                 SESSION_HOST,
                 pico_telling(
-                    CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa8),
-                        endpoints: vec![format!("udp/{STAND_IN_AT}")],
-                        listen: vec![format!("udp/{port}")],
-                        ..client_config()
-                    },
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xa8),
+                            ..config
+                        })
+                        .dial(vec![format!("udp/{STAND_IN_AT}")])
+                        .listen(vec![format!("udp/{port}")]),
                     tells,
                 ),
             );
@@ -139,21 +138,23 @@ fn a_pico_peer_holds_a_silent_peers_session_until_its_lease() {
             let listener = sim.open_handed(
                 SESSION_HOST,
                 pico_telling(
-                    CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa8),
-                        listen: vec![format!("udp/{port}")],
-                        ..client_config()
-                    },
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xa8),
+                            ..config
+                        })
+                        .listen(vec![format!("udp/{port}")]),
                     tells,
                 ),
             );
-            let dialling = CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa9),
-                endpoints: vec![format!("udp/{port}")],
-                ..client_config()
-            };
+            let dialling = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa9),
+                    ..config
+                })
+                .dial(vec![format!("udp/{port}")]);
             let lease_ms = dialling.lease_ms;
             let dialler = sim.open_handed(DIALLER_HOST, pico_telling(dialling, tells));
             sim.turns_until("each session to hold the other's face", || {

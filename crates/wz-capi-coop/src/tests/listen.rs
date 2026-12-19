@@ -50,7 +50,7 @@ use crate::EngineHold;
 fn world_listener_on(
     sim: &Sim,
     at: IpAddr,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (EngineHold<IpEngine>, String) {
     world_listener_under(sim, at, tune, crate::engine::resolve_policy)
 }
@@ -59,21 +59,24 @@ fn world_listener_on(
 pub(super) fn world_listener_under(
     sim: &Sim,
     at: IpAddr,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
     policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
 ) -> (EngineHold<IpEngine>, String) {
-    let mut config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{at}:0")],
-        ..client_config()
-    };
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{at}:0")]);
     tune(&mut config);
     let policy = policy(&config);
     let engine = sim
         .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
         .expect("the session opens");
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (engine, endpoint)
 }
 
@@ -86,7 +89,7 @@ pub(super) fn world_listener_under(
 ))]
 pub(super) fn world_listening_delivering(
     sim: &Sim,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (HandedSession, String) {
     let (engine, endpoint) =
         world_listener_under(sim, SESSION_HOST, tune, super::delivering_locally);
@@ -98,7 +101,7 @@ pub(super) fn world_listening_delivering(
 /// what a test changes.
 pub(super) fn world_listening(
     sim: &Sim,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (HandedSession, String) {
     world_listening_on(sim, SESSION_HOST, tune)
 }
@@ -107,7 +110,7 @@ pub(super) fn world_listening(
 pub(super) fn world_listening_on(
     sim: &Sim,
     at: IpAddr,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (HandedSession, String) {
     let (engine, endpoint) = world_listener_on(sim, at, tune);
     (sim.hand(engine), endpoint)
@@ -116,7 +119,10 @@ pub(super) fn world_listening_on(
 /// A session of the world listening on the session's host that the test reads on its own thread
 /// (`Sim::reads_until`, `SessionDrive::read`), as a program reads its session where no read task
 /// runs: each of its reads is the test's to count.
-fn world_reader(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> (EngineHold<IpEngine>, String) {
+fn world_reader(
+    sim: &Sim,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> (EngineHold<IpEngine>, String) {
     world_listener_on(sim, SESSION_HOST, tune)
 }
 
@@ -169,11 +175,12 @@ pub(super) fn host(last: u8) -> IpAddr {
 pub(super) fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> HandedSession {
     sim.open_handed(
         host(last),
-        CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
-            zid: config_zid(id),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
     )
 }
 
@@ -252,12 +259,13 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
         let _client = arrived(&sim, &listener, 1, || {
             sim.open_handed(
                 host(3),
-                CoopConfig {
-                    endpoints: vec![endpoint.clone()],
-                    zid: config_zid(0xc1),
-                    lease_ms: 60_000,
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
             )
         });
         let _settled = sim.take_asked_waits();
@@ -788,11 +796,14 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
             };
             let listener = sim.hand(listener);
             let tokens = tokens_heard(&listener, "demo/takeover/**");
-            let node = || CoopConfig {
-                whatami,
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(0xc1),
-                ..client_config()
+            let node = || {
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami,
+                        zid: config_zid(0xc1),
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()])
             };
             let held = sim.open_ip_on(host(3), node());
             let held_turned = sim.beside(&held);
@@ -964,14 +975,15 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                         .expect("a stream endpoint");
                     let dialler = sim.open_handed(
                         host(3),
-                        CoopConfig {
-                            whatami,
-                            endpoints: vec![endpoint.clone()],
-                            zid: config_zid(0xc1),
-                            lease_ms: LEASE_MS,
-                            redial_ms: core::num::NonZeroU64::new(50),
-                            ..client_config()
-                        },
+                        client_config()
+                            .with(|config| CoopConfig {
+                                whatami,
+                                zid: config_zid(0xc1),
+                                lease_ms: LEASE_MS,
+                                redial_ms: core::num::NonZeroU64::new(50),
+                                ..config
+                            })
+                            .dial(vec![endpoint.clone()]),
                     );
                     let up = hearing(&listener, "demo/fault/up");
                     let down = hearing(&dialler, "demo/fault/down");
@@ -1074,12 +1086,13 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
 
         let silent = sim.open_ip_on(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(0xc1),
-                lease_ms: 600,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 600,
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
         );
         let silent_turned = sim.beside(&silent);
         let standing = world_client(&sim, &endpoint, 4, 0xc2);
@@ -1380,12 +1393,13 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
         statements
             .state(&stating, bounds)
             .expect("bounds of at least a millisecond");
-        let mut config = CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![stating.clone(), plain.clone()],
-            ..client_config()
-        };
+        let mut config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![stating.clone(), plain.clone()]);
         config.timeouts.accepting_inactivity_ms = WHOLE_MS;
         let listener = sim.hand(sim.open_ip_stating(config, statements));
 
@@ -1428,7 +1442,7 @@ fn a_udp_listener_takes_each_client_as_a_face_of_its_own() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |config| {
-            config.listen = vec![format!("udp/{SESSION_HOST}:0")];
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
         });
         assert!(
             endpoint.starts_with(&format!("udp/{SESSION_HOST}:")) && !endpoint.ends_with(":0"),
@@ -1477,7 +1491,7 @@ fn a_stray_datagram_on_a_udp_port_takes_no_face() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |config| {
-            config.listen = vec![format!("udp/{SESSION_HOST}:0")];
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
         });
         let at: SocketAddr = endpoint
             .trim_start_matches("udp/")
@@ -1528,7 +1542,7 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
             &sim,
             SESSION_HOST,
             |config| {
-                config.listen = vec![format!("udp/{SESSION_HOST}:0")];
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
                 config.idle_wait_ms = BOUND_MS;
             },
             |config| {
@@ -2548,15 +2562,16 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let dry = Arc::new(AtomicBool::new(false));
-        let config = CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{SESSION_HOST}:0")],
-            max_faces: 1,
-            ..client_config()
-        };
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                max_faces: 1,
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
         let policy = crate::engine::resolve_policy(&config);
-        let listener = IpEngine::open_with_key_ids(
+        let listener = IpEngine::open_made_in(
             sim.ip_links(SESSION_HOST),
             sim.clock(),
             RunsDry {
@@ -2566,10 +2581,16 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
             config,
             policy,
             crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .expect("the session opens");
         super::sim::opened_on(&listener, SESSION_HOST);
-        let endpoint = listener.listening().pop().expect("one port is bound");
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
         let at: SocketAddr = endpoint
             .trim_start_matches("tcp/")
             .parse()
@@ -3032,7 +3053,7 @@ fn behind_a_wait_on(
     use super::sim::room_again;
 
     let sim = Sim::new(seed);
-    let tune = |config: &mut CoopConfig| {
+    let tune = |config: &mut crate::tests::Stated| {
         config.max_faces = 4;
         // Each message written as it is sent, so a link whose room is withheld owes its stream
         // and a blocking put waits on that stream's room; the session kept past an expiry.
@@ -3872,11 +3893,12 @@ fn a_lone_stream_link_is_waited_on_with_its_port_as_a_listener_is() {
         let listener_turned = sim.beside(&listener);
         let peer = sim.open_ip_on(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(0xc1),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
         );
         let heard = counting(&peer, "demo/rt/**");
         let peer_turned = sim.beside(&peer);
@@ -4025,12 +4047,13 @@ fn beside_a_keeping_client(
     let client = arrived(sim, &listener, 1, || {
         sim.open_ip_on(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(0xc1),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
         )
     });
     let session = EngineHold::downgrade(&client);
@@ -4109,11 +4132,12 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
         let client = arrived(&sim, &listener, 1, || {
             sim.open_ip_on(
                 host(3),
-                CoopConfig {
-                    endpoints: vec![endpoint.clone()],
-                    zid: config_zid(0xc1),
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
             )
         });
         let _handed = sim.hand(client.clone());
@@ -4183,12 +4207,13 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
         let before_up = listener.services();
         let client = sim.open_handed(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(0xc1),
-                lease_ms: 900,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 900,
+                    ..config
+                })
+                .dial(vec![endpoint]),
         );
         sim.turns_until("the client's face", || {
             listener.faces_up() == 1 && client.faces_up() == 1
@@ -4267,12 +4292,13 @@ fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
             .expect("the listener declares the subscriber");
         let client = sim.open_handed(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(0xc1),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![endpoint]),
         );
         sim.turns_until("the client's face", || {
             listener.faces_up() == 1 && client.faces_up() == 1
@@ -4368,11 +4394,12 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
         let listener = sim.hand_team(engine, 1);
         let client = sim.open_handed(
             host(3),
-            CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(0xc1),
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    ..config
+                })
+                .dial(vec![endpoint]),
         );
         sim.turns_until("the client's face, owned", || {
             listener.faces_up() == 1 && client.faces_up() == 1 && owned(&listener)

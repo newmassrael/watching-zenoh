@@ -700,10 +700,8 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_delivering_on(
             super::sim::SESSION_HOST,
-            crate::CoopConfig {
-                limits,
-                ..sim.config()
-            },
+            sim.config()
+                .with(|config| crate::CoopConfig { limits, ..config }),
         );
         settle(&sim, &router, &engine, Command::Silence);
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));

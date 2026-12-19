@@ -229,7 +229,11 @@ impl Drop for Stepped {
 
 /// A session on `side` of `bridge` opened with `config`, its transport the bridge's, and the
 /// transport, which the session's links hold.
-fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Arc<AppTransport>) {
+fn open_on(
+    bridge: &Arc<Bridge>,
+    side: Side,
+    config: crate::tests::Stated,
+) -> (Stepped, Arc<AppTransport>) {
     let policy = crate::engine::resolve_policy(&config);
     open_on_under(bridge, side, config, policy)
 }
@@ -238,7 +242,7 @@ fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Ar
 fn open_on_under(
     bridge: &Arc<Bridge>,
     side: Side,
-    config: CoopConfig,
+    config: crate::tests::Stated,
     policy: SessionPolicy,
 ) -> (Stepped, Arc<AppTransport>) {
     let transport = Arc::new(AppTransport::new(
@@ -258,7 +262,7 @@ fn open_on_under(
         &config.limits,
     ))
     .waited_by_owner();
-    let engine = Session::open_with_policy(links, host::Clock, host::Entropy, config, policy)
+    let engine = Session::open_stated_under(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens over the program's transport");
     (Stepped::new(engine), transport)
 }
@@ -275,14 +279,15 @@ fn an_app_listener_s_read_waits_on_its_seat_between_puts() {
     let (listener, _listening) = open_on(
         &bridge,
         Side::Listener,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![AT.to_owned()],
-            idle_wait_ms: 2_000,
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                idle_wait_ms: 2_000,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec![AT.to_owned()]),
     );
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
@@ -302,12 +307,13 @@ fn an_app_listener_s_read_waits_on_its_seat_between_puts() {
     let (dialler, _dialling) = open_on(
         &bridge,
         Side::Dialler,
-        CoopConfig {
-            endpoints: vec![AT.to_owned()],
-            zid: config_zid(0xc1),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![AT.to_owned()]),
     );
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     let stalled = Instant::now() + STALL;
@@ -378,23 +384,25 @@ mod beside_a_group {
         let (publisher, _listening) = open_on(
             &bridge,
             Side::Listener,
-            CoopConfig {
-                listen: vec![AT.to_owned()],
-                shared_memory: Some(SessionShm::of_process()),
-                lease_ms: 60_000,
-                ..member_config(0xa1, GROUP)
-            },
+            member_config(0xa1, GROUP)
+                .with(|config| CoopConfig {
+                    shared_memory: Some(SessionShm::of_process()),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .listen(vec![AT.to_owned()]),
         );
         let (reader, _dialling) = open_on(
             &bridge,
             Side::Dialler,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(0xc1),
-                shared_memory: Some(SessionShm::of_process()),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    shared_memory: Some(SessionShm::of_process()),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![AT.to_owned()]),
         );
         let kept: Kept = Arc::default();
         let into = Arc::clone(&kept);
@@ -507,11 +515,12 @@ mod puts_beside_a_group {
         let (publisher, _listening) = open_on(
             &bridge,
             Side::Listener,
-            CoopConfig {
-                listen: vec![AT.to_owned()],
-                lease_ms: 60_000,
-                ..member_config(0xa1, GROUP)
-            },
+            member_config(0xa1, GROUP)
+                .with(|config| CoopConfig {
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .listen(vec![AT.to_owned()]),
         );
         let filter = publisher
             .declare_write_filter(
@@ -561,12 +570,13 @@ mod puts_beside_a_group {
         let (reader, _dialling) = open_on(
             &bridge,
             Side::Dialler,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(0xc1),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![AT.to_owned()]),
         );
         let heard = Arc::new(AtomicUsize::new(0));
         let count = heard.clone();
@@ -634,15 +644,16 @@ mod puts_beside_a_group {
         const FILL_AT_MOST: usize = 256;
 
         let bridge = Arc::new(Bridge::default());
-        let mut config = CoopConfig {
-            listen: vec![AT.to_owned()],
-            lease_ms: 60_000,
-            tx_queue: TxQueueConf {
-                sizes: [2; Priority::NUM],
-                ..client_config().tx_queue
-            },
-            ..member_config(0xa1, GROUP)
-        };
+        let mut config = member_config(0xa1, GROUP)
+            .with(|config| CoopConfig {
+                lease_ms: 60_000,
+                tx_queue: TxQueueConf {
+                    sizes: [2; Priority::NUM],
+                    ..client_config().tx_queue
+                },
+                ..config
+            })
+            .listen(vec![AT.to_owned()]);
         // The read task sends the group nothing while the puts are counted: a put finds the
         // group's send place free.
         config.groups[0].profile.join_interval_ms = 600_000;
@@ -660,12 +671,13 @@ mod puts_beside_a_group {
         let (reader, _dialling) = open_on(
             &bridge,
             Side::Dialler,
-            CoopConfig {
-                endpoints: vec![AT.to_owned()],
-                zid: config_zid(0xc1),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![AT.to_owned()]),
         );
         let heard = Arc::new(AtomicUsize::new(0));
         let count = heard.clone();

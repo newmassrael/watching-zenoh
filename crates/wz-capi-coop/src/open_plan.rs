@@ -194,7 +194,7 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
 pub struct PlannedOpen {
     /// The config the engine opens the session from, which counts the texts [`engine_texts`]
     /// makes of the plan's endpoints.
-    pub config: CoopConfig<Counted>,
+    pub config: CoopConfig,
     /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
     pub policy: SessionPolicy,
     /// What the session applies itself above its links (`OpenPlan::session`).

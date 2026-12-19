@@ -93,18 +93,19 @@ type SlowLinks = <IpLinks<host::UdpSocket, SlowReader, NoDial, NoGroups, crate::
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
 fn open_slow(endpoint: String) -> EngineHold<Session<SlowLinks, host::Clock>> {
-    Session::open(
+    Session::open_stated(
         IpLinks::<host::UdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
         host::Clock,
         host::Entropy,
-        CoopConfig {
-            endpoints: vec![endpoint],
-            zid: config_zid(0xc2),
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc2),
+                ..config
+            })
+            .dial(vec![endpoint]),
     )
     .expect("the slow peer's session opens")
 }
@@ -131,7 +132,7 @@ fn holds(heard: &Mutex<Vec<Vec<u8>>>, payload: &[u8]) -> bool {
 
 /// A session stepped by its read task.
 #[cfg(feature = "threads")]
-fn stepped(config: CoopConfig) -> EngineHold<Engine> {
+fn stepped(config: crate::tests::Stated) -> EngineHold<Engine> {
     let engine = open_with(config);
     SessionDrive::start_read_task(&*engine).expect("the read task starts");
     engine
@@ -140,9 +141,9 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
 /// [`stepped`] over links its owner waits on, whose blocking publish to a full ring probes the
 /// faces and waits for its room with nothing of the session held.
 #[cfg(feature = "threads")]
-fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
+fn stepped_probing(config: crate::tests::Stated) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let engine = Engine::open_with_policy(
+    let engine = Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -182,21 +183,29 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
     };
     #[cfg(wz_send_waits)]
     let drop_wait_ms = PushDeadline::drop_wait_us(&tx_queue, usize::MAX).div_ceil(1_000);
-    let publisher = stepped_probing(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        tx_queue,
-        ..client_config()
-    });
-    let endpoint = publisher.listening().pop().expect("one port is bound");
+    let publisher = stepped_probing(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                tx_queue,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
+    let endpoint = crate::tests::listened(&publisher)
+        .pop()
+        .expect("one port is bound");
 
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let good = stepped(CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        ..client_config()
-    });
+    let good = stepped(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
+    );
     let into = heard.clone();
     good.declare_entity_on_wire(
         "demo/pool/**",
@@ -452,27 +461,37 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owes() {
     let publisher = OwnThread::open(move || {
-        open_with(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            tx_queue: TxQueueConf {
-                wait_before_drop_us: DROP_WAIT_US,
-                wait_before_close_us: 30_000_000,
-                ..client_config().tx_queue
-            },
-            ..client_config()
-        })
+        open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    tx_queue: TxQueueConf {
+                        wait_before_drop_us: DROP_WAIT_US,
+                        wait_before_close_us: 30_000_000,
+                        ..client_config().tx_queue
+                    },
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        )
     });
-    let endpoint = publisher.call(|engine| engine.listening().pop().expect("one port is bound"));
+    let endpoint = publisher.call(|engine| {
+        crate::tests::listened(&engine)
+            .pop()
+            .expect("one port is bound")
+    });
     let peer = |id: u8| {
         let endpoint = endpoint.clone();
         OwnThread::open(move || {
-            open_with(CoopConfig {
-                endpoints: vec![endpoint],
-                zid: config_zid(id),
-                ..client_config()
-            })
+            open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
+            )
         })
     };
 

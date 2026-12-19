@@ -37,18 +37,21 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
 fn opened_keeping(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let config = sim.config();
-    let client = sim.open_ip(CoopConfig {
-        zid: config_zid(0xbe),
-        tx_queue: TxQueueConf {
-            wait_before_close_us: WAIT_US,
-            no_progress_us: None,
-            expiry_keeps_session: keeps,
-            batching: false,
-            ..config.tx_queue
-        },
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..config
-    });
+    let client = sim.open_ip(
+        config
+            .with(|base| CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    no_progress_us: None,
+                    expiry_keeps_session: keeps,
+                    batching: false,
+                    ..config.tx_queue
+                },
+                ..base
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     sim.rest(&client);
     (peer, client)
 }
@@ -240,20 +243,23 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let config = sim.config();
-        let client = sim.open_ip(CoopConfig {
-            zid: config_zid(0xbf),
-            tx_queue: TxQueueConf {
-                wait_before_close_us: WAIT_US,
-                no_progress_us: None,
-                expiry_keeps_session: true,
-                batching: false,
-                ..config.tx_queue
-            },
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            redial_ms: core::num::NonZeroU64::new(50),
-            open_timeout_ms: 300,
-            ..config
-        });
+        let client = sim.open_ip(
+            config
+                .with(|base| CoopConfig {
+                    zid: config_zid(0xbf),
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: WAIT_US,
+                        no_progress_us: None,
+                        expiry_keeps_session: true,
+                        batching: false,
+                        ..config.tx_queue
+                    },
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..base
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         sim.rest(&client);
         for key in ROWS {
             subscribe(&client, key).expect("a declaration");
@@ -307,19 +313,22 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
     let first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
     let config = sim.config();
-    let session = sim.open_ip(CoopConfig {
-        whatami: wz_session_core::WhatAmI::Peer,
-        zid: config_zid(0xbe),
-        tx_queue: TxQueueConf {
-            wait_before_close_us: WAIT_US,
-            no_progress_us: None,
-            expiry_keeps_session: true,
-            batching: false,
-            ..config.tx_queue
-        },
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..config
-    });
+    let session = sim.open_ip(
+        config
+            .with(|base| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: config_zid(0xbe),
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    no_progress_us: None,
+                    expiry_keeps_session: true,
+                    batching: false,
+                    ..config.tx_queue
+                },
+                ..base
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
     session
         .attach_face(&format!("tcp/{SECOND_AT}"))
         .expect("the second stand-in is dialled");

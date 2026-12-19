@@ -82,20 +82,20 @@ fn keys_heard(
     let sim = Sim::new(seed);
     let (listener, endpoint) = listener(
         &sim,
-        CoopConfig {
+        client_config().with(|config| CoopConfig {
             traffic_policy: at_listener.map(policy_of),
-            ..client_config()
-        },
+            ..config
+        }),
     );
     let heard = hear(&listener, "lab/**");
     let client = dialler(
         &sim,
         &listener,
         &endpoint,
-        CoopConfig {
+        client_config().with(|config| CoopConfig {
             traffic_policy: at_client.map(policy_of),
-            ..client_config()
-        },
+            ..config
+        }),
     );
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     for key in ["lab/secret/a", "lab/open/a"] {
@@ -211,13 +211,13 @@ fn a_key_declared_before_the_link_is_read_by_the_gate_the_link_is_made_with() {
         let sim = Sim::new(seed);
         let (listener, endpoint) = super::transport_mode::listener(
             &sim,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 traffic_policy: Some(policy_of(denying_secret_puts(
                     SubjectSelector::Any,
                     AclFlow::Egress,
                 ))),
-                ..client_config()
-            },
+                ..config
+            }),
         );
         assert_eq!(
             listener.faces_up(),
@@ -314,10 +314,10 @@ mod refused_asks {
     /// A session under [`denying_secret_asks`] dialling a stand-in that answers no query.
     fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             traffic_policy: Some(policy_of(denying_secret_asks())),
-            ..sim.config()
-        });
+            ..config
+        }));
         settle(sim, &router, &engine, Command::Silence);
         (router, engine)
     }

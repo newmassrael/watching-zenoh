@@ -55,23 +55,31 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 /// A peer that listens on a loopback port the kernel picks and dials nothing, with the endpoint
 /// it is bound to.
 fn listening() -> (Stepped, String) {
-    let engine = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..client_config()
-    });
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let engine = open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (Stepped::new(engine), endpoint)
 }
 
 /// A client that dials `endpoint` as zid `id`.
 fn dialling(endpoint: &str, id: u8) -> Stepped {
-    Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        zid: config_zid(id),
-        ..client_config()
-    }))
+    Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
+    ))
 }
 
 /// What `side` says of its one link.

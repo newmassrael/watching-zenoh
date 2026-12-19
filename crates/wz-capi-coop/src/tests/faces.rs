@@ -85,11 +85,11 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let told: Told = Arc::default();
         let into = told.clone();
         let reach = EngineHold::downgrade(&engine);
@@ -184,11 +184,11 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
 #[test]
 fn a_watcher_is_told_what_the_link_of_the_face_said() {
     use super::transport_mode::{dialler, listener};
-    fn qos() -> CoopConfig {
-        CoopConfig {
+    fn qos() -> crate::tests::Stated {
+        super::client_config().with(|config| CoopConfig {
             transport_mode: Some(crate::SessionTransport::Qos),
-            ..super::client_config()
-        }
+            ..config
+        })
     }
     type Said = (FaceEventKind, Option<(u8, u8)>, Option<bool>);
     each_seed(|seed| {
@@ -280,13 +280,14 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
         let sim = Sim::new(seed);
         let listener = sim.open_handed(
             SESSION_HOST,
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: super::config_zid(0xa1),
-                listen: vec![format!("tcp/{LISTENER_AT}")],
-                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                ..super::client_config()
-            },
+            super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: super::config_zid(0xa1),
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    ..config
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]),
         );
         let told: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let into = told.clone();
@@ -392,11 +393,11 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let told = departures(&engine);
         router.send(Command::Close);
         sim.reads_until(&engine, "the face to go", || {
@@ -454,11 +455,11 @@ fn a_face_closed_whole_departs_lost_where_the_build_tells_no_close_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let told = departures(&engine);
         router.send(Command::Close);
         sim.reads_until(&engine, "the face to go", || {
@@ -478,12 +479,12 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: 600,
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let told = departures(&engine);
         router.freeze();
         sim.steps_with_time(&engine, 10, "the lease to run out", || {
@@ -577,12 +578,18 @@ fn sent(stand_in: &super::sim::StandIn) -> [usize; 6] {
 /// (`SECOND_AT`), each to a face of its own.
 #[cfg(feature = "listen")]
 fn open_to_both(sim: &Sim) -> EngineHold<super::sim::SimEngine> {
-    sim.open(CoopConfig {
-        endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
-        dial_set: crate::DialSet::Every,
-        whatami: wz_session_core::WhatAmI::Peer,
-        ..sim.config()
-    })
+    sim.open(
+        sim.config()
+            .with(|config| CoopConfig {
+                dial_set: crate::DialSet::Every,
+                whatami: wz_session_core::WhatAmI::Peer,
+                ..config
+            })
+            .dial(vec![
+                format!("udp/{STAND_IN_AT}"),
+                format!("udp/{SECOND_AT}"),
+            ]),
+    )
 }
 
 /// A read made in the window the close leaves between its drain of the links and its close of

@@ -23,22 +23,24 @@ const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
 /// A peer of the world that listens at [`LISTENER_AT`] and dials nothing.
 fn listening(sim: &Sim) -> HandedSession {
-    let config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{LISTENER_AT}")],
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(SESSION_HOST, config)
 }
 
 /// A client of the world that dials the listener as zid `id`.
 fn dialling(sim: &Sim, id: u8) -> HandedSession {
-    let config = CoopConfig {
-        endpoints: vec![format!("tcp/{LISTENER_AT}")],
-        zid: config_zid(id),
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(id),
+            ..config
+        })
+        .dial(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(DIALLER_HOST, config)
 }
 

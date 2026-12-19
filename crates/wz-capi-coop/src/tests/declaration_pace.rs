@@ -89,14 +89,14 @@ fn relinked(
 ) -> (StandIn, EngineHold<SimEngine>, Vec<u64>) {
     let first = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
     let engine = sim.open_under(
-        CoopConfig {
+        sim.config().with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             initial_final: InitialFinal::EVERY_PEER_LINK,
             redial_ms: NonZeroU64::new(50),
             open_timeout_ms: 300,
             limits,
-            ..sim.config()
-        },
+            ..config
+        }),
         policy,
     );
     for key in KEYS {

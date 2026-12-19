@@ -422,7 +422,7 @@ pub mod look_up;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
 pub mod tls;
 /// The session shell's links over a transport the program supplies, which an ABI opens this
-/// engine with in place of its host's sockets (`Session::open_with_policy` over
+/// engine with in place of its host's sockets (`Session::open_made_in` over
 /// `app_link::AppLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::app_link;

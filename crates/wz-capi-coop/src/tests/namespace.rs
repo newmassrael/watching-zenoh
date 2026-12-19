@@ -25,11 +25,11 @@ use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 
 /// The world's config of a session under the namespace `myns`.
-fn namespaced(sim: &Sim) -> CoopConfig {
-    CoopConfig {
+fn namespaced(sim: &Sim) -> crate::tests::Stated {
+    sim.config().with(|config| CoopConfig {
         namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
-        ..sim.config()
-    }
+        ..config
+    })
 }
 
 /// Declare a subscriber on `keyexpr` that records the key of each sample it is handed.
@@ -289,26 +289,28 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
     use crate::OpenError;
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
-    let joining = |namespace: Option<OwnedNonWildKeyExpr>| CoopConfig {
-        groups: vec![GroupJoin {
-            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
-            profile: GroupProfile {
-                lease_ms: 10_000,
-                join_interval_ms: 2_500,
-                max_sessions: None,
-                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-            },
-            is_shm: false,
-            declarations: GroupDeclarations::Entities,
-            slot: wz_session_core::link_restriction::LinkSlot::group(0),
-            loopback: None,
-        }],
-        namespace,
-        ..super::client_config()
+    let joining = |namespace: Option<OwnedNonWildKeyExpr>| {
+        super::client_config().with(|config| CoopConfig {
+            groups: vec![GroupJoin {
+                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                profile: GroupProfile {
+                    lease_ms: 10_000,
+                    join_interval_ms: 2_500,
+                    max_sessions: None,
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 0x02,
+                    batch_size: 2_048,
+                    is_qos: false,
+                    compression: false,
+                },
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }],
+            namespace,
+            ..config
+        })
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -357,11 +359,12 @@ fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {
             };
             sim.open_ip_keyed(
                 SESSION_HOST,
-                CoopConfig {
-                    listen: vec![format!("tcp/{SESSION_HOST}:0")],
-                    namespace,
-                    ..super::client_config()
-                },
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        namespace,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
                 policy,
                 key_ids,
             )

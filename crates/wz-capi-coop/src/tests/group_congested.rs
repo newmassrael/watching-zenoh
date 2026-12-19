@@ -85,7 +85,7 @@ fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<Ap
 /// [`open_filling`], its config changed by `change` before the open.
 fn open_filling_with(
     holds: bool,
-    change: impl FnOnce(&mut CoopConfig),
+    change: impl FnOnce(&mut crate::tests::Stated),
 ) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     let selected =
@@ -104,17 +104,17 @@ fn open_filling_with(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(FillingPort(Arc::clone(&stack))),
     ));
-    let mut config = CoopConfig {
+    let mut config = member_config(1, GROUP).with(|config| CoopConfig {
         tx_queue: TxQueueConf {
             wait_before_drop_us: DROP_WAIT.as_micros() as u64,
             wait_before_close_us: CLOSE_WAIT.as_micros() as u64,
             no_progress_us: None,
             ..client_config().tx_queue
         },
-        ..member_config(1, GROUP)
-    };
+        ..config
+    });
     change(&mut config);
-    let engine = Engine::open_with_policy(
+    let engine = Engine::open_stated_under(
         app_links(SessionTransport::new(
             Arc::clone(&transport),
             &config.limits,

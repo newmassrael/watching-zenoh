@@ -57,16 +57,15 @@ impl AppPort for Taking {
 fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let config = CoopConfig {
-            listen: vec!["tcp/127.0.0.1:7447".to_owned()],
-            ..client_config()
-        };
+        let config = client_config().listen(vec!["tcp/127.0.0.1:7447".to_owned()]);
         let transport = Arc::new(AppTransport::new(
             Box::new(Table(Mutex::new(AppLinkTable::new()))),
             Box::new(Taking),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        if let Err(refused) = Session::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
+        if let Err(refused) =
+            Session::<_, _>::open_stated(links, sim.clock(), sim.entropy(), config)
+        {
             panic!("a listener at the build's limits is refused: {refused:?}");
         }
     });
@@ -144,14 +143,15 @@ mod lent_rows {
         memory: &'static Noting,
         entropy: impl EntropySource + Send + 'static,
     ) -> Result<EngineHold<Session<crate::tests::AppLinks, SetClock>>, OpenError> {
-        let config = CoopConfig {
-            listen: vec!["tcp/127.0.0.1:7447".to_owned()],
-            zid: None,
-            // Two faces and one handshake: the count of rows is judged, not its size.
-            max_faces: 2,
-            accept_pending: 1,
-            ..client_config()
-        };
+        let config = client_config()
+            .with(|config| CoopConfig {
+                zid: None,
+                // Two faces and one handshake: the count of rows is judged, not its size.
+                max_faces: 2,
+                accept_pending: 1,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:7447".to_owned()]);
         let mut policy = SessionPolicy::defaults();
         policy
             .select_zid_derivation(ZidDerivation::Random)
@@ -164,7 +164,7 @@ mod lent_rows {
             links,
             sim.clock(),
             entropy,
-            move || config,
+            config,
             policy,
             OpenKeyIds::none(),
             OpenStorage {
@@ -475,10 +475,10 @@ mod under_way {
     fn open_with(
         sim: &Sim,
         transport: &Arc<AppTransport>,
-        config: CoopConfig,
+        config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        Session::open(links, sim.clock(), sim.entropy(), config)
+        Session::open_stated(links, sim.clock(), sim.entropy(), config)
     }
 
     /// A session that listens on `listen`, with `persistence`, over a bound transport: opened
@@ -489,11 +489,12 @@ mod under_way {
         listen: Vec<String>,
         persistence: OpenPersistence,
     ) -> Held {
-        let config = CoopConfig {
-            listen,
-            persistence,
-            ..client_config()
-        };
+        let config = client_config()
+            .with(|config| CoopConfig {
+                persistence,
+                ..config
+            })
+            .listen(listen);
         match open_with(sim, transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("a port under way refused the open: {refused:?}"),
@@ -515,11 +516,12 @@ mod under_way {
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let late = format!("{scheme}/{LATE}");
-            let peer = CoopConfig {
-                whatami: wz_session_core::WhatAmI::Peer,
-                listen: vec![late.clone()],
-                ..client_config()
-            };
+            let peer = client_config()
+                .with(|config| CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    ..config
+                })
+                .listen(vec![late.clone()]);
             let engine = match open_with(&sim, &transport, peer) {
                 Ok(engine) => engine,
                 Err(refused) => panic!("{scheme}: a port under way refused the open: {refused:?}"),
@@ -530,7 +532,7 @@ mod under_way {
                 "{scheme}: under way"
             );
             assert!(
-                engine.listening().is_empty(),
+                crate::tests::listened(&engine).is_empty(),
                 "{scheme}: a port under way does not listen yet"
             );
             let port = asked.port(&late);
@@ -540,7 +542,10 @@ mod under_way {
                 Ok(()),
                 "{scheme}: listening"
             );
-            assert_eq!(engine.listening(), core::slice::from_ref(&late));
+            assert_eq!(
+                crate::tests::listened(&engine),
+                core::slice::from_ref(&late)
+            );
             transport.accepted(port, remote).unwrap();
             assert!(
                 !transport.with(|table| table.rests()),
@@ -620,7 +625,7 @@ mod under_way {
             not_required,
         );
         assert_eq!(
-            engine.listening(),
+            crate::tests::listened(&engine),
             core::slice::from_ref(&other),
             "CONTROL: the port up at once listens, the one under way not yet"
         );
@@ -629,7 +634,7 @@ mod under_way {
             .unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert_eq!(
-            engine.listening(),
+            crate::tests::listened(&engine),
             [other],
             "the failed port is passed over"
         );
@@ -672,21 +677,24 @@ mod under_way {
             policy
         };
         let taken = format!("tcp/{TAKEN}");
-        let config = |listen| CoopConfig {
-            listen: vec![taken.clone()],
-            persistence: OpenPersistence {
-                listen,
-                listen_required: false,
-                ..OpenPersistence::default()
-            },
-            ..client_config()
+        let config = |listen| {
+            client_config()
+                .with(|config| CoopConfig {
+                    persistence: OpenPersistence {
+                        listen,
+                        listen_required: false,
+                        ..OpenPersistence::default()
+                    },
+                    ..config
+                })
+                .listen(vec![taken.clone()])
         };
         let sim = Sim::new(SEED);
         let open_under =
             |transport: &Arc<AppTransport>, listen, value| -> Result<Held, OpenError> {
                 let config = config(listen);
                 let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-                Session::open_with_policy(links, sim.clock(), sim.entropy(), config, under(value))
+                Session::open_stated_under(links, sim.clock(), sim.entropy(), config, under(value))
             };
 
         let (transport, asked, word) = bound_transport();
@@ -700,7 +708,10 @@ mod under_way {
         let (transport, asked, word) = bound_transport();
         let engine = open_under(&transport, OpenRetry::Once, ListenInBackground::On)
             .unwrap_or_else(|refused| panic!("on: the open goes on: {refused:?}"));
-        assert!(engine.listening().is_empty(), "on: nothing listens");
+        assert!(
+            crate::tests::listened(&engine).is_empty(),
+            "on: nothing listens"
+        );
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         sim.advance_ms(1_000);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
@@ -751,16 +762,13 @@ mod under_way {
                 .select_listen_in_background(value)
                 .expect("a build carrying listen-in-background admits both values");
             let (transport, _, word) = bound_transport();
-            let config = CoopConfig {
-                whatami,
-                ..client_config()
-            };
+            let config = client_config().with(|config| CoopConfig { whatami, ..config });
             let links = app_links(SessionTransport::new(
                 Arc::clone(&transport),
                 &config.limits,
             ));
             let opened: Result<Held, OpenError> =
-                Session::open_with_policy(links, sim.clock(), sim.entropy(), config, policy);
+                Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy);
             match opened {
                 Ok(engine) => {
                     assert!(starts, "{whatami:?} {value:?}: started alone");
@@ -831,12 +839,18 @@ mod under_way {
             "listened on again after the first wait"
         );
         assert_eq!(transport.link_count(), 1, "listened on again in one row");
-        assert!(engine.listening().is_empty(), "under way again");
+        assert!(
+            crate::tests::listened(&engine).is_empty(),
+            "under way again"
+        );
         transport
             .event(asked.port(&late), ProgramEvent::Connected)
             .unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(engine.listening(), core::slice::from_ref(&late));
+        assert_eq!(
+            crate::tests::listened(&engine),
+            core::slice::from_ref(&late)
+        );
         drop(engine);
         transport.release_drive(word);
 
@@ -904,13 +918,14 @@ mod under_way {
         persistence: OpenPersistence,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Held {
-        let config = CoopConfig {
-            listen,
-            persistence,
-            ..client_config()
-        };
+        let config = client_config()
+            .with(|config| CoopConfig {
+                persistence,
+                ..config
+            })
+            .listen(listen);
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        match Session::open_with_policy(links, sim.clock(), sim.entropy(), config, policy) {
+        match Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy) {
             Ok(engine) => engine,
             Err(refused) => panic!("a port under way refused the open: {refused:?}"),
         }
@@ -961,7 +976,7 @@ mod under_way {
         sim.advance_ms(1_000);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert_eq!(asked.opens(&late), 1, "never listened on again");
-        assert_eq!(engine.listening(), core::slice::from_ref(&up));
+        assert_eq!(crate::tests::listened(&engine), core::slice::from_ref(&up));
         drop(engine);
         transport.release_drive(word);
 
@@ -990,7 +1005,7 @@ mod under_way {
     fn open_stating(
         sim: &Sim,
         transport: &Arc<AppTransport>,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> Held {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
@@ -999,7 +1014,7 @@ mod under_way {
             links,
             sim.clock(),
             sim.entropy(),
-            crate::tests::sim::Stated { config, statements },
+            config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
@@ -1075,19 +1090,22 @@ mod under_way {
         let tried = [
             (
                 port.clone(),
-                CoopConfig {
-                    listen: vec![port],
-                    persistence,
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        persistence,
+                        ..config
+                    })
+                    .listen(vec![port]),
             ),
             #[cfg(feature = "group")]
             (
                 String::from(crate::tests::group_stack::GROUP),
-                CoopConfig {
-                    persistence,
-                    ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
-                },
+                crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP).with(
+                    |config| CoopConfig {
+                        persistence,
+                        ..config
+                    },
+                ),
             ),
         ];
         for (endpoint, config) in tried {
@@ -1133,15 +1151,18 @@ mod under_way {
     fn a_dial_rests_on_a_port_under_way_until_the_port_is_refused() {
         let sim = Sim::new(SEED);
         let late = format!("tcp/{LATE}");
-        let dialling = |listen: Vec<String>, connect_required| CoopConfig {
-            endpoints: vec![UNREACHED.to_owned()],
-            listen,
-            persistence: OpenPersistence {
-                listen_required: false,
-                connect_required,
-                ..OpenPersistence::default()
-            },
-            ..client_config()
+        let dialling = |listen: Vec<String>, connect_required| {
+            client_config()
+                .with(|config| CoopConfig {
+                    persistence: OpenPersistence {
+                        listen_required: false,
+                        connect_required,
+                        ..OpenPersistence::default()
+                    },
+                    ..config
+                })
+                .dial(vec![UNREACHED.to_owned()])
+                .listen(listen)
         };
         for (report, ends) in [
             (ProgramEvent::Connected, false),
@@ -1152,14 +1173,20 @@ mod under_way {
                 Ok(engine) => engine,
                 Err(refused) => panic!("the dial rests on the port under way: {refused:?}"),
             };
-            assert!(engine.listening().is_empty(), "{report:?}: under way");
+            assert!(
+                crate::tests::listened(&engine).is_empty(),
+                "{report:?}: under way"
+            );
             transport.event(asked.port(&late), report).unwrap();
             let stepped = SessionDrive::step_once(&*engine, 0);
             if ends {
                 assert_eq!(stepped, Err(StepRefused::Closed), "nothing is left");
             } else {
                 assert_eq!(stepped, Ok(()), "CONTROL: the port listens");
-                assert_eq!(engine.listening(), core::slice::from_ref(&late));
+                assert_eq!(
+                    crate::tests::listened(&engine),
+                    core::slice::from_ref(&late)
+                );
                 assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
             }
             drop(engine);
@@ -1240,12 +1267,13 @@ mod under_way {
         persistence: OpenPersistence,
         listen: Vec<String>,
     ) -> Held {
-        let config = CoopConfig {
-            limits: crate::tests::rejoined_after(1_000),
-            persistence,
-            listen,
-            ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
-        };
+        let config = crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
+            .with(|config| CoopConfig {
+                limits: crate::tests::rejoined_after(1_000),
+                persistence,
+                ..config
+            })
+            .listen(listen);
         match open_with(sim, transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("a join under way refused the open: {refused:?}"),
@@ -1582,15 +1610,16 @@ mod under_way {
         let group_at = crate::tests::group_stack::GROUP;
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
-        let config = CoopConfig {
-            redial_ms: core::num::NonZeroU64::new(1_000),
-            open_timeout_ms: u64::MAX,
-            persistence: OpenPersistence {
-                listen: OpenRetry::For { ms: 60_000 },
-                ..OpenPersistence::default()
-            },
-            ..crate::tests::group_stack::member_config(1, group_at)
-        };
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(1_000),
+                open_timeout_ms: u64::MAX,
+                persistence: OpenPersistence {
+                    listen: OpenRetry::For { ms: 60_000 },
+                    ..OpenPersistence::default()
+                },
+                ..config
+            });
         let engine = match open_with(&sim, &transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("a join under way refused the open: {refused:?}"),
@@ -1622,11 +1651,12 @@ mod under_way {
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([Join::Up, Join::Up]);
-        let config = CoopConfig {
-            redial_ms: None,
-            limits: crate::tests::rejoined_after(1_000),
-            ..crate::tests::group_stack::member_config(1, group_at)
-        };
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                redial_ms: None,
+                limits: crate::tests::rejoined_after(1_000),
+                ..config
+            });
         let engine = match open_with(&sim, &transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("the group's join refused the open: {refused:?}"),
@@ -1732,11 +1762,14 @@ mod under_way {
     #[test]
     fn a_group_refused_at_the_open_is_judged_as_one_refused_after_it() {
         let group_at = crate::tests::group_stack::GROUP;
-        let config = |persistence, listen| CoopConfig {
-            redial_ms: core::num::NonZeroU64::new(1_000),
-            persistence,
-            listen,
-            ..crate::tests::group_stack::member_config(1, group_at)
+        let config = |persistence, listen| {
+            crate::tests::group_stack::member_config(1, group_at)
+                .with(|config| CoopConfig {
+                    redial_ms: core::num::NonZeroU64::new(1_000),
+                    persistence,
+                    ..config
+                })
+                .listen(listen)
         };
         let not_required = OpenPersistence {
             listen_required: false,
@@ -1785,7 +1818,10 @@ mod under_way {
                 1,
                 "a group passed over is not joined again"
             );
-            assert_eq!(engine.listening(), core::slice::from_ref(&port));
+            assert_eq!(
+                crate::tests::listened(&engine),
+                core::slice::from_ref(&port)
+            );
             drop(engine);
             transport.release_drive(word);
         }
@@ -1827,11 +1863,12 @@ mod under_way {
         let first = crate::tests::group_stack::GROUP;
         let second = "udp/239.7.7.8:7448#iface=lan7";
         let config = |persistence| {
-            let mut config = CoopConfig {
-                redial_ms: core::num::NonZeroU64::new(1_000),
-                persistence,
-                ..crate::tests::group_stack::member_config(1, first)
-            };
+            let mut config =
+                crate::tests::group_stack::member_config(1, first).with(|config| CoopConfig {
+                    redial_ms: core::num::NonZeroU64::new(1_000),
+                    persistence,
+                    ..config
+                });
             let mut other = config.groups[0].clone();
             other.endpoint = second.to_owned();
             config.groups.push(other);
@@ -1942,7 +1979,10 @@ mod under_way {
                 1,
                 "a group passed over is not joined again"
             );
-            assert_eq!(engine.listening(), core::slice::from_ref(&port));
+            assert_eq!(
+                crate::tests::listened(&engine),
+                core::slice::from_ref(&port)
+            );
             drop(engine);
             transport.release_drive(word);
         }
@@ -1952,7 +1992,7 @@ mod under_way {
     fn open_begun(
         sim: &Sim,
         transport: &Arc<AppTransport>,
-        config: CoopConfig,
+        config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
@@ -1961,7 +2001,7 @@ mod under_way {
             plan: crate::arena::PlanFrom::config(),
         };
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        (move || config)
+        config
             .open_with(|input| {
                 Session::assemble(
                     links,
@@ -1997,12 +2037,15 @@ mod under_way {
     fn a_dial_refused_after_the_open_is_judged_by_the_connect_persistence() {
         let sim = Sim::new(SEED);
         let port = "tcp/127.0.0.1:7448".to_owned();
-        let config = |persistence, listen| CoopConfig {
-            endpoints: vec![DIALLED_LATE.to_owned()],
-            listen,
-            persistence,
-            redial_ms: core::num::NonZeroU64::new(1_000),
-            ..client_config()
+        let config = |persistence, listen| {
+            client_config()
+                .with(|config| CoopConfig {
+                    persistence,
+                    redial_ms: core::num::NonZeroU64::new(1_000),
+                    ..config
+                })
+                .dial(vec![DIALLED_LATE.to_owned()])
+                .listen(listen)
         };
         let not_required = OpenPersistence {
             listen_required: false,
@@ -2043,7 +2086,10 @@ mod under_way {
             1,
             "a dial passed over is not dialled again"
         );
-        assert_eq!(engine.listening(), core::slice::from_ref(&port));
+        assert_eq!(
+            crate::tests::listened(&engine),
+            core::slice::from_ref(&port)
+        );
         drop(engine);
         transport.release_drive(word);
 
@@ -2090,17 +2136,18 @@ mod under_way {
         listen: Vec<String>,
         connect_required: bool,
     ) -> Held {
-        let config = CoopConfig {
-            endpoints: vec![DIALLED_LATE.to_owned()],
-            listen,
-            redial_ms: core::num::NonZeroU64::new(1_000),
-            persistence: OpenPersistence {
-                listen_required: false,
-                connect_required,
-                ..OpenPersistence::default()
-            },
-            ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
-        };
+        let config = crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
+            .with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(1_000),
+                persistence: OpenPersistence {
+                    listen_required: false,
+                    connect_required,
+                    ..OpenPersistence::default()
+                },
+                ..config
+            })
+            .dial(vec![DIALLED_LATE.to_owned()])
+            .listen(listen);
         open_begun(sim, transport, config).expect("the open begins the dial")
     }
 
@@ -2190,10 +2237,11 @@ mod under_way {
         let group_at = crate::tests::group_stack::GROUP;
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
-        let config = CoopConfig {
-            redial_ms: core::num::NonZeroU64::new(1_000),
-            ..crate::tests::group_stack::member_config(1, group_at)
-        };
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(1_000),
+                ..config
+            });
         let engine = open_begun(&sim, &transport, config).expect("the open begins the join");
         assert!(
             engine.write_unlinked(),

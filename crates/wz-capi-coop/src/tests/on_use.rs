@@ -256,10 +256,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
 #[test]
 fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
     use crate::arena::ArenaPlan;
-    let config = crate::CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-        ..super::client_config()
-    };
+    let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
     let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
     let laid = |part: &str| plan.rows().any(|row| row.part() == part);
     assert!(
@@ -311,10 +308,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
     use crate::arena::ArenaPlan;
     use wz_runtime_coop::reassembly_rx::LENT_CHAINS;
 
-    let config = crate::CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-        ..super::client_config()
-    };
+    let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
     let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
     let (bytes, chains) = plan.reassembly();
     assert!(chains > 0, "CONTROL: the plan counts the chains");
@@ -342,10 +336,7 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
     use crate::arena::{link_buffers, links_of, ArenaPlan, LINK_RX_BATCHES, LINK_TX_SLOTS};
     use wz_runtime_coop::link_storage::HeapBuffers;
 
-    let config = crate::CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-        ..super::client_config()
-    };
+    let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
     let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
     let batch = usize::from(config.batch_size);
     let transport = plan
@@ -378,10 +369,7 @@ fn an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap() {
     use crate::arena::ArenaPlan;
     use wz_runtime_coop::link_storage::PipelineBuffers;
 
-    let config = crate::CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-        ..super::client_config()
-    };
+    let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
     let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
     let transport = plan
         .transport()
@@ -440,10 +428,10 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
     // A session that dials and takes no face beside its dial role's: one link.
-    let config = crate::CoopConfig {
+    let config = sim.config().with(|config| crate::CoopConfig {
         max_faces: 0,
-        ..sim.config()
-    };
+        ..config
+    });
     let region: &'static OpenRegion = Box::leak(Box::new(
         SimEngine::open_region(
             ArenaRegion::of(PlanShape::of(&config), config.limits)

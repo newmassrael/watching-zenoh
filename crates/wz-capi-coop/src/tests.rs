@@ -67,6 +67,9 @@ use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, Session};
+#[cfg(feature = "listen")]
+pub(crate) use stated::listened;
+pub(crate) use stated::Stated;
 
 #[cfg(feature = "link-takeover")]
 std::thread_local! {
@@ -2486,11 +2489,8 @@ fn shared_dictionary_policy() -> wz_session_core::policy::SessionPolicy {
 }
 
 /// A client's config for `router`, which redials none.
-fn config(router: &Router) -> CoopConfig {
-    CoopConfig {
-        endpoints: vec![router.endpoint()],
-        ..client_config()
-    }
+fn config(router: &Router) -> Stated {
+    client_config().dial(vec![router.endpoint()])
 }
 
 /// The four-byte zid of `byte` a test's config states.
@@ -2642,9 +2642,9 @@ fn longer_than_a_ring() -> Vec<u8> {
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself.
-fn client_config() -> CoopConfig {
-    CoopConfig {
-        endpoints: Vec::new(),
+fn client_config() -> Stated {
+    Stated::of(CoopConfig {
+        endpoints: crate::open_source::Counted::default(),
         dial_set: crate::DialSet::FirstAnswering,
         persistence: crate::OpenPersistence::default(),
         whatami: WhatAmI::Client,
@@ -2665,7 +2665,7 @@ fn client_config() -> CoopConfig {
         reconnect: crate::Reconnect::AT_ONCE,
         dial_from: crate::DialFrom::Listed,
         idle_wait_ms: 100,
-        listen: Vec::new(),
+        listen: crate::open_source::Counted::default(),
         accept_pending: crate::arena::admitted_handshakes(
             &wz_session_core::limits::SessionLimits::defaults(),
         )
@@ -2699,7 +2699,7 @@ fn client_config() -> CoopConfig {
         scout_answer: None,
         sample_judge: None,
         stats: None,
-    }
+    })
 }
 
 /// The build's limits with a group lost once joined joined again `ms` after the loss, and
@@ -2717,9 +2717,9 @@ fn open(router: &Router) -> EngineHold<Engine> {
     open_with(config(router))
 }
 
-fn open_with(config: CoopConfig) -> EngineHold<Engine> {
+fn open_with(config: Stated) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    open_with_policy(config, policy)
+    open_with_under(config, policy)
 }
 
 /// `policy` with its session's links' fragments rejoined in their faces' reassembly Routers
@@ -2736,11 +2736,11 @@ fn in_routers(
 }
 
 /// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
-fn open_with_policy(
-    config: CoopConfig,
+fn open_with_under(
+    config: Stated,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> EngineHold<Engine> {
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -2786,10 +2786,7 @@ fn open_under(
     router: &Router,
     limits: wz_session_core::limits::SessionLimits,
 ) -> EngineHold<Engine> {
-    open_with(CoopConfig {
-        limits,
-        ..config(router)
-    })
+    open_with(config(router).with(|config| CoopConfig { limits, ..config }))
 }
 
 /// Step `engine` until `done`, for at most five seconds.
@@ -3106,10 +3103,10 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
 fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
     const BATCH: u16 = 32;
     let router = Router::start(CatchAll::Held);
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&router).with(|config| CoopConfig {
         batch_size: BATCH,
-        ..config(&router)
-    });
+        ..config
+    }));
     assert!(
         engine.has_router_peer(),
         "the open read the router's InitAck"
@@ -3156,7 +3153,7 @@ fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
         policy
             .select_redeclared_key_announce(value)
             .expect("policy-selection keeps every value in the test build's domain");
-        let engine = open_with_policy(opening, policy);
+        let engine = open_with_under(opening, policy);
         let before = router.seen(|s| s.declared_kinds.len());
         let first = engine
             .acquire_keyexpr("demo/again/key")
@@ -3213,7 +3210,7 @@ fn open_keyed(
     policy
         .select_redeclared_key_announce(wz_session_core::policy::RedeclaredKeyAnnounce::Once)
         .expect("policy-selection keeps every value in the test build's domain");
-    open_with_policy(opening, policy)
+    open_with_under(opening, policy)
 }
 
 /// Declare a subscriber on the literal `key` and wait for the router to hear it: what was sent
@@ -3482,12 +3479,12 @@ fn a_get_on_a_held_back_key_names_it_whole() {
 /// A session open under `config` whose links answer their peers' Interests (the
 /// `interest-answer` policy on, which upstream leaves off, and nothing else selected).
 #[cfg(feature = "interest-answer")]
-fn open_answering(config: CoopConfig) -> EngineHold<Engine> {
+fn open_answering(config: Stated) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
         .expect("a build carrying interest-answer admits it on");
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -3511,10 +3508,10 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     const INTEREST: u64 = 41;
     let router =
         Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(CoopConfig {
+    let engine = open_answering(config(&router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+        ..config
+    }));
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
     until(&engine, "the session to answer the Interest", || {
         router.seen(|s| s.interest_finals.contains(&INTEREST))
@@ -3583,10 +3580,10 @@ fn a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_
     const INTEREST: u64 = 43;
     let router =
         Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(CoopConfig {
+    let engine = open_answering(config(&router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+        ..config
+    }));
     let engine: &Engine = &engine;
     let entries =
         || engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst);
@@ -3801,10 +3798,10 @@ fn a_peers_interests_read_while_an_answer_is_owed_hold_back_none_of_its_data() {
     const SECOND: u64 = 45;
     let router =
         Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(CoopConfig {
+    let engine = open_answering(config(&router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+        ..config
+    }));
     let engine: &Engine = &engine;
     let received = counted_subscriber(engine, "demo/data");
     let _other = counted_subscriber(engine, "demo/other");
@@ -3864,10 +3861,10 @@ fn a_peers_interest_asked_again_while_owed_is_answered_as_asked_last() {
     const AGAIN: u64 = 47;
     let router =
         Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(CoopConfig {
+    let engine = open_answering(config(&router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+        ..config
+    }));
     let engine: &Engine = &engine;
     let received = counted_subscriber(engine, "demo/data");
     let _asked_first = counted_subscriber(engine, "demo/a/x");
@@ -3914,10 +3911,10 @@ fn open_answering_under(
     router: &Router,
     value: wz_session_core::policy::RepeatedCurrentInterest,
 ) -> EngineHold<Engine> {
-    let config = CoopConfig {
+    let config = config(router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(router)
-    };
+        ..config
+    });
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
@@ -3926,7 +3923,7 @@ fn open_answering_under(
     policy
         .select_repeated_current_interest(value)
         .expect("a test build admits either value");
-    Engine::open_with_policy(
+    Engine::open_stated_under(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -4106,10 +4103,10 @@ fn a_peers_interests_ended_while_owed_are_answered_with_nothing() {
     const KEPT: u64 = 50;
     let router =
         Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(CoopConfig {
+    let engine = open_answering(config(&router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+        ..config
+    }));
     let engine: &Engine = &engine;
     let received = counted_subscriber(engine, "demo/data");
     let handed = read_while_its_place_is_held(
@@ -4162,10 +4159,10 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
     const FILLED_FROM: u64 = 200;
     let router =
         Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(CoopConfig {
+    let engine = open_answering(config(&router).with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
-        ..config(&router)
-    });
+        ..config
+    }));
     let engine: &Engine = &engine;
     let received = counted_subscriber(engine, "demo/data");
     let quota = u64::try_from(wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS)
@@ -4291,15 +4288,15 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
 #[test]
 fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     let router = Router::start(CatchAll::None);
-    let asked = open_with(CoopConfig {
+    let asked = open_with(config(&router).with(|config| CoopConfig {
         node_clock: Some(crate::NodeClockAsk {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
             limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
             drop_future_timestamp: false,
         }),
-        ..config(&router)
-    });
+        ..config
+    }));
     let zid = wz_capi_port::SessionApi::zid(&*asked);
     let clock = asked.node_clock().view();
     assert!(asked.node_clock().clock_refused().is_none());
@@ -4326,15 +4323,15 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 fn the_open_builds_the_node_clock_with_the_future_timestamp_drop_its_config_asks_for() {
     let received = |drop_future_timestamp| {
         let router = Router::start(CatchAll::None);
-        let engine = open_with(CoopConfig {
+        let engine = open_with(config(&router).with(|config| CoopConfig {
             node_clock: Some(crate::NodeClockAsk {
                 enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
                 limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
                 max_delta_ms: None,
                 drop_future_timestamp,
             }),
-            ..config(&router)
-        });
+            ..config
+        }));
         let future = wz_node_time::timestamp_source::wall_clock_ntp64() + (10u64 << 32);
         let far = wz_session_core::sample::TimestampHint::new(future, &[0x0B]).expect("a short id");
         engine.node_clock().view().treat_received(true, Some(far))
@@ -4366,10 +4363,10 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     };
     let build_ms = LIMITS.clock_max_forward_step_ms();
     let router = Router::start(CatchAll::None);
-    let held = open_with(CoopConfig {
+    let held = open_with(config(&router).with(|config| CoopConfig {
         node_clock: ask(build_ms),
-        ..config(&router)
-    });
+        ..config
+    }));
     let clock = held.node_clock().view();
     assert!(clock.is_stamping(), "CONTROL: the build's own bound");
     let bound = clock.max_delta_word().expect("the clock is built");
@@ -4390,14 +4387,14 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
         })
         .expect("a value the build's domain refuses");
     let other = Router::start(CatchAll::None);
-    let refused = Engine::open(
+    let refused = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
-        CoopConfig {
+        config(&other).with(|config| CoopConfig {
             node_clock: ask(refused_ms),
-            ..config(&other)
-        },
+            ..config
+        }),
     )
     .err();
     assert_eq!(
@@ -4549,7 +4546,7 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     let router = Router::start(CatchAll::None);
     let config = config(&router);
     let policy = in_routers(crate::engine::resolve_policy(&config));
-    let engine = open_with_policy(config, policy);
+    let engine = open_with_under(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {
@@ -4595,7 +4592,7 @@ fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
     let router = Router::start(CatchAll::None);
     let config = config(&router);
     let policy = in_routers(crate::engine::resolve_policy(&config));
-    let engine = open_with_policy(config, policy);
+    let engine = open_with_under(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {
@@ -5789,11 +5786,11 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
     let router = Router::start(CatchAll::None);
     let port = router.port;
     // A short handshake deadline, so an attempt made while no router is there gives way soon.
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&router).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&router)
-    });
+        ..config
+    }));
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
@@ -5866,11 +5863,11 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
 fn a_session_whose_link_is_lost_holds_no_transport_until_it_dials_again() {
     let router = Router::start(CatchAll::None);
     let port = router.port;
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&router).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
-        ..config(&router)
-    });
+        ..config
+    }));
     assert!(
         engine.has_transport(),
         "CONTROL: the link to the router is up"
@@ -5907,10 +5904,7 @@ fn a_session_whose_link_is_lost_holds_no_transport_until_it_dials_again() {
 fn a_stepped_session_keeps_its_lease() {
     let lease_ms = 600;
     let router = Router::start_leasing(lease_ms, CatchAll::None);
-    let engine = open_with(CoopConfig {
-        lease_ms,
-        ..config(&router)
-    });
+    let engine = open_with(config(&router).with(|config| CoopConfig { lease_ms, ..config }));
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
@@ -6208,19 +6202,19 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     > as crate::ComposedLinks>::Closed;
 
     let router = Router::start(CatchAll::None);
-    let engine = Session::<WatchedLinks, _>::open(
+    let engine = Session::<WatchedLinks, _>::open_stated(
         IpLinks::<WatchedUdp, host::TcpDial>::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
         StoppedClock,
         host::Entropy,
-        CoopConfig {
+        config(&router).with(|config| CoopConfig {
             idle_wait_ms: u32::MAX,
             lease_ms: 60_000,
             keep_alive: KeepAliveConf::ZENOH,
-            ..config(&router)
-        },
+            ..config
+        }),
     )
     .expect("the session opens");
     // What the waits had counted when the push reached the subscriber: on the read task's thread,
@@ -6772,7 +6766,7 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
-        || config(router),
+        config(router),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
@@ -7055,11 +7049,11 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
 #[test]
 fn a_session_waiting_to_dial_again_sleeps() {
     let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
+    let engine = open_with(config(&router).with(|config| CoopConfig {
         redial_ms: core::num::NonZeroU64::new(10_000),
         open_timeout_ms: 100,
-        ..config(&router)
-    });
+        ..config
+    }));
     router.send(Command::Close);
     drop(router);
     until(&engine, "the link to be lost", || {
@@ -7254,12 +7248,12 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
         // A build whose domain of the policy leaves the value out derives no zid at all.
         return;
     }
-    let open = |config: CoopConfig| {
+    let open = |config: Stated| {
         Engine::open_made_in(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            move || config,
+            config,
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
@@ -7269,11 +7263,11 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
         )
     };
     let router = Router::start(CatchAll::None);
-    let engine = open(CoopConfig {
+    let engine = open(config(&router).with(|config| CoopConfig {
         zid: None,
         owned_address: Some([127, 0, 0, 1]),
-        ..config(&router)
-    })
+        ..config
+    }))
     .expect("the session opens");
     assert_eq!(
         &wz_capi_port::SessionApi::zid(&*engine)[..8],
@@ -7281,10 +7275,10 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
         "the stated address, then no listener's ports"
     );
     SessionDrive::close(&*engine);
-    let refused = open(CoopConfig {
+    let refused = open(config(&router).with(|config| CoopConfig {
         zid: None,
-        ..config(&router)
-    })
+        ..config
+    }))
     .err();
     assert_eq!(
         refused,
@@ -7311,7 +7305,7 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
     }
 
     let router = Router::start(CatchAll::None);
-    let refused = Engine::open(
+    let refused = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         Dry,
@@ -7343,7 +7337,7 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
     }
 
     let router = Router::start(CatchAll::None);
-    let opened = Engine::open(
+    let opened = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         Dry,
@@ -7485,7 +7479,7 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_the_forms() {
         policy
             .select_key_wire_form(form)
             .expect("a host build allows every value of the key-wire form");
-        Engine::open_with_policy(
+        Engine::open_stated_under(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
@@ -7522,7 +7516,7 @@ fn omitting_the_key_expressions_opens_in_a_build_without_shared_key_ids() {
         policy
             .select_liveliness_interest_keyexprs(keyexprs)
             .expect("a host build allows every value");
-        Engine::open_with_policy(
+        Engine::open_stated_under(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
@@ -7562,13 +7556,17 @@ fn on_use_is_refused_in_a_build_of_the_forms_without_it() {
         if let Some(stated) = endpoint {
             at_open.set_link("tcp/127.0.0.1:7447", stated);
         }
-        Engine::open_with_key_ids(
+        Engine::open_made_in(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
             client_config(),
             policy,
             OpenKeyIds::new(at_open),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .err()
     };
@@ -7601,7 +7599,7 @@ fn a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() {
     for width in SnResolution::WIDTHS {
         let mut config = client_config();
         config.sn_resolution = width;
-        let refused = Engine::open(
+        let refused = Engine::open_stated(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
@@ -7628,11 +7626,11 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
     use wz_session_core::policy_binding::{OutsideDomain, PolicyValue};
 
     for width in SnResolution::WIDTHS {
-        let refused = Engine::open(
+        let refused = Engine::open_stated(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            CoopConfig {
+            client_config().with(|config| CoopConfig {
                 groups: vec![GroupJoin {
                     endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                     profile: GroupProfile {
@@ -7650,8 +7648,8 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                     slot: wz_session_core::link_restriction::LinkSlot::group(0),
                     loopback: None,
                 }],
-                ..client_config()
-            },
+                ..config
+            }),
         )
         .err();
         if <SnResolution as PolicyValue>::DOMAIN.contains(width) {
@@ -7680,27 +7678,29 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
     use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
-    let joining = || CoopConfig {
-        groups: vec![GroupJoin {
-            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
-            profile: GroupProfile {
-                lease_ms: 10_000,
-                join_interval_ms: 2_500,
-                max_sessions: None,
-                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-            },
-            is_shm: false,
-            declarations: GroupDeclarations::Entities,
-            slot: wz_session_core::link_restriction::LinkSlot::group(0),
-            loopback: None,
-        }],
-        ..client_config()
+    let joining = || {
+        client_config().with(|config| CoopConfig {
+            groups: vec![GroupJoin {
+                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                profile: GroupProfile {
+                    lease_ms: 10_000,
+                    join_interval_ms: 2_500,
+                    max_sessions: None,
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 0x02,
+                    batch_size: 2_048,
+                    is_qos: false,
+                    compression: false,
+                },
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }],
+            ..config
+        })
     };
-    let refused = Engine::open(
+    let refused = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
@@ -7816,10 +7816,7 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
             "tls/127.0.0.1:7447: Unsupported".to_owned(),
         ),
     ] {
-        let dialling = || CoopConfig {
-            endpoints: vec![endpoint.into()],
-            ..client_config()
-        };
+        let dialling = || client_config().dial([endpoint]);
         let refused = open_with_result(dialling());
         assert_eq!(
             refused,
@@ -7844,10 +7841,13 @@ fn a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on() {
     use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     use wz_session_core::transport_refusal::LinkOpenError;
 
-    let listening_on = |endpoint: &str| CoopConfig {
-        whatami: WhatAmI::Peer,
-        listen: vec![endpoint.to_owned()],
-        ..client_config()
+    let listening_on = |endpoint: &str| {
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![endpoint.to_owned()])
     };
     let udp = "udp/127.0.0.1:0";
     let refused = open_with_result(listening_on(udp));
@@ -7885,10 +7885,7 @@ fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
     let router = Router::start(CatchAll::None);
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
     let read = format!("{}: {}", &long[..MAX_LOCATOR_LEN], text_too_long());
-    let dialling = || CoopConfig {
-        endpoints: vec![long.clone()],
-        ..config(&router)
-    };
+    let dialling = || config(&router).dial(vec![long.clone()]);
     let refused = open_with_result(dialling());
     assert_eq!(
         refused,
@@ -7898,11 +7895,14 @@ fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
         )))
     );
     assert_eq!(read_through(&dialling(), refused.as_ref()), read);
-    let listening = || CoopConfig {
-        listen: vec![long.clone()],
-        max_faces: 0,
-        accept_pending: 1,
-        ..config(&router)
+    let listening = || {
+        config(&router)
+            .with(|config| CoopConfig {
+                max_faces: 0,
+                accept_pending: 1,
+                ..config
+            })
+            .listen(vec![long.clone()])
     };
     let refused = open_with_result(listening());
     assert_eq!(
@@ -7913,10 +7913,8 @@ fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
         )))
     );
     assert_eq!(read_through(&listening(), refused.as_ref()), read);
-    let refused = open_with_result(CoopConfig {
-        endpoints: vec![router.endpoint(); MAX_STATIC_CONNECT + 1],
-        ..config(&router)
-    });
+    let refused =
+        open_with_result(config(&router).dial(vec![router.endpoint(); MAX_STATIC_CONNECT + 1]));
     assert!(
         matches!(
             refused,
@@ -7959,7 +7957,7 @@ fn text_too_long() -> String {
 /// What the refusal of an open of `config` reads as when a program prints it: its endpoint's text
 /// read from `config`, at the row the refusal names, then why, as the open's caller reads it where
 /// it reports it. A refusal that names no endpoint reads as its value; none as an empty text.
-fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> String {
+fn read_through(config: &Stated, refused: Option<&crate::OpenError>) -> String {
     use crate::OpenError;
     match refused {
         Some(OpenError::Listen(why) | OpenError::Group(why) | OpenError::Unreachable(why)) => {
@@ -7971,96 +7969,14 @@ fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> Stri
 }
 
 /// What the open of `config` was refused with, `None` when it opened.
-fn open_with_result(config: CoopConfig) -> Option<crate::OpenError> {
-    Engine::open(
+fn open_with_result(config: Stated) -> Option<crate::OpenError> {
+    Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
         config,
     )
     .err()
-}
-
-/// The open with the config's maker answers what the open with the config answers, the maker run
-/// once whether the open succeeds or is refused: a config that names nothing to dial or listen on
-/// is refused with `NoEndpoint` both ways, after the maker ran once. Turned red by an open that
-/// makes the config twice, or reads it otherwise than `open_in`.
-#[test]
-fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
-    use crate::arena::AllocatorMemory;
-    use crate::{OpenError, OpenKeyIds};
-    use std::cell::Cell;
-    use wz_session_core::policy::SessionPolicy;
-
-    let made = Cell::new(0u32);
-    let refused = Engine::open_made_in(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        || {
-            made.set(made.get() + 1);
-            client_config()
-        },
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        crate::arena::OpenStorage {
-            memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(),
-        },
-    )
-    .err();
-    assert_eq!(refused, Some(OpenError::NoEndpoint));
-    assert_eq!(made.get(), 1, "the maker runs once, inside the open");
-    let handed_in = Engine::open(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        client_config(),
-    )
-    .err();
-    assert_eq!(
-        handed_in, refused,
-        "CONTROL: the config handed in is refused the same way"
-    );
-}
-
-/// A session opened from a config its maker builds is the session the same config opens handed
-/// in: a listener on a loopback port the kernel picks announces the zid the config states and
-/// reserved an arena of the same bytes either way.
-#[cfg(feature = "listen")]
-#[test]
-fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
-    use crate::arena::AllocatorMemory;
-    use crate::OpenKeyIds;
-    use wz_session_core::policy::SessionPolicy;
-
-    let listener = || CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa7),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..client_config()
-    };
-    let made = Engine::open_made_in(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        listener,
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        crate::arena::OpenStorage {
-            memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(),
-        },
-    )
-    .expect("a listener opens once it is bound");
-    let handed_in = open_with(listener());
-    assert_eq!(
-        SessionDrive::zid(&*made),
-        SessionDrive::zid(&*handed_in),
-        "the zid the config states"
-    );
-    assert_eq!(made.arena_bytes(), handed_in.arena_bytes());
-    assert_eq!(made.listening().len(), 1, "one port is bound");
 }
 
 /// A dial of a host name reaches an address the host's resolver answers for it: a client that
@@ -8076,11 +7992,14 @@ fn a_dial_of_a_host_name_connects_to_the_address_it_resolves_to() {
     listener
         .set_nonblocking(true)
         .expect("a listener asked without waiting");
-    let refused = open_with_result(CoopConfig {
-        endpoints: vec![format!("tcp/localhost:{port}")],
-        open_timeout_ms: 500,
-        ..client_config()
-    });
+    let refused = open_with_result(
+        client_config()
+            .with(|config| CoopConfig {
+                open_timeout_ms: 500,
+                ..config
+            })
+            .dial(vec![format!("tcp/localhost:{port}")]),
+    );
     assert!(refused.is_some(), "no node answers the handshake");
     assert!(
         listener.accept().is_ok(),
@@ -8103,16 +8022,19 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
             .port()
     };
     let (bound, dead) = (free_port(), free_port());
-    let refused = open_with_result(CoopConfig {
-        whatami: WhatAmI::Peer,
-        listen: vec![format!("tcp/127.0.0.1:{bound}")],
-        endpoints: vec![format!("tcp/127.0.0.1:{dead}")],
-        persistence: crate::OpenPersistence {
-            connect_required: true,
-            ..crate::OpenPersistence::default()
-        },
-        ..client_config()
-    });
+    let refused = open_with_result(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                persistence: crate::OpenPersistence {
+                    connect_required: true,
+                    ..crate::OpenPersistence::default()
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/127.0.0.1:{dead}")])
+            .listen(vec![format!("tcp/127.0.0.1:{bound}")]),
+    );
     assert_eq!(
         refused,
         Some(crate::OpenError::PartialConnectivity),
@@ -8797,6 +8719,7 @@ mod routed_ping;
     feature = "link-interfaces"
 ))]
 mod link_policies;
+mod stated;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose
 /// read task runs beside the program's calls with no face's locks to hold its values under: a

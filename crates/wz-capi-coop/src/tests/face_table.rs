@@ -191,10 +191,7 @@ fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {
         let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
         let limits =
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
-        let engine = sim.open(CoopConfig {
-            limits,
-            ..sim.config()
-        });
+        let engine = sim.open(sim.config().with(|config| CoopConfig { limits, ..config }));
         engine
             .attach_face(&format!("udp/{SECOND_AT}"))
             .expect("the second stand-in is dialled");

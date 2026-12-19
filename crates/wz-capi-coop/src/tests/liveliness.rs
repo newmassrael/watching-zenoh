@@ -209,14 +209,15 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                 sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, remote_role, CatchAll::None);
             let session = sim.open_handed(
                 SESSION_HOST,
-                CoopConfig {
-                    whatami: role,
-                    zid: config_zid(0xa7),
-                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                    initial_final: InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
-                    ..client_config()
-                }
-                .spoken_in(WireDialect::Pico),
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: role,
+                        zid: config_zid(0xa7),
+                        initial_final: InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")])
+                    .spoken_in(WireDialect::Pico),
             );
             sim.turns_until("the session to hold its face", || session.faces_up() == 1);
             let token = session
@@ -450,10 +451,10 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
         let sim = Sim::new(seed);
         for to_self in [true, false] {
             let _router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip(CoopConfig {
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
                 liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
-                ..sim.config()
-            });
+                ..config
+            }));
             let token = |key: &str| {
                 engine
                     .declare_entity_on_wire(
@@ -512,10 +513,10 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             liveliness_to_self: Some(crate::LivelinessToSelf),
-            ..sim.config()
-        });
+            ..config
+        }));
         let token = |key: &str| {
             engine
                 .declare_entity_on_wire(
@@ -628,11 +629,11 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
+        let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        });
+            ..config
+        }));
         let (_, heard) = subscribe(&engine, "demo/**", false);
         let token = engine
             .declare_entity_on_wire(
@@ -705,13 +706,14 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(
-                CoopConfig {
-                    whatami,
-                    redial_ms: core::num::NonZeroU64::new(50),
-                    open_timeout_ms: 300,
-                    ..sim.config()
-                }
-                .spoken_in(dialect),
+                sim.config()
+                    .with(|config| CoopConfig {
+                        whatami,
+                        redial_ms: core::num::NonZeroU64::new(50),
+                        open_timeout_ms: 300,
+                        ..config
+                    })
+                    .spoken_in(dialect),
             );
             let _subscriber = subscribe(&engine, "demo/**", false);
             let token = engine
@@ -775,13 +777,14 @@ fn a_liveliness_subscribers_end_goes_where_it_was_asked_alone_a_preset_defect_fi
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(
-                CoopConfig {
-                    whatami,
-                    redial_ms: core::num::NonZeroU64::new(50),
-                    open_timeout_ms: 300,
-                    ..sim.config()
-                }
-                .spoken_in(dialect),
+                sim.config()
+                    .with(|config| CoopConfig {
+                        whatami,
+                        redial_ms: core::num::NonZeroU64::new(50),
+                        open_timeout_ms: 300,
+                        ..config
+                    })
+                    .spoken_in(dialect),
             );
             let (before, _) = subscribe(&engine, "demo/**", false);
             let before_id = on_wire(&engine, before);
@@ -912,11 +915,12 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
 
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(
-            CoopConfig {
-                whatami: WhatAmI::Peer,
-                ..sim.config()
-            }
-            .spoken_in(WireDialect::Pico),
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .spoken_in(WireDialect::Pico),
         );
         let (_, ready) = subscribe(&engine, "demo/liveliness/ready", false);
         let (_, alive) = subscribe(&engine, "demo/liveliness/alive", true);

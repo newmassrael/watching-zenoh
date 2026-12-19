@@ -2961,28 +2961,6 @@ fn world_rests() -> bool {
     restless() == Restless::default()
 }
 
-/// An open's input of `config` whose links read the statements `statements`: the source a
-/// session of a path's tasks opens from, in this world or on the host's links.
-#[cfg(any(feature = "link-tasks", feature = "link-times"))]
-pub(super) struct Stated {
-    pub(super) config: CoopConfig,
-    pub(super) statements: wz_session_core::link_settings::LinkStatements,
-}
-
-#[cfg(any(feature = "link-tasks", feature = "link-times"))]
-impl crate::open_source::OpenSource for Stated {
-    fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
-        let Self { config, statements } = self;
-        crate::open_source::OpenSource::open_with(
-            || config,
-            |mut input: crate::open_source::OpenInput<'_>| {
-                input.link_settings = statements;
-                open(input)
-            },
-        )
-    }
-}
-
 /// One simulation: its network, its clock and its seed. Made at the start of a test, on the
 /// test's thread, which its world is.
 pub(super) struct Sim {
@@ -3031,16 +3009,13 @@ impl Sim {
     }
 
     /// A client's config that dials the stand-in's address and redials none.
-    pub(super) fn config(&self) -> CoopConfig {
-        CoopConfig {
-            endpoints: vec![format!("udp/{STAND_IN_AT}")],
-            ..client_config()
-        }
+    pub(super) fn config(&self) -> crate::tests::Stated {
+        client_config().dial(vec![format!("udp/{STAND_IN_AT}")])
     }
 
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
-    pub(super) fn open(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+    pub(super) fn open(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.open_under(config, policy)
     }
@@ -3048,12 +3023,12 @@ impl Sim {
     /// [`Self::open`] under `policy`, the snapshot of the session's policies a test selected.
     pub(super) fn open_under(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<SimEngine> {
         opening(&config);
         let engine =
-            Session::open_with_policy(self.links(), self.clock(), self.entropy(), config, policy)
+            Session::open_stated_under(self.links(), self.clock(), self.entropy(), config, policy)
                 .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
@@ -3063,7 +3038,7 @@ impl Sim {
     #[cfg(feature = "link-tasks")]
     pub(super) fn open_stating(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<SimEngine> {
         opening(&config);
@@ -3072,7 +3047,7 @@ impl Sim {
             self.links(),
             self.clock(),
             self.entropy(),
-            Stated { config, statements },
+            config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
@@ -3085,23 +3060,27 @@ impl Sim {
         engine
     }
 
-    /// [`Self::open_under`] holding the key ids `key_ids` names (`Session::open_with_key_ids`):
+    /// [`Self::open_under`] holding the key ids `key_ids` names (`Session::open_made_in`):
     /// a session whose link to the stand-in may take a key-wire form apart from the session's.
     #[cfg(feature = "keyexpr-declare-on-use")]
     pub(super) fn open_keyed_under(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> EngineHold<SimEngine> {
         opening(&config);
-        let engine = Session::open_with_key_ids(
+        let engine = Session::open_made_in(
             self.links(),
             self.clock(),
             self.entropy(),
             config,
             policy,
             key_ids,
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -3110,7 +3089,7 @@ impl Sim {
 
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
-    pub(super) fn open_begun(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+    pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         opening(&config);
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
@@ -3118,7 +3097,7 @@ impl Sim {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
         };
-        let engine = (move || config)
+        let engine = config
             .open_with(|input| {
                 Session::assemble(
                     self.links(),
@@ -3138,7 +3117,7 @@ impl Sim {
 
     /// The session `config` makes on the simulated network with none of its links opened, as the
     /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
-    pub(super) fn assembled(&self, config: CoopConfig) -> EngineHold<SimEngine> {
+    pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         opening(&config);
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
@@ -3146,7 +3125,7 @@ impl Sim {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
         };
-        let engine = (move || config)
+        let engine = config
             .open_with(|input| {
                 Session::assemble(
                     self.links(),
@@ -3167,12 +3146,13 @@ impl Sim {
     /// the open's own dial meets the plan as it stands when the open is made.
     pub(super) fn open_dialling(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         dials: &Dials,
     ) -> EngineHold<DialEngine> {
         opening(&config);
-        let engine = Session::open(self.dial_links(dials), self.clock(), self.entropy(), config)
-            .expect("the session opens");
+        let engine =
+            Session::open_stated(self.dial_links(dials), self.clock(), self.entropy(), config)
+                .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
@@ -3181,7 +3161,7 @@ impl Sim {
     #[cfg(feature = "link-times")]
     pub(super) fn open_dialling_stating(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
         dials: &Dials,
     ) -> Result<EngineHold<DialEngine>, crate::OpenError> {
@@ -3191,7 +3171,7 @@ impl Sim {
             self.dial_links(dials),
             self.clock(),
             self.entropy(),
-            Stated { config, statements },
+            config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
@@ -3206,7 +3186,7 @@ impl Sim {
     /// The session `config` opens over the engine's own IP links on the world's sockets, bound on
     /// the session's host, on the simulation's clock, its entropy the seed's: the session whose
     /// links lend the buffers and slots its arena gives them, as a session on a host does.
-    pub(super) fn open_ip(&self, config: CoopConfig) -> EngineHold<IpEngine> {
+    pub(super) fn open_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         self.open_ip_on(SESSION_HOST, config)
     }
 
@@ -3214,7 +3194,11 @@ impl Sim {
     /// entropy the seed's for that host (`Self::entropy_on`). Its open's waits turn the world, so
     /// a session it dials answers its handshake once the test hands that one to the world
     /// (`Self::beside`).
-    pub(super) fn open_ip_on(&self, host: IpAddr, config: CoopConfig) -> EngineHold<IpEngine> {
+    pub(super) fn open_ip_on(
+        &self,
+        host: IpAddr,
+        config: crate::tests::Stated,
+    ) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens")
@@ -3224,7 +3208,7 @@ impl Sim {
     #[cfg(all(feature = "link-times", any(feature = "push", feature = "listen")))]
     pub(super) fn open_ip_stating(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<IpEngine> {
         opening(&config);
@@ -3233,7 +3217,7 @@ impl Sim {
             self.ip_links(SESSION_HOST),
             self.clock(),
             self.entropy_on(SESSION_HOST),
-            Stated { config, statements },
+            config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
@@ -3250,7 +3234,7 @@ impl Sim {
     #[cfg(any(feature = "push", feature = "link-sets"))]
     pub(super) fn open_ip_under(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<IpEngine> {
         self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
@@ -3269,7 +3253,7 @@ impl Sim {
     pub(super) fn open_delivering_on(
         &self,
         host: IpAddr,
-        config: CoopConfig,
+        config: crate::tests::Stated,
     ) -> EngineHold<IpEngine> {
         let policy = super::delivering_locally(&config);
         self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
@@ -3277,23 +3261,27 @@ impl Sim {
     }
 
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
-    /// (`Session::open_with_key_ids`): its answer handed back, so a test holds an open to its
+    /// (`Session::open_made_in`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
     pub(super) fn open_ip_keyed(
         &self,
         host: IpAddr,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
         opening(&config);
-        Session::open_with_key_ids(
+        Session::open_made_in(
             self.ip_links(host),
             self.clock(),
             self.entropy_on(host),
             config,
             policy,
             key_ids,
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .inspect(|engine| opened_on(engine, host))
     }
@@ -3315,7 +3303,7 @@ impl Sim {
         feature = "transport-compression",
         feature = "routing-namespace"
     ))]
-    pub(super) fn refusal_of(&self, config: CoopConfig) -> Option<crate::OpenError> {
+    pub(super) fn refusal_of(&self, config: crate::tests::Stated) -> Option<crate::OpenError> {
         let policy = crate::engine::resolve_policy(&config);
         self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
             .err()
@@ -3343,12 +3331,12 @@ impl Sim {
     #[cfg(wz_on_use)]
     pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
         &self,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         storage: crate::arena::OpenStorage<S>,
     ) -> EngineHold<SimEngine> {
         self.try_open_made_in(
             self.entropy(),
-            move || config,
+            config,
             wz_session_core::policy::SessionPolicy::defaults(),
             storage,
         )
@@ -3560,7 +3548,7 @@ impl Sim {
     /// The session `config` opens on `host` ([`Self::open_ip_on`]), handed to the world once
     /// open ([`Self::hand`]): its open's waits turn the sessions handed over before it.
     #[cfg(any(feature = "push", feature = "listen", wz_initial_final))]
-    pub(super) fn open_handed(&self, host: IpAddr, config: CoopConfig) -> HandedSession {
+    pub(super) fn open_handed(&self, host: IpAddr, config: crate::tests::Stated) -> HandedSession {
         self.hand(self.open_ip_on(host, config))
     }
 
@@ -3573,7 +3561,7 @@ impl Sim {
     pub(super) fn open_handed_under(
         &self,
         host: IpAddr,
-        config: CoopConfig,
+        config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> HandedSession {
         self.hand(
@@ -5614,12 +5602,12 @@ fn a_session_dials_again_over_a_dial_answered_later() {
     let dials = Dials::new();
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open_dialling(
-        CoopConfig {
+        sim.config().with(|config| CoopConfig {
             lease_ms: 600,
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        },
+            ..config
+        }),
         &dials,
     );
     let _received = counting_subscriber(&engine);
@@ -5662,13 +5650,13 @@ fn opened_stating(
 ) -> (Result<EngineHold<DialEngine>, crate::OpenError>, u64, Dials) {
     let dials = Dials::new();
     dials.plan(plan);
-    let config = CoopConfig {
+    let config = sim.config().with(|config| CoopConfig {
         open_timeout_ms: 300,
-        ..sim.config()
-    };
+        ..config
+    });
     let mut statements = wz_session_core::link_settings::LinkStatements::new();
     statements
-        .state(&config.endpoints[0], stated)
+        .state(&config.dials()[0], stated)
         .expect("a statement of a link's times");
     sim.spend_idle_waits();
     let began = sim.clock.now_us();
@@ -5793,12 +5781,12 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
         let sim = Sim::new(0x5eed_d1a4);
         let dials = Dials::new();
         let router = sim.stand_in(CatchAll::None);
-        let config = CoopConfig {
+        let config = sim.config().with(|config| CoopConfig {
             lease_ms: 600,
             redial_ms: core::num::NonZeroU64::new(5_000),
             open_timeout_ms: 300,
-            ..sim.config()
-        };
+            ..config
+        });
         let mut statements = LinkStatements::new();
         if stated {
             let retry = LinkSettings::default().with_retry(Some(LinkRetry {
@@ -5806,7 +5794,7 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
                 most_ms: 80,
             }));
             statements
-                .state(&config.endpoints[0], retry)
+                .state(&config.dials()[0], retry)
                 .expect("waits of at least a millisecond");
         }
         let engine = sim
@@ -5856,10 +5844,10 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
         let dials = Dials::new();
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_dialling(
-            CoopConfig {
+            sim.config().with(|config| CoopConfig {
                 redial_ms: Some(core::num::NonZeroU64::MIN),
-                ..sim.config()
-            },
+                ..config
+            }),
             &dials,
         );
         sim.spend_idle_waits();
@@ -6281,10 +6269,7 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         sim.rest(&engine);
         let waits = SimWaits::default();
         // An input no one wakes: what the waits find is the world's rest alone.
@@ -6767,11 +6752,11 @@ fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
             idle_wait_ms: 100,
             lease_ms: 60_000,
-            ..sim.config()
-        });
+            ..config
+        }));
         sim.rest(&engine);
         assert!(
             !sim.take_asked_waits().is_empty(),
@@ -6806,12 +6791,15 @@ fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let endpoint = format!("tcp/{SESSION_HOST}:7447");
-        let listener = sim.open_ip(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: super::config_zid(0xa1),
-            listen: vec![endpoint.clone()],
-            ..client_config()
-        });
+        let listener = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: super::config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![endpoint.clone()]),
+        );
         assert_eq!(
             listener.faces_up(),
             0,
@@ -6822,11 +6810,12 @@ fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
             let _listener_turned = sim.beside(&listener);
             sim.open_ip_on(
                 CLIENT_HOST,
-                CoopConfig {
-                    endpoints: vec![endpoint],
-                    zid: super::config_zid(0xc1),
-                    ..client_config()
-                },
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: super::config_zid(0xc1),
+                        ..config
+                    })
+                    .dial(vec![endpoint]),
             )
         };
         let _client_turned = sim.beside(&client);
@@ -6887,10 +6876,12 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // A session that dials again once its link is lost: without a redial wait it ends there. Its
     // first round after the loss is dialled with no stand-in to answer, so the link comes up again
     // past that round's deadline and the redial wait, each short here.
-    let config = |sim: &Sim| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..sim.config()
+    let config = |sim: &Sim| {
+        sim.config().with(|config| CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config
+        })
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -6960,10 +6951,7 @@ fn a_stand_in_listening_on_tcp_takes_the_session_that_dials_it_over_a_stream() {
             !turn_world(),
             "CONTROL: a stand-in nobody dialled moves nothing"
         );
-        let engine = sim.open_ip(CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         assert_eq!(engine.faces_up(), 1, "the dial role's link is up");
         let received = counting_subscriber(&engine);
         sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
@@ -7169,10 +7157,7 @@ fn neither_input_waiting_nor_a_write_owed_is_rest() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(CoopConfig {
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         let received = counting_subscriber(&engine);
         sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
             router.seen(|s| s.declares >= 1)
@@ -7231,10 +7216,10 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
     const OWN: &str = "stand-in zid equals the session's: the session refuses Init of its own zid";
     {
         let sim = Sim::new(0x5eed_21d1);
-        let _engine = sim.assembled(CoopConfig {
+        let _engine = sim.assembled(sim.config().with(|config| CoopConfig {
             zid: super::config_zid(0xd7),
-            ..sim.config()
-        });
+            ..config
+        }));
         let apart = SocketAddr::new(STAND_IN_AT.ip(), STAND_IN_AT.port() + 1);
         assert_eq!(
             refused(|| drop(sim.stand_in_as(apart, 0xd8, CatchAll::None))),
@@ -7251,10 +7236,10 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
     let _router = sim.stand_in(CatchAll::None);
     let moves = sim.net.moves();
     let own = refused(|| {
-        drop(sim.open(CoopConfig {
+        drop(sim.open(sim.config().with(|config| CoopConfig {
             zid: super::config_zid(ROUTER_ZID),
-            ..sim.config()
-        }))
+            ..config
+        })))
     });
     assert!(
         own.as_deref().is_some_and(|cause| cause.contains(OWN)),
@@ -7265,8 +7250,8 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
         moves,
         "the open was refused before it dialled"
     );
-    let _engine = sim.open(CoopConfig {
+    let _engine = sim.open(sim.config().with(|config| CoopConfig {
         zid: super::config_zid(0xd9),
-        ..sim.config()
-    });
+        ..config
+    }));
 }

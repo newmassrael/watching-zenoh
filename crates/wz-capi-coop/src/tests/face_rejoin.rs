@@ -49,11 +49,11 @@ fn subscribed(
     use wz_session_core::locality::Locality;
     use wz_session_core::sink::SampleRef;
 
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         limits,
         max_faces: 2,
-        ..sim.config()
-    });
+        ..config
+    }));
     for at in attached {
         engine
             .attach_face(&format!("udp/{at}"))
@@ -267,11 +267,12 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
 
     type Chains = <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains;
     const FACES: usize = 4;
-    let config = CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: FACES,
-        ..super::client_config()
-    };
+    let config = super::client_config()
+        .with(|config| CoopConfig {
+            max_faces: FACES,
+            ..config
+        })
+        .listen(["tcp/127.0.0.1:0"]);
     let plan = crate::arena::ArenaPlan::of(&config, &config.limits)
         .expect("the listener's limits lay a plan out");
     let (_, stated) = plan.reassembly();

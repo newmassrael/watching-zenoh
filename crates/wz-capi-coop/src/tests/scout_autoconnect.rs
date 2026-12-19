@@ -39,18 +39,21 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
         .expect("the host lends a port")
         .port();
     let peer = |zid: u8, answers: bool| {
-        let engine = open_with(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(zid),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            scout_answer: answers.then(|| ScoutAnswerAsk {
-                group,
-                port,
-                interface: Some("127.0.0.1".to_owned()),
-                ttl: None,
-            }),
-            ..client_config()
-        });
+        let engine = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(zid),
+                    scout_answer: answers.then(|| ScoutAnswerAsk {
+                        group,
+                        port,
+                        interface: Some("127.0.0.1".to_owned()),
+                        ttl: None,
+                    }),
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        );
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
         engine
     };
@@ -128,18 +131,21 @@ fn a_peer_that_answers_and_autoconnects_passes_over_its_own_scouts() {
         loopback: MulticastLoopback::On,
     };
     let peer = |zid: u8, answers: bool| {
-        let engine = open_with(CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(zid),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            scout_answer: answers.then(|| ScoutAnswerAsk {
-                group,
-                port,
-                interface: Some("127.0.0.1".to_owned()),
-                ttl: None,
-            }),
-            ..client_config()
-        });
+        let engine = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(zid),
+                    scout_answer: answers.then(|| ScoutAnswerAsk {
+                        group,
+                        port,
+                        interface: Some("127.0.0.1".to_owned()),
+                        ttl: None,
+                    }),
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        );
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
         engine
     };

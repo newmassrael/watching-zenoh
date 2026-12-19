@@ -34,7 +34,7 @@ use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
-use super::open_with_policy;
+use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
 #[cfg(wz_leaders)]
@@ -247,20 +247,23 @@ fn keep_alives(session: &Engine) -> usize {
 
 /// A session that listens on a loopback port the kernel picks and dials nothing, stepped by its
 /// read task, with the endpoint it is bound to. `tune` states what a test changes.
-fn listening(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+fn listening(tune: impl FnOnce(&mut crate::tests::Stated)) -> (Stepped, String) {
     stepped_listener(open_with(listener_config(tune)))
 }
 
 /// [`listening`] under `policy`, the snapshot of the session's policies a test selected.
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
-fn listening_under(policy: SessionPolicy, tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
-    stepped_listener(open_with_policy(listener_config(tune), policy))
+fn listening_under(
+    policy: SessionPolicy,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> (Stepped, String) {
+    stepped_listener(open_with_under(listener_config(tune), policy))
 }
 
 /// [`listening`], under the policies whose reads lead and follow each other where the faces go
 /// to the pool's owners (`owners`): an owner reads a face beside the seat, which a session that
 /// has one reader, its `concurrent-reads` policy off as upstream leaves it, does not admit.
-fn listening_to_own(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+fn listening_to_own(tune: impl FnOnce(&mut crate::tests::Stated)) -> (Stepped, String) {
     #[cfg(wz_owners)]
     {
         listening_under(reading_concurrently(), tune)
@@ -275,24 +278,26 @@ fn listening_to_own(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
 /// other, so its faces go to the pool's owners ([`listening_to_own`]).
 #[cfg(wz_owners)]
 fn client_to_own(endpoint: &str, id: u8) -> Stepped {
-    Stepped::new(open_with_policy(
-        CoopConfig {
-            endpoints: vec![endpoint.to_owned()],
-            zid: config_zid(id),
-            ..client_config()
-        },
+    Stepped::new(open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
         reading_concurrently(),
     ))
 }
 
 /// The config of [`listening`]'s session, `tune` stating what a test changes.
-fn listener_config(tune: impl FnOnce(&mut CoopConfig)) -> CoopConfig {
-    let mut config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        ..client_config()
-    };
+fn listener_config(tune: impl FnOnce(&mut crate::tests::Stated)) -> crate::tests::Stated {
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec!["tcp/127.0.0.1:0".to_owned()]);
     tune(&mut config);
     config
 }
@@ -303,7 +308,9 @@ fn stepped_listener(engine: EngineHold<Engine>) -> (Stepped, String) {
     // so what a test reads of them is its session's alone.
     #[cfg(wz_owners)]
     engine.use_pool(pool_of(2));
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     (Stepped::new(engine), endpoint)
 }
 
@@ -320,11 +327,14 @@ fn reading_concurrently() -> SessionPolicy {
 
 /// A client session that dials `endpoint`, stepped by its read task.
 fn client(endpoint: &str, id: u8) -> Stepped {
-    Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        zid: config_zid(id),
-        ..client_config()
-    }))
+    Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(id),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
+    ))
 }
 
 /// A listener's read task reads its two quiet client faces in one run to the looks' deadline: puts
@@ -644,7 +654,7 @@ const SEAT_PUTS: usize = 40;
 #[cfg(not(wz_owners))]
 fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
     let (listener, endpoint) = listening(|config| {
-        config.listen = vec![listen.to_owned()];
+        config.set_listen(vec![listen.to_owned()]);
         config.idle_wait_ms = 1_000;
         config.lease_ms = 60_000;
     });
@@ -842,7 +852,7 @@ struct Arrival {
 #[cfg(not(wz_owners))]
 fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     let (listener, endpoint) = listening(|config| {
-        config.listen = vec![listen.to_owned()];
+        config.set_listen(vec![listen.to_owned()]);
         config.max_faces = 2;
         config.idle_wait_ms = 10_000;
         config.lease_ms = 60_000;
@@ -861,12 +871,15 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
             }),
         )
         .expect("the listener declares the subscriber");
-    let first = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let first = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
+    ));
     until("the first client's face", || listener.faces_up() == 1);
     until_known(&first);
     put(&first);
@@ -973,12 +986,15 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
             }),
         )
         .expect("the listener declares the subscriber");
-    let peer = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc5),
-        lease_ms: LEASE_MS,
-        ..client_config()
-    }));
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc5),
+                lease_ms: LEASE_MS,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     until_known_on(&peer, KEY);
     put_on(&peer, KEY);
     until("CONTROL: a put heard", || heard.load(Ordering::SeqCst) == 1);
@@ -1038,12 +1054,15 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         config.idle_wait_ms = 1_000;
         config.lease_ms = 60_000;
     });
-    let peer = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
+    ));
     peer.declare_entity_on_wire(
         "demo/qg/**",
         WireKey::literal(),
@@ -1098,12 +1117,15 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
 fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
     const GETS: usize = 2;
     let (listener, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
-    let keeper = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc4),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let keeper = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc4),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     let asked = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&asked);
     let session = EngineHold::downgrade(&keeper.0);
@@ -1190,12 +1212,15 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
             ),
         )
         .expect("the engine has queryables in this build");
-    let peer = Stepped::new(open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc3),
-        ..client_config()
-    }));
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc3),
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
+    ));
     until("the dialler's face", || listener.faces_up() == 1);
     let answered = |n: usize| {
         let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None);
@@ -1383,13 +1408,16 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
-    let ping = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        idle_wait_ms: 60_000,
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let ping = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                idle_wait_ms: 60_000,
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     // Each side's takes of the session's lock as its callback returned.
     let (ping_after, pong_after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let unanswered = Arc::new(AtomicUsize::new(0));
@@ -1486,12 +1514,15 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
-    let peer = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     until("the client's face", || listener.faces_up() == 1);
     until("the listener's face found quiet", || {
         listener.quiet_faces() == 1
@@ -1701,7 +1732,7 @@ fn hearing_each(
 
 /// The bounds of a listener whose read task ends no wait and sends no KeepAlive in a test's time.
 #[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
-fn long_waits(config: &mut CoopConfig) {
+fn long_waits(config: &mut crate::tests::Stated) {
     config.idle_wait_ms = 5_000;
     config.lease_ms = 60_000;
 }
@@ -1727,19 +1758,22 @@ fn put_one_by_one(peer: &Engine, heard: &AtomicUsize, to: usize) {
 fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
     const PUTS: usize = 200;
     let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
-        config.listen = vec!["udp/127.0.0.1:0".to_owned()];
+        config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
         config.idle_wait_ms = 60_000;
         config.lease_ms = 240_000;
     });
     let heard = hearing(&listener);
     // A peer's KeepAlive would bring the socket ready again: none is due in the run.
     let peers = [0xc1, 0xc2].map(|id| {
-        Stepped::new(open_with(CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(id),
-            lease_ms: 240_000,
-            ..client_config()
-        }))
+        Stepped::new(open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(id),
+                    lease_ms: 240_000,
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
+        ))
     });
     for peer in &peers {
         until_known(peer);
@@ -2026,26 +2060,34 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
     two_program_threads_read(open_with, false);
     #[cfg(wz_leaders)]
     two_program_threads_read(
-        |config| open_with_policy(config, reading_concurrently()),
+        |config| open_with_under(config, reading_concurrently()),
         true,
     );
 }
 
 /// [`two_program_threads_read_a_two_link_session_one_reader_at_a_time`] of a session `open`
 /// opens, whose reads lead and follow each other where `concurrent`.
-fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>, concurrent: bool) {
+fn two_program_threads_read(
+    open: impl FnOnce(crate::tests::Stated) -> EngineHold<Engine>,
+    concurrent: bool,
+) {
     const PUTS: u16 = 40;
     const BOUND_MS: u32 = 200;
-    let listener = open(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa2),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 2,
-        idle_wait_ms: BOUND_MS,
-        lease_ms: 60_000,
-        ..client_config()
-    });
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let listener = open(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa2),
+                max_faces: 2,
+                idle_wait_ms: BOUND_MS,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let heard = Arc::new(std::sync::Mutex::new(Vec::<(u8, u16)>::new()));
     let into = heard.clone();
     listener
@@ -2166,19 +2208,22 @@ fn two_faces_are_processed_in_parallel() {
     // the test runs: what ends a wait is a put.
     const BOUND_MS: u32 = 600_000;
     const LEASE_MS: u64 = 600_000;
-    let listener = open_with_policy(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa3),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            max_faces: 2,
-            idle_wait_ms: BOUND_MS,
-            lease_ms: LEASE_MS,
-            ..client_config()
-        },
+    let listener = open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa3),
+                max_faces: 2,
+                idle_wait_ms: BOUND_MS,
+                lease_ms: LEASE_MS,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         reading_concurrently(),
     );
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let inside = Arc::new(AtomicUsize::new(0));
     let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2229,12 +2274,15 @@ fn two_faces_are_processed_in_parallel() {
             session: &listener,
         };
         let peers = [0xc1, 0xc2].map(|id| {
-            Stepped::new(open_with(CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(id),
-                lease_ms: LEASE_MS,
-                ..client_config()
-            }))
+            Stepped::new(open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        lease_ms: LEASE_MS,
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
+            ))
         });
         // A test that failed lets the first callback go before the peers close.
         let _releasing = StopOnDrop(&released);
@@ -2310,18 +2358,21 @@ fn two_faces_are_processed_in_parallel() {
 #[test]
 fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
     const BOUND_MS: u32 = 200;
-    let listener = open_with_policy(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa4),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            max_faces: 2,
-            idle_wait_ms: BOUND_MS,
-            ..client_config()
-        },
+    let listener = open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa4),
+                max_faces: 2,
+                idle_wait_ms: BOUND_MS,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         reading_concurrently(),
     );
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -2346,11 +2397,14 @@ fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
         });
         let stopping = StopOnDrop(&stop);
         let peers = [0xc3, 0xc4].map(|id| {
-            Stepped::new(open_with(CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(id),
-                ..client_config()
-            }))
+            Stepped::new(open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
+            ))
         });
         for peer in &peers {
             let _kept = known_kept_on(peer, QUIET);
@@ -2570,18 +2624,21 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     use wz_session_core::driver_loop::RecordKind;
 
     const PUTS: u16 = 400;
-    let listener = open_with_policy(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa4),
-            listen: vec!["tcp/127.0.0.1:0".to_owned()],
-            max_faces: 2,
-            lease_ms: 60_000,
-            ..client_config()
-        },
+    let listener = open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa4),
+                max_faces: 2,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         reading_concurrently(),
     );
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let heard = Arc::new(Mutex::new(Vec::<(u8, u16)>::new()));
     let into = heard.clone();
     listener
@@ -3368,15 +3425,20 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
     /// How long the second peer's open may take once the callback blocks: its handshake is a few
     /// reads of a loopback link, and the callback blocks until the test lets it go.
     const OPENS: Duration = Duration::from_secs(3);
-    let engine = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa5),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        lease_ms: 60_000,
-        ..client_config()
-    });
+    let engine = open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa5),
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
     engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     let listener = Stepped::new(engine);
     let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3516,12 +3578,15 @@ fn owned_at_rest() -> (Stepped, Stepped) {
         config.lease_ms = 240_000;
     });
     let heard = hearing(&listener);
-    let peer = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        lease_ms: 240_000,
-        ..client_config()
-    }));
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 240_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
     until_known(&peer);
     until_owned(&listener, &peer, &heard);
     // The owner of a face that owes nothing more ends no wait of its own before its bound.
@@ -3686,14 +3751,15 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
-    let ping = Stepped::new(open_with_policy(
-        CoopConfig {
-            endpoints: vec![endpoint],
-            zid: config_zid(0xc1),
-            idle_wait_ms: 60_000,
-            lease_ms: 60_000,
-            ..client_config()
-        },
+    let ping = Stepped::new(open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                idle_wait_ms: 60_000,
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
         reading_concurrently(),
     ));
     // An owner a face of each side, shared with no other test: an owner's waits are its faces'.
@@ -4079,14 +4145,16 @@ fn a_link_comes_up_while_a_due_job_blocks() {
 #[cfg(all(wz_owners, feature = "ticker"))]
 #[test]
 fn a_link_comes_up_while_the_leader_runs_a_due_job() {
-    let engine = open_with_policy(
+    let engine = open_with_under(
         listener_config(|config| {
             config.lease_ms = 60_000;
         }),
         reading_concurrently(),
     );
     engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
-    let endpoint = engine.listening().pop().expect("one port is bound");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
     let listener = Stepped::new(engine);
     a_link_comes_up_while_its_job_blocks(&listener, &endpoint);
     assert_eq!(
@@ -4145,14 +4213,15 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
     /// Redials made, each a race of the peer's first puts with the seat's turn.
     const REDIALS: u8 = 8;
     let (first, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
-    let dialler = Stepped::new(open_with_policy(
-        CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xd1),
-            lease_ms: 60_000,
-            redial_ms: core::num::NonZeroU64::new(50),
-            ..client_config()
-        },
+    let dialler = Stepped::new(open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xd1),
+                lease_ms: 60_000,
+                redial_ms: core::num::NonZeroU64::new(50),
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
         reading_concurrently(),
     ));
     let heard = hearing(&dialler);
@@ -4178,7 +4247,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             dialler.faces_up() == 0
         });
         peer = Stepped::new(open_with(listener_config(|config| {
-            config.listen = vec![endpoint.clone()];
+            config.set_listen(vec![endpoint.clone()]);
             config.zid = config_zid(0xa7 + round);
             config.lease_ms = 60_000;
         })));
@@ -5108,15 +5177,20 @@ fn a_step_after_the_read_task_stops_takes_the_seat() {
 #[test]
 fn the_programs_steps_wait_on_the_seat_across_reads() {
     const PUTS: usize = 40;
-    let listener = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa2),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        idle_wait_ms: 1_000,
-        lease_ms: 60_000,
-        ..client_config()
-    });
-    let endpoint = listener.listening().pop().expect("one port is bound");
+    let listener = open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa2),
+                idle_wait_ms: 1_000,
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    );
+    let endpoint = crate::tests::listened(&listener)
+        .pop()
+        .expect("one port is bound");
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -5279,12 +5353,16 @@ const OWN_PATH: &str = "own";
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn listening_on_a_path(
     tasks: wz_session_core::link_settings::PathTasks,
-    tune: impl FnOnce(&mut CoopConfig),
+    tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (Stepped, String) {
     use wz_session_core::link_settings::{LinkSettings, LinkStatements};
 
     let config = listener_config(tune);
-    let port = config.listen.first().expect("the listener's port").clone();
+    let port = config
+        .listens()
+        .first()
+        .expect("the listener's port")
+        .clone();
     let mut statements = LinkStatements::new();
     statements
         .state_path(OWN_PATH, &[port.as_str()], LinkSettings::default(), tasks)
@@ -5294,7 +5372,7 @@ fn listening_on_a_path(
             .waited_by_owner(),
         wz_runtime_posix::host::Clock,
         wz_runtime_posix::host::Entropy,
-        super::sim::Stated { config, statements },
+        config.stating(statements),
         reading_concurrently(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
@@ -5430,7 +5508,7 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
     });
     let (listener, endpoint) = listening_on_a_path(RECEIVE, |config| {
         config.lease_ms = 60_000;
-        config.endpoints = vec![other_endpoint.clone()];
+        config.set_dial(vec![other_endpoint.clone()]);
     });
     // Entered, and released: the callback waits for the release, up to STALL.
     let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
@@ -5544,13 +5622,14 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             )
             .expect("the listener declares the blocking subscriber");
         let (heard, _) = hearing_on_threads(&listener, QUIET);
-        let peer = Stepped::new(open_with_policy(
-            CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(0xc1),
-                lease_ms: 900,
-                ..client_config()
-            },
+        let peer = Stepped::new(open_with_under(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    lease_ms: 900,
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
             reading_concurrently(),
         ));
         until_known(&peer);
@@ -5661,13 +5740,14 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
             )
             .expect("the listener declares the blocking subscriber");
         let (quiet, _) = hearing_on_threads(&listener, QUIET);
-        let peer = Stepped::new(open_with_policy(
-            CoopConfig {
-                endpoints: vec![endpoint.clone()],
-                zid: config_zid(0xc2),
-                lease_ms: 60_000,
-                ..client_config()
-            },
+        let peer = Stepped::new(open_with_under(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc2),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![endpoint.clone()]),
             reading_concurrently(),
         ));
         until_known(&peer);
@@ -5806,13 +5886,14 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
         )
         .expect("the listener declares the blocking subscriber");
     let (quiet, _) = hearing_on_threads(&listener, QUIET);
-    let peer = Stepped::new(open_with_policy(
-        CoopConfig {
-            endpoints: vec![endpoint.clone()],
-            zid: config_zid(0xc3),
-            lease_ms: 60_000,
-            ..client_config()
-        },
+    let peer = Stepped::new(open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc3),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint.clone()]),
         reading_concurrently(),
     ));
     until_known(&peer);
@@ -5917,7 +5998,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
     let config = listener_config(|config| {
         config.zid = config_zid(0xa3);
         config.lease_ms = 60_000;
-        config.endpoints = endpoints.clone();
+        config.set_dial(endpoints.clone());
         // Each endpoint a peer of its own, so every one is dialled and none is an alternative.
         config.dial_set = crate::DialSet::Every;
     });
@@ -5946,7 +6027,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
             .waited_by_owner(),
         wz_runtime_posix::host::Clock,
         wz_runtime_posix::host::Entropy,
-        super::sim::Stated { config, statements },
+        config.stating(statements),
         reading_concurrently(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {

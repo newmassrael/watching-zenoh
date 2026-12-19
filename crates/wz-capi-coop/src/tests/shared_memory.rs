@@ -33,11 +33,11 @@ use super::transport_mode::{hear, listener};
 use crate::{CoopConfig, SessionShm};
 
 /// A client's config that offers shared memory, read through the process's reader.
-fn offering() -> CoopConfig {
-    CoopConfig {
+fn offering() -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         shared_memory: Some(SessionShm::of_process()),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// What the two ends of a link said of shared memory once a put of each reached the other, the
@@ -73,7 +73,7 @@ fn dial_under(
     sim: &Sim,
     listener: &HandedSession,
     endpoint: &str,
-    offers: CoopConfig,
+    offers: crate::tests::Stated,
     adjust: impl FnOnce(&mut SessionPolicy),
 ) -> HandedSession {
     dial_as(sim, listener, endpoint, offers, adjust, 0xc1, 3)
@@ -85,17 +85,18 @@ fn dial_as(
     sim: &Sim,
     listener: &HandedSession,
     endpoint: &str,
-    offers: CoopConfig,
+    offers: crate::tests::Stated,
     adjust: impl FnOnce(&mut SessionPolicy),
     zid: u8,
     host: u8,
 ) -> HandedSession {
     let before = listener.faces_up();
-    let config = CoopConfig {
-        endpoints: vec![endpoint.to_owned()],
-        zid: super::config_zid(zid),
-        ..offers
-    };
+    let config = offers
+        .with(|config| CoopConfig {
+            zid: super::config_zid(zid),
+            ..config
+        })
+        .dial(vec![endpoint.to_owned()]);
     let mut policy = crate::engine::resolve_policy(&config);
     adjust(&mut policy);
     let client = sim.hand(
@@ -115,15 +116,19 @@ fn dial_as(
 
 /// A listener of `at_listener` and a client of `at_client` linked in `sim`, each put to the
 /// other until it is heard, the listener's first.
-fn link(sim: &Sim, at_listener: CoopConfig, at_client: CoopConfig) -> [HandedSession; 2] {
+fn link(
+    sim: &Sim,
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
+) -> [HandedSession; 2] {
     link_under(sim, at_listener, at_client, |_| {})
 }
 
 /// [`link`], the client opened under the policy `adjust` makes ([`dial_under`]).
 fn link_under(
     sim: &Sim,
-    at_listener: CoopConfig,
-    at_client: CoopConfig,
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
     adjust: impl FnOnce(&mut SessionPolicy),
 ) -> [HandedSession; 2] {
     let (listener, endpoint) = listener(sim, at_listener);
@@ -143,7 +148,7 @@ fn link_under(
 }
 
 /// The ends [`link`] links in the world of `seed`, and what each then says of shared memory.
-fn linked(at_listener: CoopConfig, at_client: CoopConfig, seed: u64) -> Ends {
+fn linked(at_listener: crate::tests::Stated, at_client: crate::tests::Stated, seed: u64) -> Ends {
     let sim = Sim::new(seed);
     let [listener, client] = link(&sim, at_listener, at_client);
     let reported = |end: &HandedSession| -> Vec<bool> {
@@ -323,8 +328,8 @@ impl Sends {
 /// memory holding [`IN_BUFFER`] once as `sends` says, until the listener, which keeps a share of
 /// what it is handed, was handed it.
 fn send_buffer(
-    at_listener: CoopConfig,
-    at_client: CoopConfig,
+    at_listener: crate::tests::Stated,
+    at_client: crate::tests::Stated,
     seed: u64,
     sends: Sends,
 ) -> Buffered {
@@ -356,7 +361,7 @@ fn send_buffer(
 
 /// The ends of a link neither or only one of which offers shared memory, as a CONTROL and the two
 /// halves of the AND upstream makes of the offers, each named.
-fn unshared() -> [(CoopConfig, CoopConfig, &'static str); 3] {
+fn unshared() -> [(crate::tests::Stated, crate::tests::Stated, &'static str); 3] {
     [
         (client_config(), client_config(), "CONTROL: neither offers"),
         (offering(), client_config(), "the listener alone offers"),
@@ -735,7 +740,7 @@ impl wz_shm_host::shm_reader::ShmClient for Unattached {
 
 /// A client's config that offers shared memory read through a storage of the program's: the
 /// default client set where `default_set`, and a client of a protocol of its own.
-fn offering_over_clients(default_set: bool) -> CoopConfig {
+fn offering_over_clients(default_set: bool) -> crate::tests::Stated {
     use wz_shm_host::shm_reader::{ShmClient, ShmClientStorage};
     let clients = [Arc::new(Unattached(9)) as Arc<dyn ShmClient>];
     let builder = ShmClientStorage::builder();
@@ -747,12 +752,12 @@ fn offering_over_clients(default_set: bool) -> CoopConfig {
     } else {
         builder.with_clients(&clients).build()
     });
-    CoopConfig {
+    client_config().with(|config| CoopConfig {
         shared_memory: Some(
             SessionShm::over_clients(storage).expect("two protocols fit an auth segment"),
         ),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// A session that reads shared memory through a storage of the program's lists exactly that
@@ -804,13 +809,13 @@ fn closed_ends_of_a_shared_memory_link_hold_nothing_of_the_reader() {
                 .with_default_client_set()
                 .build(),
         );
-        let at_listener = CoopConfig {
+        let at_listener = client_config().with(|config| CoopConfig {
             shared_memory: Some(
                 SessionShm::over_clients(Arc::clone(&storage))
                     .expect("the default set fits an auth segment"),
             ),
-            ..client_config()
-        };
+            ..config
+        });
         let sim = Sim::new(seed);
         let ends = link(&sim, at_listener, offering());
         assert!(

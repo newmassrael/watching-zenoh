@@ -126,13 +126,14 @@ fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
             None => std::println!("{id}={value}: not a limit this build selects at an open"),
         }
     }
-    let config = CoopConfig {
-        endpoints: vec!["udp/10.0.2.2:7447".to_owned()],
-        max_faces: 0,
-        batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
-        limits,
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
+            limits,
+            ..config
+        })
+        .dial(vec!["udp/10.0.2.2:7447".to_owned()]);
     let plan = host_plan(&config).expect("arm W's limits lay an arena out");
     std::println!(
         "arm W client: batch {}, {} B reserved",
@@ -173,22 +174,28 @@ const ENTITY_LIMITS: [&str; 8] = [
 
 /// A session that listens, with the faces and handshakes `limits` admit, `None` when the build's
 /// capacities admit fewer.
-fn listener_config(limits: SessionLimits) -> Option<CoopConfig> {
+fn listener_config(limits: SessionLimits) -> Option<crate::tests::Stated> {
     use crate::arena::{admitted_faces, admitted_handshakes};
 
-    Some(CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: admitted_faces(&limits).ok()?,
-        accept_pending: admitted_handshakes(&limits).ok()?,
-        limits,
-        ..client_config()
-    })
+    let max_faces = admitted_faces(&limits).ok()?;
+    let accept_pending = admitted_handshakes(&limits).ok()?;
+    Some(
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces,
+                accept_pending,
+                limits,
+                ..config
+            })
+            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+    )
 }
 
 /// The bytes the arena of a session that listens under `limits` reserves, `None` when the build
 /// lays none out for them.
 fn listener_bytes(limits: SessionLimits) -> Option<usize> {
-    host_plan(&listener_config(limits)?).ok()?.reserved_bytes()
+    let config = listener_config(limits)?;
+    host_plan(&config).ok()?.reserved_bytes()
 }
 
 /// How many of the kind the limit `id` counts `limits` holds, `None` for a limit the build does
@@ -294,17 +301,19 @@ mod resident {
 
     /// A peer that listens with the faces and handshakes `limits` admit, on the largest batch
     /// they admit, so the tables of buffers span many pages.
-    fn listening_under(limits: SessionLimits) -> CoopConfig {
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0x6e),
-            batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
-            ..listener_config(limits).expect("the limits admit their own faces")
-        }
+    fn listening_under(limits: SessionLimits) -> crate::tests::Stated {
+        listener_config(limits)
+            .expect("the limits admit their own faces")
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0x6e),
+                batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
+                ..config
+            })
     }
 
     /// [`listening_under`] the build's own limits.
-    fn listening() -> CoopConfig {
+    fn listening() -> crate::tests::Stated {
         listening_under(SessionLimits::defaults())
     }
 
@@ -318,14 +327,17 @@ mod resident {
         let reserved = plan.reserved_bytes().expect("within the address space");
         let config = listening();
         let policy = crate::engine::resolve_policy(&config);
-        let engine = Engine::open_in(
+        let engine = Engine::open_made_in(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
             config,
             policy,
             OpenKeyIds::none(),
-            memory,
+            crate::arena::OpenStorage {
+                memory,
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .expect("the session opens");
         assert_eq!(engine.arena_bytes(), reserved, "the open reserves its plan");
@@ -462,14 +474,17 @@ mod resident {
             let config = listening_under(limits);
             let plan = host_plan(&config).expect("the limits lay an arena out");
             let policy = crate::engine::resolve_policy(&config);
-            let engine = Engine::open_in(
+            let engine = Engine::open_made_in(
                 host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 host::Clock,
                 host::Entropy,
                 config,
                 policy,
                 OpenKeyIds::none(),
-                &RECORDING_ROWS,
+                crate::arena::OpenStorage {
+                    memory: &RECORDING_ROWS,
+                    plan: crate::arena::PlanFrom::config(),
+                },
             )
             .expect("the session opens");
             assert_eq!(
@@ -603,25 +618,30 @@ mod resident {
                 ("the build's limits", SessionLimits::defaults()),
                 ("the pico preset's limits", pico_preset_limits()),
             ] {
-                let config = CoopConfig {
+                let config = listening_under(limits).with(|config| CoopConfig {
                     lease_ms: 60_000,
-                    ..listening_under(limits)
-                };
+                    ..config
+                });
                 let batch_size = config.batch_size;
                 let batch = usize::from(batch_size);
                 let plan = host_plan(&config).expect("the limits lay an arena out");
                 let policy = crate::engine::resolve_policy(&config);
-                let listener = Engine::open_in(
+                let listener = Engine::open_made_in(
                     host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                     host::Clock,
                     host::Entropy,
                     config,
                     policy,
                     OpenKeyIds::none(),
-                    &RECORDING_USE,
+                    crate::arena::OpenStorage {
+                        memory: &RECORDING_USE,
+                        plan: crate::arena::PlanFrom::config(),
+                    },
                 )
                 .expect("the session opens");
-                let endpoint = listener.listening().pop().expect("one port is bound");
+                let endpoint = crate::tests::listened(&listener)
+                    .pop()
+                    .expect("one port is bound");
                 SessionDrive::start_read_task(&*listener).expect("the read task starts");
                 print_resident(&std::format!("{name}, opened"), &plan, &RECORDING_USE);
                 let heard = Arc::new(AtomicUsize::new(0));
@@ -641,13 +661,16 @@ mod resident {
                     .expect("the listener declares the subscriber");
                 // The peer opens at the build's limits, whose faces the preset's ceilings refuse, on
                 // the listener's batch.
-                let peer = open_with(CoopConfig {
-                    endpoints: std::vec![endpoint],
-                    zid: config_zid(0xc1),
-                    lease_ms: 60_000,
-                    batch_size,
-                    ..client_config()
-                });
+                let peer = open_with(
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc1),
+                            lease_ms: 60_000,
+                            batch_size,
+                            ..config
+                        })
+                        .dial(std::vec![endpoint]),
+                );
                 SessionDrive::start_read_task(&*peer).expect("the read task starts");
                 for _ in 0..100 {
                     assert!(
@@ -746,12 +769,13 @@ fn a_shape_over_links_of_datagrams_alone_opens_no_stream() {
         "CONTROL: the host's links dial tcp/"
     );
     assert!(!links_open_streams::<Datagrams>());
-    let tcp = CoopConfig {
-        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
-        batch_size: 2_048,
-        max_faces: 0,
-        ..client_config()
-    };
+    let tcp = client_config()
+        .with(|config| CoopConfig {
+            batch_size: 2_048,
+            max_faces: 0,
+            ..config
+        })
+        .dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
     let shape = PlanShape::of(&tcp);
     assert!(shape.streams, "CONTROL: the config names a stream");
     assert_eq!(shape.over::<HostLinks>(), shape, "CONTROL");

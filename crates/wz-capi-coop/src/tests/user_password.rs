@@ -21,21 +21,21 @@ use super::transport_mode::{dial_one_that_must_reach, two_sessions_exchange_puts
 use crate::{CoopConfig, SessionUsrPwd};
 
 /// A peer's config that asks each peer it takes for the user `alice` and the password `secret`.
-fn asking() -> CoopConfig {
-    CoopConfig {
+fn asking() -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         usrpwd: Some(
             SessionUsrPwd::default().asking(vec![(b"alice".to_vec(), b"secret".to_vec())]),
         ),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// A client's config that presents the user `alice` with `password`.
-fn presenting(password: &[u8]) -> CoopConfig {
-    CoopConfig {
+fn presenting(password: &[u8]) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
         usrpwd: Some(SessionUsrPwd::default().presenting(b"alice".to_vec(), password.to_vec())),
-        ..client_config()
-    }
+        ..config
+    })
 }
 
 /// A client that presents a user of the listener's dictionary with its password reaches the
@@ -47,11 +47,13 @@ fn a_client_that_presents_a_user_of_the_dictionary_exchanges_puts() {
 }
 
 /// A listener that asks for `user` and a client that presents it, each advertising `batch_size`.
-fn long_user_pair(user: &[u8], batch_size: u16) -> (CoopConfig, CoopConfig) {
-    let at = |usrpwd: SessionUsrPwd| CoopConfig {
-        batch_size,
-        usrpwd: Some(usrpwd),
-        ..client_config()
+fn long_user_pair(user: &[u8], batch_size: u16) -> (crate::tests::Stated, crate::tests::Stated) {
+    let at = |usrpwd: SessionUsrPwd| {
+        client_config().with(|config| CoopConfig {
+            batch_size,
+            usrpwd: Some(usrpwd),
+            ..config
+        })
     };
     (
         at(SessionUsrPwd::default().asking(vec![(user.to_vec(), b"secret".to_vec())])),

@@ -32,12 +32,13 @@ const KEY: &str = "demo/fault/x";
 
 /// A peer of the world that listens at [`LISTENER_AT`] and dials nothing, handed to the world.
 fn listening(sim: &Sim) -> HandedSession {
-    let config = CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{LISTENER_AT}")],
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(SESSION_HOST, config)
 }
 
@@ -45,12 +46,13 @@ fn listening(sim: &Sim) -> HandedSession {
 /// again at once (`client_config`), and again 50 ms after a round no one answered, where without a
 /// redial wait it would end with its link.
 fn dialling(sim: &Sim) -> HandedSession {
-    let config = CoopConfig {
-        endpoints: vec![format!("tcp/{LISTENER_AT}")],
-        zid: config_zid(0xc1),
-        redial_ms: core::num::NonZeroU64::new(50),
-        ..client_config()
-    };
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xc1),
+            redial_ms: core::num::NonZeroU64::new(50),
+            ..config
+        })
+        .dial(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(DIALLER_HOST, config)
 }
 
@@ -174,13 +176,13 @@ fn an_accepted_face_outlives_the_port_it_came_in_on() {
             || heard_of(&heard).len() == 1,
         );
         assert_eq!(
-            listener.listening().len(),
+            crate::tests::listened(&listener).len(),
             1,
             "CONTROL: seed {seed:#x}: the port listens"
         );
         sim.break_port_at(LISTENER_AT);
         sim.turns_until("the listener to let its broken port go", || {
-            listener.listening().is_empty()
+            crate::tests::listened(&listener).is_empty()
         });
         three_leases(&sim);
         assert!(

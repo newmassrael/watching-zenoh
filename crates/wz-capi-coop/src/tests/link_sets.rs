@@ -89,11 +89,11 @@ fn subscriber_on(
 #[cfg(feature = "link-sets")]
 fn open_on_sets(sim: &Sim) -> crate::EngineHold<IpEngine> {
     sim.open_ip_under(
-        crate::CoopConfig {
+        sim.config().with(|config| crate::CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
-            ..sim.config()
-        },
+            ..config
+        }),
         sets_policy(),
     )
 }
@@ -353,10 +353,10 @@ fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() 
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let on = sim.open_ip_under(
-            crate::CoopConfig {
+            sim.config().with(|config| crate::CoopConfig {
                 limits: limits(),
-                ..sim.config()
-            },
+                ..config
+            }),
             sets_policy(),
         );
         on.declare_entity(request("demo/a"))
@@ -814,12 +814,16 @@ fn a_publish_on_one_connect_rows_slot_reaches_that_endpoint_alone() {
         let first = sim.stand_in(CatchAll::Held);
         let second = sim.stand_in_as(second_at, 0xc5, CatchAll::Held);
         let engine = sim.open_under(
-            crate::CoopConfig {
-                endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{second_at}")],
-                dial_set: crate::DialSet::Every,
-                whatami: wz_session_core::WhatAmI::Peer,
-                ..sim.config()
-            },
+            sim.config()
+                .with(|config| crate::CoopConfig {
+                    dial_set: crate::DialSet::Every,
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{STAND_IN_AT}"),
+                    format!("udp/{second_at}"),
+                ]),
             sets_policy(),
         );
         assert_eq!(
@@ -1126,13 +1130,14 @@ mod world {
         ports: usize,
         peers: &'static [PeerSlotRow],
     ) -> (HandedSession, Vec<String>) {
-        let config = CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(zid),
-            endpoints,
-            listen: (0..ports).map(|_| format!("tcp/{at}:0")).collect(),
-            ..client_config()
-        };
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(zid),
+                ..config
+            })
+            .dial(endpoints)
+            .listen((0..ports).map(|_| format!("tcp/{at}:0")));
         let engine = sim
             .open_ip_keyed(at, config, sets_policy(), crate::OpenKeyIds::none())
             .expect("the session opens");
@@ -1141,7 +1146,7 @@ mod world {
             Ok(true),
             "the table is the session's"
         );
-        let bound = engine.listening();
+        let bound = crate::tests::listened(&engine);
         assert_eq!(bound.len(), ports, "each port of the list is bound");
         (sim.hand(engine), bound)
     }
@@ -1236,13 +1241,13 @@ mod world {
     fn a_table_naming_a_slot_of_the_session_or_a_node_twice_is_refused() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let config = CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa2),
-                endpoints: Vec::new(),
-                listen: vec![format!("tcp/{SESSION_HOST}:0")],
-                ..client_config()
-            };
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa2),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
             let engine = sim
                 .open_ip_keyed(
                     SESSION_HOST,

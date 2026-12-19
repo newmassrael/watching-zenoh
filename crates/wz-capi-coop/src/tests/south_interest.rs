@@ -42,12 +42,13 @@ const ROUTER: (IpAddr, u8, WhatAmI) = (
 fn dialled_by(sim: &Sim, dialling: &[(IpAddr, u8, WhatAmI)]) -> (HandedSession, Vec<StandIn>) {
     let listener = sim.open_handed(
         SESSION_HOST,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{LISTENER_AT}")],
-            ..client_config()
-        },
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{LISTENER_AT}")]),
     );
     let nodes: Vec<StandIn> = dialling
         .iter()

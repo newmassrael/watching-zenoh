@@ -260,15 +260,14 @@ fn a_finals_qos_extension_follows_the_sessions_wire_dialect() {
     feature = "query-replies-with-final",
     any(feature = "threads", feature = "listen", feature = "group")
 ))]
-fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::CoopConfig {
-    let config = sim.config();
-    crate::CoopConfig {
+fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::tests::Stated {
+    sim.config().with(|base| crate::CoopConfig {
         tx_queue: wz_session_core::session_init_params::TxQueueConf::pico_of_snapshot(
             policy,
-            &config.limits,
+            &base.limits,
         ),
-        ..config
-    }
+        ..base
+    })
 }
 
 /// The router asks a query of a queryable that replies twice, on a session `config` opens: what
@@ -279,7 +278,10 @@ fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::C
     feature = "query-replies-with-final",
     any(feature = "threads", feature = "listen", feature = "group")
 ))]
-fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'static str>, usize) {
+fn two_replies_and_the_holds(
+    sim: &Sim,
+    config: crate::tests::Stated,
+) -> (Vec<&'static str>, usize) {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(config);
     declare(&engine, "demo/h/**", move |engine, query, row| {
@@ -939,11 +941,9 @@ fn a_refused_querys_final_follows_the_sessions_wire_dialect() {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open(
-                crate::CoopConfig {
-                    limits,
-                    ..sim.config()
-                }
-                .spoken_in(dialect),
+                sim.config()
+                    .with(|config| crate::CoopConfig { limits, ..config })
+                    .spoken_in(dialect),
             );
             let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
             let slot = kept.clone();
@@ -1049,12 +1049,15 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf1),
-            limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(2))),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf1),
+                    limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(2))),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let asked: Arc<Mutex<u8>> = Arc::default();
         let count = asked.clone();
         declare(&engine, "demo/full/**", move |engine, query, row| {
@@ -1271,11 +1274,14 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf6),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf6),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let asked: Arc<Mutex<u32>> = Arc::default();
         let count = asked.clone();
         declare(&engine, "demo/past/**", move |engine, query, row| {
@@ -1360,11 +1366,14 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf7),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf7),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
         let slot = kept.clone();
         declare(&engine, "demo/over/**", move |engine, _query, row| {
@@ -1507,11 +1516,14 @@ fn a_refused_querys_final_waits_in_its_faces_mark_while_another_send_holds_the_p
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf6),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf6),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
         let slot = kept.clone();
         declare(&engine, "demo/held/**", move |engine, _query, row| {
@@ -1643,18 +1655,20 @@ fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
         let first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::None);
         let base = sim.config();
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf9),
-            limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(ROWS as usize))),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            // A lane of one batch, as a link of the arena holds whatever its queue says: the first
-            // link's Finals find no room behind it where a link has lanes of its own too.
-            tx_queue: wz_session_core::session_init_params::TxQueueConf {
-                sizes: [1; wz_session_core::qos::Priority::NUM],
-                ..base.tx_queue
-            },
-            ..base
-        });
+        let engine = sim.open_ip(
+            base.with(|config| CoopConfig {
+                zid: config_zid(0xf9),
+                limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(ROWS as usize))),
+                // A lane of one batch, as a link of the arena holds whatever its queue says: the first
+                // link's Finals find no room behind it where a link has lanes of its own too.
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         engine
             .attach_face(&format!("tcp/{SECOND_AT}"))
             .expect("the second stand-in is dialled");
@@ -1830,13 +1844,14 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
             let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
             let engine = sim.open_ip_on(
                 at,
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(id),
-                    listen: vec![format!("tcp/{at}:0")],
-                    endpoints: dial.into_iter().collect(),
-                    ..super::client_config()
-                },
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(id),
+                        ..config
+                    })
+                    .dial(dial.into_iter())
+                    .listen(vec![format!("tcp/{at}:0")]),
             );
             let made = made.clone();
             declare(&engine, key, move |engine, query, row| {
@@ -1849,7 +1864,7 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
             sim.hand(engine)
         };
         let a = open(2, 0xa1, None, "demo/mutual/a/**", &made[0]);
-        let a_at = a.listening().pop().expect("one port is bound");
+        let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
         let b = open(3, 0xb2, Some(a_at), "demo/mutual/b/**", &made[1]);
         sim.turns_until("each session to hold its face to the other", || {
             a.faces_up() == 1 && b.faces_up() == 1
@@ -1919,18 +1934,18 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
             let base = super::client_config();
             let engine = sim.open_ip_on(
                 at,
-                CoopConfig {
+                base.with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(id),
-                    listen: vec![format!("tcp/{at}:0")],
-                    endpoints: dial.into_iter().collect(),
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_MS * 1000,
                         expiry_keeps_session: false,
-                        ..base.tx_queue
+                        ..config.tx_queue
                     },
-                    ..base
-                },
+                    ..config
+                })
+                .dial(dial.into_iter())
+                .listen(vec![format!("tcp/{at}:0")]),
             );
             declare(&engine, key, move |engine, query, row| {
                 for _ in 0..REPLIES {
@@ -1940,7 +1955,7 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
             sim.hand(engine)
         };
         let a = open(2, 0xa3, None, "demo/stopped/a/**");
-        let a_at = a.listening().pop().expect("one port is bound");
+        let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
         let b = open(3, 0xb4, Some(a_at), "demo/stopped/b/**");
         sim.turns_until("each session to hold its face to the other", || {
             a.faces_up() == 1 && b.faces_up() == 1
@@ -2003,11 +2018,14 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf2),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf2),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
         let into = made.clone();
         declare(&engine, "demo/many/**", move |engine, query, row| {
@@ -2070,11 +2088,14 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf7),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf7),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let made: Arc<Mutex<Vec<Made>>> = Arc::default();
         let into = made.clone();
         let schema = "s".repeat(300);
@@ -2156,11 +2177,14 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf4),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf4),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let many = wz_session_core::caps::MAX_PENDING_REPLIES + 2;
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
@@ -2222,11 +2246,14 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf8),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf8),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
         declare(&engine, "demo/out/**", move |engine, _query, row| {
@@ -2296,11 +2323,14 @@ fn an_answer_takes_no_slot_of_the_plans() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xf9),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf9),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let begun = || engine.takes.plans_begun.load(SeqCst);
         let before = begun();
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
@@ -2367,11 +2397,14 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            zid: config_zid(0xfa),
-            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xfa),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
         declare(&engine, "demo/wait/**", move |engine, _query, row| {
@@ -2461,18 +2494,20 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
             let base = sim.config();
-            let engine = sim.open_ip(CoopConfig {
-                zid: config_zid(0xf3),
-                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                tx_queue: TxQueueConf {
-                    // The one frame a link of the arena keeps, kept by a lane of its own too.
-                    sizes: [1; wz_session_core::qos::Priority::NUM],
-                    wait_before_close_us: WAIT_US,
-                    expiry_keeps_session: keeps,
-                    ..base.tx_queue
-                },
-                ..base
-            });
+            let engine = sim.open_ip(
+                base.with(|config| CoopConfig {
+                    zid: config_zid(0xf3),
+                    tx_queue: TxQueueConf {
+                        // The one frame a link of the arena keeps, kept by a lane of its own too.
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        wait_before_close_us: WAIT_US,
+                        expiry_keeps_session: keeps,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
             let asked: Arc<Mutex<u8>> = Arc::default();
             let count = asked.clone();
             declare(&engine, "demo/late/**", move |engine, query, row| {

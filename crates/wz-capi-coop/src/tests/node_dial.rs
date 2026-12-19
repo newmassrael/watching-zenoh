@@ -59,10 +59,10 @@ fn a_face_dialled_for_a_node_comes_up_to_that_node_alone() {
     let _first = sim.stand_in(CatchAll::None);
     let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
     let _third = sim.stand_in_as(THIRD_AT, THIRD_ZID, CatchAll::None);
-    let engine = sim.open(CoopConfig {
+    let engine = sim.open(sim.config().with(|config| CoopConfig {
         max_faces: 3,
-        ..sim.config()
-    });
+        ..config
+    }));
     sim.steps_until(&engine, 0, "the dial role's face to be up", || {
         engine.faces_up() == 1
     });
