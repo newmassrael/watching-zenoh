@@ -2045,18 +2045,21 @@ impl TransportRows {
         })
     }
 
-    /// The session's chain table where chains grow (`grow-with-peers`): the plan's count of
-    /// buffers, each taken empty of the allocator as its chain starts and grown as the chain is
-    /// written, up to the session's `transport/link/rx/max_message_size`, which its Routers hold
-    /// a chain to; and the most chains one Router holds open at once. Refused where the allocator
-    /// has no room for the table's count, the one thing taken now.
+    /// The session's chain table where chains grow (`grow-with-peers`): buffers each taken empty of
+    /// the allocator as its chain starts and grown as the chain is written, up to the session's
+    /// `transport/link/rx/max_message_size`, which its Routers hold a chain to; and the most chains
+    /// one Router or one face's own buffers hold open at once, which alone bound them. No count of
+    /// the session's bounds the table: zenoh keeps a defragmentation buffer for each channel of
+    /// each link (`io/zenoh-transport/src/common/defragmentation.rs` @
+    /// `pub(crate) struct DefragBuffer {`), and zenoh-pico two for each peer, neither counted
+    /// across the peers, so a session whose peers all fragment at once rejoins a message of each.
+    /// `REASSEMBLY_CHAINS` bounds the buffers an open lends. Refused where the allocator has no
+    /// room for the table's count, the one thing taken now.
     #[cfg(feature = "grow-with-peers")]
     pub(crate) fn growing_chains(&self) -> Result<HeapChains<LinkCellFlag>, ArenaRefused> {
-        HeapChains::try_growing(self.reassembly_chains, self.face_chains).ok_or(
-            ArenaRefused::NoMemory {
-                bytes: HeapByteCells::<LinkCellFlag>::COUNT_BYTES,
-            },
-        )
+        HeapChains::try_growing(usize::MAX, self.face_chains).ok_or(ArenaRefused::NoMemory {
+            bytes: HeapByteCells::<LinkCellFlag>::COUNT_BYTES,
+        })
     }
 
     /// The length of each receive buffer of the links: [`LINK_RX_BATCHES`] batches' room.

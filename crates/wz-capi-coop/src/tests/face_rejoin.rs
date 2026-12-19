@@ -157,7 +157,9 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
 /// nothing of its message: no partial message is walked and no fragment is left unread waiting for
 /// a buffer. The other face is left up. Turned red by a start that is dropped and the link kept
 /// (`Rejoin::NoBuffer` read as a drop in `drive::fragment_in_face`), or left unread as the
-/// Router leaves a reliable one.
+/// Router leaves a reliable one. A build whose chains grow with its peers lends none at open, so
+/// the session's count lowered to none bounds nothing there.
+#[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn a_first_fragment_that_finds_no_buffer_closes_the_session() {
     let sim = Sim::new(SEED);
